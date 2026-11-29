@@ -927,7 +927,7 @@ export function createDesktopClient(): MailxClient {
     downloadUpdate: () => call<UpdateSnapshot>('updater_download'),
     cancelUpdate: () => call<UpdateSnapshot>('updater_cancel'),
     restartToUpdate: () => call<UpdateSnapshot>('updater_restart'),
-    openExternalLink: (url) => call<void>('updater_open_link', { url }),
+    openExternalLink: (url) => call<void>('links_open_external', { url }),
     onUpdateState: (listener) => subscribe<UpdateSnapshot>(HOST_EVENTS.updater, listener),
     assistantStart: (request) => call<RunSnapshot>('assistant_start', { request }),
     assistantCancel: (runId) => call<void>('assistant_cancel', { runId }),

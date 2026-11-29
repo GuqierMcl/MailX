@@ -9,7 +9,6 @@ use mailx_core::{AppError, ErrorCode, OutboxState, SettingsSnapshot};
 use serde::Deserialize;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
-use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::commands::{EmptyArgs, authorize, parse, respond};
@@ -738,12 +737,6 @@ async fn refuse_reason(state: &DesktopState, updater: &UpdaterState) -> Option<R
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OpenLinkArgs {
-    url: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AcknowledgeInstalledArgs {
     version: String,
 }
@@ -884,30 +877,6 @@ pub(crate) async fn updater_restart(
         },
     };
     Ok(respond(result))
-}
-
-/// App and release-note links open in the system browser, https only.
-#[tauri::command]
-pub(crate) async fn updater_open_link(
-    window: WebviewWindow,
-    request: tauri::ipc::Request<'_>,
-) -> Result<mailx_core::ApiResult<()>, ()> {
-    let args =
-        authorize(&window, "updater_open_link").and_then(|_| parse::<OpenLinkArgs>(request.body()));
-    let result = args.and_then(|args| {
-        let url = https_link(&args.url).ok_or_else(|| AppError::validation("link"))?;
-        window
-            .opener()
-            .open_url(url.as_str(), None::<&str>)
-            .map_err(|_| AppError::new(ErrorCode::Internal))
-    });
-    Ok(respond(result))
-}
-
-pub(crate) fn https_link(text: &str) -> Option<tauri::Url> {
-    let url = tauri::Url::parse(text).ok()?;
-    (url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty())
-        .then_some(url)
 }
 
 #[cfg(test)]

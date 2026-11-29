@@ -326,19 +326,3 @@ fn restart_preflight_cannot_arm_a_replaced_or_withdrawn_package() {
     assert!(current.arm_restart(current.generation));
     assert!(current.restart_after_install);
 }
-
-#[test]
-fn only_plain_https_links_open() {
-    assert!(https_link("https://github.com/GuqierMcl/MailX/releases").is_some());
-    for bad in [
-        "http://example.com",
-        "javascript:alert(1)",
-        "data:text/html,x",
-        "file:///etc/passwd",
-        "https://user:pw@example.com",
-        "mailto:a@b.c",
-        "not a url",
-    ] {
-        assert!(https_link(bad).is_none(), "{bad}");
-    }
-}
