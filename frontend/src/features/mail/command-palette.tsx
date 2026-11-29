@@ -1,10 +1,11 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Calendar03Icon,
   Cancel01Icon,
   Delete02Icon,
   File01Icon,
@@ -44,12 +45,15 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { displayName, emailQuery, formatListTime } from './format'
 import { folderLabel, type Mailbox } from './mailbox'
+import { DateSearchCalendar } from './date-search-calendar'
+import { dateSearchLabel, parseDateSearch, resolveDateSearch, type DateSearchFilter, type MailSearchQuery } from './date-search'
 
 /** The core rejects longer search text. */
 const SEARCH_MAX_CHARS = 256
 
 const RESULT_LIMIT = 8
 const SEARCH_DELAY_MS = 200
+const PRESETS: DateSearchFilter[] = [{ kind: 'today' }, { kind: 'lastDays', days: 7 }, { kind: 'thisMonth' }]
 const THEME_LABELS: Record<ThemeMode, string> = { get system() { return t('mail:systemTheme') }, get light() { return t('mail:lightTheme') }, get dark() { return t('mail:darkTheme') } }
 
 export type CommandPaletteProps = {
@@ -59,15 +63,16 @@ export type CommandPaletteProps = {
   /** Names what a search covers, e.g. "工作邮箱 · 收件箱". */
   scope: string
   /** The search currently applied to the message list. */
-  search: string
-  /** The current list's scope (folder, role, archive, starred), without its text or unread filter. */
+  search: MailSearchQuery
+  now: Date
+  /** The current list's scope, without its search conditions. */
   scopeQuery: Partial<EmailListQuery>
   sourceIdentity: string
   accounts: Account[]
   folders: Folder[]
-  onApplySearch: (text: string) => void
+  onApplySearch: (search: MailSearchQuery) => void
   /** Applies the search and selects the message once the list shows it. */
-  onOpenEmail: (email: EmailSummary, text: string) => void
+  onOpenEmail: (email: EmailSummary, search: MailSearchQuery) => void
   onSelectMailbox: (mailbox: Mailbox) => void
   onOpenAccounts: () => void
   onAddAccount: () => void
@@ -79,7 +84,7 @@ export type CommandPaletteProps = {
   translation?: EmailTranslation | null
 }
 
-type Entry = { id: string; title: string; keywords?: string; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void }
+type Entry = { id: string; title: string; keywords?: string; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
 
 const matches = (text: string, entry: Pick<Entry, 'title' | 'keywords'>) => {
   const haystack = `${entry.title} ${entry.keywords ?? ''}`.toLowerCase()
@@ -87,38 +92,64 @@ const matches = (text: string, entry: Pick<Entry, 'title' | 'keywords'>) => {
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
+  const [session, setSession] = useState({ open: props.open, openKey: 0 })
+  if (props.open !== session.open) {
+    setSession({ open: props.open, openKey: session.openKey + Number(props.open) })
+  }
   return (
     <CommandDialog open={props.open} onOpenChange={props.onOpenChange}>
-      {/* Mounted only while open, so every opening starts with an empty input. */}
-      <PaletteBody {...props} />
+      {/* Preserve the contents through the exit animation, then start a fresh draft on reopen. */}
+      <PaletteBody key={session.openKey} {...props} />
     </CommandDialog>
   )
 }
 
 function PaletteBody({
-  client, onOpenChange, scope, search, scopeQuery, sourceIdentity, accounts, folders,
+  client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
   onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, translation,
 }: CommandPaletteProps) {
-  useTranslation()
+  const { i18n } = useTranslation()
   const [text, setText] = useState('')
   const [debounced, setDebounced] = useState('')
+  const [draft, setDraft] = useState(search)
+  const [calendarOpen, setCalendarOpen] = useState(false)
+  const [activeItem, setActiveItem] = useState<string>()
+  const inputRef = useRef<HTMLInputElement>(null)
   const shell = useShell()
   const settings = useSettings(client)
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
+  const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
+  const trimmed = text.trim()
+  const parsed = parseDateSearch(trimmed, now)
+  const primary: MailSearchQuery = {
+    text: [draft.text, parsed ? parsed.text : trimmed].filter(Boolean).join(' '),
+    date: parsed?.date ?? draft.date,
+  }
+  const literal = { text: [draft.text, trimmed].filter(Boolean).join(' '), date: draft.date }
+  const draftChanged = draft.text !== search.text || draft.date !== search.date
+  const label = (value: MailSearchQuery) =>
+    [value.date && dateSearchLabel(value.date, i18n.language), value.text].filter(Boolean).join(' · ')
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(text.trim()), SEARCH_DELAY_MS)
     return () => clearTimeout(timer)
   }, [text])
 
-  const query = emailQuery({ ...scopeQuery, text: debounced, limit: RESULT_LIMIT })
+  const query = emailQuery({
+    ...scopeQuery,
+    archive: scopeQuery.archive === 'only' ? 'only' : 'include',
+    text: primary.text || null,
+    ...resolveDateSearch(primary.date, now, weekStartsOn),
+    limit: RESULT_LIMIT,
+  })
+  const previewEnabled = open && !calendarOpen && trimmed !== '' && trimmed === debounced && primary.text.length <= SEARCH_MAX_CHARS
   const results = useQuery({
     queryKey: [...mailKeys.all, 'palette', sourceIdentity, query],
     queryFn: () => client.listEmails(query),
-    enabled: debounced !== '',
+    enabled: previewEnabled,
     placeholderData: (previous) => previous,
   })
 
@@ -127,6 +158,19 @@ function PaletteBody({
     close()
     run()
   }
+  const applyDate = (date: DateSearchFilter) => {
+    close()
+    onApplySearch({ text: draft.text, date })
+  }
+  const removeToken = (part: 'text' | 'date') => {
+    setDraft(part === 'date' ? { ...draft, date: null } : { ...draft, text: '' })
+    if (!trimmed) setActiveItem('search:draft')
+    inputRef.current?.focus()
+  }
+
+  if (calendarOpen) return (
+    <DateSearchCalendar date={draft.date} weekStartsOn={weekStartsOn} onBack={() => setCalendarOpen(false)} onApply={applyDate} />
+  )
 
   const accountPosition = new Map(accounts.map((account, index) => [account.id, index]))
   const orderedFolders = [...folders].sort((left, right) =>
@@ -166,6 +210,10 @@ function PaletteBody({
         run: () => translation.configured ? translation.translate() : onOpenSettings({ section: 'translation' }),
       }]
   const commands: Entry[] = [
+    ...(accounts.length > 0 && trimmed ? [{
+      id: 'cmd:choose-date', title: t('mail:chooseSearchDate'), keywords: 'date calendar time 日期 日历 时间 筛选',
+      icon: Calendar03Icon, keepOpen: true, run: () => setCalendarOpen(true),
+    }] : []),
     ...(assistant.usable && onAskAi ? [{ id: 'cmd:ask-ai', title: t('mail:askAi'), keywords: 'ai ask assistant chat 助手 问', icon: SparklesIcon, run: onAskAi }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
@@ -193,19 +241,18 @@ function PaletteBody({
       icon: SidebarLeftIcon,
       run: shell.toggleNav,
     }] : []),
-    ...(search ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch('') }] : []),
+    ...(search.text || search.date ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search: label(search) }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch({ text: '', date: null }) }] : []),
   ]
 
-  const trimmed = text.trim()
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
   const shownCommands = commands.filter((entry) => matches(trimmed, entry))
-  const mails = trimmed && debounced ? results.data?.items ?? [] : []
+  const mails = previewEnabled ? results.data?.items ?? [] : []
   // The search item is always offered, so this only reports that nothing else matched.
   const nothingElse = trimmed !== '' && debounced === trimmed && !results.isFetching &&
     mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
 
   const entryItem = (entry: Entry) => (
-    <CommandItem key={entry.id} value={entry.id} onSelect={act(entry.run)}>
+    <CommandItem key={entry.id} value={entry.id} onSelect={entry.keepOpen ? entry.run : act(entry.run)}>
       <HugeiconsIcon icon={entry.icon} strokeWidth={2} />
       <span className="truncate">{entry.title}</span>
     </CommandItem>
@@ -215,21 +262,47 @@ function PaletteBody({
   const commandGroup = shownCommands.length > 0 && <CommandGroup heading={t('mail:commands')}>{shownCommands.map(entryItem)}</CommandGroup>
 
   return (
-    <Command shouldFilter={false} loop label={t('mail:commandPalette')}>
-      <CommandInput maxLength={SEARCH_MAX_CHARS} value={text} onValueChange={setText} placeholder={t('mail:searchOrCommand', { scope })} />
+    <Command shouldFilter={false} loop label={t('mail:commandPalette')} value={activeItem} onValueChange={setActiveItem}>
+      <CommandInput
+        autoFocus ref={inputRef} maxLength={SEARCH_MAX_CHARS} value={text}
+        onValueChange={setText} placeholder={t('mail:searchOrCommand', { scope })}
+        onKeyDown={(event) => {
+          if (event.key !== 'Backspace' || text || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          if (draft.text || draft.date) {
+            event.preventDefault()
+            removeToken(draft.text ? 'text' : 'date')
+          }
+        }}
+        tokens={<>
+          {draft.date && <SearchToken text={dateSearchLabel(draft.date, i18n.language)} onEdit={() => setCalendarOpen(true)} onRemove={() => removeToken('date')} />}
+          {draft.text && <SearchToken text={draft.text} onRemove={() => removeToken('text')} />}
+        </>}
+      />
       <CommandList>
+        {!trimmed && draftChanged && <CommandGroup heading={t('mail:search')}>
+          <CommandItem value="search:draft" onSelect={act(() => onApplySearch(draft))}>
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+            {draft.date || draft.text ? t('mail:updateSearch') : t('mail:clearSearch')}
+          </CommandItem>
+        </CommandGroup>}
         {trimmed && (
           <CommandGroup heading={t('mail:search')}>
-            <CommandItem value="search:apply" onSelect={act(() => onApplySearch(trimmed))}>
-              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
-              <span className="truncate">{t('mail:searchTermInScope', { scope, query: trimmed })}</span>
+            <CommandItem value="search:apply" disabled={primary.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch(primary))}>
+              <HugeiconsIcon icon={primary.date ? Calendar03Icon : Search01Icon} strokeWidth={2} />
+              <span className="truncate">{primary.date && !primary.text
+                ? t('mail:searchDateInScope', { scope, date: label(primary) })
+                : t('mail:searchTermInScope', { scope, query: label(primary) })}</span>
             </CommandItem>
+            {parsed && <CommandItem value="search:literal" disabled={literal.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch(literal))}>
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+              <span className="truncate">{t('mail:searchTermInScope', { scope, query: label(literal) })}</span>
+            </CommandItem>}
           </CommandGroup>
         )}
         {mails.length > 0 && (
           <CommandGroup heading={t('mail:messagesInScope', { scope })}>
             {mails.map((email) => (
-              <CommandItem key={email.id} value={`mail:${email.id}`} onSelect={act(() => onOpenEmail(email, trimmed))}>
+              <CommandItem key={email.id} value={`mail:${email.id}`} disabled={results.isPlaceholderData} onSelect={act(() => onOpenEmail(email, primary))}>
                 <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
                 <span className="w-24 shrink-0 truncate font-medium">{displayName(email.from)}</span>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">{email.subject || t('mail:noSubject')}</span>
@@ -241,9 +314,34 @@ function PaletteBody({
         {/* With nothing typed the short command list comes first; the folder list can be long. */}
         {trimmed
           ? <>{jumpGroup}{commandGroup}</>
-          : <>{commandGroup}{jumpGroup}</>}
+          : <>{commandGroup}{accounts.length > 0 && <CommandGroup heading={t('mail:timeSuggestions')}>
+            {PRESETS.map((date) => <CommandItem key={date.kind} value={`time:${date.kind}`} onSelect={() => applyDate(date)}>
+              <HugeiconsIcon icon={Calendar03Icon} strokeWidth={2} />
+              {dateSearchLabel(date, i18n.language)}
+            </CommandItem>)}
+            <CommandItem value="time:choose" onSelect={() => setCalendarOpen(true)}>
+              <HugeiconsIcon icon={Calendar03Icon} strokeWidth={2} />
+              {t('mail:chooseSearchDate')}
+            </CommandItem>
+          </CommandGroup>}{jumpGroup}</>}
         {nothingElse && <p role="status" className="px-3 pb-3 text-center text-xs text-muted-foreground">{t('mail:noMatches')}</p>}
       </CommandList>
     </Command>
+  )
+}
+
+function SearchToken({ text, onRemove, onEdit }: { text: string; onRemove: () => void; onEdit?: () => void }) {
+  return (
+    <span
+      className="inline-flex min-w-0 max-w-[28%] items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs"
+      onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
+    >
+      {onEdit
+        ? <button type="button" className="truncate hover:underline" aria-label={t('mail:editSearchDate', { date: text })} onClick={onEdit}>{text}</button>
+        : <span className="truncate">{text}</span>}
+      <button type="button" className="shrink-0 text-muted-foreground hover:text-foreground" aria-label={t('mail:removeSearchToken', { token: text })} onClick={onRemove}>
+        <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
+      </button>
+    </span>
   )
 }

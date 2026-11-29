@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { withTitleBar } from '@/test/title-bar'
+import { searchFor } from '@/test/search'
 import { Toaster } from '@/components/ui/toast'
 import { LAST_VISIT_KEY } from '@/features/now/visit'
 import { Workbench } from './workbench'
@@ -93,6 +94,27 @@ describe('Now page in the workbench', () => {
     expect(await screen.findByRole('list', { name: '邮件列表' })).toBeInTheDocument()
     expect(nav().getAllByRole('button', { name: /^收件箱/ })[0]).toHaveAttribute('data-active')
     expect(screen.getByRole('tab', { name: '未读' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('shows a fresh search on Now and clears the previous query when opening new mail', async () => {
+    localStorage.setItem(LAST_VISIT_KEY, new Date(2000, 0, 1).toISOString())
+    render(withTitleBar(<Workbench client={createMockClient()} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await searchFor('路线图 今天')
+    const trigger = screen.getByRole('button', { name: '搜索邮件' })
+    expect(trigger).toHaveTextContent('今天')
+    await userEvent.click(nav().getByRole('button', { name: '此刻' }))
+    expect(trigger).toHaveTextContent('在 全部收件箱 中搜索')
+    await userEvent.click(trigger)
+    await screen.findByRole('combobox')
+    expect(screen.queryByRole('button', { name: '移除「今天」' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移除「路线图」' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    const section = await screen.findByRole('region', { name: '收件箱' })
+    await userEvent.click(await within(section).findByRole('button', { name: /^新邮件 \d+$/ }))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+    expect(trigger).toHaveTextContent('在 全部收件箱 中搜索')
+    expect(screen.queryByRole('button', { name: '清除搜索' })).not.toBeInTheDocument()
   })
 
   it('opens a frequent contact in the contact view, across accounts', async () => {

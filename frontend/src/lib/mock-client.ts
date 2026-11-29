@@ -103,6 +103,19 @@ export type MockClientOptions = {
   assistantStepMs?: number
 }
 
+function receivedBoundary(value: string | null | undefined, field: 'receivedAfter' | 'receivedBefore') {
+  if (value == null) return null
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value)
+  const time = Date.parse(value)
+  // Date.parse also accepts dates such as February 30 and normalizes them.
+  const day = match && new Date(`${match[1]}T00:00:00Z`)
+  if (!day || !Number.isFinite(time) || !Number.isFinite(day.getTime()) ||
+      day.toISOString().slice(0, 10) !== match[1] || new Date(time).toISOString().length !== 24) {
+    throw new MailxClientError({ code: 'validation', message: '无效的收件时间。', field })
+  }
+  return time
+}
+
 export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const dataset = options.seed === 'showcase' ? showcaseDataset() : DEFAULT_DATASET
   const accounts = dataset.accounts.map((account) => structuredClone(account))
@@ -520,11 +533,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
    * query groups them) and `individual` the messages that are listed as themselves.
    */
   function matchingEmails(query: EmailListQuery) {
+    const after = receivedBoundary(query.receivedAfter, 'receivedAfter')
+    const before = receivedBoundary(query.receivedBefore, 'receivedBefore')
     const terms = query.text?.trim() ? parseSearchTerms(query.text) : []
     if (!terms) throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field: 'text' })
     const fromAddress = query.fromAddress == null ? null : senderAddress(query.fromAddress, 'fromAddress')
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
     const inScope = emails.filter((email) =>
+      (after === null || Date.parse(email.summary.receivedAt) >= after) &&
+      (before === null || Date.parse(email.summary.receivedAt) < before) &&
       (!query.accountIds || query.accountIds.includes(email.summary.accountId)) &&
       (!query.folderId || email.summary.folderId === query.folderId) &&
       (!query.folderRole || folders.some((folder) => folder.id === email.summary.folderId && folder.role === query.folderRole)) &&

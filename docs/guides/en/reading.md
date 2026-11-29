@@ -28,6 +28,17 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 - **Conversations**: back-and-forth replies appear together as one thread, with your open message expanded and earlier or newer messages stacked as compact rows. Switch between **Conversation** and **Single** at the top of the reader anytime.
 - **Folded quotes**: repeated quoted text at the bottom of a reply folds behind a **Show quoted text** button so new writing stands out. Replying or forwarding still includes the full original.
 
+## Find mail by date received
+
+Click the title-bar search box or press `Cmd/Ctrl + K`. Choose **Today**, **Last 7 days** or **This month**, or type a phrase such as `invoice last month`, `roadmap 2026-10` or `2026-10-01..2026-10-15`. The first option searches by the date in your phrase. Choose the second to find the literal words, such as “last month”. Clicking a message preview opens it and applies the search.
+
+A Chinese month or day without a year uses the current year. If it falls later in your local calendar, MailX uses last year. For example, searching for `12月31日` in early January finds mail from the last day of the previous year. To specify a year explicitly, enter `2025年`. Choosing the literal search keeps any date and keywords already in the search box.
+
+- **Use the calendar**. Open **Choose date…** and click a day to see its messages. Click the month heading to choose a whole month, then the year heading to choose a whole year. Drag between two days to include both and every day between them. With the keyboard, move with the arrow keys, hold Shift and press an arrow to extend the range, and press Enter to search.
+- **Filter from the list**. Click a date heading such as **Yesterday** or **Last week** to keep your keywords and unread filter while changing the date. Weeks follow **First day of the week** in Appearance. **Last 7 days** includes today and updates at local midnight.
+- **Edit or clear a search**. Reopen the search box and click the date to change it. With the input empty, press Backspace to remove one condition at a time, then Enter to confirm or Esc to discard your edits. The × in the title bar clears all conditions. They carry over when switching mailboxes or folders and clear when you restart the app.
+- **Find older messages**. When your dates extend beyond the history on your computer, the results or empty list show where local coverage begins. In an individual account folder you can load older messages, or choose **Adjust sync range**.
+
 ## Organizing and bulk actions
 
 Hover over a message (or right-click it) for quick actions:

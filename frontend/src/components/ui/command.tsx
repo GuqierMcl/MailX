@@ -67,8 +67,9 @@ function CommandDialog({
 
 function CommandInput({
   className,
+  tokens,
   ...props
-}: React.ComponentProps<typeof CommandPrimitive.Input>) {
+}: React.ComponentProps<typeof CommandPrimitive.Input> & { tokens?: React.ReactNode }) {
   return (
     <div
       data-slot="command-input-wrapper"
@@ -79,10 +80,11 @@ function CommandInput({
         strokeWidth={2}
         className="size-4 shrink-0 text-muted-foreground"
       />
+      {tokens}
       <CommandPrimitive.Input
         data-slot="command-input"
         className={cn(
-          "flex h-full w-full bg-transparent text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
+          "flex h-full min-w-0 flex-1 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
           className
         )}
         {...props}

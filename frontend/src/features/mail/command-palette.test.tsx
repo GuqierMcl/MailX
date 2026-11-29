@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
@@ -41,7 +41,9 @@ describe('command palette', () => {
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     await userEvent.keyboard('{Meta>}k{/Meta}')
-    expect(await screen.findByRole('combobox')).toHaveValue('')
+    const reopened = await screen.findByRole('combobox')
+    expect(reopened).not.toBe(input)
+    expect(reopened).toHaveValue('')
   })
 
   it('previews matching messages and applies the search to the list on Enter', async () => {
@@ -62,6 +64,160 @@ describe('command palette', () => {
     await userEvent.type(input, '路线图')
     await userEvent.click(await screen.findByRole('option', { name: /第三季度产品路线图评审/ }))
     expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
+  })
+
+  it('previews the combined search and opens the message with both conditions applied', async () => {
+    const client = createMockClient()
+    const list = vi.spyOn(client, 'listEmails')
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, '路线图 最近7天')
+    const [combined, literal] = within(palette).getAllByRole('option')
+    expect(combined).toHaveTextContent('在 全部收件箱 中搜索「最近 7 天 · 路线图」')
+    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「路线图 最近7天」')
+    const preview = await within(palette).findByRole('option', { name: /第三季度产品路线图评审/ })
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      text: '路线图', receivedAfter: expect.any(String), receivedBefore: expect.any(String), limit: 8, archive: 'include',
+    }))
+    await userEvent.click(preview)
+    expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: '搜索邮件' })
+    expect(trigger).toHaveTextContent('路线图')
+    expect(trigger).toHaveTextContent('最近 7 天')
+    expect(trigger).toHaveAccessibleDescription('最近 7 天 · 路线图')
+  })
+
+  it('retains draft tokens for literal date expressions and offers a single search for ordinary words', async () => {
+    const client = createMockClient()
+    const list = vi.spyOn(client, 'listEmails')
+    const { input } = await openPalette(client)
+    await userEvent.type(input, '路线图 最近7天{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: '搜索邮件' }))
+    const next = await screen.findByRole('combobox')
+    await userEvent.type(next, '附件')
+    expect(screen.getAllByRole('option', { name: /在 全部收件箱 中搜索/ })).toHaveLength(1)
+    await userEvent.clear(next)
+    await userEvent.type(next, '今天')
+    const [structured, literal] = screen.getAllByRole('option')
+    expect(structured).toHaveTextContent('今天 · 路线图')
+    expect(literal).toHaveTextContent('最近 7 天 · 路线图 今天')
+    await userEvent.click(literal)
+    await waitFor(() => expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      text: '路线图 今天', receivedAfter: expect.any(String), receivedBefore: expect.any(String),
+    })))
+    expect(await screen.findByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('最近 7 天 · 路线图 今天')
+  })
+
+  it('disables a literal option whose existing and typed keywords together exceed the limit', async () => {
+    const { input } = await openPalette()
+    fireEvent.change(input, { target: { value: 'x'.repeat(255) } })
+    await userEvent.keyboard('{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: '搜索邮件' }))
+    await userEvent.type(await screen.findByRole('combobox'), '今天')
+    const [structured, literal] = screen.getAllByRole('option')
+    expect(structured).not.toHaveAttribute('aria-disabled', 'true')
+    expect(literal).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('keeps placeholder results unavailable until they match the newly queried search', async () => {
+    const client = createMockClient()
+    const listEmails = client.listEmails.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(client, 'listEmails').mockImplementation(async (query) => {
+      if (query.text === '评审' && query.limit === 8) await gate
+      return listEmails(query)
+    })
+    const { input } = await openPalette(client)
+    await userEvent.type(input, '路线图')
+    const preview = { name: /第三季度产品路线图评审/ }
+    await screen.findByRole('option', preview)
+    fireEvent.change(input, { target: { value: '评审' } })
+    expect(await screen.findByRole('option', preview)).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => { release() })
+    await waitFor(() => expect(screen.getByRole('option', preview)).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(screen.getByRole('option', preview))
+    expect(await screen.findByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('评审')
+  })
+
+  it('finds the calendar by a typed command and returns to the same text', async () => {
+    const { input } = await openPalette()
+    await userEvent.type(input, 'calendar')
+    await userEvent.click(await screen.findByRole('option', { name: '选择日期…' }))
+    expect(screen.getByRole('button', { name: '最近 30 天' })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByRole('combobox')).toHaveValue('calendar')
+  })
+
+  it('leaves tokens and selection untouched while an IME handles Backspace and Enter', async () => {
+    const { input } = await openPalette()
+    await userEvent.type(input, '今天{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: '搜索邮件' }))
+    const next = await screen.findByRole('combobox')
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(next, { key: 'Backspace', ...ime })
+      fireEvent.keyDown(next, { key: 'Enter', ...ime })
+      expect(screen.getByRole('button', { name: '修改日期「今天」' })).toBeInTheDocument()
+      expect(screen.queryByRole('option', { name: '更新搜索' })).not.toBeInTheDocument()
+    }
+  })
+
+  it('keeps a date expression searchable as literal text', async () => {
+    const client = createMockClient()
+    const list = vi.spyOn(client, 'listEmails')
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, '今天')
+    const [date, literal] = within(palette).getAllByRole('option')
+    expect(date).toHaveTextContent('在 全部收件箱 中按日期查找 · 今天')
+    expect(literal).toHaveTextContent('在 全部收件箱 中搜索「今天」')
+    await userEvent.click(literal)
+    await waitFor(() => expect(list).toHaveBeenCalledWith(expect.objectContaining({
+      text: '今天', receivedAfter: null, receivedBefore: null,
+    })))
+  })
+
+  it('removes draft tokens one at a time and only commits on Enter', async () => {
+    const { input } = await openPalette()
+    await userEvent.type(input, '路线图 今天{Enter}')
+    const trigger = await screen.findByRole('button', { name: '搜索邮件' })
+    await userEvent.click(trigger)
+    expect(await screen.findByRole('combobox')).toHaveValue('')
+    await userEvent.keyboard('{Backspace}')
+    expect(screen.getAllByRole('option')[0]).toHaveTextContent('更新搜索')
+    expect(screen.queryByRole('button', { name: '移除「路线图」' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(trigger).toHaveTextContent('路线图')
+    await userEvent.click(trigger)
+    await userEvent.click(await screen.findByRole('button', { name: '移除「今天」' }))
+    expect(screen.getByRole('option', { name: '更新搜索' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('combobox')).toHaveFocus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveTextContent('路线图')
+    expect(trigger).not.toHaveTextContent('今天')
+    await userEvent.click(trigger)
+    await screen.findByRole('combobox')
+    await userEvent.keyboard('{Backspace}{Enter}')
+    await waitFor(() => expect(trigger).toHaveTextContent('在 全部收件箱 中搜索'))
+  })
+
+  it('edits an applied date in the calendar, backs out with Escape and applies a rolling preset', async () => {
+    const { input } = await openPalette()
+    await userEvent.type(input, '路线图{Enter}')
+    const trigger = await screen.findByRole('button', { name: '搜索邮件' })
+    await userEvent.click(trigger)
+    await userEvent.click(await screen.findByRole('option', { name: '今天' }))
+    expect(trigger).toHaveTextContent('今天')
+    expect(trigger).toHaveTextContent('路线图')
+    await userEvent.click(trigger)
+    await userEvent.click(await screen.findByRole('button', { name: '修改日期「今天」' }))
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(await screen.findByRole('combobox')).toHaveFocus()
+    await userEvent.click(screen.getByRole('option', { name: '选择日期…' }))
+    await userEvent.click(await screen.findByRole('button', { name: '最近 30 天' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveTextContent('最近 30 天')
+    expect(trigger).toHaveTextContent('路线图')
   })
 
   it('offers the same views as the top of the sidebar, before the folders', async () => {

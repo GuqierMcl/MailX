@@ -20,6 +20,8 @@ import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
+import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
+import { useLocalDate } from './use-local-date'
 import { ConversationFrame, type ThreadMode } from './conversation-view'
 import { EmailView, RemoveLocalCopyDialog } from './email-view'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
@@ -76,7 +78,7 @@ import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/feature
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import { ASSISTANT_DEFAULT, clampAssistantWidth } from '@/features/shell/layout-defaults'
 
-const SEARCH_DELAY_MS = 200
+const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null }
 const TREE_RELOAD_DELAY_MS = 250
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
@@ -118,8 +120,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [filter, setFilter] = useState<ListFilter>('all')
   // Messages opened in one Unread view; see `keptIds` below.
   const [kept, setKept] = useState<{ view: string; ids: string[] }>({ view: '', ids: NO_IDS })
-  const [search, setSearch] = useState('')
-  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState(EMPTY_SEARCH)
+  const queryText = search.text.trim()
+  const hasActiveSearch = Boolean(queryText || search.date)
+  const now = useLocalDate()
   const [paletteOpen, setPaletteOpen] = useState(false)
   // Bumped by the palette's "问 AI": the Now page focuses its input when it changes.
   const [askToken, setAskToken] = useState(0)
@@ -345,11 +349,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
 
-  useEffect(() => {
-    const timer = setTimeout(() => setQuery(search.trim()), SEARCH_DELAY_MS)
-    return () => clearTimeout(timer)
-  }, [search])
-
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const activeMailbox: Mailbox = outboxGone
     ? { kind: 'unified', role: 'inbox' }
@@ -389,27 +388,32 @@ export function Workbench({ client }: { client: MailxClient }) {
     currentSyncStates[folder.accountId]?.generation ?? 0,
     currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
   ]).sort())
+  const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
   const listQuery = useMemo(() => contactView ? emailQuery({
     fromAddress: contactView.address,
     accountIds: contactView.accountId ? [contactView.accountId] : null,
     archive: 'include',
     excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
     unread: filter === 'unread' ? true : null,
-    text: query || null,
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
     limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
     folderRole,
     accountIds: archivedView && selectedAccountId ? [selectedAccountId] : null,
-    archive: archivedView ? 'only' : starredView ? 'include' : null,
+    archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
     starred: starredView ? true : null,
     excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     unread: filter === 'unread' ? true : null,
-    text: query || null,
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
     // Grouped senders collapse into one row, in inbox views only.
-    groupSenders: inboxView,
+    groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, folderId, folderRole, archivedView, starredView, inboxView, selectedAccountId, filter, query])
+  }), [contactView, folderId, folderRole, archivedView, starredView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -600,7 +604,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     const inbox = folders.find((folder) => folder.accountId === accountId && folder.role === 'inbox' && folder.selectable)
     if (!inbox) return false
-    setSearch('')
+    setSearch(EMPTY_SEARCH)
     setFilter('all')
     showMailbox({ kind: 'folder', folder: inbox })
     return true
@@ -768,13 +772,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   // The Now page's unread links: the unified inbox, Unread filter on, no search left over.
   const openUnreadFromNow = () => {
     showMailbox({ kind: 'unified', role: 'inbox' })
-    setSearch('')
+    setSearch(EMPTY_SEARCH)
     setFilter('unread')
   }
   // A person on the Now page: all of their mail across accounts, from the unified inbox.
   const openContactFromNow = (person: { address: string; name: string | null }) => {
     showMailbox({ kind: 'unified', role: 'inbox' })
-    setSearch('')
+    setSearch(EMPTY_SEARCH)
     setFilter('all')
     savedScroll.current = 0
     setContact({ address: person.address.trim(), name: person.name?.trim() || null, accountId: null })
@@ -1049,7 +1053,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : undefined}
       >
         <TitleBarActions side="center">
-          <MailSearch value={mailView ? search : ''} scope={searchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch('')} />
+          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={searchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
         <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
         <CommandPalette
@@ -1057,7 +1061,8 @@ export function Workbench({ client }: { client: MailxClient }) {
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           scope={searchScope}
-          search={mailView ? search : ''}
+          search={mailView ? search : EMPTY_SEARCH}
+          now={now}
           scopeQuery={mailView ? {
             accountIds: listQuery.accountIds,
             folderId: listQuery.folderId,
@@ -1066,18 +1071,19 @@ export function Workbench({ client }: { client: MailxClient }) {
             starred: listQuery.starred,
             excludeFolderRoles: listQuery.excludeFolderRoles,
             fromAddress: listQuery.fromAddress,
-          } : { folderRole: 'inbox' }}
+            unread: listQuery.unread,
+          } : { folderRole: 'inbox', unread: filter === 'unread' ? true : null }}
           sourceIdentity={sourceIdentity}
           accounts={displayAccounts}
           folders={folders}
-          onApplySearch={(text) => {
+          onApplySearch={(next) => {
             leaveLocalView()
             if (oneAtATime) setOpened(null)
-            setSearch(text)
+            setSearch(next)
           }}
-          onOpenEmail={(email, text) => {
+          onOpenEmail={(email, next) => {
             leaveLocalView()
-            setSearch(text)
+            setSearch(next)
             openEmail(email)
           }}
           onCompose={() => void compose.compose()}
@@ -1096,7 +1102,10 @@ export function Workbench({ client }: { client: MailxClient }) {
             syncStates={currentSyncStates}
             draftCount={draftCount}
             outbox={outbox.data ?? []}
-            onSelectMailbox={selectMailbox}
+            onSelectMailbox={(next) => {
+              if (isMailView(next)) setSearch(EMPTY_SEARCH)
+              selectMailbox(next)
+            }}
             onOpenUnread={openUnreadFromNow}
             onOpenContact={openContactFromNow}
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
@@ -1180,7 +1189,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               loadMoreError={list.isFetchNextPageError ? errorText(list.error) : null}
               error={tree.isError ? errorText(tree.error) : firstPageError}
               filter={filter}
-              search={search}
+              search={queryText}
+              hasDateFilter={Boolean(search.date)}
+              onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               selectedId={highlighted}
               previewLines={previewLines}
@@ -1205,7 +1216,14 @@ export function Workbench({ client }: { client: MailxClient }) {
                 const activeAccountBackfill = folderId
                   ? backfillTasks.find((task) => task.accountId === selectedAccountId && task.phase === 'running')
                   : undefined
-                if (!mailView || !latestCoverage || latestCoverage.historyReachedEnd || !latestCoverage.syncedAfter) return undefined
+                if (!mailView || list.isPlaceholderData || !latestCoverage || latestCoverage.historyReachedEnd || !latestCoverage.syncedAfter) return undefined
+                if (search.date && receivedAfter) {
+                  const { syncedAfter } = latestCoverage
+                  const syncedAfterTime = /^\d{4}-\d{2}-\d{2}$/.test(syncedAfter)
+                    ? localDateFromKey(syncedAfter).getTime()
+                    : Date.parse(syncedAfter)
+                  if (Date.parse(receivedAfter) >= syncedAfterTime) return undefined
+                }
                 return {
                   syncedAfter: latestCoverage.syncedAfter,
                   historyReachedEnd: latestCoverage.historyReachedEnd,
