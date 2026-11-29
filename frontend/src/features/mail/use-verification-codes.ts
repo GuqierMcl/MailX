@@ -85,7 +85,13 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       refetchOnWindowFocus: true,
     })),
   })
-  const statuses = new Map(targets.map((target, i) => [target.emailId, queries[i].data]))
+  // Changes whenever any query's data does, so the result below stays the same object otherwise.
+  const dataKey = queries.map((query) => query.dataUpdatedAt).join()
+  const statuses = useMemo(
+    () => new Map(targets.map((target, i) => [target.emailId, queries[i]?.data])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `dataKey` and `sourceIdentity` track `queries`
+    [targets, dataKey, sourceIdentity],
+  )
 
   const refresh = useCallback((ids?: string[]) => {
     const relevant = ids?.length ? ids : undefined
@@ -148,12 +154,13 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       setBusyIds(new Set(busyRef.current))
     }
   }, [client, finish, queryClient])
-  return {
+  // A stable result: it is published to the list, the Now page and the reader only when it changed.
+  return useMemo((): VerificationCodes => ({
     status: (emailId) => {
       const status = statuses.get(emailId)
       return status?.emailId === emailId ? status : undefined
     }, requestVisible, copy,
     busy: (emailId) => busyIds.has(emailId),
     copied: (emailId, recognitionId) => copiedIds.has(`${emailId}:${recognitionId}`),
-  }
+  }), [statuses, requestVisible, copy, busyIds, copiedIds])
 }
