@@ -20,8 +20,20 @@ pub(crate) use html::sanitize as sanitize_document;
 pub use quotes::fold_quotes;
 
 pub use html::{
-    ResourceBinding, bind_numbered_resources, bind_resources, is_allowed_link, remote_images,
+    ResourceBinding, bind_numbered_resources, bind_resources, is_allowed_link,
+    prepare_autosize_html, remote_images,
 };
+
+/// Compute the CSP `'sha256-...'` source expression for a static host script.
+pub fn csp_sha256_hash(script: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(script.as_bytes());
+    format!(
+        "'sha256-{}'",
+        base64::engine::general_purpose::STANDARD.encode(digest)
+    )
+}
 pub use image_layout::RemoteImageRole;
 pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
 pub(crate) use images::remote_raster_format;

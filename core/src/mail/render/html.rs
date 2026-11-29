@@ -30,6 +30,74 @@ pub enum ResourceBinding<'a> {
     Remote { index: usize },
 }
 
+/// Strip viewport-height CSS units, `position: fixed/sticky`, and
+/// height/orientation/aspect-ratio `@media` rules from an already-sanitized
+/// fragment so an auto-sized iframe cannot enter a layout feedback loop.
+pub fn prepare_autosize_html(sanitized_html: &str) -> String {
+    let mut document = Html::parse_fragment(sanitized_html);
+    let ids: Vec<_> = document
+        .tree
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect();
+    for id in ids {
+        let style_content = {
+            let Some(node) = document.tree.get(id) else {
+                continue;
+            };
+            if matches!(node.value(), Node::Element(element) if element.name() == "style") {
+                Some(
+                    node.children()
+                        .filter_map(|child| child.value().as_text())
+                        .map(|text| text.text.as_ref())
+                        .collect::<String>(),
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(content) = style_content {
+            let clean = css::stylesheet_for_autosize(&content);
+            let children: Vec<_> = document
+                .tree
+                .get(id)
+                .unwrap()
+                .children()
+                .map(|child| child.id())
+                .collect();
+            for child in children {
+                document.tree.get_mut(child).unwrap().detach();
+            }
+            if !clean.is_empty() {
+                document
+                    .tree
+                    .get_mut(id)
+                    .unwrap()
+                    .append(Node::Text(Text { text: clean.into() }));
+            }
+            continue;
+        }
+        let Some(mut node) = document.tree.get_mut(id) else {
+            continue;
+        };
+        let Node::Element(element) = node.value() else {
+            continue;
+        };
+        if let Some(style) = element.attr("style").map(str::to_owned) {
+            let clean = css::declarations_for_autosize(&style);
+            if clean.is_empty() {
+                element
+                    .attrs
+                    .retain(|(name, _)| !(name.ns.is_empty() && name.local.as_ref() == "style"));
+            } else {
+                set_attr(element, "style", &clean);
+            }
+        }
+    }
+    document.root_element().inner_html()
+}
+
 /// Bind a trusted renderer result at serving time. Unresolved slots are removed.
 /// Host-generated URLs must use one of Tauri's two supported protocol origins and
 /// the matching resource route. Email text is never inspected or substituted.

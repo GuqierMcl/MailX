@@ -898,3 +898,79 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
     assert_eq!(SANITIZER_VERSION, 6);
 }
+
+#[test]
+fn sanitizer_strips_dom_clobbering_name_attribute_and_form_tags() {
+    let html = rendered_html(
+        r#"<form name="addEventListener"><img name="body" src="cid:a"><object name="parent"></object><embed name="document"></form><p>safe</p>"#,
+    )
+    .sanitized_html
+    .unwrap();
+    assert!(!html.contains("name="), "{html}");
+    assert!(!html.contains("<form"), "{html}");
+    assert!(!html.contains("<object"), "{html}");
+    assert!(!html.contains("<embed"), "{html}");
+    assert!(html.contains("safe"), "{html}");
+}
+
+#[test]
+fn prepare_autosize_html_strips_viewport_feedback_css_and_keeps_width_rules() {
+    let raw = concat!(
+        "<style>",
+        "@media (min-height: 300px) { .h { color: red; } }",
+        "@media (orientation: portrait) { .o { color: orange; } }",
+        "@media (aspect-ratio: 16/9) { .ar { color: yellow; } }",
+        "@media (min-block-size: 200px) { .bs { color: purple; } }",
+        "@media (max-width: 600px) { .w { color: green; } }",
+        ".box { height: 100vh; min-height: 50svh; max-height: 80lvh; padding-top: 10dvh; ",
+        "margin-top: 5vmin; margin-bottom: 5vmax; block-size: 20vb; width: calc(100% - 10dvb); ",
+        "position: fixed !important; font-size: 14px; }",
+        "</style>",
+        "<div style=\"height: 40svb; position: sticky; width: 50vw; color: blue\">ok</div>"
+    );
+    let sanitized = rendered_html(raw).sanitized_html.unwrap();
+    let autosized = prepare_autosize_html(&sanitized);
+    for forbidden in [
+        "min-height: 300px",
+        "min-height:300px",
+        "orientation",
+        "aspect-ratio",
+        "min-block-size",
+        "100vh",
+        "50svh",
+        "80lvh",
+        "10dvh",
+        "5vmin",
+        "5vmax",
+        "20vb",
+        "10dvb",
+        "40svb",
+        "fixed",
+        "sticky",
+    ] {
+        assert!(
+            !autosized.contains(forbidden),
+            "leaked `{forbidden}` in {autosized}"
+        );
+    }
+    assert!(autosized.contains("max-width"), "{autosized}");
+    assert!(autosized.contains("font-size:14px"), "{autosized}");
+    assert!(autosized.contains("width:50vw"), "{autosized}");
+    assert!(autosized.contains("color:blue"), "{autosized}");
+
+    // Re-serializing `<style>` for autosize must keep CSS-escaped `</style>`
+    // escaped so it can never break out of the style block into HTML markup.
+    let breakout = rendered_html(
+        r#"<style>a[title="\3c /style\3e \3c img src=x\3e "] { color: red; }</style><p>hi</p>"#,
+    )
+    .sanitized_html
+    .unwrap();
+    let autosized_breakout = prepare_autosize_html(&breakout);
+    assert!(!autosized_breakout.contains("<img"), "{autosized_breakout}");
+    assert_eq!(
+        autosized_breakout.matches("</style>").count(),
+        1,
+        "{autosized_breakout}"
+    );
+    assert!(autosized_breakout.contains("hi"), "{autosized_breakout}");
+}

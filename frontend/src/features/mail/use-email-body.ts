@@ -3,6 +3,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/
 import type { Account, AccountSyncState, EmailDetail, EmailSummary } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import type { BodyDownloadQueue } from './body-download-queue'
 
 // The prefix still supports invalidating email(id); the suffix prevents an old
 // account revision or worker generation from populating the new reader's cache.
@@ -68,26 +69,116 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
     },
     onSettled: (_data, _error, input) => { flights.current.delete(input.flight) },
   })
-  const download = useCallback(() => {
-    if (!detail.data || !identity) return
-    const flight = JSON.stringify(key)
-    if (flights.current.has(flight)) return
-    attempted.current.add(flight)
-    flights.current.add(flight)
-    mutate({ email: detail.data, identity, key, flight })
-  }, [detail.data, identity, key, mutate])
-  useEffect(() => {
-    const state = detail.data?.summary.bodyState
-    if ((state === 'missing' || state === 'fetching') && !attempted.current.has(JSON.stringify(key))) download()
-  }, [detail.data, key, download])
+  const flightKey = JSON.stringify(key)
   const pending = useIsMutating({
     mutationKey: ['body-download'],
-    predicate: (mutation) => (mutation.state.variables as { flight?: string } | undefined)?.flight === JSON.stringify(key),
+    predicate: (mutation) => (mutation.state.variables as { flight?: string } | undefined)?.flight === flightKey,
   }) > 0
+  const download = useCallback(() => {
+    if (!detail.data || !identity || pending) return
+    if (flights.current.has(flightKey)) return
+    attempted.current.add(flightKey)
+    flights.current.add(flightKey)
+    mutate({ email: detail.data, identity, key, flight: flightKey })
+  }, [detail.data, identity, pending, flightKey, key, mutate])
+  useEffect(() => {
+    const state = detail.data?.summary.bodyState
+    if ((state === 'missing' || state === 'fetching') && !pending && !attempted.current.has(flightKey)) download()
+  }, [detail.data, pending, flightKey, download])
 
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
   // gets. A change made elsewhere reaches it through `refreshOpened`.
   const email = detail.data ?? null
   return { detail, email, identity, pending, download }
+}
+
+/**
+ * Per-card email detail & queued body download hook for the conversation stream.
+ * Shares the exact same React Query cache entry as `useEmailBody`, while
+ * routing missing-body downloads through the per-account concurrency queue.
+ */
+export function useConversationCardBody({
+  client,
+  message,
+  identity,
+  queue,
+  enabled,
+  priority,
+}: {
+  client: MailxClient
+  message: Pick<EmailSummary, 'id' | 'accountId'>
+  identity: string
+  queue: BodyDownloadQueue
+  enabled: boolean
+  priority: number
+}) {
+  const queryClient = useQueryClient()
+  const key = useMemo(() => [...mailKeys.email(message.id), identity] as const, [message.id, identity])
+  const attempted = useRef(new Set<string>())
+  const flightAbort = useRef<AbortController | null>(null)
+  const latestIdentity = useRef(identity)
+  useLayoutEffect(() => { latestIdentity.current = identity })
+  useEffect(() => () => { flightAbort.current?.abort() }, [])
+
+  const detail = useQuery({
+    queryKey: key,
+    queryFn: () => client.getEmail(message.id),
+    enabled: Boolean(enabled && message.id && identity),
+  })
+
+  const { mutate } = useMutation({
+    mutationKey: ['body-download'],
+    mutationFn: async (input: { email: EmailDetail; identity: string; key: typeof key; flight: string; priority: number; signal: AbortSignal }) => {
+      await queryClient.cancelQueries({ queryKey: input.key, exact: true })
+      return queue.enqueue({
+        accountId: input.email.summary.accountId,
+        priority: input.priority,
+        signal: input.signal,
+        run: () => client.fetchBody(input.email.summary.id),
+      })
+    },
+    onSuccess: async (email, input) => {
+      await queryClient.cancelQueries({ queryKey: input.key, exact: true })
+      if (latestIdentity.current !== input.identity ||
+        email.summary.id !== input.email.summary.id ||
+        email.summary.accountId !== input.email.summary.accountId ||
+        email.summary.folderId !== input.email.summary.folderId) return
+      queryClient.setQueryData(input.key, email)
+      await queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    },
+    onError: async (error, input) => {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      await queryClient.cancelQueries({ queryKey: input.key, exact: true })
+      if (latestIdentity.current !== input.identity) return
+      queryClient.setQueryData(input.key, {
+        ...input.email, summary: { ...input.email.summary, bodyState: 'failed' }, bodyFailure: null,
+      } satisfies EmailDetail)
+    },
+  })
+
+  const flightId = JSON.stringify(key)
+  const pending = useIsMutating({
+    mutationKey: ['body-download'],
+    predicate: (mutation) => (mutation.state.variables as { flight?: string } | undefined)?.flight === flightId,
+  }) > 0
+
+  const download = useCallback(() => {
+    if (!detail.data || !identity || pending) return
+    attempted.current.add(flightId)
+    flightAbort.current?.abort()
+    const controller = new AbortController()
+    flightAbort.current = controller
+    mutate({ email: detail.data, identity, key, flight: flightId, priority, signal: controller.signal })
+  }, [detail.data, identity, pending, flightId, mutate, key, priority])
+
+  useEffect(() => {
+    if (!enabled) return
+    const state = detail.data?.summary.bodyState
+    if ((state === 'missing' || state === 'fetching') && !attempted.current.has(flightId)) {
+      download()
+    }
+  }, [enabled, detail.data, flightId, download])
+
+  return { detail, email: detail.data ?? null, pending, download }
 }

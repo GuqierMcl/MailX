@@ -5,6 +5,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { BodyDocument } from './body-document'
+import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
 import { EmailView } from './email-view'
 import type { EmailDetail, RemoteImageStatus } from '@/generated/accounts'
@@ -389,5 +390,178 @@ describe('isolated body, inline links and image policy', () => {
     emit('token-1', 'old')
     expect(client.openLink).toHaveBeenCalledTimes(1)
     expect(client.prepareBody).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('auto-height body document and feedback guard', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    window.localStorage.removeItem('mailx.disableBodyAutosize')
+  })
+
+  it('guards against A<->B oscillation and constant-step drift while allowing organic image growth', () => {
+    const osc = createHeightGuard()
+    expect(osc.accept(200)).toEqual({ accept: true, height: 200, locked: false })
+    expect(osc.accept(201)).toEqual({ accept: false }) // <=1px jitter ignored
+    expect(osc.accept(220)).toEqual({ accept: true, height: 220, locked: false })
+    expect(osc.accept(200)).toEqual({ accept: true, height: 200, locked: false })
+    expect(osc.accept(220)).toEqual({ accept: true, height: 220, locked: false })
+    expect(osc.accept(200)).toEqual({ accept: true, height: 200, locked: false })
+    expect(osc.accept(220)).toEqual({ accept: true, height: 220, locked: true })
+    expect(osc.accept(200)).toEqual({ accept: false })
+
+    let clock = 0
+    const drift = createHeightGuard(() => clock)
+    for (let i = 1; i <= 7; i += 1) {
+      clock += 100
+      expect(drift.accept(i * 100)).toEqual({ accept: true, height: i * 100, locked: false })
+    }
+    clock += 100
+    expect(drift.accept(800)).toEqual({ accept: true, height: 800, locked: true })
+    expect(drift.accept(900)).toEqual({ accept: false })
+    // Resizing the container unlocks the guard cleanly.
+    drift.noteWidthChange()
+    expect(drift.isLocked()).toBe(false)
+    expect(drift.accept(450)).toEqual({ accept: true, height: 450, locked: false })
+
+    // Equal-height product images loading slowly across >2s must NOT lock.
+    let slowClock = 0
+    const slowImages = createHeightGuard(() => slowClock)
+    for (let i = 1; i <= 9; i += 1) {
+      slowClock += 500
+      expect(slowImages.accept(i * 100)).toEqual({ accept: true, height: i * 100, locked: false })
+    }
+
+    // Multi-image loading with irregular deltas must never lock.
+    const images = createHeightGuard()
+    for (const h of [120, 310, 415, 890, 950, 1420, 1510, 2100, 2240]) {
+      expect(images.accept(h)).toEqual({ accept: true, height: h, locked: false })
+    }
+  })
+
+  it('enables allow-scripts + autosize=1, validates source/origin, clamps height, forwards focus, and ignores forged messages', async () => {
+    const { client } = setup()
+    const onHeightChange = vi.fn()
+    const onFocus = vi.fn()
+    render(<BodyDocument client={client} emailId="one" autoHeight onHeightChange={onHeightChange} onFocus={onFocus} />)
+    const iframe = await frame() as HTMLIFrameElement
+    const postSpy = vi.spyOn(iframe.contentWindow!, 'postMessage')
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
+    expect(iframe).toHaveAttribute('scrolling', 'no')
+    expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1&autosize=1')
+    expect(iframe.className).toContain('opacity-0')
+
+    // Wrong origin or wrong source is ignored (and receives no ACK or focus).
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 999 },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: window,
+        data: { type: 'mailx:body-height', height: 888 },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-focus' },
+      }))
+    })
+    expect(onHeightChange).not.toHaveBeenCalled()
+    expect(onFocus).not.toHaveBeenCalled()
+    expect(postSpy).not.toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'hidden' }, '*')
+
+    // Valid focus message activates the card cleanly.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-focus' },
+      }))
+    })
+    expect(onFocus).toHaveBeenCalledTimes(1)
+
+    // Valid opaque-sandbox message from the iframe updates height, reveals the frame, and sends ACK.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 342.4, clamped: false },
+      }))
+    })
+    expect(iframe.style.height).toBe('343px')
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe).toHaveAttribute('scrolling', 'no')
+    expect(onHeightChange).toHaveBeenLastCalledWith(343)
+    expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'hidden' }, '*')
+
+    // Clamped height replies with overflow:'auto' and removes scrolling="no" so internal scrolling stays usable.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 999_999, clamped: true },
+      }))
+    })
+    expect(iframe.style.height).toBe(`${MAX_AUTO_HEIGHT}px`)
+    expect(iframe).not.toHaveAttribute('scrolling', 'no')
+    expect(postSpy).toHaveBeenCalledWith({ type: 'mailx:body-height-ack', overflow: 'auto' }, '*')
+  })
+
+  it('falls back to a visible scrollable height after timeout and still upgrades when a late height arrives', async () => {
+    const { client } = setup()
+    render(<BodyDocument client={client} emailId="one" autoHeight />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    vi.useFakeTimers()
+    fireEvent.load(iframe)
+    expect(iframe.className).toContain('opacity-0')
+    act(() => { vi.advanceTimersByTime(AUTOSIZE_TIMEOUT_MS + 10) })
+    expect(iframe.className).not.toContain('opacity-0')
+    expect(iframe.style.height).toBe(`${FALLBACK_AUTO_HEIGHT}px`)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-height', height: 260 },
+      }))
+    })
+    expect(iframe.style.height).toBe('260px')
+  })
+
+  it('falls back to zero-script sandbox="" when the autosize kill-switch is set', async () => {
+    window.localStorage.setItem('mailx.disableBodyAutosize', '1')
+    const { client } = setup()
+    render(<BodyDocument client={client} emailId="one" autoHeight />)
+    const iframe = await frame()
+    expect(iframe).toHaveAttribute('sandbox', '')
+    expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1')
+  })
+
+  it('keeps hidden translation out of flow in auto-height mode so it never stretches the card', async () => {
+    const { client } = setup()
+    const { rerender } = render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: true, onFailed: () => undefined }}
+      />,
+    )
+    const original = await screen.findByTitle('邮件 HTML 正文')
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）')
+    expect(original.closest('div.absolute')).not.toBeNull()
+    expect(translated.closest('div.absolute')).toBeNull()
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-CN', version: 1, showing: false, onFailed: () => undefined }}
+      />,
+    )
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(translated.closest('div.absolute')).not.toBeNull()
   })
 })
