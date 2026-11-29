@@ -1,127 +1,1182 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Attachment01Icon } from '@hugeicons/core-free-icons'
+import {
+  Archive02Icon,
+  ArchiveRestoreIcon,
+  ArrowLeft01Icon,
+  ArrowUp01Icon,
+  Attachment01Icon,
+  Cancel01Icon,
+  Delete02Icon,
+  Forward01Icon,
+  MailReply01Icon,
+  MailReplyAll01Icon,
+  MoreHorizontalIcon,
+  StarIcon,
+} from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
-import type { ConversationPage, EmailSummary } from '@/generated/accounts'
+import { errorText } from '@/i18n/errors'
+import type {
+  BodyFailureCode,
+  ConversationPage,
+  DetectedActionItem,
+  EmailDetail,
+  EmailSummary,
+  Folder,
+  MailAddress,
+} from '@/generated/accounts'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { toast } from '@/components/ui/toast'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { IconButton } from '@/components/icon-button'
+import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
-import { displayName, formatListTime, threadSubject } from './format'
+import { ActionItemDialog } from './action-items/action-item-dialog'
+import { ActionItemsBar, ActionItemsPromptBanner } from './action-items/action-items-bar'
+import { useEmailActionItems, type EmailActionItemsState } from './action-items/use-email-action-items'
+import { AttachmentList } from './attachment-list'
+import { BodyDocument, BodySkeleton } from './body-document'
+import type { BodyDownloadQueue } from './body-download-queue'
+import {
+  DEFAULT_EXPAND_ALL_LIMIT,
+  MAX_EXPANDED_CARDS,
+  buildVisibleItems,
+  initialExpandedIds,
+  type SavedThreadUiState,
+  type StreamItem,
+  type ThreadMode,
+} from './conversation-state'
+import { RemoveLocalCopyDialog } from './email-view'
+import { displayName, formatFullTime, formatListTime, threadSubject } from './format'
+import { ImageDetailsSlot } from './image-status'
+import { LocalOnlyMarker } from './local-only-marker'
+import { ReadStatusButton } from './read-status-button'
 import { SenderAvatar } from './sender-avatar'
+import { SummaryCard, SummaryToolbarButton } from './summary/summary-panel'
+import type { EmailSummaryState } from './summary/use-email-summary'
+import { TranslationBar } from './translation/translation-bar'
+import { TranslationToolbarGroup } from './translation/translation-toolbar'
+import type { EmailTranslation } from './translation/use-email-translation'
+import { canArchive } from './use-archive-email'
+import { useCloseOnEscape } from './use-close-on-escape'
+import { useConversationCardBody } from './use-email-body'
+import { readyVerificationCode, type VerificationCodes } from './use-verification-codes'
+import { VerificationCodeBar } from './verification-code-bar'
 
-export type ThreadMode = 'thread' | 'single'
-
-/** How many collapsed rows show on each side of the expanded message before the rest fold away. */
-export const VISIBLE_SIDE_ROWS = 3
-
-type FrameProps = {
-  page: ConversationPage
-  /** The message shown in full; every other message is a collapsed row. */
-  expandedId: string
-  /** The owning account's address, so own messages read "Me". */
-  selfAddress: string | null
-  mode: ThreadMode
-  onModeChange: (mode: ThreadMode) => void
-  onExpand: (message: EmailSummary) => void
-  /** The reader's own content for the expanded message (header, body, attachments). */
-  children: ReactNode
+const BODY_FAILURE: Record<BodyFailureCode, string> = {
+  get tooLarge() { return t('mail:messageTooLarge') },
+  get stale() { return t('mail:messageMovedOrDeleted') },
+  get network() { return t('mail:mailConnectionFailed') },
+  get authentication() { return t('mail:mailAuthenticationFailed') },
+  get providerPolicy() { return t('mail:mailProviderPolicyFailed') },
+  get protocol() { return t('mail:mailDownloadFailed') },
+  get storage() { return t('mail:bodyStorageFailed') },
 }
 
 /**
- * Wraps the reader's content for the expanded message with the rest of its
- * conversation. The content itself is untouched, so the message body still
- * renders in its own sandboxed document.
+ * Minimal switcher header shown above the single-message reader when a
+ * threaded email is currently being viewed in "single" mode.
  */
-export function ConversationFrame({ page, expandedId, selfAddress, mode, onModeChange, onExpand, children }: FrameProps) {
+export function SingleModeThreadBar({
+  count,
+  mode,
+  onModeChange,
+  children,
+}: {
+  count: number
+  mode: ThreadMode
+  onModeChange: (mode: ThreadMode) => void
+  children: ReactNode
+}) {
   useTranslation()
-  const [showAllEarlier, setShowAllEarlier] = useState(false)
-  const [showAllNewer, setShowAllNewer] = useState(false)
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-3 px-4 pb-2">
+        <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count })}</span>
+        <Tabs className="ml-auto shrink-0" value={mode} onValueChange={(value) => onModeChange(value as ThreadMode)}>
+          <TabsList aria-label={t('mail:threadViewLabel')}>
+            <TabsTrigger value="single">{t('mail:threadViewSingle')}</TabsTrigger>
+            <TabsTrigger value="thread">{t('mail:threadViewConversation')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+    </div>
+  )
+}
+
+export type ActiveCardBody = {
+  email: EmailDetail | null
+  loading: boolean
+  error: string | null
+  downloading: boolean
+  onDownload: () => void
+  onRetryDetail: () => void
+}
+
+export type ConversationViewProps = {
+  page: ConversationPage
+  entryId: string
+  activeMessageId: string
+  activeBody: ActiveCardBody
+  identity: string
+  selfAddress: string | null
+  providerId: string | null
+  folders: Folder[]
+  client: MailxClient
+  downloadQueue: BodyDownloadQueue
+  hidden?: boolean
+  backButton?: Ref<HTMLButtonElement>
+  savedState?: SavedThreadUiState
+  onSaveState?: (state: SavedThreadUiState) => void
+  onModeChange: (mode: ThreadMode) => void
+  onActivate: (message: EmailSummary) => void
+  onClose: () => void
+  onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
+  onMarkRead: (email: EmailSummary) => void
+  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onDelete?: (email: EmailSummary) => void
+  onRemoveLocal?: (email: EmailSummary) => void
+  onArchive?: (email: EmailSummary, archive: boolean) => void
+  onRequestPreviews: (ids: string[]) => void
+  translation?: EmailTranslation
+  aiSummary?: EmailSummaryState
+  verification?: VerificationCodes
+  onAskAi?: () => void
+  onOpenAiSettings?: () => void
+}
+
+export function ConversationView({
+  page,
+  entryId,
+  activeMessageId,
+  activeBody,
+  identity,
+  selfAddress,
+  providerId,
+  folders,
+  client,
+  downloadQueue,
+  hidden = false,
+  backButton,
+  savedState,
+  onSaveState,
+  onModeChange,
+  onActivate,
+  onClose,
+  onFlag,
+  onMarkRead,
+  onRespond,
+  onDelete,
+  onRemoveLocal,
+  onArchive,
+  onRequestPreviews,
+  translation,
+  aiSummary,
+  verification,
+  onAskAi,
+  onOpenAiSettings,
+}: ConversationViewProps) {
+  useTranslation()
+  useCloseOnEscape(!hidden, onClose)
+  const report = reportFailureTo(client)
   const { messages } = page
-  const position = messages.findIndex((message) => message.id === expandedId)
-  const earlier = messages.slice(0, Math.max(position, 0))
-  const newer = messages.slice(position + 1)
-  const single = mode === 'single'
-  const hiddenEarlier = showAllEarlier ? 0 : Math.max(0, earlier.length - VISIBLE_SIDE_ROWS)
-  const hiddenNewer = showAllNewer ? 0 : Math.max(0, newer.length - VISIBLE_SIDE_ROWS)
-  const row = (message: EmailSummary) => (
-    <CollapsedRow key={message.id} message={message} selfAddress={selfAddress} onExpand={onExpand} />
+  const activeEmail = activeBody.email
+  const actionItems = useEmailActionItems(client, activeEmail, aiSummary?.phase === 'working')
+  const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
+  const [expandedOrder, setExpandedOrder] = useState<string[]>(() => {
+    if (savedState?.expandedIds.length) {
+      const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
+      if (valid.length > 0) return valid
+    }
+    return initialExpandedIds(messages, entryId)
+  })
+  const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
+  const messageIdKey = messages.map((m) => m.id).join('|')
+  const [threadTrack, setThreadTrack] = useState(() => ({
+    seenKey: messageIdKey,
+    knownIds: messages.map((m) => m.id),
+    recentlyRemovedExpanded: savedState?.recentlyRemovedExpanded ?? [],
+  }))
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const cardRefs = useRef(new Map<string, HTMLElement>())
+  const requestedPreviewsRef = useRef(new Set<string>())
+  const initialScrolledRef = useRef(false)
+  const lastScrollTopRef = useRef(savedState?.scrollTop ?? 0)
+
+  const expandedIds = useMemo(() => new Set(expandedOrder), [expandedOrder])
+
+  // Reconcile expanded cards when messages are removed or restored via undo,
+  // while leaving newly arrived IDLE replies collapsed so they never steal focus.
+  if (threadTrack.seenKey !== messageIdKey) {
+    const currentIds = messages.map((m) => m.id)
+    const currentSet = new Set(currentIds)
+    const knownSet = new Set(threadTrack.knownIds)
+    const removedNow = expandedOrder.filter((id) => !currentSet.has(id))
+    let nextRemoved = removedNow.length > 0
+      ? [...new Set([...threadTrack.recentlyRemovedExpanded, ...removedNow])].slice(-10)
+      : threadTrack.recentlyRemovedExpanded
+    const restored = currentIds.filter((id) => !knownSet.has(id) && nextRemoved.includes(id))
+    if (restored.length > 0) {
+      nextRemoved = nextRemoved.filter((id) => !restored.includes(id))
+    }
+    setThreadTrack({
+      seenKey: messageIdKey,
+      knownIds: currentIds,
+      recentlyRemovedExpanded: nextRemoved,
+    })
+    let next = expandedOrder.filter((id) => currentSet.has(id))
+    for (const id of restored) {
+      if (!next.includes(id)) next.push(id)
+    }
+    if (activeMessageId && currentSet.has(activeMessageId) && !next.includes(activeMessageId)) {
+      next.push(activeMessageId)
+    }
+    if (next.length > MAX_EXPANDED_CARDS) {
+      next = next.slice(-MAX_EXPANDED_CARDS)
+    }
+    if (next.join('|') !== expandedOrder.join('|')) {
+      setExpandedOrder(next)
+    }
+  }
+
+  // Persist ephemeral UI state for multi-select exit recovery (including final scrollTop on unmount).
+  const latestUiStateRef = useRef<SavedThreadUiState>({
+    expandedIds: expandedOrder,
+    showAllMiddle,
+    scrollTop: savedState?.scrollTop ?? 0,
+    recentlyRemovedExpanded: threadTrack.recentlyRemovedExpanded,
+  })
+  const onSaveStateRef = useRef(onSaveState)
+  useEffect(() => {
+    onSaveStateRef.current = onSaveState
+  })
+  useEffect(() => {
+    const snapshot: SavedThreadUiState = {
+      expandedIds: expandedOrder,
+      showAllMiddle,
+      scrollTop: lastScrollTopRef.current,
+      recentlyRemovedExpanded: threadTrack.recentlyRemovedExpanded,
+    }
+    latestUiStateRef.current = snapshot
+    onSaveStateRef.current?.(snapshot)
+  }, [expandedOrder, showAllMiddle, threadTrack.recentlyRemovedExpanded])
+  useEffect(() => () => {
+    onSaveStateRef.current?.({
+      ...latestUiStateRef.current,
+      scrollTop: lastScrollTopRef.current,
+    })
+  }, [])
+
+  // Position scroll strictly inside `scrollRef.current` (NEVER `scrollIntoView`,
+  // which scrolls ancestor `overflow:hidden` panel containers and clips the header).
+  useEffect(() => {
+    if (initialScrolledRef.current) return
+    initialScrolledRef.current = true
+    const container = scrollRef.current
+    if (!container) return
+    if (savedState && savedState.scrollTop > 0) {
+      container.scrollTop = savedState.scrollTop
+      return
+    }
+    if (messages.length <= DEFAULT_EXPAND_ALL_LIMIT) return
+    const firstUnread = messages.find((m) => !m.isRead && expandedIds.has(m.id))
+    const targetId = firstUnread?.id ?? (expandedIds.has(entryId) ? entryId : messages[messages.length - 1]?.id)
+    const targetEl = targetId ? cardRefs.current.get(targetId) : null
+    if (targetEl) {
+      const top = targetEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
+      if (top > 0) {
+        container.scrollTop = top
+        lastScrollTopRef.current = top
+      }
+    }
+  }, [entryId, expandedIds, messages, savedState])
+
+  const items = useMemo(
+    () => buildVisibleItems(messages, expandedIds, showAllMiddle),
+    [messages, expandedIds, showAllMiddle],
   )
 
+  // Request previews for visible collapsed messages whose preview is not yet cached.
+  useEffect(() => {
+    const missing = items
+      .filter((item): item is Extract<StreamItem, { kind: 'message' }> =>
+        item.kind === 'message'
+        && !expandedIds.has(item.message.id)
+        && item.message.bodyState !== 'ready'
+        && item.message.previewState === 'missing'
+        && !requestedPreviewsRef.current.has(item.message.id),
+      )
+      .map((item) => item.message.id)
+    if (missing.length === 0) return
+    for (const id of missing) requestedPreviewsRef.current.add(id)
+    onRequestPreviews(missing)
+  }, [items, expandedIds, onRequestPreviews])
+
+  const expandCard = useCallback((message: EmailSummary) => {
+    onActivate(message)
+    setExpandedOrder((current) => {
+      if (current.includes(message.id)) return current
+      const next = [...current, message.id]
+      if (next.length > MAX_EXPANDED_CARDS) {
+        const dropIndex = next.findIndex((id) => id !== message.id && id !== activeMessageId)
+        if (dropIndex >= 0) next.splice(dropIndex, 1)
+        else next.shift()
+      }
+      return next
+    })
+  }, [activeMessageId, onActivate])
+
+  const collapseCard = useCallback((message: EmailSummary) => {
+    const remaining = expandedOrder.filter((id) => id !== message.id)
+    setExpandedOrder(remaining)
+    // If the user collapsed the active card, shift focus to another open card so
+    // toolbar actions, shortcuts, translation, and AI summary stay attached to a visible card.
+    if (message.id === activeMessageId && remaining.length > 0) {
+      const nextActiveId = remaining[remaining.length - 1]
+      const nextMessage = messages.find((m) => m.id === nextActiveId)
+      if (nextMessage) onActivate(nextMessage)
+    }
+  }, [activeMessageId, expandedOrder, messages, onActivate])
+
+  const allExpanded = messages.length > 0 && expandedOrder.length >= Math.min(messages.length, MAX_EXPANDED_CARDS)
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      const keepId = messages.some((m) => m.id === activeMessageId)
+        ? activeMessageId
+        : messages[messages.length - 1]?.id
+      setExpandedOrder(keepId ? [keepId] : [])
+    } else {
+      setShowAllMiddle(true)
+      const tail = messages.slice(-MAX_EXPANDED_CARDS).map((m) => m.id)
+      const keepActive = messages.some((m) => m.id === activeMessageId) && !tail.includes(activeMessageId)
+      const target = keepActive
+        ? [activeMessageId, ...messages.slice(-(MAX_EXPANDED_CARDS - 1)).map((m) => m.id)]
+        : tail
+      setExpandedOrder(target)
+      if (messages.length > MAX_EXPANDED_CARDS) {
+        toast.info(t('mail:threadExpandCapNotice', { count: MAX_EXPANDED_CARDS }))
+      }
+    }
+  }
+
+  // Manual scroll anchor compensation for WebKit/WKWebView/WebView2: only shift
+  // scrollTop when the card sat completely above the viewport BEFORE its height
+  // changed, so expanding a quote or loading an image inside the card in view
+  // never pushes the newly revealed content off-screen.
+  const handleCardHeightDelta = useCallback((messageId: string, delta: number) => {
+    if (delta === 0) return
+    const container = scrollRef.current
+    const card = cardRefs.current.get(messageId)
+    if (!container || !card) return
+    const containerRect = container.getBoundingClientRect()
+    const cardRect = card.getBoundingClientRect()
+    if (cardRect.bottom - delta <= containerRect.top + 1) {
+      container.scrollTop += delta
+      lastScrollTopRef.current = container.scrollTop
+    }
+  }, [])
+
+  // Handle L1 inline action click from any expanded card: activate it and open the unified dialog.
+  const handleActionClickFromCard = useCallback((message: EmailSummary, item: DetectedActionItem) => {
+    if (message.id !== activeMessageId) onActivate(message)
+    actionItems.openItem(item)
+  }, [actionItems, activeMessageId, onActivate])
+
+  const activeSummary = (activeEmail?.summary.id === activeMessageId ? activeEmail.summary : null)
+    ?? messages.find((m) => m.id === activeMessageId)
+    ?? messages[messages.length - 1]
+    ?? null
+  const activeLocalOnly = activeSummary?.localOnly === true
+  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
+  const subjectText = threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')
+
   return (
-    <div className={cn('flex min-h-0 flex-1 flex-col', !single && 'overflow-y-auto')}>
-      <div className="flex shrink-0 flex-col gap-0.5 px-4 pb-2">
-        <div className="flex items-center gap-3">
-          {!single && <p className="min-w-0 truncate text-sm font-medium">{threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')}</p>}
-          <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
-          <Tabs className="ml-auto shrink-0" value={mode} onValueChange={(value) => onModeChange(value as ThreadMode)}>
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Unified fixed top toolbar — acts on the active card, matching single-message muscle memory. */}
+      <div className="flex h-12 shrink-0 items-center gap-1 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
+        {backButton && (
+          <Button
+            ref={backButton}
+            variant="ghost"
+            size="icon"
+            aria-label={t('mail:backToMessageList')}
+            title={t('mail:backToMessageList')}
+            onClick={onClose}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} />
+          </Button>
+        )}
+        <div className="flex items-center gap-1 not-first:ml-2">
+          {activeLocalOnly ? (
+            activeSummary && onRemoveLocal && (
+              <IconButton label={t('mail:removeLocalCopy')} onClick={() => setConfirmRemoveLocal(activeSummary)}>
+                <HugeiconsIcon icon={Delete02Icon} />
+              </IconButton>
+            )
+          ) : (
+            <>
+              <IconButton
+                label={activeSummary?.archived ? t('mail:unarchive') : t('mail:archive')}
+                tip={activeSummary && !activeArchivable ? t('mail:archiveInboxOnly') : undefined}
+                disabled={!activeSummary || !activeArchivable}
+                onClick={() => activeSummary && onArchive?.(activeSummary, !activeSummary.archived)}
+              >
+                <HugeiconsIcon icon={activeSummary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+              </IconButton>
+              <IconButton
+                label={t('mail:delete')}
+                disabled={!activeSummary || !onDelete}
+                onClick={() => activeSummary && onDelete?.(activeSummary)}
+              >
+                <HugeiconsIcon icon={Delete02Icon} />
+              </IconButton>
+            </>
+          )}
+        </div>
+        <div className="flex items-center gap-1 not-first:ml-2">
+          <IconButton
+            label={t('mail:reply')}
+            disabled={!activeSummary}
+            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'reply', openIntent(event))}
+          >
+            <HugeiconsIcon icon={MailReply01Icon} />
+          </IconButton>
+          <IconButton
+            label={t('mail:replyAll')}
+            disabled={!activeSummary}
+            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'replyAll', openIntent(event))}
+          >
+            <HugeiconsIcon icon={MailReplyAll01Icon} />
+          </IconButton>
+          <IconButton
+            label={t('mail:forward')}
+            disabled={!activeSummary}
+            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'forward', openIntent(event))}
+          >
+            <HugeiconsIcon icon={Forward01Icon} />
+          </IconButton>
+        </div>
+        {!activeLocalOnly && (
+          <div className="flex items-center gap-1 not-first:ml-2">
+            <ReadStatusButton
+              disabled={!activeSummary}
+              isRead={activeSummary?.isRead ?? true}
+              onClick={() => activeSummary && onFlag(activeSummary, 'read', !activeSummary.isRead)}
+            />
+            <IconButton
+              disabled={!activeSummary}
+              label={activeSummary?.isStarred ? t('mail:unstar') : t('mail:star')}
+              aria-pressed={activeSummary?.isStarred ?? false}
+              onClick={() => activeSummary && onFlag(activeSummary, 'starred', !activeSummary.isStarred)}
+              className={activeSummary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
+            >
+              <HugeiconsIcon icon={StarIcon} fill={activeSummary?.isStarred ? 'currentColor' : 'none'} />
+            </IconButton>
+          </div>
+        )}
+        {aiSummary?.available && activeSummary && (
+          <FailureBoundary area="summary" onFailure={report} resetKey={activeSummary.id}>
+            <SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(activeSummary.from)} />
+          </FailureBoundary>
+        )}
+        {translation?.available && !activeLocalOnly && activeSummary && (
+          <FailureBoundary area="translation" onFailure={report} resetKey={activeSummary.id}>
+            <TranslationToolbarGroup translation={translation} />
+          </FailureBoundary>
+        )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {messages.length >= 3 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 shrink-0 px-2 text-xs text-muted-foreground"
+              onClick={toggleExpandAll}
+            >
+              {allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
+            </Button>
+          )}
+          <Tabs className="shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
             <TabsList aria-label={t('mail:threadViewLabel')}>
               <TabsTrigger value="single">{t('mail:threadViewSingle')}</TabsTrigger>
               <TabsTrigger value="thread">{t('mail:threadViewConversation')}</TabsTrigger>
             </TabsList>
           </Tabs>
+          {!backButton && (
+            <IconButton label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
+              <HugeiconsIcon icon={Cancel01Icon} />
+            </IconButton>
+          )}
         </div>
-        {!single && page.possiblyIncomplete && <p className="text-xs text-muted-foreground">{t('mail:threadIncomplete')}</p>}
       </div>
-      {single ? (
-        <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-      ) : (
-        <>
-          <div role="group" aria-label={t('mail:threadMessages')} className="contents">
-            {hiddenEarlier > 0 && (
-              <FoldedRow label={t('mail:threadEarlier', { count: hiddenEarlier })} onClick={() => setShowAllEarlier(true)} />
-            )}
-            {earlier.slice(hiddenEarlier > 0 ? hiddenEarlier : 0).map(row)}
+
+      {/* Single unified scroll container for the thread subject and all message cards. */}
+      <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          lastScrollTopRef.current = event.currentTarget.scrollTop
+          latestUiStateRef.current.scrollTop = event.currentTarget.scrollTop
+        }}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-6 [overflow-anchor:none]"
+      >
+        {/* Thread subject block — rendered once, wraps naturally without clipping. */}
+        <div className="flex flex-col gap-1 px-1">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="min-w-0 flex-1 text-base leading-snug font-semibold break-words">{subjectText}</h2>
+            <span className="shrink-0 text-xs text-muted-foreground">{t('mail:threadCount', { count: messages.length })}</span>
           </div>
-          <div className="flex min-h-80 flex-1 flex-col">{children}</div>
-          <div role="group" aria-label={t('mail:threadMessages')} className="contents">
-            {newer.slice(0, newer.length - hiddenNewer).map(row)}
-            {hiddenNewer > 0 && (
-              <FoldedRow label={t('mail:threadNewer', { count: hiddenNewer })} onClick={() => setShowAllNewer(true)} />
-            )}
-          </div>
-        </>
+          {page.possiblyIncomplete && (
+            <p className="text-xs text-muted-foreground">{t('mail:threadIncomplete')}</p>
+          )}
+        </div>
+
+        <div role="group" aria-label={t('mail:threadMessages')} className="flex flex-col gap-3">
+          {items.map((item) => {
+            if (item.kind === 'hidden') {
+              return (
+                <HiddenMiddleRow
+                  key={`hidden:${item.startIndex}`}
+                  count={item.messages.length}
+                  onReveal={() => setShowAllMiddle(true)}
+                />
+              )
+            }
+            const { message } = item
+            const expanded = expandedIds.has(message.id)
+            const mine = selfAddress !== null && message.from.address.toLowerCase() === selfAddress.toLowerCase()
+            if (!expanded) {
+              return (
+                <CollapsedRow
+                  key={message.id}
+                  message={message}
+                  mine={mine}
+                  onExpand={expandCard}
+                />
+              )
+            }
+            const isActive = message.id === activeMessageId
+            return (
+              <FailureBoundary
+                key={message.id}
+                area="readingPane"
+                onFailure={report}
+                resetKey={message.id}
+                fallback={(retry) => (
+                  <div className="rounded-xl bg-muted/35 p-4">
+                    <ErrorNotice
+                      message={t('mail:readingPaneFailed')}
+                      actionLabel={t('mail:retry')}
+                      onAction={retry}
+                    />
+                  </div>
+                )}
+              >
+                <ExpandedCard
+                  message={message}
+                  mine={mine}
+                  isActive={isActive}
+                  activeBody={isActive ? activeBody : null}
+                  identity={identity}
+                  providerId={providerId}
+                  folders={folders}
+                  client={client}
+                  downloadQueue={downloadQueue}
+                  scrollContainerRef={scrollRef}
+                  hidden={hidden}
+                  translation={isActive ? translation : undefined}
+                  aiSummary={isActive ? aiSummary : undefined}
+                  actionItems={isActive ? actionItems : undefined}
+                  verification={verification}
+                  onAskAi={onAskAi}
+                  onOpenAiSettings={onOpenAiSettings}
+                  onActivate={() => onActivate(message)}
+                  onCollapse={() => collapseCard(message)}
+                  onFlag={onFlag}
+                  onMarkRead={onMarkRead}
+                  onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
+                  onDelete={onDelete}
+                  onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
+                  onArchive={onArchive}
+                  onActionItemClick={(detected) => handleActionClickFromCard(message, detected)}
+                  onHeightDelta={(delta) => handleCardHeightDelta(message.id, delta)}
+                  registerElement={(el) => {
+                    if (el) cardRefs.current.set(message.id, el)
+                    else cardRefs.current.delete(message.id)
+                  }}
+                />
+              </FailureBoundary>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Single unified action-item dialog & local-copy removal dialog for the whole conversation. */}
+      {activeEmail && (
+        <FailureBoundary area="actionItems" onFailure={report} resetKey={activeEmail.summary.id}>
+          <ActionItemDialog
+            client={client}
+            emailSummary={activeEmail.summary}
+            item={actionItems.editingItem}
+            onClose={actionItems.closeDialog}
+            onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+          />
+        </FailureBoundary>
+      )}
+      {confirmRemoveLocal && onRemoveLocal && (
+        <RemoveLocalCopyDialog
+          open
+          onOpenChange={(open) => { if (!open) setConfirmRemoveLocal(null) }}
+          onConfirm={() => {
+            const target = confirmRemoveLocal
+            setConfirmRemoveLocal(null)
+            onRemoveLocal(target)
+          }}
+        />
       )}
     </div>
   )
 }
 
-const ROW_CLASS = 'flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/5 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none'
-
-function FoldedRow({ label, onClick }: { label: string; onClick: () => void }) {
+function HiddenMiddleRow({ count, onReveal }: { count: number; onReveal: () => void }) {
   return (
-    <div className="shrink-0 px-2">
-      <button type="button" className={cn(ROW_CLASS, 'text-xs text-muted-foreground')} onClick={onClick}>
-        <span className="w-8 shrink-0" />
-        {label}
+    <div className="flex justify-center py-0.5">
+      <button
+        type="button"
+        onClick={onReveal}
+        className="rounded-full bg-muted/50 px-3.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        {t('mail:threadHidden', { count })}
       </button>
     </div>
   )
 }
 
-function CollapsedRow({ message, selfAddress, onExpand }: { message: EmailSummary; selfAddress: string | null; onExpand: (message: EmailSummary) => void }) {
+function CollapsedRow({
+  message,
+  mine,
+  onExpand,
+}: {
+  message: EmailSummary
+  mine: boolean
+  onExpand: (message: EmailSummary) => void
+}) {
   useTranslation()
-  const mine = selfAddress !== null && message.from.address.toLowerCase() === selfAddress.toLowerCase()
   const name = mine ? t('mail:threadMe') : displayName(message.from)
   const time = formatListTime(message.receivedAt)
-  // Thread rows are often outside the visible list (e.g. in Sent), so nothing asks for
-  // their preview: show it once known, never a "loading" line that would not finish.
   const known = message.bodyState === 'ready' || message.previewState === 'ready'
   const preview = (known ? message.preview : '') || message.subject || t('mail:noSubject')
   return (
-    <div className="shrink-0 px-2">
-      <button
-        type="button"
-        className={ROW_CLASS}
-        aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
-        onClick={() => onExpand(message)}
+    <button
+      type="button"
+      className={cn(
+        'flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
+        mine ? 'bg-primary/[0.04] hover:bg-primary/[0.08]' : 'bg-muted/25 hover:bg-foreground/5',
+      )}
+      aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
+      onClick={() => onExpand(message)}
+    >
+      <SenderAvatar sender={message.from} accountId={message.accountId} size="default" />
+      <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+      <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
+      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
+    </button>
+  )
+}
+
+function addressList(addresses: MailAddress[]) {
+  return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
+}
+
+function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: string; expandable: boolean } | null {
+  const all = [...to, ...cc]
+  if (all.length === 0) return null
+  const first = all[0].name?.trim() || all[0].address
+  if (all.length === 1) return { text: first, expandable: false }
+  return {
+    text: `${first} ${t('mail:threadRecipientsMore', { count: all.length - 1 })}`,
+    expandable: true,
+  }
+}
+
+function ExpandedCard({
+  message,
+  mine,
+  isActive,
+  activeBody,
+  identity,
+  providerId,
+  folders,
+  client,
+  downloadQueue,
+  scrollContainerRef,
+  hidden,
+  translation,
+  aiSummary,
+  actionItems,
+  verification,
+  onAskAi,
+  onOpenAiSettings,
+  onActivate,
+  onCollapse,
+  onFlag,
+  onMarkRead,
+  onRespond,
+  onDelete,
+  onRequestRemoveLocal,
+  onArchive,
+  onActionItemClick,
+  onHeightDelta,
+  registerElement,
+}: {
+  message: EmailSummary
+  mine: boolean
+  isActive: boolean
+  activeBody: ActiveCardBody | null
+  identity: string
+  providerId: string | null
+  folders: Folder[]
+  client: MailxClient
+  downloadQueue: BodyDownloadQueue
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>
+  hidden: boolean
+  translation?: EmailTranslation
+  aiSummary?: EmailSummaryState
+  actionItems?: EmailActionItemsState
+  verification?: VerificationCodes
+  onAskAi?: () => void
+  onOpenAiSettings?: () => void
+  onActivate: () => void
+  onCollapse: () => void
+  onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
+  onMarkRead: (email: EmailSummary) => void
+  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onDelete?: (email: EmailSummary) => void
+  onRequestRemoveLocal?: () => void
+  onArchive?: (email: EmailSummary, archive: boolean) => void
+  onActionItemClick: (item: DetectedActionItem) => void
+  onHeightDelta: (delta: number) => void
+  registerElement: (el: HTMLElement | null) => void
+}) {
+  useTranslation()
+  const report = reportFailureTo(client)
+  const articleRef = useRef<HTMLElement | null>(null)
+  const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
+  const [recipientsOpen, setRecipientsOpen] = useState(false)
+  const [bodyMounted, setBodyMounted] = useState(() => isActive || typeof IntersectionObserver !== 'function')
+  const [inViewport, setInViewport] = useState(() => isActive || typeof IntersectionObserver !== 'function')
+  const [lastBodyHeight, setLastBodyHeight] = useState<number | null>(null)
+  // Start at the 120px auto-height skeleton height so the very first jump to
+  // measured height also compensates scrollTop when this card sits above viewport.
+  const lastHeightRef = useRef<number>(120)
+  // Only cards that were unread when expanded auto-mark as read; if the user
+  // later marks a read card back to unread, never override their choice.
+  const autoReadEligibleRef = useRef(!message.isRead)
+
+  if (isActive && !bodyMounted) setBodyMounted(true)
+
+  useEffect(() => {
+    const el = articleRef.current
+    if (!el || typeof IntersectionObserver !== 'function') return
+    const mountObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setBodyMounted(true)
+          mountObserver.disconnect()
+        }
+      },
+      { root: scrollContainerRef.current, rootMargin: '800px 0px' },
+    )
+    mountObserver.observe(el)
+
+    const viewObserver = new IntersectionObserver(
+      (entries) => {
+        setInViewport(entries.some((entry) => entry.isIntersecting))
+      },
+      { root: scrollContainerRef.current, threshold: 0.25 },
+    )
+    viewObserver.observe(el)
+    return () => {
+      mountObserver.disconnect()
+      viewObserver.disconnect()
+    }
+  }, [scrollContainerRef])
+
+  const cardBody = useConversationCardBody({
+    client,
+    message,
+    identity,
+    queue: downloadQueue,
+    enabled: bodyMounted && !isActive,
+    priority: inViewport ? 1 : 0,
+  })
+  const email = (isActive && activeBody?.email?.summary.id === message.id ? activeBody.email : null) ?? cardBody.email
+  const detailLoading = isActive ? Boolean(activeBody?.loading) : cardBody.detail.isPending
+  const detailError = isActive ? activeBody?.error ?? null : (cardBody.detail.isError ? errorText(cardBody.detail.error) : null)
+  const bodyDownloading = isActive ? Boolean(activeBody?.downloading) : cardBody.pending
+  const onDownload = isActive ? (activeBody?.onDownload ?? cardBody.download) : cardBody.download
+  const onRetryDetail = isActive ? (activeBody?.onRetryDetail ?? (() => { void cardBody.detail.refetch() })) : (() => { void cardBody.detail.refetch() })
+  const summary = email?.summary ?? message
+  const localOnly = summary.localOnly === true
+  const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
+
+  // Auto-mark unread expanded cards as read once loaded and visible in viewport.
+  useEffect(() => {
+    if (isActive || hidden || localOnly || summary.isRead || summary.pendingChanges || !autoReadEligibleRef.current) return
+    if (!inViewport || !email || detailLoading) return
+    if (typeof IntersectionObserver !== 'function') {
+      autoReadEligibleRef.current = false
+      onMarkRead(summary)
+      return
+    }
+    const timer = setTimeout(() => {
+      if (!autoReadEligibleRef.current) return
+      autoReadEligibleRef.current = false
+      onMarkRead(summary)
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [isActive, hidden, localOnly, summary, inViewport, email, detailLoading, onMarkRead])
+
+  const handleHeightChange = useCallback((nextHeight: number) => {
+    const prev = lastHeightRef.current
+    lastHeightRef.current = nextHeight
+    setLastBodyHeight(nextHeight)
+    if (nextHeight !== prev) {
+      onHeightDelta(nextHeight - prev)
+    }
+  }, [onHeightDelta])
+
+  const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
+  const hasCode = !localOnly && Boolean(verification && readyVerificationCode(verification.status(summary.id)))
+  const showVerification = !localOnly && Boolean(verification) && (isActive || hasCode)
+  const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
+  const senderTitle = summary.from.name ? `${summary.from.name} <${summary.from.address}>` : summary.from.address
+
+  const setRef = (el: HTMLElement | null) => {
+    articleRef.current = el
+    registerElement(el)
+  }
+
+  return (
+    <article
+      ref={setRef}
+      data-message-id={message.id}
+      data-active={isActive ? 'true' : undefined}
+      onClick={(event) => {
+        // Ignore clicks originating from portaled overlays (e.g. the card's More menu)
+        // whose React synthetic events still bubble through the component tree.
+        if (!event.currentTarget.contains(event.target as Node)) return
+        if (!isActive && !(event.target as HTMLElement | null)?.closest('[data-card-collapse], [data-card-header]')) {
+          onActivate()
+        }
+      }}
+      onFocus={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return
+        if (!isActive && !(event.target as HTMLElement | null)?.closest('[data-card-collapse], [data-card-more]')) {
+          onActivate()
+        }
+      }}
+      style={lastBodyHeight !== null ? { contentVisibility: 'auto', containIntrinsicSize: `auto ${lastBodyHeight + 130}px` } : undefined}
+      className={cn(
+        'flex flex-col rounded-xl transition-colors',
+        isActive
+          ? 'bg-background shadow-xs ring-1 ring-primary/30 ring-inset'
+          : mine
+            ? 'bg-primary/[0.04] hover:bg-primary/[0.06] dark:bg-primary/[0.07] dark:hover:bg-primary/[0.09]'
+            : 'bg-muted/30 hover:bg-muted/40 dark:bg-muted/20 dark:hover:bg-muted/30',
+      )}
+    >
+      {/* Spark-style compact card header: Sender + inline To summary on left; short time + collapse/more on right. */}
+      <div
+        data-card-header="true"
+        className="flex items-center gap-3 px-4 pt-3 pb-2"
+        onClick={(event) => {
+          if ((event.target as HTMLElement | null)?.closest('button, a, [role="menu"]')) return
+          if (window.getSelection()?.toString()) return
+          if (!isActive) onActivate()
+          else onCollapse()
+        }}
       >
-        <SenderAvatar sender={message.from} accountId={message.accountId} size="default" />
-        <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
-        {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-        <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
-        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
-      </button>
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+          <SenderAvatar sender={summary.from} accountId={summary.accountId} size="default" />
+          <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
+            <span className="max-w-[45%] shrink-0 truncate text-sm font-medium" title={senderTitle}>
+              {senderLabel}
+            </span>
+            {localOnly && <LocalOnlyMarker />}
+            {recipients && (
+              <button
+                type="button"
+                aria-expanded={recipientsOpen}
+                aria-label={recipientsOpen ? t('mail:threadHideRecipients') : t('mail:threadShowRecipients')}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (!isActive) onActivate()
+                  setRecipientsOpen((value) => !value)
+                }}
+                className="min-w-0 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+              >
+                {t('mail:toLabel')}{recipients.text}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {summary.isStarred && !localOnly && (
+            <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden className="mr-1 size-3.5 shrink-0 text-amber-500" />
+          )}
+          <span ref={setImageDetailsSlot} className="shrink-0 empty:hidden" />
+          <time
+            dateTime={summary.receivedAt}
+            title={formatFullTime(summary.receivedAt)}
+            className="px-1.5 text-xs whitespace-nowrap text-muted-foreground"
+          >
+            {formatListTime(summary.receivedAt)}
+          </time>
+          <IconButton
+            data-card-collapse="true"
+            label={t('mail:threadCollapseMessage')}
+            onClick={(event) => {
+              event.stopPropagation()
+              onCollapse()
+            }}
+          >
+            <HugeiconsIcon icon={ArrowUp01Icon} className="size-3.5" />
+          </IconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button data-card-more="true" variant="ghost" size="icon-sm" aria-label={t('mail:threadMoreActions')} title={t('mail:threadMoreActions')} />
+              }
+            >
+              <HugeiconsIcon icon={MoreHorizontalIcon} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => onRespond('reply')}>
+                <HugeiconsIcon icon={MailReply01Icon} />
+                {t('mail:reply')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+                <HugeiconsIcon icon={MailReplyAll01Icon} />
+                {t('mail:replyAll')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onRespond('forward')}>
+                <HugeiconsIcon icon={Forward01Icon} />
+                {t('mail:forward')}
+              </DropdownMenuItem>
+              {!localOnly && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => onFlag(summary, 'read', !summary.isRead)}>
+                    {summary.isRead ? t('mail:markUnread') : t('mail:markRead')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => onFlag(summary, 'starred', !summary.isStarred)}>
+                    <HugeiconsIcon icon={StarIcon} fill={summary.isStarred ? 'currentColor' : 'none'} />
+                    {summary.isStarred ? t('mail:unstar') : t('mail:star')}
+                  </DropdownMenuItem>
+                  {archivable && (
+                    <DropdownMenuItem onClick={() => onArchive?.(summary, !summary.archived)}>
+                      <HugeiconsIcon icon={summary.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                      {summary.archived ? t('mail:unarchive') : t('mail:archive')}
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+              <DropdownMenuSeparator />
+              {localOnly ? (
+                onRequestRemoveLocal && (
+                  <DropdownMenuItem variant="destructive" onClick={onRequestRemoveLocal}>
+                    <HugeiconsIcon icon={Delete02Icon} />
+                    {t('mail:removeLocalCopy')}
+                  </DropdownMenuItem>
+                )
+              ) : (
+                onDelete && (
+                  <DropdownMenuItem variant="destructive" onClick={() => onDelete(summary)}>
+                    <HugeiconsIcon icon={Delete02Icon} />
+                    {t('mail:delete')}
+                  </DropdownMenuItem>
+                )
+              )}
+              <DropdownMenuItem onClick={onCollapse}>
+                {t('mail:threadCollapseMessage')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
+      {/* Expandable full sender + recipient details (To / Cc) */}
+      {recipientsOpen && email && (
+        <div className="flex flex-col gap-0.5 px-4 pb-2 pl-[52px] text-xs text-muted-foreground">
+          <div className="break-words">{senderTitle}</div>
+          {email.to.length > 0 && <div className="break-words">{t('mail:toLabel')}{addressList(email.to)}</div>}
+          {email.cc.length > 0 && <div className="break-words">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+        </div>
+      )}
+
+      {/* Card Body & Add-ons */}
+      <div className="flex flex-col gap-2 px-4 pb-2 text-sm">
+        {isActive && aiSummary && (
+          <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
+            <SummaryCard summary={aiSummary} client={client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+          </FailureBoundary>
+        )}
+        {isActive && actionItems && (
+          <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+            <ActionItemsPromptBanner state={actionItems} />
+            <ActionItemsBar state={actionItems} client={client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+          </FailureBoundary>
+        )}
+        {showVerification && (
+          <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}>
+            <VerificationCodeBar emailId={summary.id} verification={verification} />
+          </FailureBoundary>
+        )}
+
+        <ImageDetailsSlot.Provider value={imageDetailsSlot}>
+          {!bodyMounted || (detailLoading && !email) ? (
+            <div className="flex flex-col gap-2 py-2" role="status" aria-label={t('mail:loadingMail')}>
+              <Skeleton className="h-4 w-2/3" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : detailError && !email ? (
+            <ErrorNotice
+              message={t('mail:openMailFailed')}
+              detail={detailError}
+              actionLabel={t('mail:retry')}
+              onAction={onRetryDetail}
+            />
+          ) : email ? (
+            <CardBodyContent
+              email={email}
+              providerId={providerId}
+              client={client}
+              downloading={bodyDownloading}
+              onDownload={onDownload}
+              translation={isActive ? translation : undefined}
+              actionItems={isActive ? actionItems : undefined}
+              onActionItemClick={onActionItemClick}
+              onHeightChange={handleHeightChange}
+              onFocus={() => { if (!isActive) onActivate() }}
+            />
+          ) : null}
+        </ImageDetailsSlot.Provider>
+      </div>
+
+      {email && email.attachments.some((attachment) => !attachment.isInline) && (
+        <div className="px-2 pb-1">
+          <AttachmentList client={client} emailId={summary.id} attachments={email.attachments} />
+        </div>
+      )}
+
+      {/* Spark-style quiet quick-reply actions at bottom-right of each expanded card. */}
+      <div className="flex items-center justify-end gap-0.5 px-3 pt-0.5 pb-2.5 text-muted-foreground">
+        <IconButton label={t('mail:reply')} onClick={(event) => onRespond('reply', openIntent(event))}>
+          <HugeiconsIcon icon={MailReply01Icon} />
+        </IconButton>
+        <IconButton label={t('mail:replyAll')} onClick={(event) => onRespond('replyAll', openIntent(event))}>
+          <HugeiconsIcon icon={MailReplyAll01Icon} />
+        </IconButton>
+        <IconButton label={t('mail:forward')} onClick={(event) => onRespond('forward', openIntent(event))}>
+          <HugeiconsIcon icon={Forward01Icon} />
+        </IconButton>
+      </div>
+    </article>
+  )
+}
+
+function CardBodyContent({
+  email,
+  providerId,
+  client,
+  downloading,
+  onDownload,
+  translation,
+  actionItems,
+  onActionItemClick,
+  onHeightChange,
+  onFocus,
+}: {
+  email: EmailDetail
+  providerId: string | null
+  client: MailxClient
+  downloading: boolean
+  onDownload: () => void
+  translation?: EmailTranslation
+  actionItems?: EmailActionItemsState
+  onActionItemClick: (item: DetectedActionItem) => void
+  onHeightChange: (height: number) => void
+  onFocus: () => void
+}) {
+  useTranslation()
+  const { body, summary, bodyFailure } = email
+  const report = reportFailureTo(client)
+  if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
+    return <BodySkeleton />
+  }
+  if (!body) {
+    return (
+      <ErrorNotice
+        message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
+        actionLabel={t('mail:retry')}
+        onAction={onDownload}
+      >
+        {bodyFailure === 'providerPolicy' && (
+          <FailureBoundary area="providerHelp" onFailure={report}>
+            <ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId} reason="providerPolicy" />
+          </FailureBoundary>
+        )}
+      </ErrorNotice>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
+      {body.hasHtml ? (
+        <BodyDocument
+          client={client}
+          emailId={summary.id}
+          hasRemoteImages={body.remoteImagesBlocked > 0}
+          autoHeight
+          onHeightChange={onHeightChange}
+          onFocus={onFocus}
+          onDocumentActions={actionItems?.setL1Items}
+          onActionItemClick={onActionItemClick}
+          banner={translation?.available ? (
+            <FailureBoundary area="translation" onFailure={report} resetKey={summary.id}>
+              <TranslationBar translation={translation} />
+            </FailureBoundary>
+          ) : undefined}
+          translated={translation?.available && translation.status?.translation ? {
+            target: translation.status.targetLanguage,
+            version: translation.generation,
+            showing: translation.translationVisible,
+            onFailed: translation.failBody,
+          } : null}
+        />
+      ) : (
+        <div className="whitespace-pre-wrap break-words py-1">{body.text || t('mail:bodyEmpty')}</div>
+      )}
     </div>
   )
 }

@@ -67,10 +67,15 @@ fn response_headers(
     assert_eq!(headers["Referrer-Policy"], "no-referrer");
     assert_eq!(headers["Cache-Control"], "no-store");
     let images = image_scope.map_or_else(|| "data:".to_owned(), |scope| format!("data: {scope}"));
+    let sandbox = if image_scope.is_some() {
+        " sandbox;"
+    } else {
+        ""
+    };
     assert_eq!(
         headers["Content-Security-Policy"],
         format!(
-            "default-src 'none'; style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app}"
+            "default-src 'none';{sandbox} style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app}"
         )
     );
     assert!(!headers.contains_key("Access-Control-Allow-Origin"));
@@ -126,7 +131,8 @@ fn both_platform_forms_round_trip_encoded_cids_and_canonical_links() {
                 Route::Document {
                     id: id.clone(),
                     token: token.clone(),
-                    dark: false
+                    dark: false,
+                    autosize: false,
                 },
                 BODY_ORIGIN.into()
             ))
@@ -160,7 +166,7 @@ fn both_platform_forms_round_trip_encoded_cids_and_canonical_links() {
 }
 
 #[test]
-fn only_documents_accept_the_dark_scheme_hint() {
+fn only_documents_accept_the_dark_scheme_and_autosize_hints() {
     let id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().to_string();
     assert_eq!(
@@ -169,9 +175,38 @@ fn only_documents_accept_the_dark_scheme_hint() {
         )),
         Some((
             Route::Document {
+                id: id.clone(),
+                token: token.clone(),
+                dark: true,
+                autosize: false,
+            },
+            BODY_ORIGIN.into()
+        ))
+    );
+    assert_eq!(
+        parse_route(&format!(
+            "mailx-body://localhost/document/{id}?token={token}&autosize=1"
+        )),
+        Some((
+            Route::Document {
+                id: id.clone(),
+                token: token.clone(),
+                dark: false,
+                autosize: true,
+            },
+            BODY_ORIGIN.into()
+        ))
+    );
+    assert_eq!(
+        parse_route(&format!(
+            "mailx-body://localhost/document/{id}?token={token}&scheme=dark&autosize=1"
+        )),
+        Some((
+            Route::Document {
                 id,
                 token,
-                dark: true
+                dark: true,
+                autosize: true,
             },
             BODY_ORIGIN.into()
         ))
@@ -191,7 +226,8 @@ fn local_sent_copy_ids_are_routable_but_only_in_exact_form() {
             Route::Document {
                 id: id.clone(),
                 token: token.clone(),
-                dark: false
+                dark: false,
+                autosize: false,
             },
             BODY_ORIGIN.into()
         ))
@@ -244,6 +280,15 @@ fn malformed_routes_cannot_create_an_authorized_resource() {
         format!("mailx-body://localhost/document/{id}?token={token}&scheme=dark&x=1"),
         format!("mailx-body://localhost/document/{id}?scheme=dark&token={token}"),
         format!("mailx-body://localhost/part/{id}/pixel?token={token}&scheme=dark"),
+        format!("mailx-body://localhost/document/{id}?token={token}&autosize=0"),
+        format!("mailx-body://localhost/document/{id}?token={token}&autosize=true"),
+        format!("mailx-body://localhost/document/{id}?token={token}&autosize=1&scheme=dark"),
+        format!("mailx-body://localhost/document/{id}?token={token}&autosize=1&autosize=1"),
+        format!("mailx-body://localhost/document/{id}?token={token}&scheme=dark&autosize=1&x=1"),
+        format!("mailx-body://localhost/part/{id}/pixel?token={token}&autosize=1"),
+        format!("mailx-body://localhost/remote/{id}/0?token={token}&autosize=1"),
+        format!("mailx-body://localhost/link/{id}/0?token={token}&autosize=1"),
+        format!("mailx-body://localhost/action/{id}/0?token={token}&autosize=1"),
     ] {
         assert!(
             parse_route(&url).is_none(),
@@ -1192,4 +1237,98 @@ async fn plain_reader_documents_without_a_quote_are_not_folded() {
         .await;
     let html = String::from_utf8(response.into_body()).unwrap();
     assert!(!html.contains("<details"));
+}
+
+#[tokio::test]
+async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css() {
+    let directory = TempDir::new().unwrap();
+    let raw = concat!(
+        "From: alice@example.com\r\n",
+        "To: bob@example.com\r\n",
+        "Subject: Autosize\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<style>",
+        "@media (max-height: 500px) { .a { height: 200px; } }",
+        "@media (orientation: landscape) { .b { color: red; } }",
+        "@media (max-width: 600px) { .c { color: green; } }",
+        ".d { min-height: 100vh; height: calc(50dvh + 10px); position: fixed !important; padding: 8px; }",
+        "</style>",
+        "<div class=\"d\" style=\"height: 80vmin; position: sticky; color: blue\">Hello</div>"
+    )
+    .as_bytes()
+    .to_vec();
+    let (core, ids) =
+        MailxCore::body_test_fixture(directory.path(), tokio::runtime::Handle::current(), &[&raw])
+            .unwrap();
+    let protocol = BodyProtocol::default();
+    let id = &ids[0];
+    let prepared = protocol.prepare(&core, id.clone()).await.unwrap();
+
+    // Default document stays zero-script.
+    let plain_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}",
+        prepared.document_token
+    );
+    let (plain_resp, _) = protocol
+        .serve(&core, request(Method::GET, &plain_url), APP_ORIGIN)
+        .await;
+    assert_eq!(plain_resp.status(), StatusCode::OK);
+    let plain_csp = plain_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(!plain_csp.contains("script-src"), "{plain_csp}");
+    assert!(plain_csp.contains("sandbox;"), "{plain_csp}");
+    assert!(!plain_csp.contains("allow-scripts"), "{plain_csp}");
+    let plain_html = String::from_utf8(plain_resp.into_body()).unwrap();
+    assert!(!plain_html.contains("<script"), "{plain_html}");
+
+    // Autosize document adds only the static sha256 script hash in CSP and places
+    // the script in <head> before <body>, while stripping viewport feedback CSS.
+    let auto_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}&autosize=1",
+        prepared.document_token
+    );
+    let (auto_resp, _) = protocol
+        .serve(&core, request(Method::GET, &auto_url), APP_ORIGIN)
+        .await;
+    assert_eq!(auto_resp.status(), StatusCode::OK);
+    let auto_csp = auto_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let expected_hash = autosize_script_hash();
+    assert!(
+        auto_csp.contains(&format!(
+            "sandbox allow-scripts; script-src {expected_hash};"
+        )),
+        "{auto_csp}"
+    );
+    assert!(
+        !auto_csp.contains("script-src 'unsafe-inline'"),
+        "{auto_csp}"
+    );
+    let auto_html = String::from_utf8(auto_resp.into_body()).unwrap();
+    let script_tag = format!("<script>{AUTOSIZE_SCRIPT}</script>");
+    let script_pos = auto_html.find(&script_tag).expect("host script present");
+    let head_end = auto_html.find("</head>").expect("head end");
+    let body_start = auto_html.find("<body>").expect("body start");
+    assert!(script_pos < head_end && head_end < body_start);
+    assert!(auto_html.contains("mailx-autosize-active"));
+    assert!(auto_html.contains("mailx-autosize-clamped"));
+    assert!(!auto_html.contains("max-height"));
+    assert!(!auto_html.contains("orientation"));
+    assert!(auto_html.contains("max-width"));
+    let body_html = &auto_html[body_start..];
+    assert!(!body_html.contains("100vh"));
+    assert!(!auto_html.contains("50dvh"));
+    assert!(!auto_html.contains("80vmin"));
+    assert!(!auto_html.contains("fixed"));
+    assert!(!auto_html.contains("sticky"));
+    assert!(auto_html.contains("padding:8px"));
+    assert!(auto_html.contains("color:blue"));
 }

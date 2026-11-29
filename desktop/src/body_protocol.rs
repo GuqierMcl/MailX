@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -290,10 +290,37 @@ fn not_found(origin: &str) -> Response<Vec<u8>> {
         vec![],
         origin,
         None,
+        None,
     )
 }
 
 const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
+
+/// Progressive-enhancement CSS for auto-sized conversation cards. Keeps vertical
+/// scrolling enabled in the document stylesheet by default until the host script
+/// toggles `.mailx-autosize-active` after parent ACK; the parent frame pairs this
+/// with `scrolling="no"` while un-clamped and un-timed-out (and reverts to a
+/// scrollable 400px box after the 1.5s ACK timeout or removes `scrolling="no"`
+/// when clamped at 16000px). Keeping `overflow:hidden` on `html`/`body` (and
+/// enabling horizontal scroll on `.mailx-page.mailx-wide` only when content
+/// actually overflows horizontally) avoids creating a subframe scroll layer that
+/// traps trackpad wheel scrolling in macOS WKWebView.
+const AUTOSIZE_CSS: &str = "html,body{height:auto;min-height:0}.mailx-page,.mailx-body{min-height:0}html.mailx-autosize-active,html.mailx-autosize-active body{overflow:hidden}html.mailx-autosize-active .mailx-page.mailx-wide{overflow-x:auto;overflow-y:hidden;overscroll-behavior-y:auto}html.mailx-autosize-clamped,html.mailx-autosize-clamped body{overflow:auto}";
+
+/// Static host-only height & focus reporter placed in `<head>` before any untrusted
+/// HTML parses. Caches native prototype getters/methods up front to resist DOM
+/// clobbering, never reads or sends the document token, toggles `.mailx-autosize-active`
+/// only after the trusted parent acknowledges receipt (`mailx:body-height-ack`),
+/// responds to parent `mailx:body-height-probe` on load, notifies parent on
+/// pointerdown/focus (`mailx:body-focus`) so clicking a body selects its card,
+/// and switches back to `.mailx-autosize-clamped` above 16000px or when parent
+/// requests `overflow:'auto'`.
+pub(crate) const AUTOSIZE_SCRIPT: &str = "(function(){var MAX=16000;var doc=document;var parentWin=window.parent;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var docElDesc=Object.getOwnPropertyDescriptor(Document.prototype,'documentElement');var addEvt=EventTarget.prototype.addEventListener;var getRect=Element.prototype.getBoundingClientRect;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var RO=window.ResizeObserver;var rAF=window.requestAnimationFrame;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;if(!post||!bodyDesc||!bodyDesc.get||!docElDesc||!docElDesc.get)return;var lastH=-1,lastClamped=null,parentAllowsHide=false,scheduled=false;function getBody(){return bodyDesc.get.call(doc);}function getDocEl(){return docElDesc.get.call(doc);}function applyOverflow(){var de=getDocEl();var cl=de&&de.classList;if(!cl)return;if(parentAllowsHide&&!lastClamped){clsRm.call(cl,'mailx-autosize-clamped');clsAdd.call(cl,'mailx-autosize-active');}else if(lastClamped||!parentAllowsHide){clsRm.call(cl,'mailx-autosize-active');clsAdd.call(cl,'mailx-autosize-clamped');}}function measure(force){scheduled=false;var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;var wide=root.scrollWidth>root.clientWidth+1;if(root.classList){if(wide)clsAdd.call(root.classList,'mailx-wide');else clsRm.call(root.classList,'mailx-wide');}var rectH=getRect.call(root).height||0;var rootH=root.scrollHeight||0;var sbH=wide?Math.max(0,(root.offsetHeight||0)-(root.clientHeight||0)):0;var h=Math.max(rectH,rootH+sbH);if(de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);h=Math.ceil(h);var clamped=h>MAX;var reported=clamped?MAX:h;if(force||reported!==lastH||clamped!==lastClamped){lastH=reported;lastClamped=clamped;applyOverflow();post({type:'mailx:body-height',height:reported,clamped:clamped},'*');}}function schedule(){if(scheduled)return;scheduled=true;if(typeof rAF==='function')rAF(function(){measure(false);});else setTimeout(function(){measure(false);},16);}function notifyFocus(){post({type:'mailx:body-focus'},'*');}function onMsg(ev){if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-height-ack'){parentAllowsHide=ev.data.overflow==='hidden';applyOverflow();}else if(ev.data.type==='mailx:body-height-probe'){measure(true);}}function start(){var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;addEvt.call(window,'message',onMsg);addEvt.call(doc,'pointerdown',notifyFocus,true);addEvt.call(window,'focus',notifyFocus);if(typeof RO==='function')new RO(schedule).observe(root);addEvt.call(doc,'toggle',schedule,true);addEvt.call(doc,'load',schedule,true);addEvt.call(doc,'error',schedule,true);addEvt.call(window,'load',schedule);measure(true);}if(doc.readyState==='loading')addEvt.call(doc,'DOMContentLoaded',start,{once:true});else start();})();";
+
+pub(crate) fn autosize_script_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| render::csp_sha256_hash(AUTOSIZE_SCRIPT))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
@@ -301,6 +328,7 @@ enum Route {
         id: String,
         token: String,
         dark: bool,
+        autosize: bool,
     },
     Remote {
         id: String,
@@ -368,25 +396,26 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
         return None;
     }
     let pairs: Vec<_> = url.query_pairs().collect();
-    // Only a document may carry a presentation hint; it grants nothing.
-    let dark = match pairs.get(1) {
-        None => false,
-        Some((key, value))
-            if segments.first().map(String::as_str) == Some("document")
-                && key == "scheme"
-                && value == "dark" =>
-        {
-            true
-        }
-        Some(_) => return None,
-    };
-    if pairs.len() > 2 || pairs.first().is_none_or(|pair| pair.0 != "token") {
+    if pairs.is_empty() || pairs[0].0 != "token" {
         return None;
     }
     let token = pairs[0].1.to_string();
     if Uuid::parse_str(&token).ok()?.to_string() != token {
         return None;
     }
+    // Only a document may carry presentation hints; they grant no capabilities.
+    let is_document = segments.first().map(String::as_str) == Some("document");
+    let (dark, autosize) = match pairs.get(1..) {
+        Some([]) => (false, false),
+        Some([(k, v)]) if is_document && k == "scheme" && v == "dark" => (true, false),
+        Some([(k, v)]) if is_document && k == "autosize" && v == "1" => (false, true),
+        Some([(k1, v1), (k2, v2)])
+            if is_document && k1 == "scheme" && v1 == "dark" && k2 == "autosize" && v2 == "1" =>
+        {
+            (true, true)
+        }
+        _ => return None,
+    };
     let route = match segments.first()?.as_str() {
         "remote" if segments.len() == 3 => {
             let index = segments[2].parse::<usize>().ok()?;
@@ -403,6 +432,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             id: id.clone(),
             token,
             dark,
+            autosize,
         },
         kind @ ("part" | "link" | "action") if segments.len() == 3 => {
             if kind == "part" {
@@ -454,10 +484,17 @@ fn response(
     bytes: Vec<u8>,
     app_origin: &str,
     image_scope: Option<&str>,
+    script_src: Option<&str>,
 ) -> Response<Vec<u8>> {
     let images = image_scope.map_or_else(|| "data:".into(), |scope| format!("data: {scope}"));
+    let script = script_src.map_or_else(String::new, |src| format!(" script-src {src};"));
+    let sandbox = match (image_scope.is_some(), script_src.is_some()) {
+        (true, true) => " sandbox allow-scripts;",
+        (true, false) => " sandbox;",
+        (false, _) => "",
+    };
     let csp = format!(
-        "default-src 'none'; style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app_origin}"
+        "default-src 'none';{sandbox}{script} style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app_origin}"
     );
     let mut builder = Response::builder()
         .status(status)
@@ -782,6 +819,7 @@ impl BodyProtocol {
                     vec![],
                     app_origin,
                     None,
+                    None,
                 ),
                 None,
             );
@@ -793,6 +831,7 @@ impl BodyProtocol {
                     "text/plain; charset=utf-8",
                     vec![],
                     app_origin,
+                    None,
                     None,
                 ),
                 None,
@@ -806,6 +845,7 @@ impl BodyProtocol {
                     "text/plain; charset=utf-8",
                     vec![],
                     app_origin,
+                    None,
                     None,
                 ),
                 None,
@@ -821,7 +861,12 @@ impl BodyProtocol {
         app_origin: &str,
     ) -> Result<(Response<Vec<u8>>, Option<ProtocolEvent>), AppError> {
         match route {
-            Route::Document { id, token, dark } => {
+            Route::Document {
+                id,
+                token,
+                dark,
+                autosize,
+            } => {
                 let document = self.resolve(&id, &token)?;
                 let allow_remote = document.remote_images;
                 let html = document.binding.document(core).await?;
@@ -908,6 +953,11 @@ impl BodyProtocol {
                         }
                     })
                 };
+                let html = if autosize {
+                    render::prepare_autosize_html(&html)
+                } else {
+                    html
+                };
                 let html = if self.numbered_links {
                     render::bind_numbered_resources(&html, resolve)
                 } else {
@@ -918,10 +968,16 @@ impl BodyProtocol {
                     .translation
                     .as_ref()
                     .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
+                let autosize_css = if autosize { AUTOSIZE_CSS } else { "" };
+                let autosize_script = if autosize {
+                    format!("<script>{AUTOSIZE_SCRIPT}</script>")
+                } else {
+                    String::new()
+                };
                 let html = format!(
-                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>",
+                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}{autosize_css}</style>{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
                     base_css = self.base_css.lock().map_err(|_| missing())?,
-                    dark_css = if dark { DARK_CSS } else { "" }
+                    dark_css = if dark { DARK_CSS } else { "" },
                 );
                 let scope = format!("{origin}/part/{id}/ {origin}/remote/{id}/");
                 document.delivered.store(true, Ordering::SeqCst);
@@ -932,6 +988,7 @@ impl BodyProtocol {
                         html.into_bytes(),
                         app_origin,
                         Some(&scope),
+                        autosize.then(autosize_script_hash),
                     ),
                     None,
                 ))
@@ -954,6 +1011,7 @@ impl BodyProtocol {
                         image.bytes,
                         app_origin,
                         None,
+                        None,
                     ),
                     None,
                 ))
@@ -968,6 +1026,7 @@ impl BodyProtocol {
                         &image.mime_type,
                         image.bytes,
                         app_origin,
+                        None,
                         None,
                     ),
                     None,
@@ -986,6 +1045,7 @@ impl BodyProtocol {
                         vec![],
                         app_origin,
                         None,
+                        None,
                     ),
                     Some(ProtocolEvent::Link(event)),
                 ))
@@ -1001,6 +1061,7 @@ impl BodyProtocol {
                         "text/plain; charset=utf-8",
                         vec![],
                         app_origin,
+                        None,
                         None,
                     ),
                     Some(ProtocolEvent::Action(event)),

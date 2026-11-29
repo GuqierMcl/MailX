@@ -22,10 +22,31 @@ pub(super) fn stylesheet(value: &str) -> (String, u32) {
     (output, rules.blocked)
 }
 
+pub(super) fn declarations_for_autosize(value: &str) -> String {
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    let mut rules = Rules {
+        autosize: true,
+        ..Rules::default()
+    };
+    declaration_list(&mut parser, &mut rules)
+}
+
+pub(super) fn stylesheet_for_autosize(value: &str) -> String {
+    let mut input = ParserInput::new(value);
+    let mut parser = Parser::new(&mut input);
+    let mut rules = Rules {
+        autosize: true,
+        ..Rules::default()
+    };
+    sheet(&mut parser, &mut rules)
+}
+
 #[derive(Default)]
 struct Rules {
     blocked: u32,
     depth: usize,
+    autosize: bool,
 }
 
 fn declaration_list<'i>(input: &mut Parser<'i, '_>, rules: &mut Rules) -> String {
@@ -63,10 +84,26 @@ impl<'i> DeclarationParser<'i> for Rules {
             &mut self.blocked,
             image,
             false,
+            self.autosize,
             0,
         )?;
-        if valid && !value.trim().is_empty() {
-            Ok(format!("{name}:{}", value.trim()))
+        let trimmed = value.trim();
+        if self.autosize
+            && name == "position"
+            && trimmed
+                .split(|c: char| c.is_ascii_whitespace() || c == '!')
+                .next()
+                .is_some_and(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "fixed" | "sticky" | "-webkit-sticky"
+                    )
+                })
+        {
+            valid = false;
+        }
+        if valid && !trimmed.is_empty() {
+            Ok(format!("{name}:{trimmed}"))
         } else {
             Err(input.new_custom_error(()))
         }
@@ -92,7 +129,7 @@ impl<'i> AtRuleParser<'i> for Rules {
         }
         let mut prelude = String::new();
         let mut valid = true;
-        media_tokens(input, &mut prelude, &mut valid, 0);
+        media_tokens(input, &mut prelude, &mut valid, self.autosize, 0);
         Ok(valid.then(|| prelude.trim().to_owned()))
     }
 
@@ -121,7 +158,56 @@ impl<'i> AtRuleParser<'i> for Rules {
     }
 }
 
-fn media_tokens<'i>(input: &mut Parser<'i, '_>, out: &mut String, valid: &mut bool, depth: usize) {
+fn is_viewport_height_unit(unit: &str) -> bool {
+    matches!(
+        unit.to_ascii_lowercase().as_str(),
+        "vh" | "svh"
+            | "lvh"
+            | "dvh"
+            | "vmin"
+            | "svmin"
+            | "lvmin"
+            | "dvmin"
+            | "vmax"
+            | "svmax"
+            | "lvmax"
+            | "dvmax"
+            | "vb"
+            | "svb"
+            | "lvb"
+            | "dvb"
+    )
+}
+
+fn is_autosize_blocked_media_ident(ident: &str) -> bool {
+    matches!(
+        ident.to_ascii_lowercase().as_str(),
+        "height"
+            | "min-height"
+            | "max-height"
+            | "device-height"
+            | "min-device-height"
+            | "max-device-height"
+            | "orientation"
+            | "aspect-ratio"
+            | "min-aspect-ratio"
+            | "max-aspect-ratio"
+            | "device-aspect-ratio"
+            | "min-device-aspect-ratio"
+            | "max-device-aspect-ratio"
+            | "block-size"
+            | "min-block-size"
+            | "max-block-size"
+    )
+}
+
+fn media_tokens<'i>(
+    input: &mut Parser<'i, '_>,
+    out: &mut String,
+    valid: &mut bool,
+    autosize: bool,
+    depth: usize,
+) {
     if depth > 8 {
         *valid = false;
         return;
@@ -129,14 +215,22 @@ fn media_tokens<'i>(input: &mut Parser<'i, '_>, out: &mut String, valid: &mut bo
     while let Ok(token) = input.next_including_whitespace().cloned() {
         match token {
             Token::Ident(ref ident) => {
-                if ident.to_ascii_lowercase().starts_with("prefers-") {
+                let lower = ident.to_ascii_lowercase();
+                if lower.starts_with("prefers-")
+                    || (autosize && is_autosize_blocked_media_ident(&lower))
+                {
+                    *valid = false;
+                }
+                out.push_str(&token.to_css_string());
+            }
+            Token::Dimension { ref unit, .. } => {
+                if autosize && is_viewport_height_unit(unit) {
                     *valid = false;
                 }
                 out.push_str(&token.to_css_string());
             }
             Token::Number { .. }
             | Token::Percentage { .. }
-            | Token::Dimension { .. }
             | Token::WhiteSpace(_)
             | Token::Comma
             | Token::Colon
@@ -144,7 +238,7 @@ fn media_tokens<'i>(input: &mut Parser<'i, '_>, out: &mut String, valid: &mut bo
             Token::ParenthesisBlock => {
                 out.push('(');
                 let _ = input.parse_nested_block(|inner| {
-                    media_tokens(inner, out, valid, depth + 1);
+                    media_tokens(inner, out, valid, autosize, depth + 1);
                     Ok::<(), ParseError<'i, ()>>(())
                 });
                 out.push(')');
@@ -260,6 +354,7 @@ impl<'i> RuleBodyItemParser<'i, String, ()> for Rules {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tokens<'i>(
     input: &mut Parser<'i, '_>,
     output: &mut String,
@@ -267,6 +362,7 @@ fn tokens<'i>(
     blocked: &mut u32,
     image: bool,
     url_string: bool,
+    autosize: bool,
     depth: usize,
 ) -> Result<(), ParseError<'i, ()>> {
     if depth > 30 {
@@ -325,6 +421,7 @@ fn tokens<'i>(
                         blocked,
                         image,
                         string_is_url,
+                        autosize,
                         depth + 1,
                     )
                 })?;
@@ -333,7 +430,16 @@ fn tokens<'i>(
             Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
                 *valid = false;
                 input.parse_nested_block(|inner| {
-                    tokens(inner, output, valid, blocked, image, false, depth + 1)
+                    tokens(
+                        inner,
+                        output,
+                        valid,
+                        blocked,
+                        image,
+                        false,
+                        autosize,
+                        depth + 1,
+                    )
                 })?;
             }
             Token::Comment(_) => output.push(' '),
@@ -348,11 +454,16 @@ fn tokens<'i>(
                 }
                 output.push_str(&token.to_css_string());
             }
+            Token::Dimension { ref unit, .. } => {
+                if autosize && is_viewport_height_unit(unit) {
+                    *valid = false;
+                }
+                output.push_str(&token.to_css_string());
+            }
             Token::Hash(_)
             | Token::IDHash(_)
             | Token::Number { .. }
             | Token::Percentage { .. }
-            | Token::Dimension { .. }
             | Token::WhiteSpace(_)
             | Token::Comma
             | Token::Delim('/' | '+' | '-' | '*' | '!') => output.push_str(&token.to_css_string()),

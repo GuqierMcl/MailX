@@ -25,7 +25,9 @@ import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
 import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
 import { useLocalDate } from './use-local-date'
-import { ConversationFrame, type ThreadMode } from './conversation-view'
+import { ConversationView, SingleModeThreadBar } from './conversation-view'
+import type { SavedThreadUiState, ThreadMode } from './conversation-state'
+import { useBodyDownloadQueue } from './body-download-queue'
 import { EmailView, RemoveLocalCopyDialog } from './email-view'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
 import { emailQuery } from './format'
@@ -146,11 +148,19 @@ export function Workbench({ client }: { client: MailxClient }) {
   // matches": changing mailbox, filter or search, or the list refreshing, never
   // closes it. Only opening another message, closing it, or it ceasing to exist does.
   const [openedState, setOpened] = useState<OpenedState | null>(null)
-  // The message whose conversation the reader shows. Every normal way of opening a
-  // message sets it; expanding another message of the thread does not, so the thread
-  // stays put while the expanded message changes.
-  const [anchorId, setAnchorId] = useState<string | null>(null)
+  // The message whose conversation the reader shows. Opening a new message from
+  // the list/search/notification creates a new session; expanding or activating
+  // another card inside the open thread keeps the same `sessionId` so mounted
+  // card iframes never remount.
+  const threadSessionSeq = useRef(0)
+  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string } | null>(null)
+  const anchorId = threadSession?.anchorId ?? null
   const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
+  const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
+  // Tracks message IDs already confirmed missing in this session so background
+  // deletion of multiple messages in a thread can never bounce focus A <-> B.
+  const lostInSession = useRef(new Set<string>())
+  const bodyDownloadQueue = useBodyDownloadQueue(client)
   const [contact, setContact] = useState<ContactView | null>(null)
   // Which way the list slides on a base <-> contact switch; null for any other change.
   const [slide, setSlide] = useState<'forward' | 'back' | null>(null)
@@ -479,9 +489,19 @@ export function Workbench({ client }: { client: MailxClient }) {
   const closedByAccount = Boolean(
     openedState && accountsKnown && source(openedState.accountId) !== openedState.source,
   )
-  const closedByLoss = Boolean(
+  const conversation = useQuery({
+    queryKey: mailKeys.conversation(anchorId ?? ''),
+    queryFn: () => client.getConversation(anchorId!),
+    enabled: Boolean(anchorId && openedState && !closedByAccount),
+  })
+  const rawThreadPage = openedState && !closedByAccount && conversation.data && anchorId ? conversation.data : null
+  const activeNotFound = Boolean(
     openedState && body.detail.isError && clientFailureCode(body.detail.error) === 'notFound',
   )
+  const hasOtherInThread = Boolean(
+    rawThreadPage && openedState && rawThreadPage.messages.some((message) => message.id !== openedState.id),
+  )
+  const closedByLoss = Boolean(activeNotFound && !hasOtherInThread)
   const opened = openedState && !closedByAccount && !closedByLoss ? openedState : null
   const listHidden = singlePane && Boolean(opened || inlineShown)
   const readerHidden = singlePane ? !listHidden : readerCollapsed
@@ -505,17 +525,21 @@ export function Workbench({ client }: { client: MailxClient }) {
   // boundary; the palette, list, Now page and reader read them through `ReaderAddons`.
   const addons = useReaderAddonSlots()
   const openTranslationSettings = useCallback(() => setSettings({ section: 'translation' }), [])
-  // The list only highlights the opened message when it happens to be listed.
-  const highlighted = opened && emails.some((email) => email.id === opened.id) ? opened.id : null
-  const conversation = useQuery({
-    queryKey: mailKeys.conversation(anchorId ?? ''),
-    queryFn: () => client.getConversation(anchorId!),
-    enabled: Boolean(anchorId && opened),
-  })
-  const threadPage = opened && conversation.data && anchorId ? conversation.data : null
+  // The list only highlights the opened message (or its thread anchor) when listed.
+  const highlighted = opened
+    ? emails.some((email) => email.id === opened.id)
+      ? opened.id
+      : anchorId && emails.some((email) => email.id === anchorId)
+        ? anchorId
+        : null
+    : null
+  const threadPage = opened && rawThreadPage ? rawThreadPage : null
   const threadPosition = threadPage?.messages.find((message) => message.id === opened?.id)
-  // One-message threads, local sent copies, and loading or failed lookups keep today's reader.
-  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition && !threadPosition.localOnly)
+  // Check localOnly on the entry message (not the currently focused card) so
+  // activating a local sent copy inside a conversation never tears down the thread.
+  const entryMessage = threadPage?.messages.find((message) => message.id === threadSession?.entryId) ?? threadPosition
+  // One-message threads, local-only entry copies, and loading or failed lookups keep today's reader.
+  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition && !entryMessage?.localOnly)
   const { setFlag, setFlags } = useMessageFlags(client)
   useMailStateChanges(client)
   useEmailPreviews(client)
@@ -540,13 +564,70 @@ export function Workbench({ client }: { client: MailxClient }) {
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
   useEffect(() => { openedRef.current = openedState }, [openedState])
+  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts })
+  useEffect(() => {
+    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts }
+  }, [rawThreadPage, threadSession, threaded, threadMode, entryMessage, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
+    const {
+      threadPage: currentPage,
+      threadSession: currentSession,
+      threaded: isThreaded,
+      threadMode: currentMode,
+      entryLocalOnly,
+      accounts: currentAccounts,
+    } = threadStateRef.current
+    const inThread = Boolean(currentPage?.messages.some((message) => message.id === email.id))
+    // When a background sync deletes the active card, the conversation query may
+    // refresh and drop that ID BEFORE the active card's detail reports `notFound`.
+    // Still migrate focus to a surviving sibling instead of closing the thread.
+    const backgroundLossOfActive = lostInSession.current.has(email.id) && openedRef.current?.id === email.id && !entryLocalOnly
+    if (currentMode === 'thread' && currentPage && currentSession && ((isThreaded && inThread) || backgroundLossOfActive)) {
+      const remaining = currentPage.messages.filter(
+        (message) => message.id !== email.id && !lostInSession.current.has(message.id),
+      )
+      if (remaining.length > 0) {
+        if (advanceAfter.current?.id === email.id) advanceAfter.current = null
+        const index = currentPage.messages.findIndex((message) => message.id === email.id)
+        const neighbor = index >= 0 ? (remaining[index] ?? remaining[remaining.length - 1]) : remaining[remaining.length - 1]
+        const nextPage = { ...currentPage, messages: remaining }
+        if (currentSession.anchorId === email.id) {
+          // Migrate conversation anchor to a surviving sibling without changing sessionId.
+          queryClient.setQueryData(mailKeys.conversation(neighbor.id), nextPage)
+          setThreadSession((current) => current && current.sessionId === currentSession.sessionId
+            ? { ...current, anchorId: neighbor.id }
+            : current)
+        } else {
+          queryClient.setQueryData(mailKeys.conversation(currentSession.anchorId), nextPage)
+        }
+        if (openedRef.current?.id === email.id) {
+          const nextSource = currentAccounts.find((account) => account.id === neighbor.accountId)?.mailboxSourceId ?? null
+          setOpened({ id: neighbor.id, accountId: neighbor.accountId, source: nextSource })
+        }
+        return
+      }
+    }
     const follow = advanceAfter.current?.id === email.id ? advanceAfter.current : null
     if (follow) advanceAfter.current = null
     if (follow?.next && openedRef.current?.id === email.id) openRef.current(follow.next)
-    else setOpened((current) => current?.id === email.id ? null : current)
-  }, [])
+    else {
+      setOpened((current) => current?.id === email.id ? null : current)
+      setThreadSession((current) => current && openedRef.current?.id === email.id ? null : current)
+    }
+  }, [queryClient])
+  // Handle background disappearance (notFound) of the active card safely inside an
+  // effect instead of during render, recording lost IDs to prevent A <-> B loops.
+  const activeIdForLoss = activeNotFound && openedState ? openedState.id : null
+  useEffect(() => {
+    if (!activeIdForLoss) return
+    lostInSession.current.add(activeIdForLoss)
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) letGo({ id: activeIdForLoss })
+    })
+    return () => { cancelled = true }
+  }, [activeIdForLoss, letGo])
   const removeLocalCopy = useCallback((email: { id: string }) => {
     setRemoveError(null)
     client.removeLocalCopy(email.id).then(() => {
@@ -599,7 +680,10 @@ export function Workbench({ client }: { client: MailxClient }) {
         setReaderChoice(false)
       }
       setOpened({ id: emailId, accountId, source: account.mailboxSourceId })
-      setAnchorId(emailId)
+      const nextSession = ++threadSessionSeq.current
+      savedThreadStates.current.clear()
+      lostInSession.current.clear()
+      setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId })
       exitSelection()
       return true
     }
@@ -747,19 +831,41 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [assistantShown, assistantUsable, openAssistant])
 
   // A listed message opened in the Unread view stays in it once read; see `keptIds`.
-  const keepListed = (id: string) => {
+  const keepListed = useCallback((id: string) => {
     if (filter !== 'unread' || !emails.some((email) => email.id === id)) return
     setKept((current) => {
       const ids = current.view === viewKey ? current.ids : NO_IDS
       return ids.includes(id) ? current : { view: viewKey, ids: [...ids, id].slice(-MAX_KEPT) }
     })
-  }
+  }, [emails, filter, viewKey])
+  // Activating a message inside the open conversation focuses it for shortcuts,
+  // translation, AI summary, and reply without changing the thread session key.
+  const activateInThread = useCallback((email: EmailSummary) => {
+    keepListed(email.id)
+    const nextSource = latestTree.current.accounts.find((account) => account.id === email.accountId)?.mailboxSourceId ?? null
+    setOpened({ id: email.id, accountId: email.accountId, source: nextSource })
+  }, [keepListed])
+  const markReadInThread = useCallback((email: EmailSummary) => {
+    keepListed(email.id)
+    void setFlag(email, 'read', true)
+  }, [keepListed, setFlag])
+  const saveThreadUiState = useCallback((state: SavedThreadUiState) => {
+    const session = threadStateRef.current.threadSession
+    if (session) savedThreadStates.current.set(session.sessionId, state)
+  }, [])
+  const closeReader = useCallback(() => {
+    setOpened(null)
+    setThreadSession(null)
+  }, [])
   // Every way of opening a message (list click, search result, notification) shows the reader.
   const openEmail = (email: { id: string; accountId: string }) => {
     leaveInlineFor()
     keepListed(email.id)
     setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId) })
-    setAnchorId(email.id)
+    const nextSession = ++threadSessionSeq.current
+    savedThreadStates.current.clear()
+    lostInSession.current.clear()
+    setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
     if (!singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
@@ -988,12 +1094,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     openAssistant()
   }
 
-  // Expanding a message inside the thread opens it like any other (read mark, toolbar,
-  // body) but keeps the anchor, so the same conversation stays on screen.
-  const expandInThread = (email: EmailSummary) => {
-    keepListed(email.id)
-    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId) })
-  }
   const toggleReader = () => setReaderCollapsed(!readerCollapsed)
   // Only the user's own drags are saved, and not while the reader is folded away
   // (the list then fills the window, which is not the width to come back to).
@@ -1288,6 +1388,55 @@ export function Workbench({ client }: { client: MailxClient }) {
               />
             ) : selecting ? (
               <SelectionSummary items={selection.items} accounts={displayAccounts} />
+            ) : threaded && threadPage && threadSession && opened && threadMode === 'thread' ? (
+            <FailureBoundary
+              key={`thread:${threadSession.sessionId}`}
+              area="readingPane"
+              onFailure={reportFailureTo(client)}
+              fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
+            >
+            <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
+            <ConversationView
+              key={`thread:${threadSession.sessionId}`}
+              page={threadPage}
+              entryId={threadSession.entryId}
+              activeMessageId={opened.id}
+              activeBody={{
+                email: body.email,
+                loading: body.detail.isPending,
+                error: body.detail.isError ? errorText(body.detail.error) : removeError,
+                downloading: body.pending,
+                onDownload: body.download,
+                onRetryDetail: () => { void body.detail.refetch() },
+              }}
+              identity={body.identity}
+              selfAddress={accounts.find((account) => account.id === opened.accountId)?.emailAddress ?? null}
+              providerId={accounts.find((account) => account.id === opened.accountId)?.providerId ?? null}
+              folders={folders}
+              client={client}
+              downloadQueue={bodyDownloadQueue}
+              hidden={readerHidden}
+              backButton={singlePane ? backButton : undefined}
+              savedState={savedThreadStates.current.get(threadSession.sessionId)}
+              onSaveState={saveThreadUiState}
+              onModeChange={setThreadMode}
+              onActivate={activateInThread}
+              onClose={closeReader}
+              onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
+              onMarkRead={markReadInThread}
+              onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
+              onDelete={deleteEmail.request}
+              onRemoveLocal={removeLocalCopy}
+              onArchive={(email, archive) => void archiveEmail(email, archive)}
+              onRequestPreviews={requestPreviews}
+              translation={translation ?? undefined}
+              aiSummary={summary ?? undefined}
+              verification={verification ?? undefined}
+              onAskAi={openAssistant}
+              onOpenAiSettings={() => setSettings({ section: 'ai' })}
+            />
+            )}</ReaderAddons>
+            </FailureBoundary>
             ) : (
             <FailureBoundary
               key={`${opened?.id ?? ''}:${body.identity}`}
@@ -1303,7 +1452,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               key={`${opened?.id ?? ''}:${body.identity}`}
               client={client}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onClose={() => setOpened(null)}
+              onClose={closeReader}
               email={opened ? body.email : null}
               providerId={accounts.find((account) => account.id === opened?.accountId)?.providerId ?? null}
               loading={opened !== null && body.detail.isPending}
@@ -1318,16 +1467,11 @@ export function Workbench({ client }: { client: MailxClient }) {
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               onDelete={deleteEmail.request}
               frame={threaded && threadPage && opened ? (content) => (
-                <ConversationFrame
-                  // A new thread starts with its earlier / newer rows folded again.
-                  key={anchorId}
-                  page={threadPage}
-                  expandedId={opened.id}
-                  selfAddress={accounts.find((account) => account.id === opened.accountId)?.emailAddress ?? null}
+                <SingleModeThreadBar
+                  count={threadPage.messages.length}
                   mode={threadMode}
                   onModeChange={setThreadMode}
-                  onExpand={expandInThread}
-                >{content}</ConversationFrame>
+                >{content}</SingleModeThreadBar>
               ) : undefined}
               onArchive={body.email && canArchive(body.email.summary, folders) ? (email, archive) => void archiveEmail(email, archive) : undefined}
             />

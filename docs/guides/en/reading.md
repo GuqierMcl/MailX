@@ -25,7 +25,7 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 
 - **Group by date**: message lists and search results group mail by local date by default into **Today**, **Yesterday**, **This week**, **Last week** and **Earlier** (Today and Yesterday take priority). Under **Settings → Appearance → Message list**, change **First day of the week** or turn off **Group by date** for a flat list.
 - **Split view or single pane**: **Split view** (default) shows the list and message side by side; drag the divider to resize. Switch to **Single pane** under **Settings → Appearance → Message list** for focused reading, and press `Esc` to return to the list.
-- **Conversations**: back-and-forth replies appear together as one thread, with your open message expanded and earlier or newer messages stacked as compact rows. Switch between **Conversation** and **Single** at the top of the reader anytime.
+- **Conversations**: back-and-forth replies appear together in one continuous scrollable stream of cards—threads up to 10 messages expand in full by default, while longer threads open the latest and unread messages and fold older middle rows into a single button. Click any card (including its body) to select it for the top toolbar, reply directly from each card's bottom-right corner, collapse individual cards from their top-right corner, or switch between **Conversation** and **Single** anytime.
 - **Folded quotes**: repeated quoted text at the bottom of a reply folds behind a **Show quoted text** button so new writing stands out. Replying or forwarding still includes the full original.
 
 ## Find mail by date received
