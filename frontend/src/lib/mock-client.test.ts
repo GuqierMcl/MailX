@@ -137,6 +137,34 @@ describe('mock unsaved connection verification', () => {
 })
 
 describe('mock email pagination', () => {
+  it('uses inclusive and exclusive timestamp bounds for both listing and selection', async () => {
+    const client = createMockClient()
+    const query = emailQuery({ folderRole: 'inbox', limit: 200 })
+    const { items } = await client.listEmails(query)
+    const times = [...new Set(items.map((item) => Date.parse(item.receivedAt)))]
+    const [upper, lower] = times
+    // The offset form denotes the same instant as the UTC lower bound.
+    const offsetLower = new Date(lower + 8 * 3_600_000).toISOString().replace('Z', '+08:00')
+    const bounded = { ...query, receivedAfter: offsetLower, receivedBefore: new Date(upper).toISOString() }
+    const expected = items.filter((item) => Date.parse(item.receivedAt) === lower).map((item) => item.id)
+    expect(expected.length).toBeGreaterThan(0)
+    expect((await client.listEmails(bounded)).items.map((item) => item.id)).toEqual(expected)
+    expect((await client.selectEmails(bounded)).items.map((item) => item.id)).toEqual(expected)
+  })
+
+  it.each([
+    ['receivedAfter', '2026-02-30T01:00:00Z'],
+    ['receivedBefore', '2026-10-01'],
+    ['receivedAfter', '2026-10-01T00:00:00'],
+    ['receivedBefore', 'not a timestamp'],
+  ])('rejects invalid %s values in listing and selection', async (field, value) => {
+    const client = createMockClient()
+    const query = emailQuery({ [field]: value })
+    const error = { failure: { code: 'validation', field } }
+    await expect(client.listEmails(query)).rejects.toMatchObject(error)
+    await expect(client.selectEmails(query)).rejects.toMatchObject(error)
+  })
+
   it('paginates the filtered inbox without duplicating or omitting summaries', async () => {
     const client = createMockClient()
     const query = emailQuery({ folderRole: 'inbox', unread: true, limit: 2 })

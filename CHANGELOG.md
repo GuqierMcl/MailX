@@ -12,6 +12,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🚀 Feature
+
+- Find mail by date from the search bar, calendar or list headings, and combine a date range with keywords. / 支持从搜索栏、日历或列表日期标题按收件日期查找邮件，也可结合日期范围与关键词搜索。 ([#219](https://github.com/GuqierMcl/MailX/pull/219))
+
 ## [0.5.3] - 2026-11-29
 
 ### 🚀 Feature

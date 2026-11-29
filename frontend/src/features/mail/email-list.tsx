@@ -20,6 +20,7 @@ import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, RespondKind } from './email-menu-actions'
 import { SelectionHeader, type SelectionActions } from './selection-header'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
+import { useLocalDate } from './use-local-date'
 import type { ListSelection } from './use-list-selection'
 import { useGaveUpVersion } from './preview-gave-up'
 import { usePreviewRequests } from './use-preview-requests'
@@ -42,6 +43,8 @@ export type ContactHeading = {
   backTitle: string
   onBack: () => void
 }
+
+type SearchableDateGroup = Exclude<DateGroup, 'future'>
 
 export type HistoryCoveragePrompt = {
   syncedAfter: string | null
@@ -79,6 +82,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   error: string | null
   filter: ListFilter
   search: string
+  hasDateFilter?: boolean
+  onDateGroup?: (group: SearchableDateGroup) => void
   /** Messages in scope whose body is in the local search index; shown as a hint while searching. */
   indexedBodies?: number
   selectedId: string | null
@@ -204,7 +209,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const pending = loading && emails.length === 0
   const showSkeleton = useDelayedFlag(pending)
@@ -240,7 +245,8 @@ function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, o
     : syncStatus.phase === 'waiting'
       ? t('mail:folderSyncQueued')
       : t('mail:headersWillAppear')
-  const filtered = Boolean(search) || filter === 'unread'
+  const searching = Boolean(search || hasDateFilter)
+  const filtered = searching || filter === 'unread'
   if (emails.length === 0 && !filtered) {
     return (
       <Empty>
@@ -260,13 +266,14 @@ function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, o
       <Empty>
         <EmptyHeader>
           <EmptyMedia variant="icon">
-            <HugeiconsIcon icon={search ? Search01Icon : InboxIcon} />
+            <HugeiconsIcon icon={searching ? Search01Icon : InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{search ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
-          <EmptyDescription>{search ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
+          <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
+          <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
           {syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
           {syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
+        {hasDateFilter && historyCoverage && <HistoryCoveragePrompt {...historyCoverage} dateSearch />}
       </Empty>
     )
   }
@@ -282,6 +289,7 @@ function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, o
       viewingContact={contact?.address ?? null} onViewContact={onViewContact} onAggregate={onAggregate} isAggregated={isAggregated}
       initialScrollTop={initialScrollTop} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
+      hasDateFilter={hasDateFilter} onDateGroup={onDateGroup}
     />
   )
 }
@@ -315,28 +323,7 @@ type ListRow = { heading: DateGroup; key: string }
   | { email: EmailSummary; position: number; group: DateGroup | null; startsGroup: boolean; key: string }
 
 function useDateBoundaries(weekStartsOn: WeekStartsOn) {
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    let timeout: number
-    function schedule(current: Date) {
-      const { tomorrow } = dateGroupBoundaries(current, weekStartsOn)
-      timeout = window.setTimeout(refresh, tomorrow - current.getTime())
-    }
-    function refresh() {
-      const current = new Date()
-      window.clearTimeout(timeout)
-      setNow(current)
-      schedule(current)
-    }
-    schedule(new Date())
-    window.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      window.clearTimeout(timeout)
-      window.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', refresh)
-    }
-  }, [weekStartsOn])
+  const now = useLocalDate()
   return useMemo(() => dateGroupBoundaries(now, weekStartsOn), [now, weekStartsOn])
 }
 
@@ -374,9 +361,11 @@ type VirtualRowsProps = {
   onScrollOffset?: (offset: number) => void
   reveal?: RevealRequest | null
   historyCoverage?: HistoryCoveragePrompt
+  hasDateFilter?: boolean
+  onDateGroup?: (group: SearchableDateGroup) => void
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage }: VirtualRowsProps) {
+function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -608,11 +597,17 @@ function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLin
             const row = rows[item.index]
             const style = { transform: `translateY(${item.start}px)` }
             if ('heading' in row) {
+              const group = row.heading
+              const label = t(DATE_GROUP_LABELS[group])
               return (
-                <div key={item.key} data-index={item.index} ref={virtualizer.measureElement} aria-hidden
-                  data-slot="email-date-heading" style={style}
+                <div key={item.key} data-index={item.index} ref={virtualizer.measureElement}
+                  role="presentation" data-slot="email-date-heading" style={style}
                   className="absolute inset-x-7 flex h-5 items-end text-xs font-medium text-muted-foreground">
-                  {t(DATE_GROUP_LABELS[row.heading])}
+                  {onDateGroup && !selection?.active && group !== 'future' ? (
+                    <button type="button" tabIndex={-1} className="cursor-pointer hover:text-foreground"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => onDateGroup(group)}>{label}</button>
+                  ) : <span aria-hidden>{label}</span>}
                 </div>
               )
             }
@@ -681,44 +676,49 @@ function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLin
           </Button>
         </div>
       )}
-      {!hasMore && historyCoverage && !historyCoverage.historyReachedEnd && historyCoverage.syncedAfter && (
-        <div className="flex flex-col items-center gap-1 px-3 pb-3 text-center text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
-            <span>{t('mail:syncRangeSyncedAfter', { date: historyCoverage.syncedAfter })}</span>
-            {historyCoverage.canLoadOlder && historyCoverage.onLoadOlder && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="h-auto p-0 text-xs"
-                disabled={historyCoverage.loadingOlder}
-                onClick={historyCoverage.onLoadOlder}
-              >
-                {historyCoverage.loadingOlder ? t('mail:loadingOlder') : t('mail:loadOlder')}
-              </Button>
-            )}
-            {historyCoverage.onAdjustSyncRange && (
-              <Button
-                type="button"
-                variant="link"
-                size="xs"
-                className="h-auto p-0 text-xs"
-                onClick={historyCoverage.onAdjustSyncRange}
-              >
-                {t('mail:adjustSyncRange')}
-              </Button>
-            )}
-          </div>
-          {historyCoverage.loadOlderError && (
-            <p role="alert" className="text-destructive">
-              {historyCoverage.loadOlderError}
-            </p>
-          )}
-        </div>
-      )}
+      {!hasMore && historyCoverage && <HistoryCoveragePrompt {...historyCoverage} dateSearch={hasDateFilter} />}
       {windowCapped && !searchHint && (
         <p className="px-3 pb-3 text-center text-xs text-muted-foreground">{t('mail:syncCoverageLimited')}</p>
       )}
     </ScrollArea>
+  )
+}
+
+function HistoryCoveragePrompt({ dateSearch, ...historyCoverage }: HistoryCoveragePrompt & { dateSearch?: boolean }) {
+  if (historyCoverage.historyReachedEnd || !historyCoverage.syncedAfter) return null
+  return (
+    <div className="flex flex-col items-center gap-1 px-3 pb-3 text-center text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+        <span>{t(dateSearch ? 'mail:dateSearchSyncCoverage' : 'mail:syncRangeSyncedAfter', { date: historyCoverage.syncedAfter })}</span>
+        {historyCoverage.canLoadOlder && historyCoverage.onLoadOlder && (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs"
+            disabled={historyCoverage.loadingOlder}
+            onClick={historyCoverage.onLoadOlder}
+          >
+            {historyCoverage.loadingOlder ? t('mail:loadingOlder') : t('mail:loadOlder')}
+          </Button>
+        )}
+        {historyCoverage.onAdjustSyncRange && (
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto p-0 text-xs"
+            onClick={historyCoverage.onAdjustSyncRange}
+          >
+            {t('mail:adjustSyncRange')}
+          </Button>
+        )}
+      </div>
+      {historyCoverage.loadOlderError && (
+        <p role="alert" className="text-destructive">
+          {historyCoverage.loadOlderError}
+        </p>
+      )}
+    </div>
   )
 }

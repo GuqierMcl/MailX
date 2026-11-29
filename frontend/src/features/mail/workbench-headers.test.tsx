@@ -619,11 +619,15 @@ describe('clicked notifications', () => {
     const { client, click } = withNotifications([email('one'), email('two')])
     render(withTitleBar(<Workbench client={client} />))
     await screen.findByRole('list', { name: '邮件列表' })
+    await searchFor('周报 今天')
     await userEvent.click(screen.getByRole('button', { name: /已发送/ }))
     await screen.findByRole('heading', { name: '全部已发送' })
+    expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('今天 · 周报')
 
     click({ accountId: account.id, emailId: null })
-    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ folderId: inbox.id })))
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({
+      folderId: inbox.id, text: null, receivedAfter: null, receivedBefore: null,
+    })))
   })
 
   it('ignores a notification of an account that no longer exists', async () => {

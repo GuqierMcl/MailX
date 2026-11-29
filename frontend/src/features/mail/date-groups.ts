@@ -12,13 +12,21 @@ const weekdays: Record<WeekStartsOn, number> = {
   saturday: 6,
 }
 
+/** Construct a local calendar midnight without Date's 1900 offset for years 0–99. */
+export function localMidnight(year: number, monthIndex: number, day: number) {
+  const date = new Date(2000, 0, 1)
+  date.setFullYear(year, monthIndex, day)
+  date.setHours(0, 0, 0, 0)
+  return date
+}
+
 export function dateGroupBoundaries(now: Date, weekStartsOn: WeekStartsOn) {
   const year = now.getFullYear()
   const month = now.getMonth()
   const date = now.getDate()
   const daysFromWeekStart = (now.getDay() - weekdays[weekStartsOn] + 7) % 7
   // Construct each local midnight separately so short and long days stay in their calendar dates.
-  const startOfDay = (offset: number) => new Date(year, month, date + offset).getTime()
+  const startOfDay = (offset: number) => localMidnight(year, month, date + offset).getTime()
 
   return {
     year,
