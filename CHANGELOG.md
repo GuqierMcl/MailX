@@ -12,23 +12,27 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-11-29
+
 ### 🚀 Feature
 
 - Add email signatures with a global signature library (supporting rich text and local inline images), per-account default signature binding in Settings → Signatures, an editable in-body signature block with quick switching in the composer bottom bar, automatic signature switching when changing the sender account, and MCP / AI draft signature selection. / 新增发信签名功能：提供全局签名库（支持富文本格式与本地内嵌图片）、在「设置 → 签名」中为各账号配置默认签名、写信区正文内可编辑签名块与底栏快捷切换菜单、切换发件账号自动联动默认签名，以及 MCP / 内置 AI 创建草稿时的签名选择支持。 ([#212](https://github.com/GuqierMcl/MailX/pull/212))
+- Add a native Windows installer for ARM64 PCs, with in-app updates. / 新增 ARM64 Windows 电脑的原生安装包，支持应用内更新。 ([#213](https://github.com/GuqierMcl/MailX/pull/213))
 
 ### ✨ Optimization
 
 - Refine the Settings sidebar navigation with softer contrast, a tighter width, and edge-fade scrolling matching the main window sidebar, and show icon + label for the composer's Attach button alongside the signature selector. / 优化设置弹窗左侧导航栏的底色对比、宽度与边缘渐隐滚动，向主界面侧边栏看齐；写信页底栏的附件按钮展开为图标加文字，与签名按钮风格统一。 ([#212](https://github.com/GuqierMcl/MailX/pull/212))
+- Give the local MCP bridge its own icon and the name "MailX MCP Bridge" in Windows Task Manager and Explorer. / 本地 MCP 转发程序在 Windows 任务管理器和资源管理器中显示专属图标与“MailX MCP Bridge”名称。 ([#215](https://github.com/GuqierMcl/MailX/pull/215))
 
 ### 🩹 Fixed
 
-- Fix message bodies on Windows sometimes being replaced by a "mailx-body.localhost refused to connect" page; a body that fails to load is now reloaded once automatically, then shows a notice with a Retry button. / 修复 Windows 上邮件正文偶尔被「mailx-body.localhost 拒绝连接」页面替换的问题；正文未能加载时会自动重新加载一次，仍失败则显示带「重试」按钮的提示。 ([#216](https://github.com/GuqierMcl/MailX/issues/216))
+- Fix message bodies on Windows sometimes being replaced by a "mailx-body.localhost refused to connect" page; a body that fails to load is now reloaded once automatically, then shows a notice with a Retry button. / 修复 Windows 上邮件正文偶尔被「mailx-body.localhost 拒绝连接」页面替换的问题；正文未能加载时会自动重新加载一次，仍失败则显示带「重试」按钮的提示。 ([#216](https://github.com/GuqierMcl/MailX/issues/216), [#217](https://github.com/GuqierMcl/MailX/pull/217))
+- Fix installers bundling an unoptimized build of the local MCP bridge; it is now smaller and faster. / 修复安装包内本地 MCP 转发程序为未优化版本的问题，现在体积更小、运行更快。 ([#214](https://github.com/GuqierMcl/MailX/pull/214))
 
 ## [0.5.2] - 2026-11-28
 
 ### 🚀 Feature
 
-- Add a native Windows installer for ARM64 PCs, with in-app updates. / 新增 ARM64 Windows 电脑的原生安装包，支持应用内更新。 ([#213](https://github.com/GuqierMcl/MailX/pull/213))
 - Detect calendar events and action items from `.ics` invitations, inline body dates/action phrases, and optional built-in AI extraction, with a unified edit-and-confirm dialog supporting native Apple Calendar & Reminders direct write on macOS and `.ics` / clipboard fallback across platforms. / 新增邮件日程与待办识别（覆盖 `.ics` 邀请、正文日期与强待办短语高亮及可选内置 AI 提取），提供统一编辑确认弹层，支持 macOS 原生直写 Apple 日历与提醒事项，并在其他平台或权限拒绝时平滑回退 `.ics` 唤起与复制待办文本。
 - Add configurable history sync ranges (global default and per-account override across 30 days, 90 days, 1 year, or all mail), on-demand "Load older" folder backfill, and a quiet title-bar Sync tasks control across IMAP and Exchange (EWS). / 新增可配置的邮件历史同步范围（支持全局默认与单账号覆盖 30 天、90 天、1 年或全部邮件）、文件夹底部「加载更早」按需回填以及标题栏「同步任务」控制入口，覆盖 IMAP 与 Exchange（EWS）。
 - Add an optional "Release UI memory in background" setting (off by default) that releases the main window interface when closing to the background or starting silently, keeping only the mail core running. / 新增可选的「后台运行时释放界面内存」设置（默认关闭），关闭主窗口进入后台或静默启动时释放界面资源，仅保留收信与同步内核。
@@ -36,14 +40,12 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### ✨ Optimization
 
-- Give the local MCP bridge its own icon and the name "MailX MCP Bridge" in Windows Task Manager and Explorer. / 本地 MCP 转发程序在 Windows 任务管理器和资源管理器中显示专属图标与“MailX MCP Bridge”名称。 ([#215](https://github.com/GuqierMcl/MailX/pull/215))
 - Enrich the Now page with four animated fine-line ambient scenes (with automatic time-of-day switching and preview cards in Settings → Now), sharper activity metrics, multi-account unread pills, inline unread quick actions, and floating hover AI prompt suggestions. / 优化「此刻」页面：新增四套精致线条动态氛围场景（支持按时段自动切换并在「设置 → 此刻」中卡片预览）、升级近况指标展示、增加多账号未读入口、未读行就地快捷操作以及悬停浮现的 AI 快捷提问胶囊。
 - Show a sharper Sina Mail icon with rounded corners so it matches the other provider icons. / 新浪邮箱改用更清晰的图标并以圆角显示，与其他服务商图标保持一致。 ([#204](https://github.com/GuqierMcl/MailX/pull/204))
 - Refine the startup screen with a minimalist breathing brand icon over the native translucent canvas on macOS and eliminate the initial blank frame before the logo appears. / 优化启动加载页，改为在画布与 macOS 原生毛玻璃材质上展示极简呼吸图标，并消除启动首帧显示图标前的空白闪烁。
 
 ### 🩹 Fixed
 
-- Fix installers bundling an unoptimized build of the local MCP bridge; it is now smaller and faster. / 修复安装包内本地 MCP 转发程序为未优化版本的问题，现在体积更小、运行更快。 ([#214](https://github.com/GuqierMcl/MailX/pull/214))
 - Fix Sina Mail and similar accounts repeatedly reporting an unrecognized server response because of a folder the server numbers unusually; that folder now syncs normally. / 修复新浪邮箱等账号因服务器对个别文件夹的编号方式特殊而反复提示“邮箱服务器返回了无法识别的回复”的问题，该文件夹现可正常同步。 ([#203](https://github.com/GuqierMcl/MailX/pull/203))
 - Fix Sina Mail, 139 Mail and other mail servers that only support older encryption failing with "Could not establish a secure connection" by automatically retrying with the system's encryption. / 修复新浪邮箱、139 邮箱等仅支持旧式加密的邮件服务器提示“无法建立安全连接”的问题，连接时自动改用系统加密组件重试。 ([#201](https://github.com/GuqierMcl/MailX/pull/201))
 - Reconcile IMAP flags immediately on manual refresh and IDLE updates, and fetch existing starred messages from before the 30-day sync window. / 修复手动刷新和 IMAP IDLE 推送时跳过标记同步的问题，并补拉 30 天同步窗口之前已有的星标邮件。
@@ -333,7 +335,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/GuqierMcl/MailX/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/GuqierMcl/MailX/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/GuqierMcl/MailX/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/GuqierMcl/MailX/compare/v0.4.1...v0.5.0
