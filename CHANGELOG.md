@@ -24,6 +24,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - Fix some Chinese emails showing a blank white body when date and to-do highlighting is on; if highlighting ever fails, the email now shows without it. / 修复开启“在邮件正文中高亮日期和待办”时部分中文邮件正文显示为白屏；高亮出错时正文照常显示，只是不高亮。 ([#220](https://github.com/GuqierMcl/MailX/pull/220))
 - Fix some Chinese calendar invites making emails fail to open until MailX was restarted. / 修复部分中文日历邀请导致邮件无法打开、只能重启 MailX 才能恢复。 ([#220](https://github.com/GuqierMcl/MailX/pull/220))
+- Fix MailX failing every action until restart after an internal error; later actions now keep working. / 修复 MailX 内部出错一次后所有操作都失败、只能重启的问题，之后的操作现在可以照常进行。
 
 ## [0.5.3] - 2026-11-29
 

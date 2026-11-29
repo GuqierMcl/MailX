@@ -33,7 +33,7 @@ pub(crate) fn spawn_search_backfill(
                 return;
             };
             let step = tokio::task::spawn_blocking(move || {
-                let mut service = service.lock().unwrap_or_else(|e| e.into_inner());
+                let mut service = super::lock_service(&service);
                 service.search_index_backfill_step()
             })
             .await;
@@ -63,7 +63,7 @@ pub(crate) fn spawn_rethread_backfill(
                 return;
             };
             let step = tokio::task::spawn_blocking(move || {
-                let mut service = service.lock().unwrap_or_else(|e| e.into_inner());
+                let mut service = super::lock_service(&service);
                 service.rethread_step(RETHREAD_BATCH)
             })
             .await;

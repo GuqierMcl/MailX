@@ -259,9 +259,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, AppError> {
     let service = service.clone();
     tokio::task::spawn_blocking(move || {
-        let mut service = service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut service = crate::accounts::lock_service(&service);
         work(&mut service)
     })
     .await

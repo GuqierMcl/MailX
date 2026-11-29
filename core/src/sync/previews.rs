@@ -152,7 +152,7 @@ fn apply(
     sequence: u64,
     ids: &[String],
 ) -> Result<(), AppError> {
-    let service = service.lock().map_err(|_| internal())?;
+    let service = crate::accounts::lock_service(service);
     let targets = service.preview_targets(ids)?;
     let mut state = shared.state.lock().map_err(|_| internal())?;
     if sequence <= state.applied {
@@ -319,7 +319,7 @@ async fn with_service<T: Send + 'static>(
 ) -> Result<T, AppError> {
     let service = shared.service.upgrade().ok_or_else(internal)?;
     tokio::task::spawn_blocking(move || {
-        let mut service = service.lock().map_err(|_| internal())?;
+        let mut service = crate::accounts::lock_service(&service);
         action(&mut service)
     })
     .await

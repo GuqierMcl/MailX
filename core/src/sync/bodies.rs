@@ -105,7 +105,7 @@ impl BodyManager {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         self.runtime
             .spawn_blocking(move || {
-                let service = service.lock().map_err(|_| internal())?;
+                let service = crate::accounts::lock_service(&service);
                 service.get_email(&id)
             })
             .await
@@ -254,7 +254,7 @@ fn register(
     cached_only: bool,
 ) -> Result<Waiter, AppError> {
     let service_arc = shared.service.upgrade().ok_or_else(internal)?;
-    let mut service = service_arc.lock().map_err(|_| internal())?;
+    let mut service = crate::accounts::lock_service(&service_arc);
     let identity = service.body_identity(id)?;
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
     if let Some(flight) = flights.messages.get(id)
@@ -357,7 +357,7 @@ async fn store<T: Send + 'static>(
     let shared = shared.clone();
     let token = token.clone();
     tokio::task::spawn_blocking(move || {
-        let mut service = service.lock().map_err(|_| internal())?;
+        let mut service = crate::accounts::lock_service(&service);
         let flights = shared.flights.lock().map_err(|_| internal())?;
         if flights
             .messages

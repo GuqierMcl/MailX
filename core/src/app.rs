@@ -237,16 +237,10 @@ impl MailxCore {
         // Items interrupted by the last shutdown are settled before any worker
         // looks at the queue: no body start mark means nothing reached the
         // server, so the item is queued again; with the mark it is `unknown`.
-        let recovered = service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .recover_outbox(outbox.now())?;
+        let recovered = crate::accounts::lock_service(&service).recover_outbox(outbox.now())?;
         outbox.shared.announce(recovered);
         // Blank drafts nobody can be editing any more are crash leftovers.
-        service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .purge_blank_drafts()?;
+        crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
             outbox.start(&account.id);
         }
@@ -289,9 +283,7 @@ impl MailxCore {
     }
 
     pub(crate) fn accounts(&self) -> Result<MutexGuard<'_, AccountService>, AppError> {
-        self.service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))
+        Ok(crate::accounts::lock_service(&self.service))
     }
 
     #[cfg(test)]

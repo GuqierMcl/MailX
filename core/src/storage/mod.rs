@@ -48,6 +48,13 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, AppError> {
 }
 
 impl Storage {
+    /// After a panic mid-operation: a transaction that was still open rolls back.
+    pub(crate) fn end_interrupted_transaction(&self) {
+        if !self.db.is_autocommit() {
+            let _ = self.db.execute_batch("ROLLBACK");
+        }
+    }
+
     pub fn open(directory: &Path) -> Result<Self, AppError> {
         std::fs::create_dir_all(directory)
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
