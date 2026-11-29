@@ -20,6 +20,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - Refine the Settings sidebar navigation with softer contrast, a tighter width, and edge-fade scrolling matching the main window sidebar, and show icon + label for the composer's Attach button alongside the signature selector. / 优化设置弹窗左侧导航栏的底色对比、宽度与边缘渐隐滚动，向主界面侧边栏看齐；写信页底栏的附件按钮展开为图标加文字，与签名按钮风格统一。 ([#212](https://github.com/GuqierMcl/MailX/pull/212))
 
+### 🩹 Fixed
+
+- Fix message bodies on Windows sometimes being replaced by a "mailx-body.localhost refused to connect" page; a body that fails to load is now reloaded once automatically, then shows a notice with a Retry button. / 修复 Windows 上邮件正文偶尔被「mailx-body.localhost 拒绝连接」页面替换的问题；正文未能加载时会自动重新加载一次，仍失败则显示带「重试」按钮的提示。 ([#216](https://github.com/GuqierMcl/MailX/issues/216))
+
 ## [0.5.2] - 2026-11-28
 
 ### 🚀 Feature

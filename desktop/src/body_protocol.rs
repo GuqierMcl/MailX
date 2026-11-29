@@ -2,7 +2,10 @@
 //! never opens an external application; only the trusted command can do that.
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -37,8 +40,17 @@ pub(crate) const BODY_ORIGIN: &str = if cfg!(target_os = "windows") {
     "mailx-body://localhost"
 };
 
+/// Pages allowed to embed body resources: this build's own app origins. Fixed
+/// rather than read from the embedding window per request, because a failed or
+/// unexpected lookup turned into `frame-ancestors 'none'` and WebView2 replaced
+/// the body with a "refused to connect" error page.
+pub(crate) const FRAME_ANCESTORS: &str = if cfg!(debug_assertions) {
+    "tauri://localhost http://tauri.localhost http://localhost:5173"
+} else {
+    "tauri://localhost http://tauri.localhost"
+};
+
 pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    use std::sync::Arc;
     use tauri::{Emitter, EventTarget, Manager};
     builder
         .manage(Arc::new(BodyProtocol::default()))
@@ -46,11 +58,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
             let app = context.app_handle().clone();
             let label = context.webview_label().to_owned();
             let protocol = app.state::<Arc<BodyProtocol>>().inner().clone();
-            let origin = app
-                .get_webview_window(&label)
-                .and_then(|window| window.url().ok())
-                .and_then(|url| app_origin(&url))
-                .unwrap_or_else(|| "'none'".into());
+            let origin = FRAME_ANCESTORS;
             tauri::async_runtime::spawn(async move {
                 let mut core = (label == "main")
                     .then(|| app.try_state::<crate::state::DesktopState>())
@@ -89,13 +97,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
                     }
                 }
                 let (reply, event) = match core {
-                    Some(core) => protocol.serve(&core, request, &origin).await,
+                    Some(core) => protocol.serve(&core, request, origin).await,
                     None => (
                         response(
                             StatusCode::NOT_FOUND,
                             "text/plain; charset=utf-8",
                             vec![],
-                            &origin,
+                            origin,
                             None,
                         ),
                         None,
@@ -179,6 +187,9 @@ struct Document {
     translation: Option<(String, bool)>,
     /// L1 action items bound strictly to this document's lifetime.
     actions: Arc<Mutex<Vec<DetectedActionItem>>>,
+    /// Set once the document itself has been served. An iframe also fires
+    /// `load` for a WebView error page, so the UI asks this to tell them apart.
+    delivered: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -496,6 +507,7 @@ impl BodyProtocol {
                 explicit_images: false,
                 translation,
                 actions: Arc::new(Mutex::new(Vec::new())),
+                delivered: Arc::new(AtomicBool::new(false)),
             },
         );
         Ok(token)
@@ -701,6 +713,7 @@ impl BodyProtocol {
                     explicit_images: current.explicit_images,
                     translation: current.translation.clone(),
                     actions: Arc::new(Mutex::new(Vec::new())),
+                    delivered: Arc::new(AtomicBool::new(false)),
                 },
             );
             documents.remove(token);
@@ -900,6 +913,7 @@ impl BodyProtocol {
                     dark_css = if dark { DARK_CSS } else { "" }
                 );
                 let scope = format!("{origin}/part/{id}/ {origin}/remote/{id}/");
+                document.delivered.store(true, Ordering::SeqCst);
                 Ok((
                     response(
                         StatusCode::OK,
@@ -982,6 +996,12 @@ impl BodyProtocol {
                 ))
             }
         }
+    }
+
+    /// Whether this reading's document has been served. `notFound` once the
+    /// token is released, expired or revoked.
+    pub(crate) fn body_delivered(&self, id: &str, token: &str) -> Result<bool, AppError> {
+        Ok(self.resolve(id, token)?.delivered.load(Ordering::SeqCst))
     }
 
     pub(crate) fn list_document_actions(
@@ -1129,19 +1149,5 @@ impl BodyProtocol {
 
 /// Only the real app origin is allowed as frame ancestor; URL text from an
 /// email, protocol request or IPC argument never contributes to this header.
-pub(crate) fn app_origin(url: &Url) -> Option<String> {
-    if !url.username().is_empty() || url.password().is_some() {
-        return None;
-    }
-    match (url.scheme(), url.host_str(), url.port()) {
-        ("tauri", Some("localhost"), None) => Some("tauri://localhost".into()),
-        ("http", Some("tauri.localhost"), None) => Some("http://tauri.localhost".into()),
-        ("http", Some("localhost"), Some(5173)) if cfg!(debug_assertions) => {
-            Some("http://localhost:5173".into())
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests;

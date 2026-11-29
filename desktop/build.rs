@@ -44,6 +44,7 @@ fn main() {
             "emails_request_previews",
             "emails_prepare_body",
             "emails_release_body",
+            "emails_body_delivered",
             "emails_body_links",
             "emails_image_status",
             "emails_retry_images",

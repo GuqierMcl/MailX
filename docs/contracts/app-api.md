@@ -116,6 +116,7 @@ type EmailPage = {
 | `prepareBody(emailId, loadRemoteImages?, translation?)` | `emails_prepare_body`，`{ emailId, loadRemoteImages?: boolean, translation?: string }`；`translation` 是译文的目标语言，见[邮件翻译](#邮件翻译主窗口) | `{ documentToken }` |
 | `prepareDraftBody(draftId, expectedRevision)` | `drafts_prepare_body`，`{ draftId, expectedRevision }`（仅 main 窗口） | `{ documentToken }`，绑定当前已保存的草稿版本 |
 | `releaseBody(emailId, documentToken)` | `emails_release_body`，`{ emailId, documentToken }` | null；幂等释放本次阅读 |
+| `bodyDelivered(emailId, documentToken)` | `emails_body_delivered`，`{ emailId, documentToken }`（仅 main 窗口） | `boolean`：该令牌的文档是否已由协议返回；令牌已释放、过期或撤销时返回 `notFound` |
 | `imageStatus(emailId, documentToken)` | `emails_image_status`，`{ emailId, documentToken }` | `RemoteImageStatus[]`：`{ index, group, role, loading, error }`；仅含当前获准文档中已尝试的远程图片 |
 | `retryImages(emailId, documentToken)` | `emails_retry_images`，`{ emailId, documentToken }` | `{ documentToken }`，复用成功图片、清理失败状态、撤销旧令牌 |
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
@@ -131,7 +132,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 下载使用独立的账号路由连接、EXAMINE 和 UID BODY.PEEK[]，不改变服务端已读状态。同一邮件共享 flight，每账号正文串行，账号之间无全局限额。已缓存正文只读本地数据；失败通常以 bodyState=failed 的成功详情返回，前端不能仅靠 Promise rejection 判断失败。邮件不可见时返回 notFound，存储不可写时返回受控错误，不假称已保存失败状态。
 
-每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。空 sandbox 的 iframe 只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
+每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。空 sandbox 的 iframe 只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。WebView 在 iframe 中显示自身错误页时同样触发 `load`，所以正文 iframe 首次 `load` 后前端调用 `bodyDelivered` 核对文档是否真的返回：未返回时释放旧令牌、重新 prepare 一次；再次未返回则以居中提示替换 iframe，提供重试。协议响应的 `frame-ancestors` 固定为本构建的应用来源（`tauri://localhost`、`http://tauri.localhost`，调试构建另含 `http://localhost:5173`），不随请求读取窗口地址。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
 
 **引用折叠**：邮件（非草稿）的 HTML 文档在提供时，会把回复末尾的被引用邮件折叠到原生 `<details class="mailx-quote">` 中，`<summary>` 为宿主按界面语言生成的“显示引用内容 / Show quoted text”；该处理只在显示时进行，在资源绑定之前完成，不改写缓存的净化结果，回复 / 转发草稿与草稿预览不受影响。识别为尽力而为，无法识别、转发邮件、插入式回复或整封都是引用时原样显示（规则见 `docs/architecture/mail-sync.md`）。接口、令牌、CSP 与链接拦截均无变化。
 

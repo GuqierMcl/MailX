@@ -13,6 +13,8 @@
   "closeRemoteImagesNotice": "关闭远程图片提示",
   "settingsSaveFailed": "设置保存失败",
   "bodyPreviewFailed": "暂时无法显示邮件正文。",
+  "bodyFrameFailed": "正文没有加载出来",
+  "bodyFrameFailedDetail": "可能是系统浏览器组件临时出错，重新加载通常就能恢复。",
   "openBodyLinkFailed": "无法打开此链接。",
   "retryImagesFailed": "未能重新加载图片。",
   "imageLoadingStatus": "图片加载状态",

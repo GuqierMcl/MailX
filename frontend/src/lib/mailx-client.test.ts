@@ -119,6 +119,7 @@ describe('desktop client boundary', () => {
     await client.fetchBody('email')
     await client.requestPreviews(['email', 'other'])
     await client.prepareBody('email')
+    await client.bodyDelivered('email', 'document')
     await client.imageStatus('email', 'document')
     await client.retryImages('email', 'document')
     await client.bodyLinks('email', 'document')
@@ -129,6 +130,7 @@ describe('desktop client boundary', () => {
       ['emails_fetch_body', { emailId: 'email' }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
       ['emails_prepare_body', { emailId: 'email', loadRemoteImages: false }],
+      ['emails_body_delivered', { emailId: 'email', documentToken: 'document' }],
       ['emails_image_status', { emailId: 'email', documentToken: 'document' }],
       ['emails_retry_images', { emailId: 'email', documentToken: 'document' }],
       ['emails_body_links', { emailId: 'email', documentToken: 'document' }],

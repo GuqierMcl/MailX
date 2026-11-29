@@ -331,6 +331,8 @@ export interface MailxClient {
    */
   prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<{ documentToken: string }>
   releaseBody(emailId: string, documentToken: string): Promise<void>
+  /** Whether the body frame was actually served its document; a WebView error page also fires `load`. */
+  bodyDelivered(emailId: string, documentToken: string): Promise<boolean>
   imageStatus(emailId: string, documentToken: string): Promise<RemoteImageStatus[]>
   retryImages(emailId: string, documentToken: string): Promise<{ documentToken: string }>
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
@@ -768,6 +770,7 @@ export function createDesktopClient(): MailxClient {
     onEmailPreviews: (listener) => subscribe<EmailPreviews>('mailx://email-previews', listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
+    bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),
     imageStatus: (emailId, documentToken) => call('emails_image_status', { emailId, documentToken }),
     retryImages: (emailId, documentToken) => call('emails_retry_images', { emailId, documentToken }),
     bodyLinks: (emailId, documentToken) => call('emails_body_links', { emailId, documentToken }),

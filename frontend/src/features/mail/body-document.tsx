@@ -131,6 +131,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const [frameReady, setFrameReady] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [cooldown, setCooldown] = useState(false)
+  // A new attempt prepares a fresh document when the frame showed an error page
+  // instead of the body; the first such failure is retried without asking.
+  const [attempt, setAttempt] = useState(0)
+  const [frameFailed, setFrameFailed] = useState(false)
+  const retriedFrame = useRef(false)
   const currentToken = useRef<string | null>(null)
   const loaded = useRef(false)
   const active = useRef(false)
@@ -191,7 +196,25 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       currentToken.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the failure callback is only read when preparing fails
-  }, [client, emailId, allowImages, draftRevision, translation])
+  }, [client, emailId, allowImages, draftRevision, translation, attempt])
+
+  const reloadFrame = () => {
+    loaded.current = false
+    setFrameReady(false)
+    setFrameFailed(false)
+    setImageStatuses([])
+    setImagesSettled(false)
+    setDocumentToken(null)
+    setAttempt((value) => value + 1)
+  }
+
+  const checkDelivery = (token: string) => {
+    void client.bodyDelivered(emailId, token).catch(() => false).then((delivered) => {
+      if (delivered || !active.current || currentToken.current !== token) return
+      if (retriedFrame.current) setFrameFailed(true)
+      else { retriedFrame.current = true; reloadFrame() }
+    })
+  }
 
   useEffect(() => {
     if (!cooldown) return
@@ -258,6 +281,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       actionLabel={t('mail:retry')} onAction={onReload} />
   }
 
+  if (frameFailed) {
+    return <ErrorNotice layout="centered" message={t('mail:bodyFrameFailed')} detail={t('mail:bodyFrameFailedDetail')}
+      actionLabel={t('mail:retry')} onAction={reloadFrame} />
+  }
+
   return <div className="flex min-h-0 flex-1 flex-col gap-2">
     {error && <ErrorNotice message={t(error.operation === 'link' ? 'mail:openBodyLinkFailed' : 'mail:retryImagesFailed')} detail={errorDetail(error.cause)} />}
     <ImageFailures statuses={imageStatuses} showing={showing} settled={imagesSettled}
@@ -271,6 +299,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           else {
             loaded.current = true
             setFrameReady(true)
+            checkDelivery(documentToken)
             if (translation === undefined && draftRevision === undefined && documentToken && onDocumentActions) {
               void client.listDocumentActions(emailId, documentToken).then(
                 (listed) => { if (active.current && currentToken.current === documentToken) onDocumentActions(listed.items) },

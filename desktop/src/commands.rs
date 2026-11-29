@@ -680,6 +680,21 @@ pub(crate) async fn emails_release_body(
     ))
 }
 
+/// Whether the body frame actually received its document. WebView2 can show
+/// an error page in the frame instead, which fires `load` all the same.
+#[tauri::command]
+pub(crate) async fn emails_body_delivered(
+    window: WebviewWindow,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<bool>, ()> {
+    Ok(respond(
+        authorize(&window, "emails_body_delivered")
+            .and_then(|_| parse::<BodyLinksArgs>(request.body()))
+            .and_then(|args| protocol.body_delivered(&args.email_id, &args.document_token)),
+    ))
+}
+
 #[tauri::command]
 pub(crate) async fn emails_image_status(
     window: WebviewWindow,

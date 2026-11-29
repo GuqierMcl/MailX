@@ -135,6 +135,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onEmailPreviews: vi.fn<MailxClient['onEmailPreviews']>().mockReturnValue(() => undefined),
     prepareBody: vi.fn<MailxClient['prepareBody']>().mockResolvedValue({ documentToken: 'test-document' }),
     releaseBody: vi.fn<MailxClient['releaseBody']>().mockResolvedValue(undefined),
+    bodyDelivered: vi.fn<MailxClient['bodyDelivered']>().mockResolvedValue(true),
     imageStatus: vi.fn<MailxClient['imageStatus']>().mockResolvedValue([]),
     retryImages: vi.fn<MailxClient['retryImages']>().mockResolvedValue({ documentToken: 'retry-document' }),
     bodyLinks: vi.fn<MailxClient['bodyLinks']>().mockImplementation(async (_id, documentToken) => ({ documentToken, links: [] })),
