@@ -12,6 +12,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🩹 Fixed
+
+- Fix links in AI replies and summaries doing nothing when they start with http:// or www., and links in the separate compose window's writing help not opening. / 修复 AI 回复和摘要里以 http:// 或 www. 开头的链接点击没有反应，以及独立写信窗口里写作助手回复中的链接无法打开。
+
 ## [0.5.4] - 2026-11-29
 
 ### 🚀 Feature

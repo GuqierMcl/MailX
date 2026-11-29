@@ -122,6 +122,7 @@ type EmailPage = {
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
 | `requestLink(identity)` | `links_request`，`{ emailId, index, documentToken }` | null；旧编号兼容入口，生产模式拒绝 |
 | `openLink(grant)` | `links_open`，`{ emailId, index, documentToken, requestId }` | null |
+| `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` |
 
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
 `bodyFailure` 为 null 或 `tooLarge | stale | network | authentication | providerPolicy | protocol | storage`。`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，失败下载由用户处理后手动重试。
@@ -335,7 +336,6 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `downloadUpdate()` | `updater_download`，空对象 | 启动手动下载或失败重试后的 `UpdateSnapshot` |
 | `cancelUpdate()` | `updater_cancel`，空对象 | 取消下载后的 `UpdateSnapshot`；该版本在本次进程中暂停自动下载 |
 | `restartToUpdate()` | `updater_restart`，空对象 | 发起优雅退出后的 `UpdateSnapshot`，不表示安装已完成 |
-| `openExternalLink(url)` | `updater_open_link`，`{ url: string }` | `null`；只接受有效 HTTPS 链接，由系统浏览器打开；供关于页项目链接与更新说明共用 |
 | `onUpdateState(listener)` | `mailx://updater-state` | 取消监听函数；事件携带同形 `UpdateSnapshot` |
 
 `UpdateSnapshot` 平铺包含 `canInstall: boolean`、`installOnQuit: boolean` 与状态字段：

@@ -829,6 +829,43 @@ pub(crate) async fn links_open(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalLinkArgs {
+    url: String,
+}
+
+/// Opens a web link the app itself shows (AI replies, summaries, help, about
+/// and release pages) in the system browser. Mail body links never come here:
+/// they go through the bound `links_request` / `links_open` confirmation.
+#[tauri::command]
+pub(crate) async fn links_open_external(
+    window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "links_open_external")
+        .and_then(|_| parse::<ExternalLinkArgs>(request.body()));
+    let result = args.and_then(|args| {
+        let url = web_link(&args.url).ok_or_else(|| AppError::validation("link"))?;
+        window
+            .opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::Internal))
+    });
+    Ok(respond(result))
+}
+
+/// Plain http(s) links with a host and no embedded credentials.
+pub(crate) fn web_link(text: &str) -> Option<tauri::Url> {
+    let url = tauri::Url::parse(text).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AttachmentArgs {
     email_id: String,
@@ -1483,6 +1520,29 @@ pub(crate) fn window_set_theme(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_plain_web_links_open_externally() {
+        for good in [
+            "https://github.com/GuqierMcl/MailX/releases",
+            "http://example.com/a?b=1",
+        ] {
+            assert!(web_link(good).is_some(), "{good}");
+        }
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file:///etc/passwd",
+            "tauri://localhost",
+            "https://user:pw@example.com",
+            "https://:pw@example.com",
+            "mailto:a@b.c",
+            "/relative",
+            "not a url",
+        ] {
+            assert!(web_link(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn batch_mail_arguments_default_to_strict_and_reject_unknown_fields() {

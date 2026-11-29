@@ -243,7 +243,6 @@ const MAIN_ONLY: &[&str] = &[
     "updater_download",
     "updater_cancel",
     "updater_restart",
-    "updater_open_link",
     "mcp_get_status",
     "mcp_set_enabled",
     "mcp_client_config",
@@ -286,6 +285,8 @@ const BOTH: &[&str] = &[
     "compose_assist_start",
     "compose_assist_cancel",
     "compose_assist_snapshot",
+    // App-supplied web links (AI replies in either window, help, about).
+    "links_open_external",
 ];
 
 /// Commands only a composer window may call.
@@ -728,7 +729,7 @@ mod tests {
             ("updater_download", true, false),
             ("updater_cancel", true, false),
             ("updater_restart", true, false),
-            ("updater_open_link", true, false),
+            ("links_open_external", true, true),
             ("diagnostics_report_ui_failure", true, false),
         ];
         for (command, by_main, by_composer) in table {
