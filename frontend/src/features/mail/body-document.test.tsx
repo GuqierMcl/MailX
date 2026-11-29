@@ -69,6 +69,25 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.prepareBody).toHaveBeenCalledTimes(2)
   })
 
+  it('replaces a frame that never received its document, retrying once before showing a notice', async () => {
+    const { client } = setup()
+    client.bodyDelivered.mockResolvedValue(false)
+    render(<BodyDocument client={client} emailId="one" />)
+    await frame()
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    await waitFor(() => expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-2'))
+    await frame()
+    expect(await screen.findByRole('alert')).toHaveTextContent('正文没有加载出来')
+    expect(screen.queryByTitle('邮件 HTML 正文')).not.toBeInTheDocument()
+    client.bodyDelivered.mockResolvedValue(true)
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    await frame()
+    expect(client.prepareBody).toHaveBeenCalledTimes(3)
+    expect(client.bodyDelivered).toHaveBeenLastCalledWith('one', 'token-3')
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
   it('keeps the document readable after a link fails and clears the notice when a link opens', async () => {
     const { client, emit } = setup()
     let resolveFirst!: () => void

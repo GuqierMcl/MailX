@@ -253,25 +253,34 @@ fn malformed_routes_cannot_create_an_authorized_resource() {
 }
 
 #[test]
-fn frame_ancestor_is_an_explicit_application_origin() {
-    for (url, expected) in [
-        ("tauri://localhost/index.html", Some("tauri://localhost")),
-        (
-            "http://tauri.localhost/index.html",
-            Some("http://tauri.localhost"),
-        ),
-        (
-            "http://localhost:5173/index.html",
-            cfg!(debug_assertions).then_some("http://localhost:5173"),
-        ),
-        ("https://example.invalid", None),
-        ("http://localhost:1234", None),
-        ("tauri://user@localhost", None),
-        ("http://tauri.localhost:1234", None),
-        ("mailx-body://localhost", None),
-    ] {
-        assert_eq!(app_origin(&Url::parse(url).unwrap()).as_deref(), expected);
+fn frame_ancestors_are_this_builds_application_origins() {
+    let origins: Vec<_> = FRAME_ANCESTORS.split(' ').collect();
+    let mut expected = vec!["tauri://localhost", "http://tauri.localhost"];
+    if cfg!(debug_assertions) {
+        expected.push("http://localhost:5173");
     }
+    assert_eq!(origins, expected);
+}
+
+#[tokio::test]
+async fn delivery_is_reported_only_after_the_document_is_served() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::new(false);
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+    assert!(!protocol.body_delivered(&ids[0], &token).unwrap());
+    assert!(protocol.body_delivered(&ids[1], &token).is_err());
+    let url = format!("{BODY_ORIGIN}/document/{}?token={token}", ids[0]);
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(protocol.body_delivered(&ids[0], &token).unwrap());
+    protocol.release(&ids[0], &token).unwrap();
+    assert!(protocol.body_delivered(&ids[0], &token).is_err());
 }
 
 #[tokio::test]

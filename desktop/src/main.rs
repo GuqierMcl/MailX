@@ -363,6 +363,7 @@ fn main() {
             commands::emails_image_status,
             commands::emails_retry_images,
             commands::emails_release_body,
+            commands::emails_body_delivered,
             commands::emails_body_links,
             commands::links_request,
             commands::links_open,

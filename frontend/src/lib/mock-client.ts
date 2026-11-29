@@ -1163,6 +1163,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return { documentToken: crypto.randomUUID() }
     },
     releaseBody: async () => undefined,
+    bodyDelivered: async () => true,
     imageStatus: async () => [],
     retryImages: async () => ({ documentToken: crypto.randomUUID() }),
     bodyLinks: async (_emailId, documentToken) => ({ documentToken, links: [] }),
