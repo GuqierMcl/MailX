@@ -1,17 +1,13 @@
 import type { ReactNode } from 'react'
 import { FailureBoundary } from '@/components/failure-boundary'
 import type { EmailDetail, EmailSummary, UiArea } from '@/generated/accounts'
-import { useAddonValue, useClearAddon, usePublishAddon, type AddonSlot } from '@/lib/addon-slot'
+import { ClearedAddon } from '@/components/addon-value'
+import { useAddonValue, usePublishAddon, type AddonSlot } from '@/lib/addon-slot'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { ReaderAddonSlots } from './reader-addon-slots'
 import { useEmailSummary, type EmailSummaryState } from './summary/use-email-summary'
 import { useEmailTranslation, type EmailTranslation } from './translation/use-email-translation'
 import { useVerificationCodes, type VerificationCodes } from './use-verification-codes'
-
-function Cleared<T>({ slot }: { slot: AddonSlot<T> }) {
-  useClearAddon(slot)
-  return null
-}
 
 function TranslationSource({ slot, client, email, openSettings }: {
   slot: AddonSlot<EmailTranslation>; client: MailxClient; email: EmailDetail | null; openSettings: () => void
@@ -53,13 +49,13 @@ export function ReaderAddonSources({ slots, client, email, codesReader, sourceId
 }) {
   const resetKey = email?.summary.id ?? null
   return <>
-    <FailureBoundary area="translation" onFailure={onFailure} resetKey={resetKey} fallback={() => <Cleared slot={slots.translation} />}>
+    <FailureBoundary area="translation" onFailure={onFailure} resetKey={resetKey} fallback={() => <ClearedAddon slot={slots.translation} />}>
       <TranslationSource slot={slots.translation} client={client} email={email} openSettings={openTranslationSettings} />
     </FailureBoundary>
-    <FailureBoundary area="summary" onFailure={onFailure} resetKey={resetKey} fallback={() => <Cleared slot={slots.summary} />}>
+    <FailureBoundary area="summary" onFailure={onFailure} resetKey={resetKey} fallback={() => <ClearedAddon slot={slots.summary} />}>
       <SummarySource slot={slots.summary} client={client} email={email} />
     </FailureBoundary>
-    <FailureBoundary area="verificationCode" onFailure={onFailure} resetKey={resetKey} fallback={() => <Cleared slot={slots.verification} />}>
+    <FailureBoundary area="verificationCode" onFailure={onFailure} resetKey={resetKey} fallback={() => <ClearedAddon slot={slots.verification} />}>
       <VerificationSource slot={slots.verification} client={client} reader={codesReader} sourceIdentity={sourceIdentity} onHidden={onCodeHidden} />
     </FailureBoundary>
   </>

@@ -53,6 +53,8 @@ import type { EmailSummaryState } from './summary/use-email-summary'
 import { ActionItemDialog } from './action-items/action-item-dialog'
 import { ActionItemsBar, ActionItemsPromptBanner } from './action-items/action-items-bar'
 import { useEmailActionItems, type EmailActionItemsState } from './action-items/use-email-action-items'
+import { AddonValue, ClearedAddon } from '@/components/addon-value'
+import { usePublishAddon, useAddonSlot, type AddonSlot } from '@/lib/addon-slot'
 import { VerificationCodeBar } from './verification-code-bar'
 import type { VerificationCodes } from './use-verification-codes'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
@@ -113,10 +115,21 @@ type EmailViewProps = {
   frame?: (content: ReactNode) => ReactNode
 }
 
+/** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
+function ActionItemsSource({ slot, client, email, summaryWorking }: {
+  slot: AddonSlot<EmailActionItemsState>; client: MailxClient; email: EmailDetail | null; summaryWorking: boolean
+}) {
+  // Its functions only act; the state is in plain fields.
+  usePublishAddon(slot, useEmailActionItems(client, email, summaryWorking), true)
+  return null
+}
+
 export function EmailView({ email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
   useTranslation()
   const showSkeleton = useDelayedFlag(loading)
-  const actionItems = useEmailActionItems(client, email, aiSummary?.phase === 'working')
+  // Dates and to-dos run in their own component and boundary (see `ActionItemsSource`); the
+  // toolbar, bars, body and dialog read them through `AddonValue`. This component never does.
+  const actionSlot = useAddonSlot<EmailActionItemsState>()
   // A message is open while it is loading, shown, or failed to open. Only with
   // nothing open does the reader have no actions to offer.
   const open = Boolean(email) || loading || Boolean(error)
@@ -137,7 +150,9 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
       </EmptyHeader>
     </Empty>
   ) : email ? (
-    <EmailContent email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} />
+    <AddonValue slot={actionSlot}>{(actionItems) => (
+      <EmailContent email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} />
+    )}</AddonValue>
   ) : (
     <Empty>
       <EmptyHeader>
@@ -151,9 +166,14 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
   )
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {open && <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} translation={translation} aiSummary={aiSummary} actionItems={actionItems} report={reportFailureTo(client)} />}
+      <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email?.summary.id ?? null} fallback={() => <ClearedAddon slot={actionSlot} />}>
+        <ActionItemsSource slot={actionSlot} client={client} email={email} summaryWorking={aiSummary?.phase === 'working'} />
+      </FailureBoundary>
+      {open && <AddonValue slot={actionSlot}>{(actionItems) => (
+        <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} translation={translation} aiSummary={aiSummary} actionItems={actionItems ?? undefined} report={reportFailureTo(client)} />
+      )}</AddonValue>}
       {frame ? frame(content) : content}
-      {email && (
+      {email && <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
         <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email.summary.id}>
         <ActionItemDialog
           client={client}
@@ -163,7 +183,7 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
           onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
         />
         </FailureBoundary>
-      )}
+      )}</AddonValue>}
     </div>
   )
 }
@@ -261,7 +281,7 @@ function addressList(addresses: MailAddress[]) {
   return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
 }
 
-type ContentProps = Pick<EmailViewProps, 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings'> & { email: EmailDetail; actionItems: EmailActionItemsState }
+type ContentProps = Pick<EmailViewProps, 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
 
 function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, ...props }: ContentProps) {
   useTranslation()
@@ -293,10 +313,10 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
       </ScrollArea>
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4 text-sm">
           {aiSummary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} /></FailureBoundary>}
-          <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+          {actionItems && <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
             <ActionItemsPromptBanner state={actionItems} />
             <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
-          </FailureBoundary>
+          </FailureBoundary>}
           <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
           <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
         </div>
@@ -329,7 +349,7 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
     {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
     {body.hasHtml
       ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0}
-        onDocumentActions={actionItems.setL1Items} onActionItemClick={actionItems.openItem}
+        onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem}
         banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {
           target: translation.status.targetLanguage, version: translation.generation, showing: translation.translationVisible, onFailed: translation.failBody,

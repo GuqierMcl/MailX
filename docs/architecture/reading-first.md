@@ -21,7 +21,7 @@
 ## 前端约束
 
 - **附加组件包在 `FailureBoundary` 里。** 阅读区的每个附加功能单独包一层 `frontend/src/components/failure-boundary.tsx` 的 `FailureBoundary`，`area` 用对应的 `UiArea`，`onFailure` 用 `reportFailureTo(client)`，`resetKey` 用当前邮件 id，让下一封邮件重新尝试。默认的兜底是什么都不显示。不要把多个附加功能包在同一层里，以免一个出错连带另一个消失。
-- **附加功能的钩子不在工作台或阅读区里直接调用。** 错误边界只能接住下层组件的错误，接不住同一组件里钩子抛出的错误。附加功能的数据钩子放进 `reader-addons.tsx` 的 `ReaderAddonSources`，每个钩子在自己的组件和边界里运行，通过 `frontend/src/lib/addon-slot.ts` 的槽位发布结果；用到的地方经 `ReaderAddons` 读取，值为 `null` 表示功能不可用。工作台本身不读取槽位，否则会形成"渲染、发布、再渲染"的循环。钩子返回的函数如果会读取状态（例如 `status(id)`），钩子要自己用 `useMemo` 保持返回值稳定；只执行动作的函数由发布层换成稳定的转发函数。
+- **附加功能的钩子不在工作台或阅读区里直接调用。** 错误边界只能接住下层组件的错误，接不住同一组件里钩子抛出的错误。附加功能的数据钩子在自己的组件和边界里运行，通过 `frontend/src/lib/addon-slot.ts` 的槽位发布结果：工作台级的翻译、摘要、验证码在 `reader-addons.tsx` 的 `ReaderAddonSources` 里，单封邮件的日程与待办在 `email-view.tsx` 的 `ActionItemsSource` 里。用到的地方经 `ReaderAddons` 或 `frontend/src/components/addon-value.tsx` 的 `AddonValue` 读取，值为 `null` 表示功能不可用；来源的边界用 `ClearedAddon` 作兜底。持有槽位的组件（工作台、`EmailView`）自己不读取槽位，否则会形成"渲染、发布、再渲染"的循环。钩子返回的函数如果会读取状态（例如 `status(id)`），钩子要自己用 `useMemo` 保持返回值稳定；只执行动作的函数由发布层换成稳定的转发函数。
 - **加载状态和失败不挡正文。** 附加功能的请求失败只影响它自己，正文的显示不得等待附加功能加载完成，也不得被附加功能的错误替换。
 - **数据入口做形状校验。** 从宿主取回的附加功能数据（例如日程与待办条目）在进入状态前检查类型，例如 `Array.isArray`，不合格就当作没有数据。
 - 阅读区整体和整个界面另有兜底：阅读区出错时在正文区居中提示并可重试，整个界面出错时保留标题栏并提示重新加载。这两层兜底只是最后防线，不能代替逐个功能的隔离。界面文案与布局遵循[界面设计语言](ui-design.md#错误提示)。

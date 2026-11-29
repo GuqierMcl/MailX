@@ -7,7 +7,7 @@ import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
 // Each add-on hook can be made to throw while the workbench renders it.
-const broken = vi.hoisted(() => ({ translation: false, summary: false, verification: false }))
+const broken = vi.hoisted(() => ({ translation: false, summary: false, verification: false, actionItems: false }))
 vi.mock('./translation/use-email-translation', async (load) => {
   const actual = await load<typeof import('./translation/use-email-translation')>()
   return { ...actual, useEmailTranslation: (...args: Parameters<typeof actual.useEmailTranslation>) => {
@@ -20,6 +20,13 @@ vi.mock('./summary/use-email-summary', async (load) => {
   return { ...actual, useEmailSummary: (...args: Parameters<typeof actual.useEmailSummary>) => {
     if (broken.summary) throw new Error('summary bug')
     return actual.useEmailSummary(...args)
+  } }
+})
+vi.mock('./action-items/use-email-action-items', async (load) => {
+  const actual = await load<typeof import('./action-items/use-email-action-items')>()
+  return { ...actual, useEmailActionItems: (...args: Parameters<typeof actual.useEmailActionItems>) => {
+    if (broken.actionItems) throw new Error('action items bug')
+    return actual.useEmailActionItems(...args)
   } }
 })
 vi.mock('./use-verification-codes', async (load) => {
@@ -63,12 +70,12 @@ function setup() {
 describe('reader add-ons whose hooks fail', () => {
   beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => undefined) })
   afterEach(() => {
-    Object.assign(broken, { translation: false, summary: false, verification: false })
+    Object.assign(broken, { translation: false, summary: false, verification: false, actionItems: false })
     vi.restoreAllMocks()
   })
 
   it('leave the list and the opened email readable, and log which ones failed', async () => {
-    Object.assign(broken, { translation: true, summary: true, verification: true })
+    Object.assign(broken, { translation: true, summary: true, verification: true, actionItems: true })
     const client = setup()
     render(withTitleBar(<Workbench client={client} />))
     const list = await screen.findByRole('list', { name: '邮件列表' })
@@ -77,8 +84,9 @@ describe('reader add-ons whose hooks fail', () => {
     expect(screen.getByText('今天(11月22日)是你的生日')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
     expect(screen.queryByText('界面出错了')).not.toBeInTheDocument()
+    expect(screen.queryByText('这封邮件没能显示出来')).not.toBeInTheDocument()
     await waitFor(() => {
-      for (const area of ['translation', 'summary', 'verificationCode']) expect(client.reportUiFailure).toHaveBeenCalledWith(area)
+      for (const area of ['translation', 'summary', 'verificationCode', 'actionItems']) expect(client.reportUiFailure).toHaveBeenCalledWith(area)
     })
   })
 
