@@ -16,6 +16,15 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - Find mail by date from the search bar, calendar or list headings, and combine a date range with keywords. / 支持从搜索栏、日历或列表日期标题按收件日期查找邮件，也可结合日期范围与关键词搜索。 ([#219](https://github.com/GuqierMcl/MailX/pull/219))
 
+### ✨ Optimization
+
+- Extras like summaries, date highlights, verification codes and translation no longer stop an email from showing when they fail; the email shows without them, and the error is written to the diagnostic log. / 摘要、日期高亮、验证码、翻译等附加功能出错时不再影响邮件显示，邮件照常显示、只是少了该功能，错误会写进诊断日志。
+
+### 🩹 Fixed
+
+- Fix some Chinese emails showing a blank white body when date and to-do highlighting is on; if highlighting ever fails, the email now shows without it. / 修复开启“在邮件正文中高亮日期和待办”时部分中文邮件正文显示为白屏；高亮出错时正文照常显示，只是不高亮。
+- Fix some Chinese calendar invites making emails fail to open until MailX was restarted. / 修复部分中文日历邀请导致邮件无法打开、只能重启 MailX 才能恢复。
+
 ## [0.5.3] - 2026-11-29
 
 ### 🚀 Feature

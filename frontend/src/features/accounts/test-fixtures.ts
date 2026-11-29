@@ -230,6 +230,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       return { state: 'removed', agent: structuredClone(mcpAgents.find((item) => item.id === id)!) }
     }),
     diagnoseMcp: vi.fn<MailxClient['diagnoseMcp']>().mockResolvedValue({ ok: true, code: 'ready', toolCount: 25 }),
+    reportUiFailure: vi.fn<MailxClient['reportUiFailure']>().mockResolvedValue(undefined),
     onMcpStatus: vi.fn<MailxClient['onMcpStatus']>().mockReturnValue(() => undefined),
     assistantStart: vi.fn<MailxClient['assistantStart']>(),
     assistantCancel: vi.fn<MailxClient['assistantCancel']>().mockResolvedValue(undefined),

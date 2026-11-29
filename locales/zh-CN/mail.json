@@ -91,6 +91,7 @@
   "starred": "已加星标",
   "hasAttachment": "有附件",
   "openMailFailed": "无法打开邮件",
+  "readingPaneFailed": "这封邮件没能显示出来",
   "noMessageSelected": "未选择邮件",
   "selectMessageHint": "从左侧列表选择一封邮件查看内容。",
   "archive": "归档",

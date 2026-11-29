@@ -1009,6 +1009,14 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 
 新邮件、发送结果和测试通知都按生成时的有效语言取资源；切换语言不撤回、不重发已显示的系统通知。通知过滤、隐私和声音规则沿用现状。共享文本与预览隐藏有自动测试，三平台真实通知显示和点击仍需按[验证指引](../development/validation.md#8-新邮件通知的手动验证)分别记录。
 
+### 界面出错记录（主窗口）
+
+| 方法 | 命令与参数 | 返回 |
+| --- | --- | --- |
+| `reportUiFailure(area)` | `diagnostics_report_ui_failure`，`{ area: UiArea }` | `null` |
+
+界面的某个区域渲染失败、换成兜底内容时调用，宿主写入一条 `ui_failure` 诊断事件。只接受固定的区域名（`UiArea`），不接受错误消息或调用栈，因为它们可能带出邮件内容。前端用 `reportFailureTo(client)` 调用，失败时忽略，不影响界面。
+
 ### 收发连接诊断与服务商帮助
 
 `sina`、`feishu`、`lark` 是使用既有 `password/shared` 的 IMAP/SMTP 预设，不是新的认证或连接类型。新浪免费邮在新建时按 `sina.com` / `sina.cn` 选择各自明确登记的端点；飞书中国版（`feishu`）和国际版 Lark（`lark`）由用户显式选择，分别连接 `imap.feishu.cn` / `smtp.feishu.cn` 和 `imap.larksuite.com` / `smtp.larksuite.com`，不从企业邮箱地址推导服务商，也不跨服务重试。端口均为 993 / 465 隐式 TLS。各地址和凭证要求见[接入评估](../reference/mail-provider-preset-candidates.md)。验证和保存使用同一份表单配置；重开已保存账号不会重新套用预设。

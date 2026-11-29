@@ -59,56 +59,57 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
             let label = context.webview_label().to_owned();
             let protocol = app.state::<Arc<BodyProtocol>>().inner().clone();
             let origin = FRAME_ANCESTORS;
+            let reply_app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let mut core = (label == "main")
-                    .then(|| app.try_state::<crate::state::DesktopState>())
-                    .flatten()
-                    .and_then(|state| state.core().ok());
-                if matches!(
-                    parse_route(&request.uri().to_string()),
-                    Some((Route::Document { .. }, _))
-                ) && let Some(state) = app.try_state::<crate::state::DesktopState>()
-                    && let Ok(snapshot) = state.settings(|store| store.get()).await
-                {
-                    protocol.set_base_css(mailx_core::mail_body_css(&snapshot.settings.appearance));
-                    protocol.set_locale(snapshot.effective_locale);
-                    protocol.set_detect_action_items(snapshot.settings.mail.detect_action_items);
-                }
-                if matches!(
-                    parse_route(&request.uri().to_string()),
-                    Some((Route::Remote { .. }, _))
-                ) {
-                    let allowed = if let Some(state) = app.try_state::<crate::state::DesktopState>()
+                // The work runs as its own task so that a panic in it still
+                // answers the frame: an unanswered request leaves a blank
+                // body, a 404 lets the reader retry and then explain.
+                let work = tauri::async_runtime::spawn(async move {
+                    let mut core = (label == "main")
+                        .then(|| app.try_state::<crate::state::DesktopState>())
+                        .flatten()
+                        .and_then(|state| state.core().ok());
+                    if matches!(
+                        parse_route(&request.uri().to_string()),
+                        Some((Route::Document { .. }, _))
+                    ) && let Some(state) = app.try_state::<crate::state::DesktopState>()
+                        && let Ok(snapshot) = state.settings(|store| store.get()).await
                     {
-                        state
-                            .settings(|store| store.get())
-                            .await
-                            .is_ok_and(|snapshot| {
-                                protocol.permits_remote_request(
-                                    &request.uri().to_string(),
-                                    snapshot.settings.security.remote_images,
-                                )
-                            })
-                    } else {
-                        false
-                    };
-                    if !allowed {
-                        core = None;
+                        protocol
+                            .set_base_css(mailx_core::mail_body_css(&snapshot.settings.appearance));
+                        protocol.set_locale(snapshot.effective_locale);
+                        protocol
+                            .set_detect_action_items(snapshot.settings.mail.detect_action_items);
                     }
-                }
-                let (reply, event) = match core {
-                    Some(core) => protocol.serve(&core, request, origin).await,
-                    None => (
-                        response(
-                            StatusCode::NOT_FOUND,
-                            "text/plain; charset=utf-8",
-                            vec![],
-                            origin,
-                            None,
-                        ),
-                        None,
-                    ),
-                };
+                    if matches!(
+                        parse_route(&request.uri().to_string()),
+                        Some((Route::Remote { .. }, _))
+                    ) {
+                        let allowed =
+                            if let Some(state) = app.try_state::<crate::state::DesktopState>() {
+                                state
+                                    .settings(|store| store.get())
+                                    .await
+                                    .is_ok_and(|snapshot| {
+                                        protocol.permits_remote_request(
+                                            &request.uri().to_string(),
+                                            snapshot.settings.security.remote_images,
+                                        )
+                                    })
+                            } else {
+                                false
+                            };
+                        if !allowed {
+                            core = None;
+                        }
+                    }
+                    match core {
+                        Some(core) => protocol.serve(&core, request, origin).await,
+                        None => (not_found(origin), None),
+                    }
+                });
+                let (reply, event) = work.await.unwrap_or_else(|_| (not_found(origin), None));
+                let app = reply_app;
                 if let Some(event) = event {
                     match event {
                         ProtocolEvent::Link(link) => {
@@ -282,6 +283,16 @@ impl ProtocolEvent {
 
 /// Inverts the whole page, then inverts images back so photos keep their colors.
 /// The canvas color is the inverse of the app's near-black background.
+fn not_found(origin: &str) -> Response<Vec<u8>> {
+    response(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        vec![],
+        origin,
+        None,
+    )
+}
+
 const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
 
 #[derive(Debug, PartialEq, Eq)]

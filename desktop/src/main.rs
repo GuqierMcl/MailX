@@ -278,6 +278,7 @@ fn main() {
                 let diagnostics = diagnostics::Diagnostics::start(path);
                 let sink = diagnostics.sink();
                 sink(mailx_core::diagnostics::DiagnosticEvent::Startup);
+                diagnostics::record_panics(sink.clone());
                 app.manage(diagnostics);
                 Arc::new(DesktopEvents {
                     ui: events,
@@ -427,6 +428,7 @@ fn main() {
             action_items::mail_get_calendar_items,
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
+            diagnostics::diagnostics_report_ui_failure,
             action_items::mail_open_action_item_calendar,
             action_items::mail_save_action_item_ics,
             action_items::mail_copy_action_item_text,

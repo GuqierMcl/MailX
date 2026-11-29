@@ -132,7 +132,7 @@ export function useEmailActionItems(
     if (!emailId || !hasBody || localOnly) return
     let alive = true
     client.getCalendarItems(emailId).then(
-      (items) => { if (alive && currentEmailId.current === emailId) setIcsItems(items) },
+      (items) => { if (alive && currentEmailId.current === emailId && Array.isArray(items)) setIcsItems(items) },
       () => undefined,
     )
     return () => { alive = false }
@@ -144,7 +144,7 @@ export function useEmailActionItems(
       (cached: CachedEmailActionItems | null) => {
         if (currentEmailId.current !== id) return
         setAiLoaded(true)
-        if (cached) setAiItems(cached.items)
+        if (Array.isArray(cached?.items)) setAiItems(cached.items)
       },
       () => {
         if (currentEmailId.current === id) setAiLoaded(true)
@@ -289,7 +289,7 @@ export function useEmailActionItems(
     showEmptyNotice,
     autoExtract: prefs.autoExtract,
     editingItem,
-    setL1Items: setL1ItemsState,
+    setL1Items: (items) => setL1ItemsState(Array.isArray(items) ? items : []),
     openItem,
     closeDialog: () => setEditingItem(null),
     extract: (fresh = false) => beginExtract(fresh, true),

@@ -96,6 +96,7 @@ import type {
   TranslationTest,
   DiscoverEwsSettings,
   EwsSettingsDiscovery,
+  UiArea,
 } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
 import type { McpAgent, McpAgentId, McpClientConfig, McpDiagnostic, McpSetupResult, McpStatus } from '@/features/mcp/types'
@@ -550,6 +551,8 @@ export interface MailxClient {
   removeMcpAgent(id: McpAgentId): Promise<McpSetupResult>
   /** Checks the bridge using initialize/tools/list without reading mail. */
   diagnoseMcp(): Promise<McpDiagnostic>
+  /** Logs that an area of the interface failed to render; only its name is sent. */
+  reportUiFailure(area: UiArea): Promise<void>
   /** Status changes: connections coming and going, start failures, stop. */
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
@@ -954,6 +957,7 @@ export function createDesktopClient(): MailxClient {
     setupMcpAgent: (id, replace = false) => call<McpSetupResult>('mcp_agent_setup', { id, replace }),
     removeMcpAgent: (id) => call<McpSetupResult>('mcp_agent_remove', { id }),
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
+    reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
   }
 }

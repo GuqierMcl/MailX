@@ -18,8 +18,12 @@ pub const MAX_ICS_EVENTS_PER_MESSAGE: usize = 16;
 
 /// Extracts deduplicated L0 calendar events from a raw RFC 5322 / MIME email.
 /// Oversized or malformed calendar parts are silently skipped so they never
-/// block normal email rendering.
+/// block normal email rendering; a failure while parsing yields no events.
 pub fn extract_ics_from_eml(raw: &[u8]) -> Vec<DetectedActionItem> {
+    crate::diagnostics::addon(|| extract(raw), Vec::new)
+}
+
+fn extract(raw: &[u8]) -> Vec<DetectedActionItem> {
     let Some(message) = MessageParser::default().parse(raw) else {
         return Vec::new();
     };
@@ -102,11 +106,19 @@ pub fn parse_ics(ics: &str) -> Vec<DetectedActionItem> {
             continue;
         }
         if in_vevent {
-            if trimmed.len() > 6 && trimmed[..6].eq_ignore_ascii_case("BEGIN:") {
+            if trimmed.len() > 6
+                && trimmed
+                    .get(..6)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("BEGIN:"))
+            {
                 in_nested += 1;
                 continue;
             }
-            if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("END:") {
+            if trimmed.len() > 4
+                && trimmed
+                    .get(..4)
+                    .is_some_and(|head| head.eq_ignore_ascii_case("END:"))
+            {
                 in_nested = in_nested.saturating_sub(1);
                 continue;
             }
@@ -298,7 +310,7 @@ fn parse_ics_datetime(value: &str, params: &[(&str, &str)]) -> Option<ParsedDt> 
         .any(|(k, val)| k.eq_ignore_ascii_case("VALUE") && val.eq_ignore_ascii_case("DATE"))
         || v.len() == 8;
     if is_date && v.len() >= 8 {
-        let date = NaiveDate::parse_from_str(&v[..8], "%Y%m%d").ok()?;
+        let date = NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok()?;
         return Some(ParsedDt {
             iso: date.format("%Y-%m-%d").to_string(),
             all_day: true,
@@ -803,5 +815,14 @@ END:VCALENDAR\r\n";
         .unwrap();
         assert!(exported.contains("DTSTART;VALUE=DATE:20261203\r\n"));
         assert!(exported.contains("DTEND;VALUE=DATE:20261204\r\n"));
+    }
+
+    #[test]
+    fn multibyte_lines_and_dates_inside_an_event_are_skipped() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:周会\r\nDTSTART:20261203T100000Z\r\nZoom会议链接\r\nAB会议\r\nDUE;VALUE=DATE:2026年11月\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let items = parse_ics(ics);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "周会");
+        assert!(parse_ics_datetime("2026年11月", &[("VALUE", "DATE")]).is_none());
     }
 }

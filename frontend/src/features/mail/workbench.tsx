@@ -1,5 +1,8 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -1034,6 +1037,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         rail={<MailRail {...sidebarProps} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (
+          <FailureBoundary area="assistant" onFailure={reportFailureTo(client)}>
           <AssistantIsland
             client={client}
             service={assistant.service}
@@ -1050,6 +1054,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             focusToken={assistantFocus}
             ask={assistantAsk}
           />
+          </FailureBoundary>
         ) : undefined}
       >
         <TitleBarActions side="center">
@@ -1280,6 +1285,12 @@ export function Workbench({ client }: { client: MailxClient }) {
             ) : selecting ? (
               <SelectionSummary items={selection.items} accounts={displayAccounts} />
             ) : (
+            <FailureBoundary
+              key={`${opened?.id ?? ''}:${body.identity}`}
+              area="readingPane"
+              onFailure={reportFailureTo(client)}
+              fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
+            >
             <EmailView
               verification={verification}
               hidden={readerHidden}
@@ -1315,6 +1326,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               ) : undefined}
               onArchive={body.email && canArchive(body.email.summary, folders) ? (email, archive) => void archiveEmail(email, archive) : undefined}
             />
+            </FailureBoundary>
             )}
           </ResizablePanel>
         </ResizablePanelGroup>

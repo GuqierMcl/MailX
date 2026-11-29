@@ -100,6 +100,7 @@ pub(crate) fn url_allowed(url: &tauri::Url) -> bool {
 
 /// Commands only the main window may call.
 const MAIN_ONLY: &[&str] = &[
+    "diagnostics_report_ui_failure",
     "app_get_startup_status",
     "app_retry_startup",
     "app_get_lifecycle",
@@ -728,6 +729,7 @@ mod tests {
             ("updater_cancel", true, false),
             ("updater_restart", true, false),
             ("updater_open_link", true, false),
+            ("diagnostics_report_ui_failure", true, false),
         ];
         for (command, by_main, by_composer) in table {
             assert_eq!(command_allowed(main, command), by_main, "main {command}");

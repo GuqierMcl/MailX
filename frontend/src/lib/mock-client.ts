@@ -1482,6 +1482,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       mcpAgents = mcpAgents.map((item) => item.id === id ? { ...item, configuration: 'missing' } : item)
       return { state: 'removed', agent: structuredClone(mcpAgents.find((item) => item.id === id)!) }
     },
+    reportUiFailure: async () => undefined,
     diagnoseMcp: async () => mcpStatus.state === 'running' ? { ok: true, code: 'ready', toolCount: 25 } : { ok: false, code: 'disabled' },
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
     // The consent is the assistant's own (granted by `assistantGrantConsent`), never part of a settings write.

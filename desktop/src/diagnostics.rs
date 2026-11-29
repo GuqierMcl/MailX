@@ -94,6 +94,50 @@ impl Diagnostics {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UiFailureArgs {
+    area: mailx_core::diagnostics::UiArea,
+}
+
+/// The interface reports that one of its areas failed to render and fell back.
+/// Only the area's name is accepted, never an error message or stack.
+#[tauri::command]
+pub(crate) fn diagnostics_report_ui_failure(
+    window: tauri::WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<mailx_core::ApiResult<()>, ()> {
+    use tauri::Manager;
+    Ok(crate::commands::respond(
+        crate::commands::authorize(&window, "diagnostics_report_ui_failure")
+            .and_then(|_| crate::commands::parse::<UiFailureArgs>(request.body()))
+            .map(|args| {
+                if let Some(logs) = window.app_handle().try_state::<Diagnostics>() {
+                    (logs.sink())(DiagnosticEvent::UiFailure { area: args.area });
+                }
+            }),
+    ))
+}
+
+/// Records every panic's source location, then runs the previous hook. Add-ons
+/// recover from their own panics (`mailx_core::diagnostics::addon`), so this
+/// is the only trace those leave. The message is never logged: it can quote mail.
+pub(crate) fn record_panics(sink: DiagnosticSink) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(location) = info.location() {
+            sink(DiagnosticEvent::Panic {
+                location: mailx_core::diagnostics::panic_location(
+                    location.file(),
+                    location.line(),
+                    location.column(),
+                ),
+            });
+        }
+        previous(info);
+    }));
+}
+
 impl Drop for Diagnostics {
     fn drop(&mut self) {
         self.stop();

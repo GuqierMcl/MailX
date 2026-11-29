@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { reportFailureTo } from '@/lib/report-failure'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Delayed } from '@/components/ui/delayed'
@@ -288,9 +290,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   return <div className="flex min-h-0 flex-1 flex-col gap-2">
     {error && <ErrorNotice message={t(error.operation === 'link' ? 'mail:openBodyLinkFailed' : 'mail:retryImagesFailed')} detail={errorDetail(error.cause)} />}
-    <ImageFailures statuses={imageStatuses} showing={showing} settled={imagesSettled}
-      disabled={retrying || cooldown || imageStatuses.some((status) => status.loading)} onRetry={() => { void retryImages() }}
-      onInspect={() => setInspection((value) => value + 1)} />
+    <FailureBoundary area="imageStatus" onFailure={reportFailureTo(client)} resetKey={documentToken}>
+      <ImageFailures statuses={imageStatuses} showing={showing} settled={imagesSettled}
+        disabled={retrying || cooldown || imageStatuses.some((status) => status.loading)} onRetry={() => { void retryImages() }}
+        onInspect={() => setInspection((value) => value + 1)} />
+    </FailureBoundary>
     {!documentToken ? <BodySkeleton /> :
       <iframe key={documentToken} title={title ?? t('mail:htmlBody')} sandbox="" referrerPolicy="no-referrer"
         src={bodyDocumentUrl(emailId, documentToken, dark)} className="min-h-0 w-full flex-1 border-0 bg-white"
