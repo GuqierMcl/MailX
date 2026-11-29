@@ -17,6 +17,7 @@
 | [邮箱服务商兼容层](provider-compatibility.md) | 主干接口与服务商模块边界、服务商识别、已发送副本身份与对账 |
 | [写信与发送](sending.md) | 富文本草稿、写信窗口、附件与内嵌图片、SMTP 队列与已发送副本 |
 | [存储与搜索](storage-search.md) | 数据身份、表结构、缓存、全文索引和一致性备份 |
+| [阅读优先](reading-first.md) | Implemented：附加功能出错只影响自己，前后端兜底、钩子隔离、日志与测试要求 |
 | [网络与安全](network-security.md) | 代理、OAuth、密钥、HTML、日志和外部数据访问 |
 | [远程图片调研与优化](remote-image-loading.md) | Implemented：外部项目证据、图片兼容、代理信任策略；真实代理矩阵待补 |
 | [工具层与调用入口](agent-tools.md) | 共享工具、授权和结果整形；本地 MCP 已接入，内置 Agent 与远程 MCP 待接入 |

@@ -16,6 +16,7 @@
 - 数据库启动与迁移：阅读[应用数据库版本化迁移与启动](architecture/database-migrations.md)，迁移覆盖账号、邮件缓存、草稿、发件箱、全文索引与邮件整理等状态；具体编号清单以 `core/src/storage/migrations.rs` 为准，启动准入和失败重试已实现。
 - 桌面后台运行：阅读[关闭窗口、托盘与退出](architecture/desktop-lifecycle.md)，默认每次询问、平台差异和草稿安全退出已有实现，三平台实机证据分别记录。
 - 修改界面：先看[界面设计语言](architecture/ui-design.md)，了解画布与岛屿结构、无分割线约定和外壳组件。
+- 开发阅读区附加功能：先看[阅读优先](architecture/reading-first.md)，附加功能出错时不能影响基础阅读。
 - 国际化适配：查看[中英文文本适配](architecture/internationalization.md)，首版已实现界面与错误文本、语言设置、多窗口同步及 Rust 通知 / 引用模板；三平台打包体验与原生通知待验，日期等区域格式化仍为 Planned。
 - 邮件翻译：阅读[邮件翻译](architecture/translation.md)，了解数据披露与同意、分段回写的安全不变量、专用网络路由、缓存与限额；仅有自动测试，真实服务与桌面手测证据见验证指引。
 - 自建 Exchange：阅读[Exchange EWS 接入](architecture/exchange-ews.md)，了解独立账号入口、自动发现的目标授权、凭据信任与共享收发边界。

@@ -48,7 +48,7 @@
   - `desktop/src/body_protocol.rs` 的处理顺序为：`fold_quotes` → `translate::apply` → **L1 正文标注（原文与译文收件视图均支持）** → `bind_resources`。
   - **绝不把 L1 锚点写入 `message_bodies.sanitized_html`**：避免破坏 `translate::apply` 的片段数量一致性检查（`plans.len() != translations.len()` 会导致译文 404），避免规则微调触发全库重渲染，也避免将依赖当前时区的推算结果固化进静态缓存。
   - 跳过 `fold_quotes` 生成的 `<details>` 折叠引用块；译文视图同样绑定 `/action/` 路由并响应点击。
-  - **失败不影响阅读**：L1 是阅读的附加能力。`annotate_html` 内部任何 panic 都被捕获，原样返回传入的 HTML 且不产生条目，正文照常显示、只是没有高亮。规则内的字符串截取必须落在字符边界上（用 `str::get` 等不会 panic 的写法），不能依赖这层兜底。
+  - **失败不影响阅读**：L1 是阅读的附加能力，遵循[阅读优先](reading-first.md)。`annotate_html` 内部任何 panic 都被捕获，原样返回传入的 HTML 且不产生条目，正文照常显示、只是没有高亮。规则内的字符串截取必须落在字符边界上（用 `str::get` 等不会 panic 的写法），不能依赖这层兜底。
 - **扫描目标**：
   1. **日期与时间短语（中英文）**：绝对日期时间（`2026年12月3日 14:30`、`12月3日下午3点`、`2026-12-03 14:00`、`Dec 3, 2026 at 2:30 PM`）、相对日期与时间（`明天上午10点`、`下周三 15:00`、`tomorrow at 2pm`、`next Friday`）、附带明确截止语境的日期（`截止到 12月5日`、`周五前`、`due by Friday`）。
   2. **强行动信号的无日期待办短语（中英文）**：仅匹配具备明确动作对象或强祈使结构的紧凑短语（例如“需签署 / 审批 / 提交 / 付款 / 确认合同”、“Action item: …”、“TODO: …”、“Please sign / submit / approve / review …”）。

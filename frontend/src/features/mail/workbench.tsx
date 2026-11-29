@@ -28,8 +28,6 @@ import { useLocalDate } from './use-local-date'
 import { ConversationFrame, type ThreadMode } from './conversation-view'
 import { EmailView, RemoveLocalCopyDialog } from './email-view'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
-import { useEmailSummary } from './summary/use-email-summary'
-import { useEmailTranslation } from './translation/use-email-translation'
 import { emailQuery } from './format'
 import { NAV_DEFAULT } from '@/features/shell/nav-width'
 import { clampListWidth, LIST_DEFAULT, LIST_MIN, READER_MIN } from '@/features/shell/layout-defaults'
@@ -65,7 +63,8 @@ import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
 import { useContactAggregation } from './use-contact-aggregation'
 import { useMailStateChanges } from './use-mail-state-changes'
-import { useVerificationCodes } from './use-verification-codes'
+import { ReaderAddons, ReaderAddonSources } from './reader-addons'
+import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
 import { DraftList, OutboxList } from '@/features/outbox/compose-lists'
 import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/compose-details'
@@ -502,10 +501,10 @@ export function Workbench({ client }: { client: MailxClient }) {
       target?.focus({ preventScroll: true })
     }
   }, [listHidden, singleMessage, singlePane])
-  // Translation of the opened message; the toolbar, notice bar, body, consent dialog and palette share it.
-  const translation = useEmailTranslation(client, opened ? body.email : null, () => setSettings({ section: 'translation' }))
-  // The AI summary of the opened message: the toolbar button, its panel and the card share it.
-  const aiSummary = useEmailSummary(client, opened ? body.email : null)
+  // Translation, the AI summary and verification codes run in `ReaderAddonSources`, each under its own
+  // boundary; the palette, list, Now page and reader read them through `ReaderAddons`.
+  const addons = useReaderAddonSlots()
+  const openTranslationSettings = useCallback(() => setSettings({ section: 'translation' }), [])
   // The list only highlights the opened message when it happens to be listed.
   const highlighted = opened && emails.some((email) => email.id === opened.id) ? opened.id : null
   const conversation = useQuery({
@@ -570,7 +569,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (email) removeLocalCopy(email)
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
-  const verification = useVerificationCodes(client, opened && !readerHidden && !selecting && mailView ? body.email?.summary ?? null : null, sourceIdentity, letGo)
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     setOpened((current) => current?.id === email.id ? null : current)
@@ -1061,6 +1059,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={searchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
         <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
+        <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette
           client={client}
           open={paletteOpen}
@@ -1097,9 +1096,11 @@ export function Workbench({ client }: { client: MailxClient }) {
           onOpenAccounts={() => setAccountsTarget({})}
           onAddAccount={() => setAddingAccount(true)}
           onOpenSettings={setSettings}
-          translation={mailView && !selecting && !readerHidden && !inlineShown && translation.available ? translation : null}
+          translation={mailView && !selecting && !readerHidden && !inlineShown && translation?.available ? translation : null}
         />
+        )}</ReaderAddons>
         {activeMailbox.kind === 'now' ? (
+          <ReaderAddons slots={addons}>{({ verification }) => (
           <NowPage
             client={client}
             accounts={displayAccounts}
@@ -1118,8 +1119,9 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenDraft={(id) => void compose.openDraft(id)}
             focusInputToken={askToken}
             openConversation={nowHandoff}
-            verification={verification}
+            verification={verification ?? NO_VERIFICATION_CODES}
           />
+          )}</ReaderAddons>
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
           <div className="min-h-0 flex-1 bg-muted/40" />
@@ -1171,8 +1173,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               data-slot="list-pane"
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
+            <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
-              verification={verification}
+              verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               title={contactView ? contactView.name ?? contactView.address : baseTitle}
               accountName={accounts.find((account) => account.id === selectedAccountId)?.displayName}
@@ -1242,6 +1245,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 }
               })()}
             />
+            )}</ReaderAddons>
             </div>
             )}
           </ResizablePanel>
@@ -1291,8 +1295,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               onFailure={reportFailureTo(client)}
               fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
             >
+            <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
             <EmailView
-              verification={verification}
+              verification={verification ?? undefined}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               key={`${opened?.id ?? ''}:${body.identity}`}
@@ -1307,8 +1312,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDownload={body.download}
               onRespond={(kind, intent) => opened && void compose.respond(opened.id, kind, intent)}
               onRemoveLocal={removeLocalCopy}
-              translation={translation}
-              aiSummary={aiSummary}
+              translation={translation ?? undefined}
+              aiSummary={summary ?? undefined}
               onAskAi={openAssistant}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               onDelete={deleteEmail.request}
@@ -1326,6 +1331,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               ) : undefined}
               onArchive={body.email && canArchive(body.email.summary, folders) ? (email, archive) => void archiveEmail(email, archive) : undefined}
             />
+            )}</ReaderAddons>
             </FailureBoundary>
             )}
           </ResizablePanel>
@@ -1337,7 +1343,17 @@ export function Workbench({ client }: { client: MailxClient }) {
       </ShellLayout>
       </AvatarSourceProvider>
       {dialog}
-      <TranslationConsentDialog translation={translation} />
+      <ReaderAddonSources
+        slots={addons}
+        client={client}
+        email={opened ? body.email : null}
+        codesReader={opened && !readerHidden && !selecting && mailView ? body.email?.summary ?? null : null}
+        sourceIdentity={sourceIdentity}
+        onCodeHidden={letGo}
+        openTranslationSettings={openTranslationSettings}
+        onFailure={reportFailureTo(client)}
+      />
+      <ReaderAddons slots={addons}>{({ translation }) => translation && <TranslationConsentDialog translation={translation} />}</ReaderAddons>
       <ShortcutHelpDialog
         open={helpOpen}
         onOpenChange={setHelpOpen}
