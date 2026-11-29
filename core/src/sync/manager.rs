@@ -201,10 +201,8 @@ impl Shared {
         let Some(service) = self.service.upgrade() else {
             return;
         };
-        let tasks = service
-            .lock()
-            .ok()
-            .and_then(|service| service.backfill_tasks().ok())
+        let tasks = crate::accounts::lock_service(&service)
+            .backfill_tasks()
             .unwrap_or_default();
         self.events.emit(&CoreEvent::Backfill(tasks));
     }
@@ -782,9 +780,7 @@ impl SyncManager {
         let Some(service) = self.shared.service.upgrade() else {
             return;
         };
-        let Ok(service) = service.lock() else {
-            return;
-        };
+        let service = crate::accounts::lock_service(&service);
         let Ok(account) = service.sync_identity(account_id) else {
             return;
         };
@@ -1242,9 +1238,7 @@ pub(super) async fn with_store<T: Send + 'static>(
     let shared = shared.clone();
     let token = token.clone();
     tokio::task::spawn_blocking(move || {
-        let mut service = service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let mut service = crate::accounts::lock_service(&service);
         let account = service.sync_identity(&token.account_id)?;
         if account.mailbox_source_id != token.source || account.revision != token.revision {
             return Err(SyncError::Stale);

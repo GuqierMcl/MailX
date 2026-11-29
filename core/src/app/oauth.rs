@@ -144,9 +144,7 @@ impl MailxCore {
         let account_id = input.account_id.clone();
         let expected_revision = input.expected_revision;
         let (request, route) = tokio::task::spawn_blocking(move || {
-            service
-                .lock()
-                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            crate::accounts::lock_service(&service)
                 .prepare_oauth_reauthorization(&account_id, expected_revision)
         })
         .await
@@ -193,12 +191,7 @@ impl MailxCore {
         }
         let service = self.service.clone();
         let managers = tokio::task::spawn_blocking(move || {
-            Ok::<_, AppError>(
-                service
-                    .lock()
-                    .map_err(|_| AppError::new(ErrorCode::Internal))?
-                    .oauth_managers_for_shutdown(),
-            )
+            Ok::<_, AppError>(crate::accounts::lock_service(&service).oauth_managers_for_shutdown())
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
@@ -257,10 +250,11 @@ impl MailxCore {
         );
         let service = self.service.clone();
         let created = tokio::task::spawn_blocking(move || {
-            service
-                .lock()
-                .map_err(|_| AppError::new(ErrorCode::Internal))?
-                .create_oauth(request, target.authorization, target.registration)
+            crate::accounts::lock_service(&service).create_oauth(
+                request,
+                target.authorization,
+                target.registration,
+            )
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal));
@@ -290,15 +284,12 @@ impl MailxCore {
             .map_err(error)?;
         let service = self.service.clone();
         let account = tokio::task::spawn_blocking(move || {
-            service
-                .lock()
-                .map_err(|_| AppError::new(ErrorCode::Internal))?
-                .reauthorize_oauth(
-                    &completed.account_id,
-                    completed.expected_revision,
-                    completed.authorization,
-                    completed.registration,
-                )
+            crate::accounts::lock_service(&service).reauthorize_oauth(
+                &completed.account_id,
+                completed.expected_revision,
+                completed.authorization,
+                completed.registration,
+            )
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;

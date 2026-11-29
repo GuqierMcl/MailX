@@ -187,10 +187,7 @@ async fn lookup(
 ) -> Result<Option<EwsItem>, AppError> {
     let service = service.clone();
     tokio::task::spawn_blocking(move || {
-        service
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .ews_item(&target, uid)
+        crate::accounts::lock_service(&service).ews_item(&target, uid)
     })
     .await
     .map_err(|_| AppError::new(ErrorCode::Internal))?

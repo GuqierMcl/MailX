@@ -29,9 +29,27 @@ use crate::{
     storage::{Storage, encode, proxy_endpoint},
 };
 use model::*;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use types::*;
 use uuid::Uuid;
+
+/// Locks the shared service. A panic while another caller held the lock
+/// poisons it, and failing every later call would leave mail unreadable until
+/// a restart. The service keeps its state in the database, where an
+/// interrupted transaction rolls back, so it is safe to use again: roll back
+/// anything still open, clear the poison and carry on. The panic itself is
+/// already in the diagnostic log.
+pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, AccountService> {
+    service.lock().unwrap_or_else(|poisoned| {
+        let guard = poisoned.into_inner();
+        guard.storage.end_interrupted_transaction();
+        service.clear_poison();
+        guard
+    })
+}
 
 /// Synchronous application service. Hosts must run it off their UI/event thread.
 /// Opening owns the data-directory lock until this service is dropped.
@@ -1010,3 +1028,46 @@ fn canonical_config(
 
 #[cfg(test)]
 mod oauth_e2e_tests;
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::secrets::test_support::MemorySecrets;
+
+    #[test]
+    fn a_panic_while_holding_the_service_keeps_later_calls_working() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let service = Arc::new(Mutex::new(
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap(),
+        ));
+        let held = service.clone();
+        let crashed = std::thread::spawn(move || {
+            let guard = held.lock().unwrap();
+            guard
+                .storage
+                .db
+                .execute_batch("BEGIN; CREATE TABLE interrupted_write (value INTEGER);")
+                .unwrap();
+            panic!("bug while holding the service");
+        })
+        .join();
+        assert!(crashed.is_err());
+        assert!(service.is_poisoned());
+
+        let recovered = lock_service(&service);
+        assert!(recovered.list().unwrap().is_empty());
+        assert!(recovered.storage.db.is_autocommit());
+        let leftover: i64 = recovered
+            .storage
+            .db
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'interrupted_write'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover, 0);
+        drop(recovered);
+        assert!(!service.is_poisoned());
+    }
+}

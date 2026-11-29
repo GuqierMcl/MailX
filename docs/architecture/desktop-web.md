@@ -6,7 +6,7 @@
 
 当前 `desktop/` 加载 Vite 构建产物，直接依赖 `core/`，装配账号服务、系统凭据库与受限账号 IPC。前端是由 shadcn 组件构成的账号导航、列表和配置详情，保存配置不连接邮箱。实际命令见[应用 API](../contracts/app-api.md)，启动方式见[开发指南](../development/README.md)。
 
-桌面以产品名命名的 `MailX` 目录作为 user-data-dir（Tauri `app_data_dir()` 的同级，不含 identifier），向核心注入该目录和 SecretStore。宿主启动时在阻塞线程打开核心，取得 `mailx.lock`，打开并校验 `mailx.sqlite3`，恢复凭证更新后才发布 `Ready` 和配置读写。同步 AccountService 由宿主在阻塞线程调用，以互斥访问保证串行执行，避免数据库或系统凭据操作阻塞 UI 线程。打开失败不会缓存半初始化服务；用户解锁凭据库后可以重试。
+桌面以产品名命名的 `MailX` 目录作为 user-data-dir（Tauri `app_data_dir()` 的同级，不含 identifier），向核心注入该目录和 SecretStore。宿主启动时在阻塞线程打开核心，取得 `mailx.lock`，打开并校验 `mailx.sqlite3`，恢复凭证更新后才发布 `Ready` 和配置读写。同步 AccountService 由宿主在阻塞线程调用，以互斥访问保证串行执行，避免数据库或系统凭据操作阻塞 UI 线程。所有调用经 `accounts::lock_service` 取锁：某次调用持锁时 panic 会让锁中毒，取锁时回滚仍未结束的事务、清除中毒标记后继续使用，不让后续所有调用失败到重启；服务的状态在数据库里，中断的事务会回滚，panic 位置由诊断日志记录。打开失败不会缓存半初始化服务；用户解锁凭据库后可以重试。
 
 启动状态以 `Initializing / Ready / Failed` 同时控制界面和业务 IPC。Ready 前账号命令返回 `coreNotReady`，前端不会挂载账号页面。
 

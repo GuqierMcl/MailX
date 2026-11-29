@@ -168,28 +168,21 @@ pub(crate) async fn push_changes(
 
 impl Queue for Mutex<AccountService> {
     fn finish(&self, change: &PendingChange) -> Result<(), AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
+        crate::accounts::lock_service(self)
             .finish_flag_change(&change.message_id, change.flag, change.wanted)
             .map(|_| ())
     }
 
     fn retry(&self, change: &PendingChange) -> Result<(), AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .retry_flag_change(&change.message_id, change.flag)
+        crate::accounts::lock_service(self).retry_flag_change(&change.message_id, change.flag)
     }
 
     fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .mark_folder_unflaggable(folder_id)
+        crate::accounts::lock_service(self).mark_folder_unflaggable(folder_id)
     }
 
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .mark_folder_flaggable(folder_id)
+        crate::accounts::lock_service(self).mark_folder_flaggable(folder_id)
     }
 }
 
@@ -216,21 +209,15 @@ pub(crate) trait DeletionQueue: Send + Sync {
 
 impl DeletionQueue for Mutex<AccountService> {
     fn deleted(&self, message_ids: &[String]) -> Result<(), AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .finish_deletions(message_ids)
+        crate::accounts::lock_service(self).finish_deletions(message_ids)
     }
 
     fn deletion_failed(&self, message_ids: &[String]) -> Result<u32, AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .deletion_attempt_failed(message_ids)
+        crate::accounts::lock_service(self).deletion_attempt_failed(message_ids)
     }
 
     fn deletion_impossible(&self, message_ids: &[String]) -> Result<(), AppError> {
-        self.lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?
-            .abandon_deletions(message_ids)
+        crate::accounts::lock_service(self).abandon_deletions(message_ids)
     }
 }
 
@@ -345,9 +332,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     let id = account_id.to_owned();
     let service_for_read = service.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        let mut service = service_for_read
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut service = crate::accounts::lock_service(&service_for_read);
         let changes: Vec<PendingChange> = service
             .pending_flag_changes(&id, BATCH)?
             .into_iter()
@@ -430,10 +415,13 @@ async fn next_deletion_in(
 ) -> Option<Duration> {
     let service = service.clone();
     let id = account_id.to_owned();
-    let due =
-        tokio::task::spawn_blocking(move || service.lock().ok()?.next_deletion_due(&id).ok()?)
-            .await
-            .ok()??;
+    let due = tokio::task::spawn_blocking(move || {
+        crate::accounts::lock_service(&service)
+            .next_deletion_due(&id)
+            .ok()?
+    })
+    .await
+    .ok()??;
     Some((due - Utc::now()).to_std().unwrap_or(Duration::ZERO))
 }
 

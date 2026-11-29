@@ -359,9 +359,7 @@ impl MailxCore {
             let account_id = request.account_id.clone();
             let prepare_control = cancelled.clone();
             let plans = tokio::task::spawn_blocking(move || {
-                let service = service
-                    .lock()
-                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let service = crate::accounts::lock_service(&service);
                 check_active(&prepare_control, deadline)?;
                 if service.sync_identity(&account_id)?.revision != revision {
                     return Err(AppError::new(ErrorCode::Conflict));
@@ -423,9 +421,7 @@ impl MailxCore {
             let account_id = request.account_id.clone();
             let final_control = cancelled.clone();
             tokio::task::spawn_blocking(move || {
-                let service = service
-                    .lock()
-                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                let service = crate::accounts::lock_service(&service);
                 check_active(&final_control, deadline)?;
                 if service.sync_identity(&account_id)?.revision != revision {
                     return Err(AppError::new(ErrorCode::Conflict));

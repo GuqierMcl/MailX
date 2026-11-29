@@ -373,7 +373,7 @@ impl MailxCore {
             let service = self.service.clone();
             let id = email_id.clone();
             let admitted = tokio::task::spawn_blocking(move || {
-                let service = service.lock().map_err(|_| internal())?;
+                let service = crate::accounts::lock_service(&service);
                 eligible(&service, &id, true)
             })
             .await
@@ -390,7 +390,7 @@ impl MailxCore {
             let service = self.service.clone();
             let codes = self.notification_codes.clone();
             tokio::task::spawn_blocking(move || {
-                let service = service.lock().map_err(|_| internal())?;
+                let service = crate::accounts::lock_service(&service);
                 let Some(identity) = eligible(&service, &email_id, true)? else {
                     return Ok(None);
                 };
@@ -445,7 +445,7 @@ impl MailxCore {
         let codes = self.notification_codes.clone();
         let id = email_id.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            let service = service.lock().map_err(|_| internal())?;
+            let service = crate::accounts::lock_service(&service);
             let empty = |state| Prepared::Done(VerificationCodeStatus::empty(id.clone(), state));
             let Some((subject, identity)) = visible_identity(&service, &id)? else {
                 return Ok(empty(VerificationCodeState::Unavailable));
@@ -536,7 +536,7 @@ impl MailxCore {
         let service = self.service.clone();
         let codes = self.notification_codes.clone();
         tokio::task::spawn_blocking(move || {
-            let service = service.lock().map_err(|_| internal())?;
+            let service = crate::accounts::lock_service(&service);
             let Some((_subject, current)) = visible_identity(&service, &email_id)? else {
                 return Ok(VerificationCodeStatus::empty(
                     email_id,
