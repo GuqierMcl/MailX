@@ -18,7 +18,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### ✨ Optimization
 
-- Redesign multi-turn email conversations as one continuous scrollable stream of auto-sized cards so you can keep multiple replies open side by side, fold long middle runs, expand or collapse all messages, and act on each card directly. / 重构多轮邮件对话为统一单滚动条的自适应高度卡片流，支持同时展开多封往来对照阅读、折叠长对话中间已读消息、一键全部展开或折叠以及单卡快捷操作。
+- Redesign multi-turn email conversations as one continuous scrollable stream of auto-sized cards so you can keep multiple replies open side by side, fold long middle runs, expand or collapse all messages, and act on each card directly. / 重构多轮邮件对话为统一单滚动条的自适应高度卡片流，支持同时展开多封往来对照阅读、折叠长对话中间已读消息、一键全部展开或折叠以及单卡快捷操作。 ([#225](https://github.com/GuqierMcl/MailX/pull/225))
 - Extras like summaries, date highlights, verification codes and translation no longer stop an email from showing when they fail; the email shows without them, and the error is written to the diagnostic log. / 摘要、日期高亮、验证码、翻译等附加功能出错时不再影响邮件显示，邮件照常显示、只是少了该功能，错误会写进诊断日志。 ([#220](https://github.com/GuqierMcl/MailX/pull/220))
 - If translation, summaries, verification codes or dates and to-dos fail while loading, MailX now keeps the mail list and the email on screen instead of asking you to reload. / 翻译、摘要、验证码或日程与待办加载出错时，邮件列表和正在看的邮件照常显示，不再需要重新加载界面。 ([#224](https://github.com/GuqierMcl/MailX/pull/224))
 
