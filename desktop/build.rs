@@ -181,6 +181,7 @@ fn main() {
             "mcp_agent_setup",
             "mcp_agent_remove",
             "mcp_diagnose",
+            "diagnostics_report_ui_failure",
         ]),
     ))
     .expect("failed to prepare the MailX desktop host");

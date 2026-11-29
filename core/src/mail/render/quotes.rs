@@ -29,8 +29,13 @@ const MAX_ATTRIBUTION_CHARS: usize = 300;
 type Ref<'a> = NodeRef<'a, Node>;
 
 /// Fold the trailing quoted message of `html` behind a native `<details>`.
-/// Returns the input unchanged when nothing is recognized or it is too large.
+/// Returns the input unchanged when nothing is recognized, it is too large, or
+/// folding fails: folding is an add-on and must never cost the body.
 pub fn fold_quotes(html: &str, label: &str) -> String {
+    crate::diagnostics::addon(|| fold(html, label), || html.to_owned())
+}
+
+fn fold(html: &str, label: &str) -> String {
     if label.is_empty() || html.len() > MAX_INPUT_BYTES || html.trim().is_empty() {
         return html.to_owned();
     }

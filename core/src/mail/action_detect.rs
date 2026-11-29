@@ -38,7 +38,22 @@ pub struct TextSpanMatch {
 /// Annotates safe text nodes in an already-sanitized HTML fragment with
 /// `<a data-mailx-action="<idx>" class="mailx-detected-action" title="...">`
 /// and returns the modified HTML along with the ordered list of detected items.
+///
+/// Detection is an optional enhancement of reading: should it fail on some
+/// input, the HTML comes back unchanged with no items, so the body still shows.
 pub fn annotate_html(
+    html: &str,
+    subject: &str,
+    reference_rfc3339: Option<&str>,
+    max_items: usize,
+) -> (String, Vec<DetectedActionItem>) {
+    crate::diagnostics::addon(
+        || annotate(html, subject, reference_rfc3339, max_items),
+        || (html.to_owned(), Vec::new()),
+    )
+}
+
+fn annotate(
     html: &str,
     subject: &str,
     reference_rfc3339: Option<&str>,
@@ -292,7 +307,10 @@ fn parse_hm_time(s: &str) -> Option<(NaiveTime, usize)> {
     }
     let rest = &s[i..];
     // Optional "at "
-    let rest = if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("at ") {
+    let rest = if rest
+        .get(..3)
+        .is_some_and(|head| head.eq_ignore_ascii_case("at "))
+    {
         i += 3;
         &s[i..]
     } else {
@@ -397,9 +415,7 @@ fn adjust_hour(h: u32, period: Option<Period>) -> Option<u32> {
 fn take_ampm(s: &str) -> (Option<Period>, usize) {
     let trimmed = s.trim_start_matches(' ');
     let ws = s.len() - trimmed.len();
-    if trimmed.len() >= 2 {
-        let head = &trimmed[..2];
-        let after = &trimmed[2..];
+    if let (Some(head), Some(after)) = (trimmed.get(..2), trimmed.get(2..)) {
         let boundary = after
             .chars()
             .next()
@@ -1045,5 +1061,36 @@ mod tests {
         assert_eq!(task.len(), 2);
         assert_eq!(task[0].kind, ActionItemKind::Task);
         assert_eq!(task[1].kind, ActionItemKind::Task);
+    }
+
+    #[test]
+    fn text_after_a_date_may_start_with_multibyte_characters() {
+        // A real forwarded QQ birthday mail: "11月22日" followed by ")是…".
+        let html = "<p>今天(11月22日)是你的生日，我们唱了一首歌送给你。</p>";
+        let (annotated, items) = annotate_html(
+            html,
+            "",
+            Some("2026-11-29T15:58:31+08:00"),
+            MAX_DETECTED_ITEMS,
+        );
+        assert_eq!(items.len(), 1);
+        assert!(annotated.contains("是你的生日"), "{annotated}");
+
+        for text in [
+            "周五pmẞ.10(分日",
+            "/下周一30)年meeting",
+            "明天 下午3点",
+            "11月22日 早上",
+        ] {
+            annotate_html(
+                &format!("<p>{text}</p>"),
+                "",
+                Some("2026-11-29T15:58:31+08:00"),
+                MAX_DETECTED_ITEMS,
+            );
+        }
+        assert!(matches!(take_ampm("是"), (None, 0)));
+        assert!(matches!(take_ampm(" pm是"), (Some(Period::Pm), 3)));
+        assert!(parse_hm_time(")是").is_none());
     }
 }

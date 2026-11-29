@@ -91,6 +91,7 @@
   "starred": "Starred",
   "hasAttachment": "Has attachment",
   "openMailFailed": "Could not open message",
+  "readingPaneFailed": "This email couldn't be shown",
   "noMessageSelected": "No message selected",
   "selectMessageHint": "Select a message from the list to read it.",
   "archive": "Archive",

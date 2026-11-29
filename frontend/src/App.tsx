@@ -8,6 +8,10 @@ import { McpTitleIcon } from '@/features/mcp/mcp-title-icon'
 import { UpdateIndicator } from '@/features/updater/update-indicator'
 import { Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { t } from '@/i18n'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { reportFailureTo } from '@/lib/report-failure'
 import { StartupGate } from '@/features/startup/startup-gate'
 import { ComposerApp } from '@/features/composer/composer-app'
 import { TitleBar, TitleBarSlotsProvider } from '@/features/window-chrome/title-bar'
@@ -97,10 +101,18 @@ function App() {
               <UpdaterTitleBar client={client} />
               {/* The island's shadow extends upward onto the title-bar canvas. */}
               <div className="relative min-h-0 flex-1">
-                <StartupGate client={client}>
-                  <PreferencesMenuActions />
-                  <InstalledUpdateNotice client={client} host={windowHost} />
-                </StartupGate>
+                {/* Last resort: the title bar stays usable and the window can reload. */}
+                <FailureBoundary area="app" onFailure={reportFailureTo(client)} fallback={() => (
+                  <div className="absolute inset-0 flex flex-col">
+                    <ErrorNotice layout="centered" message={t('common:appFailed')} detail={t('common:appFailedDetail')}
+                      actionLabel={t('common:reload')} onAction={() => window.location.reload()} />
+                  </div>
+                )}>
+                  <StartupGate client={client}>
+                    <PreferencesMenuActions />
+                    <InstalledUpdateNotice client={client} host={windowHost} />
+                  </StartupGate>
+                </FailureBoundary>
               </div>
             </UpdaterProvider>
           </div>

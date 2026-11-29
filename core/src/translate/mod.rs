@@ -110,8 +110,13 @@ pub fn extract_checked(html: &str, include_quotes: bool) -> Result<Extraction, E
 
 /// `translations[i]` is the wire-format translation of segment `i`, or `None`
 /// to leave it as is. Returns `None` when the count differs from what
-/// `extract` yields for this HTML (stale cache) or the HTML is too large.
+/// `extract` yields for this HTML (stale cache), the HTML is too large, or
+/// applying fails; the original view is unaffected either way.
 pub fn apply(html: &str, include_quotes: bool, translations: &[Option<String>]) -> Option<String> {
+    crate::diagnostics::addon(|| apply_all(html, include_quotes, translations), || None)
+}
+
+fn apply_all(html: &str, include_quotes: bool, translations: &[Option<String>]) -> Option<String> {
     if html.len() > MAX_HTML_BYTES {
         return None;
     }

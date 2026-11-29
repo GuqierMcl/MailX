@@ -14,7 +14,7 @@ import {
   MailReplyAll01Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress } from '@/generated/accounts'
+import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, UiArea } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -28,6 +28,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { IconButton } from '@/components/icon-button'
 import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { reportFailureTo } from '@/lib/report-failure'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -149,9 +151,10 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
   )
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {open && <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} translation={translation} aiSummary={aiSummary} actionItems={actionItems} />}
+      {open && <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} translation={translation} aiSummary={aiSummary} actionItems={actionItems} report={reportFailureTo(client)} />}
       {frame ? frame(content) : content}
       {email && (
+        <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email.summary.id}>
         <ActionItemDialog
           client={client}
           emailSummary={email.summary}
@@ -159,6 +162,7 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
           onClose={actionItems.closeDialog}
           onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
         />
+        </FailureBoundary>
       )}
     </div>
   )
@@ -171,7 +175,7 @@ const RESPOND_ACTIONS = [
   ['forward', 'mail:forward', Forward01Icon],
 ] as const satisfies readonly (readonly ['reply' | 'replyAll' | 'forward', string, IconSvgElement])[]
 
-function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, translation, aiSummary, actionItems }: { translation?: EmailTranslation; aiSummary?: EmailSummaryState; actionItems?: EmailActionItemsState; summary: EmailSummary | null; onFlag: EmailViewProps['onFlag']; onClose: () => void; backButton?: EmailViewProps['backButton']; onRespond: EmailViewProps['onRespond']; onRemoveLocal?: EmailViewProps['onRemoveLocal']; onDelete?: EmailViewProps['onDelete']; onArchive?: EmailViewProps['onArchive'] }) {
+function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, translation, aiSummary, actionItems, report }: { report: (area: UiArea) => void; translation?: EmailTranslation; aiSummary?: EmailSummaryState; actionItems?: EmailActionItemsState; summary: EmailSummary | null; onFlag: EmailViewProps['onFlag']; onClose: () => void; backButton?: EmailViewProps['backButton']; onRespond: EmailViewProps['onRespond']; onRemoveLocal?: EmailViewProps['onRemoveLocal']; onDelete?: EmailViewProps['onDelete']; onArchive?: EmailViewProps['onArchive'] }) {
   useTranslation()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   // A local sent copy has no server message: it cannot be read-flagged, starred, archived or deleted remotely.
@@ -237,8 +241,8 @@ function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLoca
           <HugeiconsIcon icon={StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
         </IconButton>
       </div>}
-      {aiSummary?.available && summary && <SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(summary.from)} />}
-      {translation?.available && !localOnly && <TranslationToolbarGroup translation={translation} />}
+      {aiSummary?.available && summary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(summary.from)} /></FailureBoundary>}
+      {translation?.available && !localOnly && <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}><TranslationToolbarGroup translation={translation} /></FailureBoundary>}
       {!backButton && <IconButton className="ml-auto" label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
         <HugeiconsIcon icon={Cancel01Icon} />
       </IconButton>}
@@ -263,6 +267,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
   useTranslation()
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
+  const report = reportFailureTo(props.client)
   return (
     <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
       <ScrollArea className="max-h-[35%] shrink-0">
@@ -287,10 +292,12 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
         </header>
       </ScrollArea>
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-4 text-sm">
-          {aiSummary && <SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />}
-          <ActionItemsPromptBanner state={actionItems} />
-          <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
-          <VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} />
+          {aiSummary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryCard summary={aiSummary} client={props.client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} /></FailureBoundary>}
+          <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+            <ActionItemsPromptBanner state={actionItems} />
+            <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+          </FailureBoundary>
+          <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
           <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
         </div>
         {attachments.some((attachment) => !attachment.isInline) && <AttachmentList client={props.client} emailId={summary.id} attachments={attachments} />}
@@ -315,7 +322,7 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   if (!body) return (
     <ErrorNotice layout="centered" message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
       actionLabel={t('mail:retry')} onAction={onDownload}>
-      {bodyFailure === 'providerPolicy' && <ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" />}
+      {bodyFailure === 'providerPolicy' && <FailureBoundary area="providerHelp" onFailure={reportFailureTo(client)}><ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" /></FailureBoundary>}
     </ErrorNotice>
   )
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -323,7 +330,7 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
     {body.hasHtml
       ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0}
         onDocumentActions={actionItems.setL1Items} onActionItemClick={actionItems.openItem}
-        banner={translation?.available ? <TranslationBar translation={translation} /> : undefined}
+        banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {
           target: translation.status.targetLanguage, version: translation.generation, showing: translation.translationVisible, onFailed: translation.failBody,
         } : null} />

@@ -328,7 +328,7 @@ macOS、Windows 与 AppImage 支持应用内更新。deb / rpm 请从发布页�
 
 MailX 将诊断日志保存到数据目录的 `logs/` 子目录。macOS 默认路径为 `~/Library/Application Support/MailX/logs/`。如果设置了 `MAILX_DATA_DIR`，请到该目录的 `logs/` 子目录查看。MailX 保留当前的 `diagnostics.jsonl` 和最多四份历史文件 `diagnostics.1.jsonl` 至 `diagnostics.4.jsonl`，每个文件上限为 1 MiB。
 
-MailX 在运行期间记录应用及邮件核心的启动、同步失败、重试与恢复，以及部分 IMAP 响应计数。日志在重启后仍可查看，只有你主动分享才会离开本机。日志不含凭据、邮箱地址、文件夹名称、邮件内容或服务器原始回复。反馈问题时只需附上相关片段。
+MailX 在运行期间记录应用及邮件核心的启动、同步失败、重试与恢复，部分 IMAP 响应计数，以及程序出错的位置。日志在重启后仍可查看，只有你主动分享才会离开本机。日志不含凭据、邮箱地址、文件夹名称、邮件内容或服务器原始回复。反馈问题时只需附上相关片段。
 
 ## 升级与数据保留
 

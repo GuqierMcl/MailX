@@ -239,6 +239,7 @@ fn main() {
         DetectedActionItem,
         ActionItemExportInput,
         CachedEmailActionItems,
+        diagnostics::UiArea,
         StartRun,
         RunKind,
         ChatContext,

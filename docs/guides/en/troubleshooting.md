@@ -44,7 +44,7 @@ Open **Settings → About** for direct links to [GitHub Issues](https://github.c
 - which mail or AI provider you are using;
 - what you did and what happened.
 
-If diagnostic logs are helpful, look in the `logs/` subfolder of your data directory (`diagnostics.jsonl`). Logs only record startup and sync status — no passwords, email addresses or message contents — and a short excerpt around the issue is plenty.
+If diagnostic logs are helpful, look in the `logs/` subfolder of your data directory (`diagnostics.jsonl`). Logs only record startup, sync status and where in the program an error happened — no passwords, email addresses or message contents — and a short excerpt around the issue is plenty.
 
 :::caution
 Never post passwords, authorization codes, real mail content or personal email addresses in public issues. To report a security vulnerability, use the repository's private security channel.
