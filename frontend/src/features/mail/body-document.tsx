@@ -109,16 +109,23 @@ function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, ba
   const translatedClass = autoHeight
     ? cn('flex flex-col', !showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
     : cn('col-start-1 row-start-1 flex min-h-0 flex-col', !showTranslated && 'invisible')
+  const chromePad = autoHeight ? 'px-4' : undefined
   return <div className={cn('flex flex-col gap-2', !autoHeight && 'min-h-0 flex-1')}>
-    {banner}
+    {banner && <div className={chromePad}>{banner}</div>}
     {policy === 'ask' && hasRemoteImages && !granted && !dismissed &&
-      <div role="status" aria-label={t('mail:remoteImagesNotice')} className="flex h-9 w-full shrink-0 items-center gap-3 rounded-md bg-muted px-3 text-xs">
-        <span className="min-w-0 flex-1 truncate" title={t('mail:containsRemoteImages')}>{t('mail:containsRemoteImages')}</span>
-        <label className="flex shrink-0 cursor-pointer items-center gap-1.5"><Checkbox checked={remember} onCheckedChange={(value) => setRemember(value === true)} disabled={update.isPending} />{t('mail:doNotAskAgain')}</label>
-        <Button size="sm" variant="outline" className="h-6 shrink-0 text-xs" onClick={load} disabled={update.isPending}>{update.isPending ? t('mail:savingEllipsis') : t('mail:loadImages')}</Button>
-        <Button size="icon-sm" variant="ghost" className="size-6 shrink-0" aria-label={t('mail:closeRemoteImagesNotice')} onClick={() => setDismissed(true)} disabled={update.isPending}>×</Button>
+      <div className={chromePad}>
+        <div role="status" aria-label={t('mail:remoteImagesNotice')} className="flex h-9 w-full shrink-0 items-center gap-3 rounded-md bg-muted px-3 text-xs">
+          <span className="min-w-0 flex-1 truncate" title={t('mail:containsRemoteImages')}>{t('mail:containsRemoteImages')}</span>
+          <label className="flex shrink-0 cursor-pointer items-center gap-1.5"><Checkbox checked={remember} onCheckedChange={(value) => setRemember(value === true)} disabled={update.isPending} />{t('mail:doNotAskAgain')}</label>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 text-xs" onClick={load} disabled={update.isPending}>{update.isPending ? t('mail:savingEllipsis') : t('mail:loadImages')}</Button>
+          <Button size="icon-sm" variant="ghost" className="size-6 shrink-0" aria-label={t('mail:closeRemoteImagesNotice')} onClick={() => setDismissed(true)} disabled={update.isPending}>×</Button>
+        </div>
       </div>}
-    {update.isError && !dismissed && !granted && <ErrorNotice message={t('mail:settingsSaveFailed')} detail={errorDetail(update.error)} />}
+    {update.isError && !dismissed && !granted && (
+      <div className={chromePad}>
+        <ErrorNotice message={t('mail:settingsSaveFailed')} detail={errorDetail(update.error)} />
+      </div>
+    )}
     {/* Both documents stay mounted so switching is instant; in auto-height mode the hidden variant sits out-of-flow so it never stretches the card. */}
     <div className={autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]'}>
       <div className={originalClass} inert={showTranslated}>
@@ -422,24 +429,29 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     }
   }
 
+  const sessionPad = autoHeight ? 'px-4' : undefined
   return <div className={cn('flex flex-col gap-2', !autoHeight && 'min-h-0 flex-1')}>
     {error && (
-      <ErrorNotice
-        message={t(error.operation === 'link' ? 'mail:openBodyLinkFailed' : 'mail:retryImagesFailed')}
-        detail={errorDetail(error.cause)}
-        actionLabel={error.operation === 'link' && error.cause.code === 'notFound' ? t('mail:retry') : undefined}
-        onAction={error.operation === 'link' && error.cause.code === 'notFound' ? reloadFrame : undefined}
-      />
+      <div className={sessionPad}>
+        <ErrorNotice
+          message={t(error.operation === 'link' ? 'mail:openBodyLinkFailed' : 'mail:retryImagesFailed')}
+          detail={errorDetail(error.cause)}
+          actionLabel={error.operation === 'link' && error.cause.code === 'notFound' ? t('mail:retry') : undefined}
+          onAction={error.operation === 'link' && error.cause.code === 'notFound' ? reloadFrame : undefined}
+        />
+      </div>
     )}
     <FailureBoundary area="imageStatus" onFailure={reportFailureTo(client)} resetKey={documentToken}>
-      <ImageFailures statuses={imageStatuses} showing={showing} settled={imagesSettled}
-        disabled={retrying || cooldown || imageStatuses.some((status) => status.loading)} onRetry={() => { void retryImages() }}
-        onInspect={() => setInspection((value) => value + 1)} />
+      <div className={cn(sessionPad, 'empty:hidden')}>
+        <ImageFailures statuses={imageStatuses} showing={showing} settled={imagesSettled}
+          disabled={retrying || cooldown || imageStatuses.some((status) => status.loading)} onRetry={() => { void retryImages() }}
+          onInspect={() => setInspection((value) => value + 1)} />
+      </div>
     </FailureBoundary>
-    {!documentToken ? <BodySkeleton /> : effectiveAutoHeight ? (
+    {!documentToken ? <div className={sessionPad}><BodySkeleton /></div> : effectiveAutoHeight ? (
       <div ref={containerRef} className="relative w-full">
         {!autoHeightReady && (
-          <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+          <div className={cn('pointer-events-none absolute inset-0 z-10 overflow-hidden', sessionPad)}>
             <BodySkeleton />
           </div>
         )}

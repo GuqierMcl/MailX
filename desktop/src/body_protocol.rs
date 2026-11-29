@@ -305,7 +305,7 @@ const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180d
 /// enabling horizontal scroll on `.mailx-page.mailx-wide` only when content
 /// actually overflows horizontally) avoids creating a subframe scroll layer that
 /// traps trackpad wheel scrolling in macOS WKWebView.
-const AUTOSIZE_CSS: &str = "html,body{height:auto;min-height:0}.mailx-page,.mailx-body{min-height:0}html.mailx-autosize-active,html.mailx-autosize-active body{overflow:hidden}html.mailx-autosize-active .mailx-page.mailx-wide{overflow-x:auto;overflow-y:hidden;overscroll-behavior-y:auto}html.mailx-autosize-clamped,html.mailx-autosize-clamped body{overflow:auto}";
+const AUTOSIZE_CSS: &str = "html,body{height:auto;min-height:0}.mailx-page{min-height:0;padding:6px 16px 8px}.mailx-body{min-height:0;margin:-6px -16px -8px;padding:6px 16px 8px}html.mailx-autosize-active,html.mailx-autosize-active body{overflow:hidden}html.mailx-autosize-active .mailx-page.mailx-wide{overflow-x:auto;overflow-y:hidden;overscroll-behavior-y:auto}html.mailx-autosize-clamped,html.mailx-autosize-clamped body{overflow:auto}";
 
 /// Static host-only height & focus reporter placed in `<head>` before any untrusted
 /// HTML parses. Caches native prototype getters/methods up front to resist DOM

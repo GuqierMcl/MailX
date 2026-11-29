@@ -407,7 +407,7 @@ export function ConversationView({
   const subjectText = threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-muted/40 dark:bg-background">
       {/* Unified fixed top toolbar — acts on the active card, matching single-message muscle memory. */}
       <div className="flex h-12 shrink-0 items-center gap-1 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
         {backButton && (
@@ -660,7 +660,7 @@ function HiddenMiddleRow({ count, onReveal }: { count: number; onReveal: () => v
       <button
         type="button"
         onClick={onReveal}
-        className="rounded-full bg-muted/50 px-3.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="rounded-full bg-card/90 px-3.5 py-1 text-xs text-muted-foreground shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-border/50 transition-colors hover:bg-card hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-card/75 dark:shadow-none dark:ring-white/[0.08] dark:hover:bg-card"
       >
         {t('mail:threadHidden', { count })}
       </button>
@@ -685,10 +685,7 @@ function CollapsedRow({
   return (
     <button
       type="button"
-      className={cn(
-        'flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none',
-        mine ? 'bg-primary/[0.04] hover:bg-primary/[0.08]' : 'bg-muted/25 hover:bg-foreground/5',
-      )}
+      className="flex w-full items-center gap-3 rounded-xl bg-card/90 px-4 py-2.5 text-left text-sm shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-border/50 transition-colors hover:bg-card hover:ring-border/80 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-card/75 dark:shadow-none dark:ring-white/[0.07] dark:hover:bg-card dark:hover:ring-white/[0.14]"
       aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
       onClick={() => onExpand(message)}
     >
@@ -896,12 +893,10 @@ function ExpandedCard({
       }}
       style={lastBodyHeight !== null ? { contentVisibility: 'auto', containIntrinsicSize: `auto ${lastBodyHeight + 130}px` } : undefined}
       className={cn(
-        'flex flex-col rounded-xl transition-colors',
+        'flex flex-col overflow-hidden rounded-xl bg-card transition-shadow',
         isActive
-          ? 'bg-background shadow-xs ring-1 ring-primary/30 ring-inset'
-          : mine
-            ? 'bg-primary/[0.04] hover:bg-primary/[0.06] dark:bg-primary/[0.07] dark:hover:bg-primary/[0.09]'
-            : 'bg-muted/30 hover:bg-muted/40 dark:bg-muted/20 dark:hover:bg-muted/30',
+          ? 'shadow-sm ring-1 ring-primary/30 dark:ring-primary/40'
+          : 'shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-1 ring-border/60 hover:ring-border dark:shadow-none dark:ring-white/[0.08] dark:hover:ring-white/[0.15]',
       )}
     >
       {/* Spark-style compact card header: Sender + inline To summary on left; short time + collapse/more on right. */}
@@ -1035,37 +1030,45 @@ function ExpandedCard({
       )}
 
       {/* Card Body & Add-ons */}
-      <div className="flex flex-col gap-2 px-4 pb-2 text-sm">
+      <div className="flex flex-col gap-2 pb-1 text-sm">
         {isActive && aiSummary && (
-          <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
-            <SummaryCard summary={aiSummary} client={client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
-          </FailureBoundary>
+          <div className="px-4 empty:hidden">
+            <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
+              <SummaryCard summary={aiSummary} client={client} onAsk={onAskAi} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+            </FailureBoundary>
+          </div>
         )}
         {isActive && actionItems && (
-          <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
-            <ActionItemsPromptBanner state={actionItems} />
-            <ActionItemsBar state={actionItems} client={client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
-          </FailureBoundary>
+          <div className="flex flex-col gap-2 px-4 empty:hidden">
+            <FailureBoundary area="actionItems" onFailure={report} resetKey={summary.id}>
+              <ActionItemsPromptBanner state={actionItems} />
+              <ActionItemsBar state={actionItems} client={client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
+            </FailureBoundary>
+          </div>
         )}
         {showVerification && (
-          <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}>
-            <VerificationCodeBar emailId={summary.id} verification={verification} />
-          </FailureBoundary>
+          <div className="px-4 empty:hidden">
+            <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}>
+              <VerificationCodeBar emailId={summary.id} verification={verification} />
+            </FailureBoundary>
+          </div>
         )}
 
         <ImageDetailsSlot.Provider value={imageDetailsSlot}>
           {!bodyMounted || (detailLoading && !email) ? (
-            <div className="flex flex-col gap-2 py-2" role="status" aria-label={t('mail:loadingMail')}>
+            <div className="flex flex-col gap-2 px-4 py-2" role="status" aria-label={t('mail:loadingMail')}>
               <Skeleton className="h-4 w-2/3" />
               <Skeleton className="h-24 w-full" />
             </div>
           ) : detailError && !email ? (
-            <ErrorNotice
-              message={t('mail:openMailFailed')}
-              detail={detailError}
-              actionLabel={t('mail:retry')}
-              onAction={onRetryDetail}
-            />
+            <div className="px-4">
+              <ErrorNotice
+                message={t('mail:openMailFailed')}
+                detail={detailError}
+                actionLabel={t('mail:retry')}
+                onAction={onRetryDetail}
+              />
+            </div>
           ) : email ? (
             <CardBodyContent
               email={email}
@@ -1132,26 +1135,28 @@ function CardBodyContent({
   const { body, summary, bodyFailure } = email
   const report = reportFailureTo(client)
   if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
-    return <BodySkeleton />
+    return <div className="px-4"><BodySkeleton /></div>
   }
   if (!body) {
     return (
-      <ErrorNotice
-        message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
-        actionLabel={t('mail:retry')}
-        onAction={onDownload}
-      >
-        {bodyFailure === 'providerPolicy' && (
-          <FailureBoundary area="providerHelp" onFailure={report}>
-            <ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId} reason="providerPolicy" />
-          </FailureBoundary>
-        )}
-      </ErrorNotice>
+      <div className="px-4">
+        <ErrorNotice
+          message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
+          actionLabel={t('mail:retry')}
+          onAction={onDownload}
+        >
+          {bodyFailure === 'providerPolicy' && (
+            <FailureBoundary area="providerHelp" onFailure={report}>
+              <ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId} reason="providerPolicy" />
+            </FailureBoundary>
+          )}
+        </ErrorNotice>
+      </div>
     )
   }
   return (
     <div className="flex flex-col gap-2">
-      {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
+      {body.truncated && <div className="px-4"><Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert></div>}
       {body.hasHtml ? (
         <BodyDocument
           client={client}
@@ -1175,7 +1180,7 @@ function CardBodyContent({
           } : null}
         />
       ) : (
-        <div className="whitespace-pre-wrap break-words py-1">{body.text || t('mail:bodyEmpty')}</div>
+        <div className="px-4 py-1 whitespace-pre-wrap break-words">{body.text || t('mail:bodyEmpty')}</div>
       )}
     </div>
   )
