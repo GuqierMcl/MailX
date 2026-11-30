@@ -92,6 +92,25 @@ describe('a refused server certificate', () => {
     expect(screen.queryByText(/已信任这台服务器的证书/)).not.toBeInTheDocument()
   })
 
+  it('needs an explicit acknowledgement for a revoked certificate', async () => {
+    const client = testClient()
+    const verify = vi.mocked(client.verifyDraftConnection)
+      .mockResolvedValueOnce({ verificationId, imap: { status: 'failed', stage: 'tls', code: 'certificate', certificate: { ...certificate, problem: 'revoked' } }, smtp: verified })
+      .mockResolvedValueOnce({ verificationId, imap: verified, smtp: verified })
+    await openGenericForm(client)
+    await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
+    await userEvent.click(await screen.findByRole('button', { name: '查看证书' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '这张证书有严重问题' })
+    expect(within(dialog).getByText('这张证书已被签发机构吊销。')).toBeInTheDocument()
+    const trust = within(dialog).getByRole('button', { name: '信任此证书' })
+    expect(trust).toBeDisabled()
+    await userEvent.click(within(dialog).getByRole('checkbox'))
+    expect(trust).toBeEnabled()
+    await userEvent.click(trust)
+    await waitFor(() => expect(verify).toHaveBeenCalledTimes(2))
+    expect(imapOf(client, 1).trustedCertificate).toBe(sha256)
+  })
+
   it('stops being trusted when the server address, port or security changes', () => {
     const draft = changeDraftServer(initialDraft(null), 'imap', 'trustedCertificate', sha256)
     expect(draft.imap.trustedCertificate).toBe(sha256)

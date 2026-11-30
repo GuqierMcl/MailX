@@ -206,7 +206,7 @@ export type ConnectionVerificationStage = "configuration" | "connection" | "tls"
 
 export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
 
-export type CertificateProblem = "nameMismatch" | "expired" | "notYetValid" | "untrustedIssuer" | "other";
+export type CertificateProblem = "nameMismatch" | "expired" | "notYetValid" | "untrustedIssuer" | "revoked" | "badSignature" | "wrongPurpose" | "other";
 
 export type CertificateDetails = { problem: CertificateProblem, subject: string, issuer: string,
 /**

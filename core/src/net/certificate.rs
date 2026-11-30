@@ -68,6 +68,13 @@ pub enum CertificateProblem {
     NotYetValid,
     /// Self-signed, or signed by an authority the system does not trust.
     UntrustedIssuer,
+    /// Withdrawn by its issuer. Trusting it needs the strongest warning.
+    Revoked,
+    /// Its signature does not verify. Trusting it needs the strongest warning.
+    BadSignature,
+    /// Not issued for server authentication, or carries a requirement the
+    /// system cannot honour. Trusting it needs the strongest warning.
+    WrongPurpose,
     Other,
 }
 
@@ -181,21 +188,32 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-/// Certificate errors a user may override by trusting the exact certificate:
-/// a wrong name, an expired or not yet valid certificate, an untrusted issuer.
-/// `Other` stays overridable because the macOS verifier reports self-signed
-/// and expired certificates that way; [`CertificateDetails::describe`] then
-/// reads the real problem from the certificate. Malformed, badly signed,
-/// revoked, wrong-purpose and every other certificate error never are.
+/// Names the certificate error the user is asked about. Custom servers are
+/// the user's decision, so every certificate that can be shown may be
+/// trusted; revoked, badly signed and wrong-purpose ones are named so the
+/// interface can warn hardest. Only a certificate that does not parse is
+/// never offered. The macOS verifier reports self-signed and expired
+/// certificates as `Other`; [`CertificateDetails::describe`] then reads the
+/// real problem from the certificate.
 fn problem_of(error: &CertificateError) -> Option<CertificateProblem> {
     use CertificateError as E;
     Some(match error {
+        // Nothing meaningful can be shown about a certificate that does not parse.
+        E::BadEncoding => return None,
         E::NotValidForName | E::NotValidForNameContext { .. } => CertificateProblem::NameMismatch,
         E::Expired | E::ExpiredContext { .. } => CertificateProblem::Expired,
         E::NotValidYet | E::NotValidYetContext { .. } => CertificateProblem::NotYetValid,
         E::UnknownIssuer => CertificateProblem::UntrustedIssuer,
-        E::Other(_) => CertificateProblem::Other,
-        _ => return None,
+        E::Revoked => CertificateProblem::Revoked,
+        E::BadSignature
+        | E::UnsupportedSignatureAlgorithmContext { .. }
+        | E::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => {
+            CertificateProblem::BadSignature
+        }
+        E::InvalidPurpose | E::InvalidPurposeContext { .. } | E::UnhandledCriticalExtension => {
+            CertificateProblem::WrongPurpose
+        }
+        _ => CertificateProblem::Other,
     })
 }
 
@@ -328,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn only_certificate_validity_problems_can_be_trusted() {
+    fn every_parsable_certificate_problem_can_be_trusted_and_is_named() {
         assert_eq!(
             problem_of(&CertificateError::NotValidForName),
             Some(CertificateProblem::NameMismatch)
@@ -337,17 +355,23 @@ mod tests {
             problem_of(&CertificateError::UnknownIssuer),
             Some(CertificateProblem::UntrustedIssuer)
         );
-        assert_eq!(problem_of(&CertificateError::BadSignature), None);
         assert_eq!(problem_of(&CertificateError::BadEncoding), None);
-        assert_eq!(problem_of(&CertificateError::Revoked), None);
-        assert_eq!(problem_of(&CertificateError::InvalidPurpose), None);
+        // Serious problems stay the user's decision, labelled as such.
         assert_eq!(
-            problem_of(&CertificateError::UnhandledCriticalExtension),
-            None
+            problem_of(&CertificateError::Revoked),
+            Some(CertificateProblem::Revoked)
+        );
+        assert_eq!(
+            problem_of(&CertificateError::BadSignature),
+            Some(CertificateProblem::BadSignature)
+        );
+        assert_eq!(
+            problem_of(&CertificateError::InvalidPurpose),
+            Some(CertificateProblem::WrongPurpose)
         );
         assert_eq!(
             problem_of(&CertificateError::ApplicationVerificationFailure),
-            None
+            Some(CertificateProblem::Other)
         );
     }
 }
