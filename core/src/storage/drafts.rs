@@ -480,10 +480,13 @@ impl Storage {
         self.get_draft(id)
     }
 
+    /// Deletes the draft and its failed and canceled sends in one transaction.
     pub(crate) fn draft_delete(&self, id: &str) -> Result<(), AppError> {
-        if self.db.execute("DELETE FROM drafts WHERE id = ?1", [id])? == 0 {
+        let tx = self.db.unchecked_transaction()?;
+        if !super::outbox::delete_draft_and_dead_sends(&tx, id)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        tx.commit()?;
         Ok(())
     }
 

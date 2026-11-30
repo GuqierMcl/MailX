@@ -612,9 +612,124 @@ async fn a_failed_item_can_be_edited_and_sent_again_with_a_new_message_id() {
     assert_ne!(second.message_id, failed.message_id);
     fx.reaches(&second.id, OutboxState::Accepted).await;
     assert_eq!(connections(&seen), 1);
+    // The earlier failure goes with the draft instead of staying in the
+    // outbox with no draft to edit.
     assert_eq!(
-        fx.core.outbox_read(&item.id).unwrap().state,
+        fx.core.outbox_read(&item.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert!(fx.core.list_outbox(None, false).unwrap().is_empty());
+}
+
+/// A failed item for a fresh draft; the server rejects the sender.
+async fn failed_item(fx: &Fx) -> (Draft, OutboxItem) {
+    let (port, _) = fx
+        .server(|script| {
+            script.replies.insert(Stage::Mail, "554 5.7.1 nope");
+        })
+        .await;
+    let account = fx.account("lin@example.com", port);
+    let draft = attached(fx, &fx.draft(&account), "a.bin", b"bytes");
+    let item = fx.queue(&draft, 0);
+    let failed = fx.reaches(&item.id, OutboxState::Failed).await;
+    (draft, failed)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_failed_item_deletes_its_draft_and_frees_the_snapshot() {
+    let fx = fixture();
+    let (draft, item) = failed_item(&fx).await;
+    let (hash, _) = snapshot_of(&fx, &item.id);
+    let hash = hash.expect("a failed item keeps its snapshot");
+    let events_before = fx.events.lock().unwrap().len();
+
+    fx.core.outbox_delete_failed(&item.id).unwrap();
+
+    assert_eq!(
+        fx.core.outbox_read(&item.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        fx.core.get_draft(&draft.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert!(fx.core.list_outbox(None, true).unwrap().is_empty());
+    let referenced: bool = store_connection(&fx)
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM outbox WHERE snapshot_hash = ?1)",
+            [&hash],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!referenced, "nothing keeps the snapshot blob");
+    // Only the draft deletion is announced; an outbox event would read as a
+    // new failure.
+    let after: Vec<String> = fx.events.lock().unwrap()[events_before..]
+        .iter()
+        .map(|event| match event {
+            CoreEvent::DraftChanged(changed) => format!("draft:{:?}", changed.change),
+            CoreEvent::Outbox(_) => "outbox".into(),
+            _ => String::new(),
+        })
+        .filter(|kind| !kind.is_empty())
+        .collect();
+    assert_eq!(after, ["draft:Deleted"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_draft_also_removes_its_failed_items() {
+    let fx = fixture();
+    let (draft, item) = failed_item(&fx).await;
+    fx.core.draft_delete(&draft.id).unwrap();
+    assert_eq!(
+        fx.core.outbox_read(&item.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert!(fx.core.list_outbox(None, false).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_item_without_a_draft_can_still_be_deleted() {
+    let fx = fixture();
+    let (draft, item) = failed_item(&fx).await;
+    // Left behind by an earlier version: the draft is gone, the row stays.
+    let db = store_connection(&fx);
+    db.execute(
+        "UPDATE outbox SET draft_id = NULL WHERE id = ?1",
+        [&item.id],
+    )
+    .unwrap();
+    db.execute("DELETE FROM drafts WHERE id = ?1", [&draft.id])
+        .unwrap();
+    drop(db);
+
+    fx.core.outbox_delete_failed(&item.id).unwrap();
+    assert!(fx.core.list_outbox(None, true).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_failed_items_can_be_deleted_and_a_requeued_draft_is_kept() {
+    let fx = fixture();
+    let (draft, failed) = failed_item(&fx).await;
+    // Queued again with an undo window: the draft is locked.
+    let editable = fx.core.get_draft(&draft.id).unwrap();
+    let queued = fx.queue(&editable, 30);
+    assert_eq!(
+        fx.core.outbox_delete_failed(&queued.id).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        fx.core.outbox_delete_failed(&failed.id).unwrap_err().code,
+        ErrorCode::DraftLocked
+    );
+    assert_eq!(
+        fx.core.outbox_read(&failed.id).unwrap().state,
         OutboxState::Failed
+    );
+    assert!(fx.core.get_draft(&draft.id).is_ok());
+    assert_eq!(
+        fx.core.outbox_delete_failed(&id()).unwrap_err().code,
+        ErrorCode::NotFound
     );
 }
 

@@ -441,6 +441,8 @@ export interface MailxClient {
   getOutbox(id: string): Promise<OutboxItem>
   /** Undo send; only while still `queued` (`alreadySending` otherwise). */
   cancelOutbox(id: string): Promise<OutboxItem>
+  /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
+  deleteFailedOutbox(id: string): Promise<void>
   retryOutboxNow(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
   removeLocalCopy(emailId: string): Promise<void>
@@ -924,6 +926,7 @@ export function createDesktopClient(): MailxClient {
     listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
+    deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>

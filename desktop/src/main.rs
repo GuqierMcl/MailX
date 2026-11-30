@@ -488,6 +488,7 @@ fn main() {
             compose::outbox_list,
             compose::outbox_get,
             compose::outbox_cancel,
+            compose::outbox_delete_failed,
             compose::outbox_retry_now,
             compose::outbox_resolve_unknown,
             compose::outbox_remove_local_copy,

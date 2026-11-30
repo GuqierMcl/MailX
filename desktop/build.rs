@@ -160,6 +160,7 @@ fn main() {
             "outbox_list",
             "outbox_get",
             "outbox_cancel",
+            "outbox_delete_failed",
             "outbox_retry_now",
             "outbox_resolve_unknown",
             "outbox_remove_local_copy",

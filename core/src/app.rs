@@ -1027,6 +1027,17 @@ impl MailxCore {
         Ok(item)
     }
 
+    /// Deletes a `failed` item from the outbox together with its draft (and
+    /// that draft's other failed and canceled items); an item whose draft is
+    /// already gone is removed alone. Announces the draft deletion only: an
+    /// outbox event for the removed row would read as a fresh failure.
+    pub fn outbox_delete_failed(&self, id: &str) -> Result<(), AppError> {
+        if let Some(draft) = self.accounts()?.outbox_delete_failed(id)? {
+            self.events.emit(&CoreEvent::DraftChanged(draft));
+        }
+        Ok(())
+    }
+
     /// Deletes a local Sent copy (`local-sent:` id) from this device: the item
     /// leaves the Sent list and its snapshot is released. Idempotent; `notFound`
     /// when the id is not a qualifying local copy. Emits `SentCopies` for the

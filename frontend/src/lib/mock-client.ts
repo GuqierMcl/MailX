@@ -436,6 +436,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
     if (item.draftId && drafts.delete(item.draftId)) {
+      outbox.dropDead(item.draftId)
       lockedDrafts.delete(item.draftId)
       announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
     }
@@ -1252,6 +1253,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const draft = requireDraft(id)
       if (lockedDrafts.has(id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
     },
     // The preview has no file system: each "pick" attaches the next sample file, cycling through a few sizes.
@@ -1400,6 +1402,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     listOutbox: async ({ accountId = null, includeAll = false } = {}) => clone(outbox.list(accountId, includeAll)),
     async getOutbox(id) { return clone(outbox.require(id)) },
     async cancelOutbox(id) { return clone(outbox.cancel(id)) },
+    async deleteFailedOutbox(id) {
+      const item = outbox.require(id)
+      if (item.state !== 'failed') throw new MailxClientError({ code: 'conflict', message: '只能删除发送失败的邮件。', field: null })
+      if (item.draftId && lockedDrafts.has(item.draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
+      const draft = item.draftId ? drafts.get(item.draftId) : undefined
+      if (!draft) { outbox.remove(id); return }
+      drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
+      announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
+    },
     async removeLocalCopy(emailId) {
       const index = emails.findIndex((row) => row.summary.id === emailId)
       if (index < 0) throw notFound()
@@ -2455,6 +2467,19 @@ function createMockOutbox(stepMs: number) {
       set(item, 'canceled')
       api.onCanceled?.(item)
       return item
+    },
+    /** A draft's failed and canceled items go with the draft, as in the core. */
+    dropDead(draftId: string) {
+      for (const item of [...items.values()]) {
+        if (item.draftId === draftId && (item.state === 'failed' || item.state === 'canceled')) api.remove(item.id)
+      }
+    },
+    remove(id: string) {
+      clearTimeout(timers.get(id))
+      timers.delete(id)
+      plans.delete(id)
+      items.delete(id)
+      for (const [mutation, itemId] of byMutation) if (itemId === id) byMutation.delete(mutation)
     },
     retryNow(id: string) {
       const item = api.require(id)
