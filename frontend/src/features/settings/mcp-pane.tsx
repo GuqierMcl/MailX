@@ -76,10 +76,10 @@ export function McpPane({ client }: { client: MailxClient }) {
       <SettingsRow label={t('mcpStatus')}>
         <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">{mcpStatusText(status, enabled)}</span>
       </SettingsRow>
-      {clients.length > 0 && <ul aria-label={t('mcpClientsConnected')} className="space-y-0.5 text-xs text-muted-foreground">
+      {clients.length > 0 && <ul data-settings-notice="" aria-label={t('mcpClientsConnected')} className="space-y-0.5 text-xs text-muted-foreground">
         {clients.map((name) => <li key={name}>{name}</li>)}
       </ul>}
-      {clients.length > 0 && <p className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
+      {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
     <McpAgentSetup client={client} />
     <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')}>

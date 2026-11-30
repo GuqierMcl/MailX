@@ -6,6 +6,7 @@ import { errorText } from '@/i18n/errors'
 import { formatFullTime } from '@/features/mail/format'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
+import { SETTINGS_CARD_CLASS } from '@/features/settings/settings-layout'
 import { AccountAvatar } from './account-avatar'
 import type { accountIssues } from './account-status'
 import { ProviderAuthHelp } from './provider-auth-help'
@@ -27,11 +28,11 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
   const stoppedHere = stopped && !stoppedForSignIn ? stopped : null
   const trouble = signInFirst || needsTrust || stoppedHere
   return (
-    <header className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} className="size-10 text-base" />
+    <header className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 p-4')}>
+      <div className="flex items-center gap-3.5">
+        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} className="size-11 text-base" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-base font-semibold">{profile.displayName}</h2>
+          <h2 className="truncate text-base font-semibold tracking-tight">{profile.displayName}</h2>
           <p className="truncate text-xs text-muted-foreground">{account.emailAddress}</p>
         </div>
         <ProviderBadge providerId={account.providerId} className="shrink-0" />

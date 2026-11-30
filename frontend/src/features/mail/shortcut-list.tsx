@@ -49,7 +49,7 @@ export function ShortcutList({ singleKeyOff = false, className }: { singleKeyOff
                   key={item.id}
                   data-shortcut={item.id}
                   data-off={off ? '' : undefined}
-                  className={cn('flex min-h-7 items-center justify-between gap-4 text-xs', off && 'opacity-50')}
+                  className={cn('flex min-h-8 items-center justify-between gap-4 text-[13px]', off && 'opacity-50')}
                 >
                   <span className="min-w-0">
                     {t(item.labelKey)}

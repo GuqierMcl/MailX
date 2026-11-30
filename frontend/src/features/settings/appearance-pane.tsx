@@ -203,7 +203,7 @@ function AccentChoice({ value: saved, onChange }: { value: string; onChange: (ac
   }, [picking, onChange])
   const value = picking ?? saved
   const custom = value !== '' && !ACCENT_PRESETS.some((preset) => preset.value === value)
-  const swatch = 'relative flex size-6 items-center justify-center rounded-full outline-none ring-offset-2 ring-offset-background transition-shadow focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:ring-2 data-checked:ring-foreground/70'
+  const swatch = 'relative flex size-6 items-center justify-center rounded-full outline-none ring-offset-2 ring-offset-(--settings-card) transition-shadow focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:ring-2 data-checked:ring-foreground/70'
   const tick = <HugeiconsIcon icon={Tick02Icon} strokeWidth={3} className="size-3.5 text-white mix-blend-difference" />
   return (
     <div className="flex flex-wrap items-center gap-2.5">
@@ -255,7 +255,7 @@ function FontField({ id, label, value, defaults, rejected, resetLabel, onCommit 
   }
   return (
     <Field data-invalid={rejected || undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabel htmlFor={id} className="text-sm leading-snug font-medium">{label}</FieldLabel>
       <div className="flex gap-2">
         <Input id={id} value={draft} placeholder={t('settings:defaultFont', { fonts: defaults.slice(0, 2).join(', ') })}
           spellCheck={false} autoComplete="off" aria-invalid={rejected || undefined}

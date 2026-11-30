@@ -107,10 +107,10 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
         if (details.reason === 'escape-key' && details.event.defaultPrevented) return
         if (!open && !removing) onClose()
       }}>
-        <DialogContent showCloseButton={!removing} className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[760px] lg:max-w-[880px]">
+        <DialogContent showCloseButton={!removing} className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
           <DialogDescription className="sr-only">{t('accounts:accountsDescription')}</DialogDescription>
           {/* Narrow windows turn the account list into a top strip instead of hiding it. */}
-          <SidebarProvider className="min-h-0 flex-1 flex-col md:flex-row">
+          <SidebarProvider className="settings-sidebar min-h-0 flex-1 flex-col md:flex-row">
             <Sidebar collapsible="none"
               className="h-auto w-full shrink-0 border-b pr-12 md:h-full md:w-(--sidebar-width) md:border-b-0 md:pr-0">
               <SidebarHeader className="shrink-0 flex-row items-center justify-between gap-3 px-4 py-3 md:pt-5">
@@ -133,7 +133,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 </SidebarGroup>
               </SidebarContent>
             </Sidebar>
-            <main className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-12">
+            <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
               {activeId ? (
                 <AccountDetail
                   key={`${activeId}:${connectionVersion}`}
@@ -147,7 +147,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 />
               ) : (
                 <SettingsPage>
-                  <Empty className="border">
+                  <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
                         <HugeiconsIcon icon={Mail01Icon} />

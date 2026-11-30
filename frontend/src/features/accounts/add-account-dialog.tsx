@@ -193,10 +193,13 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
           guard.leave(onClose, unsaved)
         }
       }}>
-        <DialogContent className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[640px]">
+        <DialogContent className={cn(
+          'flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[660px]',
+          step.kind !== 'method' && 'bg-(--settings-canvas)',
+        )}>
           <DialogDescription className="sr-only">{t('accounts:addAccountDescription')}</DialogDescription>
-          <header className="flex shrink-0 items-baseline gap-2 px-6 py-4 pr-12">
-            <DialogTitle className="shrink-0 text-base font-semibold">{t('accounts:addAccount')}</DialogTitle>
+          <header className="flex shrink-0 items-baseline gap-2 px-6 pt-5 pb-3 pr-12">
+            <DialogTitle className="shrink-0 text-lg font-semibold tracking-tight">{t('accounts:addAccount')}</DialogTitle>
             {step.kind !== 'method' && <span className="min-w-0 truncate text-sm text-muted-foreground">{step.method.name}</span>}
             <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{t('accounts:stepProgress', { step: stepNumber, total: STEP_COUNT })}</span>
           </header>

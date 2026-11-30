@@ -52,7 +52,7 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
   return (
     <div className="flex flex-col gap-6">
       <Field data-invalid={!!nameError}>
-        <FieldLabel htmlFor="displayName">{t('accounts:accountName')}</FieldLabel>
+        <FieldLabel htmlFor="displayName" className="text-sm leading-snug font-medium">{t('accounts:accountName')}</FieldLabel>
         <div className="flex items-center gap-3">
           <AccountAvatar displayName={displayName} color={color} providerId={providerId} useProviderIcon={useProviderIcon} className="size-8 text-sm" />
           <Input id="displayName" value={displayName} disabled={disabled} placeholder={t('accounts:accountNamePlaceholder')}
@@ -69,7 +69,7 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
         {nameError ? <FieldError id="displayName-error">{errorText(nameError)}</FieldError> : <FieldDescription>{t('accounts:accountNameHint')}</FieldDescription>}
       </Field>
       <Field data-invalid={!!senderNameError}>
-        <FieldLabel htmlFor="senderName">{t('accounts:senderName')}</FieldLabel>
+        <FieldLabel htmlFor="senderName" className="text-sm leading-snug font-medium">{t('accounts:senderName')}</FieldLabel>
         <Input id="senderName" value={senderName} disabled={disabled} placeholder={t('accounts:senderNamePlaceholder')} maxLength={128}
           autoComplete="off"
           aria-invalid={!!senderNameError} aria-describedby={senderNameError ? 'senderName-error' : undefined}
@@ -84,16 +84,16 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
         {senderNameError ? <FieldError id="senderName-error">{errorText(senderNameError)}</FieldError> : <FieldDescription>{t('accounts:senderNameHint')}</FieldDescription>}
       </Field>
       {providerId && providerOf(providerId).logo && onUseProviderIconChange && (
-        <Field orientation="horizontal">
-          <FieldContent>
-            <FieldLabel htmlFor="useProviderIcon">{t('accounts:useProviderIcon')}</FieldLabel>
+        <Field orientation="horizontal" className="items-center gap-x-6">
+          <FieldContent className="gap-1">
+            <FieldLabel htmlFor="useProviderIcon" className="text-sm leading-snug font-medium">{t('accounts:useProviderIcon')}</FieldLabel>
             <FieldDescription>{t('accounts:useProviderIconHint')}</FieldDescription>
           </FieldContent>
           <Switch id="useProviderIcon" checked={useProviderIcon} onCheckedChange={onUseProviderIconChange} disabled={disabled} />
         </Field>
       )}
       <Field>
-        <FieldTitle id="account-color-label">{t('accounts:identificationColor')}</FieldTitle>
+        <FieldTitle id="account-color-label" className="text-sm leading-snug font-medium">{t('accounts:identificationColor')}</FieldTitle>
         <div role="radiogroup" aria-labelledby="account-color-label" className="flex flex-wrap gap-2">
           {choices.map((choice) => {
             const checked = choice.value === color
@@ -104,9 +104,9 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
                 onClick={() => onColorChange(choice.value)}
                 style={choice.value ? { backgroundColor: choice.value } : undefined}
                 className={cn(
-                  'flex size-7 items-center justify-center rounded-full outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-50',
+                  'flex size-7 items-center justify-center rounded-full outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-(--settings-card) disabled:opacity-50',
                   choice.value ? 'text-white' : 'border border-border text-muted-foreground',
-                  checked && 'ring-2 ring-foreground ring-offset-2 ring-offset-background',
+                  checked && 'ring-2 ring-foreground ring-offset-2 ring-offset-(--settings-card)',
                 )}>
                 {choice.value
                   ? checked && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-4" strokeWidth={2.5} />
@@ -115,7 +115,7 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
             )
           })}
           <CustomColorSwatch value={color ?? '#2563eb'} checked={customColor} label={t('accounts:customColor')} disabled={disabled}
-            className="size-7 ring-offset-2 ring-offset-background data-checked:ring-2 data-checked:ring-foreground"
+            className="size-7 ring-offset-2 ring-offset-(--settings-card) data-checked:ring-2 data-checked:ring-foreground"
             onChange={onColorPreview ?? onColorChange} onCommit={onColorChange} />
         </div>
         <FieldDescription>{t('accounts:identificationColorHint')}</FieldDescription>
@@ -130,7 +130,7 @@ export function ProfileFields({ displayName, color, providerId, useProviderIcon 
         }
         return (
         <Field>
-          <FieldLabel htmlFor="accountSyncWindow">{t('accounts:syncWindow')}</FieldLabel>
+          <FieldLabel htmlFor="accountSyncWindow" className="text-sm leading-snug font-medium">{t('accounts:syncWindow')}</FieldLabel>
           <Select
             value={syncWindow ?? FOLLOW_GLOBAL}
             items={syncWindowItems}

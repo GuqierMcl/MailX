@@ -81,7 +81,7 @@ function AmbientGroup() {
         </RadioGroup>
       </SettingsRow>
       {mode !== 'off' && (
-        <div role="group" aria-labelledby={sceneLabelId} className="flex flex-col gap-2">
+        <div role="group" aria-labelledby={sceneLabelId} className="flex flex-col gap-2.5 border-t border-(--settings-divider)">
           <div className="flex flex-col gap-0.5">
             <p id={sceneLabelId} className="text-sm font-medium">{t('settings:nowAmbientScene')}</p>
             <p className="text-xs text-muted-foreground">{t('settings:nowAmbientSceneDescription')}</p>
@@ -99,9 +99,9 @@ function AmbientGroup() {
                 <Radio.Root
                   key={item}
                   value={item}
-                  className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/40 p-1.5 text-left outline-none transition-colors hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/75 data-checked:ring-2 data-checked:ring-primary"
+                  className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
                 >
-                  <div className="relative h-16 w-full overflow-hidden rounded-lg bg-background">
+                  <div className="relative h-16 w-full overflow-hidden rounded-lg bg-(--settings-card)">
                     <AmbientSceneArt scene={concrete} segment={previewSegment} animate={false} preview />
                     {item === 'auto' && (
                       <span className="absolute top-1.5 left-1.5 rounded-full bg-background/85 px-1.5 py-px text-[10px] font-medium text-foreground">
@@ -143,7 +143,7 @@ function NowGroup({ client, now }: { client: MailxClient; now: NowSettings }) {
       <SettingsRow label={t('settings:nowArrangement')} description={t('settings:nowArrangementDescription')}>
         <ArrangementChoice value={now.arrangement} onChange={(arrangement) => update.mutate({ arrangement })} />
       </SettingsRow>
-      <div role="group" aria-labelledby={nameId} className="flex flex-col gap-1">
+      <div role="group" aria-labelledby={nameId} className="flex flex-col gap-2 border-t border-(--settings-divider)">
         <p id={nameId} className="text-sm font-medium">{t('settings:nowModules')}</p>
         {fixed && <p className="text-xs text-muted-foreground">{t('settings:nowModuleOrderHint')}</p>}
         {fixed
@@ -268,7 +268,7 @@ function SortableRow({ id, index, count, hidden, instructionsId, reducedMotion, 
   const { ref, handleRef, isDragging } = useSortable({ id, index, transition: reducedMotion ? null : undefined, plugins: controlledSorting })
   const module = title(id)
   return (
-    <li ref={ref} data-dragging={isDragging} className={cn('flex items-center gap-1 rounded-lg bg-background px-1 py-1 data-[dragging=true]:z-10 data-[dragging=true]:bg-muted data-[dragging=true]:shadow-md')}>
+    <li ref={ref} data-dragging={isDragging} className={cn('flex items-center gap-1 rounded-lg bg-transparent px-1 py-1 data-[dragging=true]:z-10 data-[dragging=true]:bg-(--settings-card) data-[dragging=true]:shadow-md data-[dragging=true]:ring-1 data-[dragging=true]:ring-foreground/10')}>
       <button ref={handleRef} type="button" aria-describedby={instructionsId}
         aria-label={t('settings:nowReorderModule', { module })} aria-roledescription={t('settings:nowReorderRoleDescription')}
         className="flex size-7 shrink-0 touch-none cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 active:cursor-grabbing">

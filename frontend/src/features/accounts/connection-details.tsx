@@ -20,25 +20,27 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
   useTranslation()
   return (
     <SettingsDisclosure title={t('accounts:connectionDetails')} open={open} onOpenChange={onOpenChange}>
-      {'ews' in account ? <DetailRow label={t('accounts:ewsConnection')}
-        value={`${account.ews.url}${account.ews.trustedCertificate ? ` (${t('accounts:trustedCertificateDetail')})` : ''} · ${account.ews.username}`}>
-        {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
-        <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
-          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} />
-      </DetailRow> : <>
-      <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
-        {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
-        <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
-          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('imap', sha256))} />
-      </DetailRow>
-      <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
-        {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
-        <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
-          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
-      </DetailRow>
-      </>}
-      <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
-      <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
+      <div className="flex flex-col gap-2.5">
+        {'ews' in account ? <DetailRow label={t('accounts:ewsConnection')}
+          value={`${account.ews.url}${account.ews.trustedCertificate ? ` (${t('accounts:trustedCertificateDetail')})` : ''} · ${account.ews.username}`}>
+          {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+          <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
+            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} />
+        </DetailRow> : <>
+        <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
+          {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+          <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
+            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('imap', sha256))} />
+        </DetailRow>
+        <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
+          {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+          <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
+            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
+        </DetailRow>
+        </>}
+        <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
+        <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
+      </div>
     </SettingsDisclosure>
   )
 }

@@ -66,7 +66,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
             <SelectItem key={value} value={value} disabled={value === 'background' && !snapshot.backgroundAvailable}>{label}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
-      {!snapshot.backgroundAvailable && <p className="text-xs text-muted-foreground">{t('trayUnavailable')}</p>}
+      {!snapshot.backgroundAvailable && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('trayUnavailable')}</p>}
       <SettingsRow label={t('releaseUiInBackground')} description={t('releaseUiInBackgroundHint')} htmlFor="general.releaseUiInBackground">
         <Switch id="general.releaseUiInBackground" checked={settings.data?.settings.general.releaseUiInBackground ?? false}
           disabled={!settings.data || update.isPending || snapshot.quitting || !snapshot.backgroundAvailable || (settings.data.settings.general.closeBehavior === 'quit' && !settings.data.settings.general.silentStart)}

@@ -109,11 +109,11 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[760px] lg:max-w-[880px]">
+      <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
         <DialogDescription className="sr-only">{t('settings:dialogDescription')}</DialogDescription>
         {/* Narrow windows turn the side navigation into a top strip instead of hiding it. */}
         <SidebarProvider
-          style={{ '--sidebar-width': '13rem' } as CSSProperties}
+          style={{ '--sidebar-width': '13.5rem' } as CSSProperties}
           className="settings-sidebar grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
         >
           <Sidebar collapsible="none"
@@ -131,7 +131,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
             >
               <div className="flex w-max md:w-full md:flex-col md:pb-2">
                 {GROUPS.map((group) => (
-                  <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2 md:pt-2 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
+                  <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2.5 md:pt-2.5 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
                     {/* The strip in narrow windows has no room for headings. */}
                     <SidebarGroupLabel className="hidden md:flex">{group.heading}</SidebarGroupLabel>
                     <NavMenu items={group.items} section={section} onSelect={setSection} />
@@ -140,9 +140,9 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               </div>
             </nav>
           </Sidebar>
-          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background md:col-start-2 md:row-span-2 md:row-start-1">
-            <header className="flex h-14 shrink-0 items-center gap-2 px-6 md:h-16 md:pr-12">
-              <h2 className="text-sm font-medium">{sectionName}</h2>
+          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
+            <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pb-4 md:pr-12">
+              <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'general' && <GeneralPane client={client} />}
@@ -181,10 +181,10 @@ function navFadeMask({ top, bottom }: { top: boolean; bottom: boolean }): CSSPro
 function NavMenu({ items, section, onSelect }: { items: { id: SettingsSection; name: string; icon: IconSvgElement }[]; section: SettingsSection; onSelect: (section: SettingsSection) => void }) {
   return (
     <SidebarGroupContent>
-      <SidebarMenu className="flex-row md:flex-col">
+      <SidebarMenu className="flex-row gap-0.5 md:flex-col">
         {items.map((item) => (
           <SidebarMenuItem key={item.id} className="shrink-0">
-            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)}>
+            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)} className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[13px]">
               <HugeiconsIcon icon={item.icon} />
               <span>{item.name}</span>
             </SidebarMenuButton>
