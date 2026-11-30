@@ -65,6 +65,8 @@ fn main() {
         ConnectionVerificationStatus,
         ConnectionVerificationStage,
         ConnectionVerificationCode,
+        CertificateProblem,
+        CertificateDetails,
         ProtocolVerification,
         AccountConnectionVerification,
         DraftConnectionVerification,

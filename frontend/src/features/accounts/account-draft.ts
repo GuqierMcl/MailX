@@ -69,9 +69,12 @@ export function changeDraft<K extends keyof AccountDraft>(draft: AccountDraft, k
   return changed
 }
 
+/** A trusted certificate belongs to one server address and port, over TLS; changing any of them drops it. */
 export function changeDraftServer<K extends keyof ConnectionDraft>(draft: AccountDraft, protocol: Protocol, field: K, value: ConnectionDraft[K]): AccountDraft {
-  const next = { ...draft, [protocol]: { ...draft[protocol], [field]: value } }
-  if (draft.endpointOverrides && field !== 'username') {
+  const server: ConnectionDraft = { ...draft[protocol], [field]: value }
+  if (field !== 'username' && field !== 'trustedCertificate' && value !== draft[protocol][field]) delete server.trustedCertificate
+  const next = { ...draft, [protocol]: server }
+  if (draft.endpointOverrides && field !== 'username' && field !== 'trustedCertificate') {
     next.endpointOverrides = { ...draft.endpointOverrides, [protocol]: { ...draft.endpointOverrides[protocol], [field]: true } }
   }
   return next

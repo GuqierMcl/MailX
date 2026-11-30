@@ -865,6 +865,14 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             if connection.port == 0 {
                 return Err(AppError::validation(&format!("{name}.port")));
             }
+            // A trusted certificate means nothing without TLS, and only the
+            // stored fingerprint form is accepted.
+            if let Some(fingerprint) = &connection.trusted_certificate
+                && (connection.tls == TlsMode::Plaintext
+                    || crate::net::CertificatePin::parse(fingerprint).is_none())
+            {
+                return Err(AppError::validation(&format!("{name}.trustedCertificate")));
+            }
             // Match the frontend: Unicode White_Space plus the JavaScript BOM whitespace.
             connection.username = connection
                 .username
@@ -877,6 +885,20 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             }
             if !valid_text(&connection.username, 320) {
                 return Err(AppError::validation(&format!("{name}.username")));
+            }
+        }
+    }
+    // Reviewed OAuth providers are always encrypted with publicly trusted
+    // certificates; their bearer never goes in the clear or to a pinned server.
+    if let (AuthenticationInput::OAuth2 { .. }, MailConnection::ImapSmtp { imap, smtp }) =
+        (&config.authentication, &config.connection)
+    {
+        for (name, connection) in [("imap", imap), ("smtp", smtp)] {
+            if connection.tls == TlsMode::Plaintext {
+                return Err(AppError::validation(&format!("{name}.tls")));
+            }
+            if connection.trusted_certificate.is_some() {
+                return Err(AppError::validation(&format!("{name}.trustedCertificate")));
             }
         }
     }

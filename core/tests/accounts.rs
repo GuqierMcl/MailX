@@ -494,6 +494,45 @@ fn rejects_cross_account_links_and_unknown_wire_fields() {
 }
 
 #[test]
+fn unencrypted_and_trusted_certificate_settings_persist_and_are_validated() {
+    let (directory, _secrets, mut service) = setup();
+    let pin = "0123456789abcdef".repeat(4);
+    let mut value = config();
+    value["imap"]["tls"] = json!("none");
+    value["imap"]["port"] = json!(143);
+    value["smtp"]["trustedCertificate"] = json!(pin);
+    let account = service
+        .create(create_request(&Uuid::new_v4().to_string(), value))
+        .unwrap();
+    drop(service);
+    let service =
+        AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+    let saved = service.get(&account.id).unwrap();
+    let (imap, smtp) = saved.connection.imap_smtp().unwrap();
+    assert_eq!(imap.tls, TlsMode::Plaintext);
+    assert_eq!(imap.trusted_certificate, None);
+    assert_eq!(smtp.trusted_certificate.as_deref(), Some(pin.as_str()));
+
+    let (_directory, _secrets, mut service) = setup();
+    for (protocol, tls, fingerprint) in [
+        ("imap", "none", pin.clone()),
+        ("smtp", "startTls", pin.to_ascii_uppercase()),
+        ("smtp", "implicit", "not-a-fingerprint".to_owned()),
+    ] {
+        let mut invalid = config();
+        invalid[protocol]["tls"] = json!(tls);
+        invalid[protocol]["trustedCertificate"] = json!(fingerprint);
+        let error = service
+            .create(create_request(&Uuid::new_v4().to_string(), invalid))
+            .unwrap_err();
+        assert_eq!(
+            error,
+            AppError::validation(&format!("{protocol}.trustedCertificate"))
+        );
+    }
+}
+
+#[test]
 fn oauth_and_invalid_parameters_fail_before_persistent_side_effects() {
     let (directory, secrets, mut service) = setup();
     let mut oauth = config();

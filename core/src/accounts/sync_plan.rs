@@ -158,6 +158,7 @@ impl AccountService {
                 tls: imap.tls,
                 username: imap.username.clone(),
                 credential,
+                trusted_certificate: imap.certificate_pin(),
             },
             route,
         })
@@ -191,6 +192,7 @@ impl AccountService {
                 tls: smtp.tls,
                 username: smtp.username.clone(),
                 credential,
+                trusted_certificate: smtp.certificate_pin(),
             },
             route,
             sender_address: account.email_address.clone(),

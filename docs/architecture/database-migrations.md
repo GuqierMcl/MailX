@@ -141,6 +141,10 @@ frontend/src/features/startup/
 
 `0042_message_moves.sql` 新建 `message_moves`，记录用户请求、尚未在服务器上完成的移动（源位置、目标文件夹、首次执行前读取的目标 UIDVALIDITY / UIDNEXT、撤销期限与重试次数），不改已有表与数据。外键引用 `messages(id)`、`accounts(id)` 与源、目标 `folders(id)`，均级联删除。行为见[移动邮件到文件夹](mail-move.md)。
 
+### 不加密连接与信任证书
+
+`0043_connection_security.sql` 重建 `mail_connections`：`tls` 的取值增加 `none`，新增可空的 `trusted_certificate`（64 位小写十六进制，`tls = 'none'` 时必须为空）。SQLite 不能原地修改 CHECK 约束，因此先建新表、原样复制全部行再替换；已有连接的值不变，新列为空。没有其他表引用 `mail_connections`。旧版本读不了使用 `none` 或信任证书的账号；只用 TLS 且未信任证书的账号不受影响。行为见[网络与安全](network-security.md)。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

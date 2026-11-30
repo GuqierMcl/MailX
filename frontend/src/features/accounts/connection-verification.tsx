@@ -5,6 +5,8 @@ import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
 import type { MailxClient } from '@/lib/mailx-client'
 import { ProviderAuthHelp } from './provider-auth-help'
+import { CertificateAction } from './connection-security'
+import type { MailProtocol } from './connection-trust'
 import { failureText, verificationReport, type ConnectionVerificationHandle, type VerificationState } from './use-connection-verification'
 
 type Protocol = 'imap' | 'smtp' | 'ews'
@@ -56,7 +58,12 @@ export function VerificationNotice({ state }: { state: VerificationState }) {
 }
 
 /** One protocol's outcome under its server row: a quiet pass, or the reason it failed. */
-export function ProtocolOutcome({ state, protocol }: { state: VerificationState; protocol: Protocol }) {
+export function ProtocolOutcome({ state, protocol, host, onTrustCertificate }: {
+  state: VerificationState
+  protocol: Protocol
+  host?: string
+  onTrustCertificate?: (sha256: string) => Promise<void>
+}) {
   useTranslation()
   const report = verificationReport(state)
   if (!report) return null
@@ -64,7 +71,10 @@ export function ProtocolOutcome({ state, protocol }: { state: VerificationState;
   if (!result) return null
   return result.status === 'verified'
     ? <p className="text-xs text-muted-foreground">{t('accounts:verificationPassed')}</p>
-    : <p className="text-xs text-destructive">{failureText(result.code)}</p>
+    : <>
+        <p className="text-xs text-destructive">{failureText(result.code)}</p>
+        {result.certificate && onTrustCertificate && <CertificateAction host={host ?? ''} details={result.certificate} onTrust={onTrustCertificate} />}
+      </>
 }
 
 /** Reviewed provider guidance for a rejected login or a provider refusal; nothing otherwise. */
@@ -82,10 +92,14 @@ export function VerificationHelp({ report, client, providerId }: {
 }
 
 /** Saved and unsaved connections share the same protocol results and reviewed help. */
-export function ConnectionVerificationReport({ report, client, providerId }: {
+export function ConnectionVerificationReport({ report, client, providerId, hosts, onTrustCertificate }: {
   report: Pick<AccountConnectionVerification, 'imap' | 'smtp' | 'ews'>
   client: MailxClient
   providerId: string | null
+  /** The servers checked, to explain a certificate issued for another name. */
+  hosts?: Record<MailProtocol, string>
+  /** Offers to trust a refused certificate; omitted where that is not possible. */
+  onTrustCertificate?: (protocol: MailProtocol, sha256: string) => void
 }) {
   useTranslation()
   const passed = report.ews ? report.ews.status === 'verified' : report.imap.status === 'verified' && report.smtp.status === 'verified'
@@ -93,13 +107,14 @@ export function ConnectionVerificationReport({ report, client, providerId }: {
     {passed && <p className="text-xs text-muted-foreground">{t(report.ews ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded')}</p>}
     <div className="flex flex-col gap-2">
       {report.ews ? <ReportRow result={report.ews} label={t('accounts:ewsConnection')} /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
-        label={t(protocol === 'imap' ? 'accounts:verificationIncoming' : 'accounts:verificationOutgoing')} />)}
+        label={t(protocol === 'imap' ? 'accounts:verificationIncoming' : 'accounts:verificationOutgoing')}
+        host={hosts?.[protocol]} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate(protocol, sha256))} />)}
     </div>
     <VerificationHelp report={report} client={client} providerId={providerId} />
   </div>
 }
 
-function ReportRow({ label, result }: { label: string; result: ProtocolResult }) {
+function ReportRow({ label, result, host, onTrust }: { label: string; result: ProtocolResult; host?: string; onTrust?: (sha256: string) => void }) {
   const ok = result.status === 'verified'
   return (
     <div className="flex flex-col gap-0.5">
@@ -108,6 +123,7 @@ function ReportRow({ label, result }: { label: string; result: ProtocolResult })
         <span className={ok ? 'text-xs text-muted-foreground' : 'text-xs text-destructive'}>{t(ok ? 'accounts:verificationPassed' : 'accounts:verificationNotPassed')}</span>
       </div>
       {!ok && <p className="text-xs text-destructive">{failureText(result.code)}</p>}
+      {!ok && result.certificate && onTrust && <CertificateAction host={host ?? ''} details={result.certificate} onTrust={onTrust} />}
     </div>
   )
 }

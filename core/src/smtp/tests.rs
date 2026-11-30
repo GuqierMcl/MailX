@@ -22,6 +22,7 @@ fn login(port: u16, tls: TlsMode) -> SmtpLogin {
         tls,
         username: "zhang".into(),
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new(PASSWORD.into())),
+        trusted_certificate: None,
     }
 }
 
@@ -225,6 +226,7 @@ async fn certificate_for_the_wrong_host_fails_permanently_before_auth() {
         let server = match mode {
             TlsMode::StartTls => Mode::StartTls(wrong.server.clone()),
             TlsMode::Implicit => Mode::Implicit(wrong.server.clone()),
+            TlsMode::Plaintext => unreachable!(),
         };
         let (port, seen) = fake_server::start(Script::new(server)).await;
         let mut run = Run::new(port, mode);
@@ -254,6 +256,14 @@ async fn missing_starttls_is_permanent_and_never_continues_in_plaintext() {
     let outcome = Run::new(port, TlsMode::StartTls).go(hook(&seen)).await;
     assert_eq!(reason_of(&outcome), (false, FailureReason::TlsUnavailable));
     assert!(!saw(&seen, "AUTH") && !saw(&seen, "MAIL"));
+}
+
+#[tokio::test]
+async fn an_unencrypted_server_is_used_only_when_chosen() {
+    let (port, seen) = fake_server::start(plain()).await;
+    let outcome = Run::new(port, TlsMode::Plaintext).go(hook(&seen)).await;
+    assert!(accepted(&outcome), "{outcome:?}");
+    assert!(saw(&seen, "AUTH") && !saw(&seen, "STARTTLS"));
 }
 
 #[tokio::test]

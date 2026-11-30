@@ -311,6 +311,7 @@ fn login() -> ImapLogin {
         credential: crate::imap::ProtocolCredential::Password(crate::secrets::SecretValue::new(
             "synthetic-password".into(),
         )),
+        trusted_certificate: None,
     }
 }
 

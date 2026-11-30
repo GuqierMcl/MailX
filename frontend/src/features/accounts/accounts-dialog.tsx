@@ -28,6 +28,7 @@ import { accountIssues, connectionMethod, credentialProblem } from './account-st
 import { SortableAccountList } from './sortable-account-list'
 import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, VerificationSummary } from './connection-verification'
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
+import { trustSavedCertificate } from './connection-trust'
 import { ConnectionDetails } from './connection-details'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
@@ -308,7 +309,12 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
         </SettingsRow>
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
-      <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen} />
+      <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
+        onTrustCertificate={client.available && !removing && account.authentication.kind === 'password' ? async (protocol, sha256) => {
+          const saved = await trustSavedCertificate(client, account, protocol, sha256)
+          replace(saved)
+          onSaved()
+        } : undefined} />
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
       {confirming && <RemoveAccountDialog
         key={`${account.id}:${account.revision}`}

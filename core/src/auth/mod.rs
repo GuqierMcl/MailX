@@ -145,6 +145,7 @@ impl ProviderRegistration {
                 MailLoginPolicy::Mailbox => mailbox.to_owned(),
                 MailLoginPolicy::Fixed(username) => username.clone(),
             },
+            trusted_certificate: None,
         };
         (
             connection(&self.mail_policy.imap),
@@ -171,9 +172,12 @@ impl ProviderRegistration {
                     !username.is_empty() && connection.username == *username
                 }
             };
+            // Reviewed provider servers carry publicly trusted certificates;
+            // a bearer is never sent to a user-trusted one.
             if connection.host != policy.host
                 || connection.port != policy.port
                 || connection.tls != policy.tls
+                || connection.trusted_certificate.is_some()
                 || !login_matches
             {
                 return Err(OAuthError::InvalidRegistration);

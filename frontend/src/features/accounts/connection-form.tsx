@@ -17,6 +17,8 @@ import { SettingsGroup, SettingsPage } from '@/features/settings/settings-layout
 import { providerCredentialText, providerEmailRequired, providerOf, type MailProvider } from './providers'
 import { changeDraft, changeDraftServer, clearSecrets, draftServer, draftToConnection, initialDraft, type AccountDraft, type ConnectionDraft, type SecretDraft } from './account-draft'
 import { ConnectionVerificationReport } from './connection-verification'
+import { PlaintextConfirmDialog } from './connection-security'
+import { shortFingerprint } from './connection-trust'
 
 type FormProps = {
   /** The saved account whose connection is edited; `null` for a new one. */
@@ -96,6 +98,9 @@ function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixe
   useTranslation()
   const isImap = protocol === 'imap'
   const name = protocol.toUpperCase()
+  // Choosing no encryption waits for an explicit confirmation.
+  const [confirmPlaintext, setConfirmPlaintext] = useState(false)
+  const securityItems = { implicit: 'TLS', startTls: 'STARTTLS', none: t('accounts:securityNone') }
   return (
     <SettingsGroup title={isImap ? t('accounts:incomingServer') : t('accounts:outgoingServer')} badge={<Badge variant="secondary">{name}</Badge>}
       description={isImap ? t('accounts:incomingParametersHint') : t('accounts:separateServersHint')}>
@@ -106,13 +111,29 @@ function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixe
             onChange={(port) => { if (!fixedEndpoint) onChange('port', port) }} />
           <Field>
             <FieldLabel htmlFor={`${protocol}.tls`}>{t('accounts:connectionSecurity')}</FieldLabel>
-            <Select value={value.tls} disabled={fixedEndpoint} onValueChange={(tls: TlsMode | null) => { if (tls) onChange('tls', tls) }}
-              items={{ implicit: 'TLS', startTls: 'STARTTLS' }}>
+            <Select value={value.tls} disabled={fixedEndpoint} onValueChange={(tls: TlsMode | null) => {
+              if (!tls || tls === value.tls) return
+              if (tls === 'none') setConfirmPlaintext(true)
+              else onChange('tls', tls)
+            }}
+              items={securityItems}>
               <SelectTrigger id={`${protocol}.tls`} className="w-full" aria-label={t('accounts:serverSecurity', { name })}><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="implicit">TLS</SelectItem><SelectItem value="startTls">STARTTLS</SelectItem></SelectContent>
+              <SelectContent>
+                <SelectItem value="implicit">TLS</SelectItem>
+                <SelectItem value="startTls">STARTTLS</SelectItem>
+                <SelectItem value="none">{securityItems.none}</SelectItem>
+              </SelectContent>
             </Select>
           </Field>
         </div>
+        {value.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+        {value.tls !== 'none' && value.trustedCertificate && <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+          <span>{t('accounts:trustedCertificateNote', { fingerprint: shortFingerprint(value.trustedCertificate) })}</span>
+          <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => onChange('trustedCertificate', undefined)}>{t('accounts:untrustCertificate')}</Button>
+        </div>}
+        <PlaintextConfirmDialog name={name} open={confirmPlaintext}
+          onCancel={() => setConfirmPlaintext(false)}
+          onConfirm={() => { setConfirmPlaintext(false); onChange('tls', 'none') }} />
         <TextField id={`${protocol}.username`} label={t('accounts:serverUsername', { name })} value={value.username}
           placeholder={emailAddress.trim() || t('accounts:usernameDefaultPlaceholder')} description={t('accounts:usernameDefaultHint')}
           error={error} onChange={(username) => onChange('username', username)} />
@@ -290,13 +311,13 @@ export function ConnectionForm({
     if (field) requestAnimationFrame(() => document.getElementById(field)?.focus())
   }
 
-  async function testLogin() {
+  async function testLogin(current: AccountDraft = draft) {
     if (!verificationClient || testPending.current || pending.current) return
     setError(null)
     setTestError(true)
     let connection: ConnectionInput
     try {
-      connection = draftToConnection(draft, account, provider)
+      connection = draftToConnection(current, account, provider)
     } catch (cause) {
       resetTest()
       showFailure(clientFailure(cause))
@@ -444,7 +465,14 @@ export function ConnectionForm({
           {testError && failureNotice}
           <div role="status" aria-live="polite" className="text-sm">
             {currentTest.kind === 'cancelled' && <p className="text-muted-foreground">{t('accounts:verificationCancelled')}</p>}
-            {currentTest.kind === 'ready' && <ConnectionVerificationReport report={currentTest.report} client={verificationClient} providerId={provider.id} />}
+            {currentTest.kind === 'ready' && <ConnectionVerificationReport report={currentTest.report} client={verificationClient} providerId={provider.id}
+              hosts={{ imap: draftServer(draft, 'imap', newProvider).host.trim(), smtp: draftServer(draft, 'smtp', newProvider).host.trim() }}
+              onTrustCertificate={(protocol, sha256) => {
+                const trusted = changeDraftServer(draft, protocol, 'trustedCertificate', sha256)
+                edit(() => trusted)
+                // Check again right away with the certificate trusted.
+                void testLogin(trusted)
+              }} />}
           </div>
         </SettingsGroup>}
     </SettingsPage>

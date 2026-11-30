@@ -223,6 +223,7 @@
     "protocol": "发信服务器返回了无法识别的回复",
     "server": "发信服务器拒绝了这封邮件",
     "tlsVerification": "发信服务器的证书验证失败",
+    "certificate": "发信服务器的证书无法验证，请在账号设置中检查连接",
     "tlsUnavailable": "发信服务器不支持加密连接",
     "authUnavailable": "发信服务器不支持 MailX 可用的登录方式",
     "authRejected": "发信服务器拒绝了账号登录，请检查密码或授权码",
