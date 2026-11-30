@@ -22,7 +22,9 @@
     "conflictBeforeSend": "草稿已在别处修改，已加载最新版本，请确认后再发送",
     "attachmentMentioned": "正文提到了附件，但还没有添加",
     "addAttachment": "添加附件",
-    "sendAnyway": "仍要发送"
+    "sendAnyway": "仍要发送",
+    "foldersSkipped_other": "文件夹不能作为附件，已跳过 {{count}} 个",
+    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加"
   },
   "draft": {
     "createdViaMcp": "由 MCP 创建",
@@ -265,7 +267,9 @@
     "summary_other": "{{count}} 个附件 · {{size}}",
     "overSize": "附件总大小超过 {{limit}} 的上限，请移除部分附件后再发送。",
     "overCount_other": "最多只能添加 {{count}} 个附件，请移除部分后再发送。",
-    "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。"
+    "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。",
+    "dropHere": "松开以添加附件",
+    "dropInline": "松开以插入到正文"
   },
   "signature": {
     "button": "签名",

@@ -26,12 +26,16 @@ import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quo
 import './mail-body-editor.css'
 
 export type MailBodySelection = { from: number; to: number }
+/** Where a drop on the body would land: a document position and the caret to draw there (viewport pixels). */
+export type MailBodyDropTarget = { position: number; caret: { left: number; top: number; height: number } }
 export type MailBodyEditorHandle = {
   focus: (position?: 'start' | 'end') => void
   getSelection: () => MailBodySelection | null
   setSelection: (selection: MailBodySelection) => void
-  /** Inserts the images at the cursor, in order, and leaves the cursor after the last one. */
-  insertInlineImages: (images: readonly InlineImage[]) => void
+  /** Inserts the images at `at` (a document position) or the cursor, in order, and leaves the cursor after the last one. */
+  insertInlineImages: (images: readonly InlineImage[], at?: number) => void
+  /** The drop target under a viewport point, or `null` when the point is not over the editable body. */
+  dropTargetAt: (point: { x: number; y: number }) => MailBodyDropTarget | null
 }
 
 type MailBodyEditorProps = {
@@ -197,9 +201,27 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
     },
     getSelection: () => editor && !editor.isDestroyed ? { from: editor.state.selection.from, to: editor.state.selection.to } : null,
     setSelection: (selection) => { if (editor && !editor.isDestroyed) editor.commands.setTextSelection(selection) },
-    insertInlineImages: (inserted) => {
+    insertInlineImages: (inserted, at) => {
       if (!editor || editor.isDestroyed || !editor.isEditable || inserted.length === 0) return
-      editor.chain().focus().insertContent(inserted.map((image) => ({ type: 'inlineImage', attrs: { cid: image.contentId, alt: image.fileName } }))).run()
+      const nodes = inserted.map((image) => ({ type: 'inlineImage', attrs: { cid: image.contentId, alt: image.fileName } }))
+      // Saving in between may have changed the document; a position past its end goes to the end.
+      if (at === undefined) editor.chain().focus().insertContent(nodes).run()
+      else editor.chain().focus().insertContentAt(Math.max(0, Math.min(at, editor.state.doc.content.size)), nodes).run()
+    },
+    dropTargetAt: (point) => {
+      if (!editor || editor.isDestroyed || !editor.isEditable) return null
+      const surface = root.current?.querySelector('.mail-body-surface')
+      const box = surface?.getBoundingClientRect()
+      if (!box || point.x < box.left || point.x > box.right || point.y < box.top || point.y > box.bottom) return null
+      const view = editor.view
+      // Below the last line (or anywhere the view has no text) the images go at the end.
+      const position = view.posAtCoords({ left: point.x, top: point.y })?.pos ?? Selection.atEnd(editor.state.doc).from
+      try {
+        const coords = view.coordsAtPos(position)
+        return { position, caret: { left: coords.left, top: coords.top, height: Math.max(coords.bottom - coords.top, 16) } }
+      } catch {
+        return null
+      }
     },
   }), [editor])
 

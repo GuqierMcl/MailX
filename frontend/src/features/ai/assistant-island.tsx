@@ -75,10 +75,8 @@ const STAGGER_MS = 40
  * Resting the pointer on it (or focusing it) widens it and rises a few suggestions above it, picked
  * afresh each time from local templates (`capsule-suggestions.ts`); choosing one asks it at once.
  */
-export function AssistantCapsule({ view, raised, onOpen, facts, onAsk }: {
+export function AssistantCapsule({ view, onOpen, facts, onAsk }: {
   view: AssistantView | null
-  /** Lifted clear of a composer's bottom bar. */
-  raised: boolean
   onOpen: () => void
   /** What the suggestions may name, from data already on screen. */
   facts?: SuggestionFacts
@@ -136,10 +134,7 @@ export function AssistantCapsule({ view, raised, onOpen, facts, onAsk }: {
       onFocus={() => { clear(); show() }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) fold() }}
       onKeyDown={onKeyDown}
-      className={cn(
-        'absolute right-4 z-20 flex max-w-[calc(100%-2rem)] flex-col items-end gap-1.5 transition-[bottom] duration-(--motion-medium) ease-(--ease-out-soft)',
-        raised ? 'bottom-16' : 'bottom-4',
-      )}
+      className="absolute right-4 bottom-4 z-20 flex max-w-[calc(100%-2rem)] flex-col items-end gap-1.5"
     >
       {open && picks.length > 0 && (
         <div role="group" aria-label={t('ai:suggest.label')} className="flex max-w-full flex-col items-end gap-1.5">

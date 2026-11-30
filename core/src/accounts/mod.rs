@@ -2,6 +2,7 @@ mod action_items;
 mod archives;
 mod assistant_chats;
 mod attachments;
+pub(crate) use attachments::inline_image_supported;
 pub(crate) mod bodies;
 mod contacts;
 mod deletions;

@@ -75,6 +75,19 @@ describe('the assistant beside the mail', () => {
     expect(button).toHaveFocus()
   })
 
+  it('hides the capsule while the inline composer is open, and the shortcut still opens the assistant on the draft', async () => {
+    const client = await withAssistant()
+    const { settings } = await client.getSettings()
+    await client.updateSettings({ compose: { ...settings.compose, openMode: 'inline' } })
+    render(withTitleBar(<Workbench client={client} />))
+    await capsule()
+    await userEvent.click(screen.getAllByRole('button', { name: '写邮件' })[0])
+    await screen.findByRole('region', { name: '写邮件' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^问问/ })).not.toBeInTheDocument())
+    act(() => { expect(invokeAppMenuCommand('toggleAssistant')).toBe(true) })
+    expect(within(await island()).getByRole('textbox')).toHaveAttribute('placeholder', '问问这份草稿')
+  })
+
   it('has no capsule without a usable model', async () => {
     render(withTitleBar(<Workbench client={createMockClient()} />))
     await screen.findByRole('list', { name: '邮件列表' })

@@ -1080,7 +1080,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         : mailView && opened && !readerHidden
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady
+  // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
+  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -1482,7 +1483,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         )}
         {/* The Now page has no reader to fold. */}
         {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
-        {capsuleShown && <AssistantCapsule view={assistantView} raised={inlineShown} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
+        {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       </AvatarSourceProvider>
       {dialog}

@@ -843,6 +843,12 @@ impl MailxCore {
         Ok(draft)
     }
 
+    /// Whether `add_inline_images` would accept these bytes, so a caller can
+    /// attach the ones it refuses instead of failing the whole batch.
+    pub fn inline_image_supported(bytes: &[u8]) -> bool {
+        crate::accounts::inline_image_supported(bytes)
+    }
+
     /// Stores several pictures as inline images of a draft, all or nothing,
     /// in one revision step and with one draft-updated event. The body is not
     /// changed; the host inserts `<img src="cid:{contentId}">` for each

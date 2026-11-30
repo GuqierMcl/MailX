@@ -233,6 +233,7 @@ export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAp
             onSubjectChange={setSubject}
             onSent={closeWindow}
             onDiscarded={closeWindow}
+            dropAnywhere
           />}
         </Island>
       </div>

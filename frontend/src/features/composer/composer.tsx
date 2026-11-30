@@ -50,6 +50,8 @@ import { DraftUnsavedError, fieldsAreEmpty, useDraftEditor, type SaveStatus } fr
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
 import { SenderPicker } from './sender-picker'
+import { FileDropOverlay } from './file-drop-overlay'
+import { useFileDrop, type FileDrop } from './use-file-drop'
 
 /** What the window around the composer needs from it when closing. */
 export type ComposerController = {
@@ -89,6 +91,8 @@ type ComposerProps = {
    * expanded and collapsed, right of the MCP / AI note.
    */
   headerActions?: ReactNode
+  /** Files dropped anywhere on the window count (a composer window); otherwise only drops on the composer do. */
+  dropAnywhere?: boolean
   /** Opens the assistant's island about this draft, from writing help ("继续问"); the inline composer only. */
   onAskAi?: () => void
 }
@@ -104,7 +108,7 @@ const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return
  * main window's island (sending.md section 2). Closing and window titles belong to
  * the host, which reaches in through `controllerRef`.
  */
-export function Composer({ client, draftId, accounts, onSubjectChange, onSent, onDiscarded, controllerRef, headerActions, onAskAi }: ComposerProps) {
+export function Composer({ client, draftId, accounts, onSubjectChange, onSent, onDiscarded, controllerRef, headerActions, onAskAi, dropAnywhere = false }: ComposerProps) {
   useTranslation('composer')
   // Also load on mount for other hosts, independently of the draft's response.
   const { Component: MailBodyEditor, failed: editorLoadFailed, retry: retryEditor } = useMailBodyEditor()
@@ -280,8 +284,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       void forwardMenuCommand('signatures')
     }
   }, [])
-  // The host tells the window when the OS dropped files on it; it keeps the paths itself.
-  useEffect(() => client.onFilesDropped(() => void runAttachment(addDroppedAttachments)), [client, runAttachment, addDroppedAttachments])
   const bodyRef = useRef<MailBodyEditorHandle | null>(null)
   const [missingImages, setMissingImages] = useState(0)
   // Each stored image is inserted where the cursor is once the host has given it a Content-ID.
@@ -315,6 +317,26 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const canAttach = Boolean(fields) && !editor.gone && !editor.problem && !editor.readOnly && !busy && !editor.attaching && !confirmDiscard
   const attach = () => runAttachment(addAttachments)
   useAppMenuCommands({ attach: { run: attach, enabled: canAttach } })
+
+  // Files dragged from the OS (sending.md section 16.9): the host keeps the paths, the page says where they go.
+  const regionRef = useRef<HTMLElement>(null)
+  const dropFiles = useCallback((drop: FileDrop | { dropId: string; folders: number; placement: null }) => {
+    if (drop.folders > 0) toast.info(t('composer:notice.foldersSkipped', { count: drop.folders }))
+    if (!drop.placement) return
+    void runAttachment(async () => {
+      const { inserted, attachedInstead } = await addDroppedAttachments(drop.dropId, drop.placement)
+      if (drop.placement === 'inline') bodyRef.current?.insertInlineImages(inserted, drop.position)
+      if (attachedInstead > 0) toast.info(t('composer:notice.imagesAttachedInstead', { count: attachedInstead }))
+    })
+  }, [addDroppedAttachments, runAttachment])
+  const dropPreview = useFileDrop({
+    client,
+    enabled: canAttach,
+    anywhere: dropAnywhere,
+    regionRef,
+    bodyRef,
+    onDrop: dropFiles,
+  })
 
   if (editor.gone) {
     return (
@@ -462,7 +484,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     />
   )
   return (
-    <section aria-label={t('composer:field.compose')} data-slot="composer" className="flex min-h-0 flex-1 flex-col"
+    <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-col"
       onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}>
       <div className="flex shrink-0 flex-col gap-0.5 px-3 pt-3">
         {readOnly && (
@@ -671,6 +693,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           controlRef={sendRef}
         />
       </div>
+      <FileDropOverlay preview={dropPreview} />
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
         <AlertDialogContent>
           <AlertDialogHeader>

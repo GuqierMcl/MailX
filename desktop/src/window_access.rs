@@ -287,14 +287,12 @@ const BOTH: &[&str] = &[
     "compose_assist_snapshot",
     // App-supplied web links (AI replies in either window, help, about).
     "links_open_external",
+    // Files dropped on the window: a composer's own draft, or main's inline one.
+    "attachments_add_dropped",
 ];
 
 /// Commands only a composer window may call.
-const COMPOSER_ONLY: &[&str] = &[
-    "composer_close",
-    "attachments_add_dropped",
-    "composer_cancel_close",
-];
+const COMPOSER_ONLY: &[&str] = &["composer_close", "composer_cancel_close"];
 
 /// Commands that name a draft; a composer may only name its own.
 const DRAFT_SCOPED: &[&str] = &[
@@ -691,7 +689,7 @@ mod tests {
             ("drafts_update", true, true),
             ("drafts_delete", true, true),
             ("attachments_add", true, true),
-            ("attachments_add_dropped", false, true),
+            ("attachments_add_dropped", true, true),
             ("attachments_remove", true, true),
             ("attachments_policy", true, true),
             ("inline_images_add", true, true),
@@ -792,6 +790,7 @@ mod tests {
         for command in [
             "outbox_queue_send",
             "attachments_add",
+            "attachments_add_dropped",
             "attachments_remove",
             "inline_images_add",
             "inline_images_add_bytes",
@@ -803,8 +802,6 @@ mod tests {
                 "{command}"
             );
         }
-        // Dropped files only reach composer windows.
-        assert!(check("main", &app, "attachments_add_dropped", Some(&draft)).is_err());
         assert_eq!(
             check("main", &app, "outbox_resolve_unknown", None),
             Ok(WindowKind::Main)

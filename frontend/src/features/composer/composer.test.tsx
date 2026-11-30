@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, Draft } from '@/generated/accounts'
-import { MailxClientError } from '@/lib/mailx-client'
+import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
 import { invokeAppMenuCommand } from '@/features/app-menu/commands'
@@ -12,11 +12,19 @@ import { AUTOSAVE_DELAY_MS, SAVING_INDICATOR_DELAY_MS } from './use-draft-editor
 
 
 // The real editing engine is covered by mail-body-editor and composer-rich-text tests.
-vi.mock('./mail-body-editor', () => ({
-  default: ({ value, onChange, readOnly }: { value: string; onChange: (html: string) => void; readOnly?: boolean }) => (
-    <textarea aria-label="正文" value={value} disabled={readOnly} onChange={(event) => onChange(event.target.value)} />
-  ),
+const bodyHandle = vi.hoisted(() => ({
+  insertInlineImages: vi.fn(),
+  dropTargetAt: vi.fn<(point: { x: number; y: number }) => unknown>(() => null),
 }))
+vi.mock('./mail-body-editor', async () => {
+  const { useImperativeHandle } = await import('react')
+  return {
+    default: function MockBodyEditor({ value, onChange, readOnly, editorRef }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown> }) {
+      useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, ...bodyHandle }), [])
+      return <textarea aria-label="正文" value={value} disabled={readOnly} onChange={(event) => onChange(event.target.value)} />
+    },
+  }
+})
 
 const DRAFT_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 const account = exampleAccount({ senderName: '林薇' })
@@ -28,7 +36,7 @@ function draft(overrides: Partial<Draft> = {}): Draft {
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], extra: { headerActions?: React.ReactNode } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], extra: { headerActions?: React.ReactNode; dropAnywhere?: boolean } = {}) {
   const client = testClient(accounts)
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
@@ -407,14 +415,100 @@ describe('attachments', () => {
     await waitFor(() => expect(screen.queryByText('报表.pdf')).not.toBeInTheDocument())
   })
 
-  it('attaches the dropped files when the host reports a drop', async () => {
-    const { client } = setup()
-    await body()
-    const listener = client.onFilesDropped.mock.calls[0][0]
-    client.addDroppedAttachments.mockResolvedValue(draft({ revision: 2, attachments: [file] }))
-    act(() => listener())
-    await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
-    expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+  describe('files dragged from the OS', () => {
+    const inside = { x: 50, y: 50 }
+    const drag = (overrides: Partial<FileDragEvent> = {}): FileDragEvent => ({ dropId: 'd1', phase: 'drop', position: inside, files: 1, folders: 0, images: false, ...overrides })
+    // jsdom lays nothing out; the composer occupies 0..100 on both axes.
+    const placeComposer = () => {
+      const region = document.querySelector('[data-slot="composer"]') as HTMLElement
+      region.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100, x: 0, y: 0, toJSON: () => ({}) })
+    }
+    const ready = async () => {
+      const result = setup()
+      await body()
+      placeComposer()
+      const listener = result.client.onFilesDropped.mock.calls.at(-1)![0]
+      return { ...result, listener }
+    }
+    afterEach(() => { bodyHandle.insertInlineImages.mockClear(); bodyHandle.dropTargetAt.mockReset(); bodyHandle.dropTargetAt.mockReturnValue(null) })
+
+    it('attaches a drop on the composer, claiming it by its id', async () => {
+      const { client, listener } = await ready()
+      client.addDroppedAttachments.mockResolvedValue({ draft: draft({ revision: 2, attachments: [file] }), inserted: [], attachedInstead: 0 })
+      act(() => listener(drag()))
+      await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 1, dropId: 'd1', placement: 'attachment' }))
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+    })
+
+    it('ignores a drop outside the composer', async () => {
+      const { client, listener } = await ready()
+      act(() => listener(drag({ position: { x: 300, y: 50 } })))
+      await act(async () => {})
+      expect(client.addDroppedAttachments).not.toHaveBeenCalled()
+    })
+
+    it('takes a drop anywhere on a composer window', async () => {
+      const { client } = setup(draft(), [account], { dropAnywhere: true })
+      await body()
+      const listener = client.onFilesDropped.mock.calls.at(-1)![0]
+      client.addDroppedAttachments.mockResolvedValue({ draft: draft({ revision: 2 }), inserted: [], attachedInstead: 0 })
+      act(() => listener(drag({ position: { x: 300, y: 50 } })))
+      await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenCalledWith(expect.objectContaining({ placement: 'attachment' })))
+    })
+
+    it('highlights the composer while files are over it, and stops when they leave', async () => {
+      const { listener } = await ready()
+      act(() => listener(drag({ phase: 'enter' })))
+      expect(await screen.findByText('松开以添加附件')).toBeInTheDocument()
+      act(() => listener(drag({ phase: 'over', position: { x: 300, y: 50 } })))
+      await waitFor(() => expect(screen.queryByText('松开以添加附件')).not.toBeInTheDocument())
+      act(() => listener(drag({ phase: 'over' })))
+      expect(await screen.findByText('松开以添加附件')).toBeInTheDocument()
+      act(() => listener(drag({ phase: 'leave', position: null })))
+      await waitFor(() => expect(screen.queryByText('松开以添加附件')).not.toBeInTheDocument())
+    })
+
+    it('puts images dropped on the body where they were dropped, and says when one had to be attached', async () => {
+      const { client, listener } = await ready()
+      bodyHandle.dropTargetAt.mockReturnValue({ position: 7, caret: { left: 40, top: 40, height: 18 } })
+      act(() => listener(drag({ phase: 'enter', images: true, files: 2 })))
+      expect(await screen.findByText('松开以插入到正文')).toBeInTheDocument()
+      const inserted = [{ attachmentId: 'i1', contentId: 'c1@example.com', fileName: 'a.png' }]
+      client.addDroppedAttachments.mockResolvedValue({ draft: draft({ revision: 3 }), inserted, attachedInstead: 1 })
+      act(() => listener(drag({ images: true, files: 2 })))
+      await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenCalledWith(expect.objectContaining({ placement: 'inline' })))
+      await waitFor(() => expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted, 7))
+      expect(await screen.findByText('1 张图片无法放进正文，已作为附件添加')).toBeInTheDocument()
+      expect(screen.queryByText('松开以插入到正文')).not.toBeInTheDocument()
+    })
+
+    it('attaches images dropped outside the body, and attaches them if finding the spot fails', async () => {
+      const { client, listener } = await ready()
+      client.addDroppedAttachments.mockResolvedValue({ draft: draft({ revision: 2 }), inserted: [], attachedInstead: 0 })
+      act(() => listener(drag({ images: true })))
+      await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ placement: 'attachment' })))
+      bodyHandle.dropTargetAt.mockImplementation(() => { throw new Error('layout') })
+      act(() => listener(drag({ dropId: 'd2', images: true })))
+      await waitFor(() => expect(client.addDroppedAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ dropId: 'd2', placement: 'attachment' })))
+      expect(bodyHandle.insertInlineImages).not.toHaveBeenCalled()
+    })
+
+    it('says folders were left out, and adds nothing when there was nothing else', async () => {
+      const { client, listener } = await ready()
+      act(() => listener(drag({ phase: 'enter', files: 0, folders: 2 })))
+      await act(async () => {})
+      expect(screen.queryByText('松开以添加附件')).not.toBeInTheDocument()
+      act(() => listener(drag({ files: 0, folders: 2 })))
+      expect(await screen.findByText('文件夹不能作为附件，已跳过 2 个')).toBeInTheDocument()
+      expect(client.addDroppedAttachments).not.toHaveBeenCalled()
+    })
+
+    it('shows a failed drop in the bottom bar', async () => {
+      const { client, listener } = await ready()
+      client.addDroppedAttachments.mockRejectedValue(new MailxClientError({ code: 'attachmentTooLarge', message: 'x', field: null }))
+      act(() => listener(drag()))
+      expect(await screen.findByText('附件总大小超过上限。')).toBeInTheDocument()
+    })
   })
 
   it('shows a typed core error and resyncs the list after a failed add', async () => {
