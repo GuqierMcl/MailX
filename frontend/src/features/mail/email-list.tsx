@@ -17,7 +17,7 @@ import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
 import { EmailCard, type RowClick } from './email-card'
 import { EmailContextMenuContent } from './email-context-menu'
-import type { EmailMenuCallbacks, RespondKind } from './email-menu-actions'
+import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
 import { SelectionHeader, type SelectionActions } from './selection-header'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
@@ -57,6 +57,7 @@ export type HistoryCoveragePrompt = {
 }
 
 type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'> & {
+  moving?: MoveMenu
   title: string
   /** The account owning this folder or local archive, shown beside the title. */
   accountName?: string
@@ -209,7 +210,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const pending = loading && emails.length === 0
   const showSkeleton = useDelayedFlag(pending)
@@ -282,6 +283,7 @@ function EmailRows({ contact, initialScrollTop, onScrollOffset, onViewContact, o
       sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
+      moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} onSelect={onSelect} onLoadMore={onLoadMore}
       selection={selection}
@@ -363,9 +365,10 @@ type VirtualRowsProps = {
   historyCoverage?: HistoryCoveragePrompt
   hasDateFilter?: boolean
   onDateGroup?: (group: SearchableDateGroup) => void
+  moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -653,6 +656,7 @@ function VirtualRows({ sentView, emails, accounts, stale, selectedId, previewLin
             onDelete={menu.email.senderGroup ? undefined : onDelete}
             onRemoveLocal={menu.email.senderGroup ? undefined : onRemoveLocal}
             canArchive={canArchive}
+            {...(menu.email.senderGroup ? {} : moving)}
             // Rows of a Sent view show recipients, not senders: no contact items there.
             onViewContact={sentView ? undefined : onViewContact}
             onAggregate={sentView ? undefined : onAggregate}

@@ -35,6 +35,7 @@
   "unsupportedImage": "无法作为内嵌图片插入，请改为添加为普通附件。",
   "confirmationRequired": "永久删除前需要确认。",
   "alreadyDeleting": "已开始删除，无法撤销。",
+  "alreadyMoving": "已开始移动，无法撤销。",
   "oauthNetwork": "暂时连不上邮箱服务商，请检查网络后重试。",
   "oauthTimeout": "邮箱服务商响应太慢，请稍后重试。",
   "oauthAuthorizationDenied": "登录时没有允许 MailX 访问邮箱。如需继续，请重新登录并选择允许。",

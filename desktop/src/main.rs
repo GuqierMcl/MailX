@@ -59,6 +59,7 @@ const BACKFILL_EVENT: &str = "mailx://backfill";
 /// telling the user a star stayed on this device.
 const FLAG_EVENT: &str = "mailx://flags";
 const DELETIONS_EVENT: &str = "mailx://deletions";
+const MOVES_EVENT: &str = "mailx://moves";
 const MAIL_STATE_EVENT: &str = "mailx://mail-state-changed";
 
 /// List previews fetched for rows the main window asked about.
@@ -184,6 +185,14 @@ fn main() {
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             DELETIONS_EVENT,
                             deleted,
+                        );
+                    }
+                    mailx_core::CoreEvent::Moves(moved) => {
+                        badge::refresh(&handle);
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            MOVES_EVENT,
+                            moved,
                         );
                     }
                     mailx_core::CoreEvent::Previews(previews) => {
@@ -386,6 +395,8 @@ fn main() {
             commands::emails_set_flag,
             commands::emails_delete,
             commands::emails_undo_delete,
+            commands::emails_move,
+            commands::emails_undo_move,
             commands::emails_archive,
             commands::emails_unarchive,
             commands::emails_set_flags,

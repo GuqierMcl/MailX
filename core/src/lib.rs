@@ -105,7 +105,7 @@ pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,
-    SyncFailure, SyncFailureCode, SyncPhase,
+    MessagesMoved, SyncFailure, SyncFailureCode, SyncPhase,
 };
 
 /// The core crate version, available without initializing storage or networking.

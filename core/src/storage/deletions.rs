@@ -113,7 +113,8 @@ impl Storage {
                           AND f.mailbox_source_id = m.mailbox_source_id
                      JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
                     [id],
                     |row| {
                         Ok((

@@ -9,6 +9,7 @@ mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
 pub(crate) mod outbox;

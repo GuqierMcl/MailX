@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, Delete02Icon, Mail01Icon, MailOpen01Icon, StarIcon, StarOffIcon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, ArchiveRestoreIcon, Delete02Icon, FolderExportIcon, Mail01Icon, MailOpen01Icon, StarIcon, StarOffIcon } from '@hugeicons/core-free-icons'
 import type { SelectedEmail } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/icon-button'
@@ -18,6 +18,10 @@ export type SelectionActions = {
   canArchiveItem: (item: SelectedEmail) => boolean
   onArchive: () => void
   onDelete: () => void
+  /** Opens the folder picker for the picked messages; `undefined` where moving is not offered. */
+  onMove?: () => void
+  /** Whether the picked messages can move together (one account, server mail); see `canMove`. */
+  canMovePicked: boolean
   /** An action is running; the buttons wait for it. */
   busy: boolean
 }
@@ -65,6 +69,16 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         >
           <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
         </IconButton>
+        {actions.onMove && (
+          <IconButton
+            label={t('mail:moveTo')}
+            tip={count > 0 && !actions.canMovePicked ? t('mail:moveOneAccountOnly') : undefined}
+            disabled={none || !actions.canMovePicked}
+            onClick={actions.onMove}
+          >
+            <HugeiconsIcon icon={FolderExportIcon} />
+          </IconButton>
+        )}
         <IconButton
           label={t('mail:delete')}
           tip={count > 0 && deletable === 0 ? t('mail:deleteLocalOnlyBatch') : undefined}

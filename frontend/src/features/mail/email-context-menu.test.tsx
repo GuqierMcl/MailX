@@ -19,6 +19,8 @@ type ContactCallbacks = 'onViewContact' | 'onAggregate' | 'isAggregated' | 'view
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
   return {
     onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
+    // Move items have their own test below; the rest keep their layout.
+    onMove: vi.fn(), canMove: () => false, onMoveToInbox: vi.fn(), canMoveToInbox: () => false,
   }
 }
 
@@ -29,6 +31,20 @@ describe('emailMenuActions', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
       ['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['archive'], ['delete'],
     ])
+  })
+
+  it('offers moving next to archive, and moving back to the inbox only where it applies', () => {
+    const callbacks = { ...everything(), canMove: () => true }
+    expect(kinds(emailMenuActions(email('a'), callbacks))).toEqual([
+      ['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['archive', 'move'], ['delete'],
+    ])
+    const inTrash = { ...callbacks, canArchive: () => false, canMoveToInbox: () => true }
+    const groups = emailMenuActions(email('a', { folderId: 'trash' }), inTrash)
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward'], ['unread', 'star'], ['moveToInbox', 'move'], ['delete']])
+    groups[3][0].run()
+    expect(inTrash.onMoveToInbox).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+    // A local sent copy has no server message to move.
+    expect(kinds(emailMenuActions(email('a', { localOnly: true }), callbacks)).flat()).not.toContain('move')
   })
 
   it('follows the read, star and archive state', () => {

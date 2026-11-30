@@ -48,6 +48,8 @@ import type {
   VerificationCodeStatus,
   VerificationCodeCopyOutcome,
   MessagesDeleted,
+  EmailMove,
+  MessagesMoved,
   MailStateChanged,
   ArchiveOutcome,
   CreateAccountRequest,
@@ -213,6 +215,14 @@ export interface MailxClient {
   deleteEmails(emailIds: string[], confirmedPermanent: boolean, partial?: boolean): Promise<EmailDeletion>
   /** Takes a deletion back before it reaches the server; `alreadyDeleting` after. */
   undoDelete(batchId: string): Promise<void>
+  /**
+   * Moves emails to another folder of the same account. They show in the
+   * target at once and move on the server once `undoUntil` passes; the email
+   * ids stay the same. With `partial`, ids that cannot be moved are skipped.
+   */
+  moveEmails(emailIds: string[], targetFolderId: string, partial?: boolean): Promise<EmailMove>
+  /** Takes a move back before it reaches the server; `alreadyMoving` after. */
+  undoMove(batchId: string): Promise<void>
   /** Shared local recognition; only explicit bounded candidate reads may fetch. */
   getVerificationCode(emailId: string, allowFetch: boolean): Promise<VerificationCodeStatus>
   copyVerificationCode(emailId: string, recognitionId: string): Promise<VerificationCodeCopyOutcome>
@@ -247,6 +257,8 @@ export interface MailxClient {
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
   onDeletions(listener: (deleted: MessagesDeleted) => void): () => void
+  /** Hears when moves reached the server or came back to their source (`givenBack`). */
+  onMoves(listener: (moved: MessagesMoved) => void): () => void
   /** Asks the account's sync worker to run its next round now. */
   refreshSync(accountId: string): Promise<void>
   /** Lists active, paused, or failed historical backfill tasks. */
@@ -717,6 +729,8 @@ export function createDesktopClient(): MailxClient {
     },
     deleteEmails: (emailIds, confirmedPermanent, partial = false) => call<EmailDeletion>('emails_delete', { emailIds, confirmedPermanent, partial }),
     undoDelete: (batchId) => call<void>('emails_undo_delete', { batchId }),
+    moveEmails: (emailIds, targetFolderId, partial = false) => call<EmailMove>('emails_move', { emailIds, targetFolderId, partial }),
+    undoMove: (batchId) => call<void>('emails_undo_move', { batchId }),
     getVerificationCode: (emailId, allowFetch) => call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
@@ -740,6 +754,7 @@ export function createDesktopClient(): MailxClient {
         .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
       return () => { disposed = true; unlisten?.() }
     },
+    onMoves: (listener) => subscribe<MessagesMoved>('mailx://moves', listener),
     refreshSync: (accountId) => call<void>('sync_refresh', { accountId }),
     listBackfillTasks: () => call<AccountBackfillTask[]>('sync_backfill_tasks'),
     loadOlderFolder: (folderId) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),

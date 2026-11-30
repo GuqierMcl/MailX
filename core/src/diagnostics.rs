@@ -32,6 +32,8 @@ pub enum ImapSearchKind {
     History,
     Unseen,
     Uids,
+    /// Finding a moved message in its new folder by `Message-ID`.
+    Moved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
