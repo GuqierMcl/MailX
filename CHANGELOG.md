@@ -17,6 +17,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - Drag files onto a message to attach them, in its own window or in the main window; pictures dropped on the text go where you let go. / 写信时可以把文件拖进来添加为附件，独立窗口和主窗口内写信都支持；图片拖到正文里会插在松手的位置。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
 - Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
 
+### ✨ Optimization
+
+- The default sender option "Follow current mailbox" is now "Automatic": in All inboxes and similar views, new mail is sent from the account of the message you're reading, or the account you last sent from. / 默认发件账号的“跟随当前邮箱”改为“自动”：在“全部收件箱”等地方写新邮件时，用正在看的邮件所属的账号，没打开邮件时用上次发信的账号。 ([#233](https://github.com/GuqierMcl/MailX/pull/233))
+
 ### 🩹 Fixed
 
 - Fix the AI button in the corner covering the attachments of a message written in the main window; it now hides there, and the AI button in the message toolbar or Cmd/Ctrl+J still opens AI. / 修复主窗口内写信时右下角的 AI 入口挡住附件，写信时它不再显示，可以用写信工具栏的 AI 按钮或 Cmd/Ctrl+J 打开 AI。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))

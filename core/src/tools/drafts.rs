@@ -287,10 +287,15 @@ fn resolve_account(
     Ok(match &call.ctx.grant.accounts {
         AccountScope::All => None,
         scope @ AccountScope::Only(_) => Some(
-            super::accounts::default_account(&call.core.account_identities()?, scope, default)
-                .ok_or_else(|| ToolError::new(ToolErrorCode::NotFound))?
-                .id
-                .clone(),
+            super::accounts::default_account(
+                &call.core.account_identities()?,
+                scope,
+                default,
+                &call.core.recent_sender_accounts()?,
+            )
+            .ok_or_else(|| ToolError::new(ToolErrorCode::NotFound))?
+            .id
+            .clone(),
         ),
     })
 }

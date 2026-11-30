@@ -32,8 +32,20 @@ function item(overrides: Partial<OutboxItem> = {}): OutboxItem {
   }
 }
 
-function setup(options: { drafts?: Draft[]; outbox?: OutboxItem[] } = {}) {
-  const client = testClient([account])
+const second = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人邮箱', emailAddress: 'me@example.com', mailboxSourceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })
+const secondInbox: Folder = { ...inbox, id: 'inbox-2', accountId: second.id }
+const secondMail: EmailSummary = { ...mail, id: 'mail-2', accountId: second.id, folderId: 'inbox-2', subject: '周末安排' }
+
+function setup(options: { drafts?: Draft[]; outbox?: OutboxItem[]; defaultAccountId?: string; twoAccounts?: boolean } = {}) {
+  const client = testClient(options.twoAccounts ? [account, second] : [account])
+  if (options.defaultAccountId) {
+    const base = client.getSettings.getMockImplementation()!
+    const fixed = options.defaultAccountId
+    client.getSettings.mockImplementation(async () => {
+      const snapshot = await base()
+      return { ...snapshot, settings: { ...snapshot.settings, compose: { ...snapshot.settings.compose, defaultAccountId: fixed } } }
+    })
+  }
   client.listFolders.mockResolvedValue([inbox])
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
   client.listEmails.mockResolvedValue({ items: [mail], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } })
@@ -53,6 +65,15 @@ function setup(options: { drafts?: Draft[]; outbox?: OutboxItem[] } = {}) {
   } = { outbox: () => undefined, open: () => undefined }
   client.onOutbox.mockImplementation((listener) => { listeners.outbox = listener; return () => undefined })
   client.onNotificationOpen.mockImplementation((listener) => { listeners.open = listener; return () => undefined })
+  if (options.twoAccounts) {
+    client.listFolders.mockResolvedValue([inbox, secondInbox])
+    client.listSyncStates.mockResolvedValue([
+      exampleSyncState({ folders: [exampleFolderSyncState('inbox')] }),
+      exampleSyncState({ accountId: second.id, mailboxSourceId: second.mailboxSourceId, folders: [exampleFolderSyncState('inbox-2')] }),
+    ])
+    client.listEmails.mockResolvedValue({ items: [secondMail, mail], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } })
+    client.getEmail.mockImplementation(async (id) => id === secondMail.id ? { ...detail, summary: secondMail } : detail)
+  }
   render(withTitleBar(<><Toaster /><Workbench client={client} /></>))
   return { client, listeners, outbox, drafts, emitDraft: (change: DraftChanged) => draftListeners.forEach((listener) => listener(change)) }
 }
@@ -81,6 +102,22 @@ describe('compose entry points', () => {
     await screen.findByRole('heading', { name: '收件箱' })
     await userEvent.click(screen.getByRole('button', { name: '写邮件' }))
     await waitFor(() => expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: account.id })))
+  })
+
+  it('with no fixed sender, writes from the account of the message open in the unified inbox', async () => {
+    const { client } = setup({ twoAccounts: true })
+    await userEvent.click(await row('邮件列表'))
+    await screen.findByRole('heading', { level: 2, name: '周末安排' })
+    await userEvent.click(screen.getByRole('button', { name: '写邮件' }))
+    await waitFor(() => expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: second.id })))
+  })
+
+  it('a fixed sender wins over the open message in the unified inbox', async () => {
+    const { client } = setup({ twoAccounts: true, defaultAccountId: account.id })
+    await userEvent.click(await row('邮件列表'))
+    await screen.findByRole('heading', { level: 2, name: '周末安排' })
+    await userEvent.click(screen.getByRole('button', { name: '写邮件' }))
+    await waitFor(() => expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: null })))
   })
 
   it('Cmd+N does the same', async () => {

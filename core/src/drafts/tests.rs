@@ -276,6 +276,47 @@ async fn create_is_idempotent_for_the_same_content_and_conflicts_otherwise() {
     );
 }
 
+/// A send queued from `account` at `created_at`, in `state`.
+fn sent_from(f: &Fixture, account: &str, created_at: &str, state: &str) {
+    f.db.execute(
+        "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+         envelope, subject, recipients_preview, recipient_count, state, not_before,
+         first_queued_at, created_at, updated_at, accepted_at)
+         VALUES (?1, ?2, ?3, '{}', '<x@example.com>', '{}', 's', '[\"ann@example.com\"]', 1,
+                 ?4, ?5, ?5, ?5, ?5, CASE WHEN ?4 = 'accepted' THEN ?5 END)",
+        params![id(), account, id(), state, created_at],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn default_account_follows_the_last_send() {
+    let f = fixture(&[plain("x")]);
+    let second = f.add_account("second@example.com", "2030-01-01T00:00:00.000Z");
+    let third = f.add_account("third@example.com", "2030-01-02T00:00:00.000Z");
+    sent_from(&f, &second, "2026-01-01T00:00:00.000Z", "accepted");
+    sent_from(&f, &third, "2026-01-02T00:00:00.000Z", "failed");
+    // Still waiting in the queue counts too.
+    sent_from(&f, &third, "2026-01-02T12:00:00.000Z", "queued");
+    // An undone send is not a send.
+    sent_from(&f, &f.account, "2026-01-03T00:00:00.000Z", "canceled");
+    let sender = |default: &str| {
+        f.core
+            .draft_create(f.blank(None), default)
+            .unwrap()
+            .account_id
+    };
+    // No setting, or a stale one: the latest send that was not undone.
+    assert_eq!(sender(NONE), third);
+    assert_eq!(sender(&id()), third);
+    // A fixed account still wins.
+    assert_eq!(sender(&second), second);
+    // Removing that account drops its sends; the one before it is next.
+    f.db.execute("DELETE FROM accounts WHERE id = ?1", [&third])
+        .unwrap();
+    assert_eq!(sender(NONE), second);
+}
+
 #[tokio::test]
 async fn default_account_resolution() {
     let f = fixture(&[plain("x")]);

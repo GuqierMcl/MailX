@@ -1202,7 +1202,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     previewSound: async () => undefined,
     onNotificationOpen: () => () => undefined,
     async createDraft(request) {
-      const accountId = request.accountId ?? (accounts.some((a) => a.id === settings.settings.compose.defaultAccountId) ? settings.settings.compose.defaultAccountId : accounts[0]?.id)
+      const fixed = settings.settings.compose.defaultAccountId
+      const lastSender = outbox.recentSenders().find((id) => accounts.some((a) => a.id === id))
+      const accountId = request.accountId ?? (accounts.some((a) => a.id === fixed) ? fixed : lastSender ?? accounts[0]?.id)
       if (!accountId || !accounts.some((a) => a.id === accountId)) throw notFound()
       const known = draftsByMutation.get(request.clientMutationId)
       if (known && drafts.has(known)) return clone(drafts.get(known)!)
@@ -2415,6 +2417,8 @@ function createMockOutbox(stepMs: number) {
     onCanceled: undefined as ((item: OutboxItem) => void) | undefined,
     onFailed: undefined as ((item: OutboxItem) => void) | undefined,
     byMutation: (id: string) => (byMutation.has(id) ? items.get(byMutation.get(id)!) : undefined),
+    /** Accounts that have sent (not undone), the most recent first, as the core picks a sender. */
+    recentSenders: () => [...new Set([...items.values()].filter((item) => item.state !== 'canceled').map((item) => item.accountId).reverse())],
     require(id: string) {
       const item = items.get(id)
       if (!item) throw new MailxClientError(missing)
