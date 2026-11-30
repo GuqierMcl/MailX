@@ -74,6 +74,19 @@ describe('shared copy outcomes', () => {
     expect(client.copyVerificationCode).not.toHaveBeenCalled()
     expect(client.deleteEmails).not.toHaveBeenCalled()
   })
+  it('announces an automatic copy like a manual one and keeps the mail', async () => {
+    const client = testClient(), onHidden = vi.fn()
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    let copied: (outcome: VerificationCodeCopyOutcome) => void = () => undefined
+    client.onVerificationCodeCopied.mockImplementation((listener) => { copied = listener; return () => undefined })
+    render(<Harness client={client} onHidden={onHidden} />)
+    await waitFor(() => expect(client.onVerificationCodeCopied).toHaveBeenCalled())
+    act(() => copied(result))
+    expect(await screen.findByText(t('mail:verificationCopied'))).toBeInTheDocument()
+    expect(onHidden).not.toHaveBeenCalled()
+    expect(client.copyVerificationCode).not.toHaveBeenCalled()
+    focus.mockRestore()
+  })
   it('waits for clipboard success, prevents duplicate clicks, then offers deletion undo', async () => {
     const client = testClient()
     const onHidden = vi.fn()

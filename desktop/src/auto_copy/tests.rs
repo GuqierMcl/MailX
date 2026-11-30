@@ -26,6 +26,20 @@ fn deadline() -> Instant {
     Instant::now() + BATCH_TIMEOUT
 }
 
+/// The policy half of `AutoCopy::write`, for tests that drive `Policy` directly.
+fn write(
+    policy: &mut Policy,
+    epoch: u64,
+    message: &Message,
+    deadline: Instant,
+    write: impl FnOnce() -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    policy.admit(epoch, message, deadline)?;
+    write()?;
+    policy.record(message);
+    Ok(())
+}
+
 #[test]
 fn queued_events_capture_consent_before_the_worker_starts() {
     let mut policy = Policy::default();
@@ -47,33 +61,36 @@ fn queued_events_capture_consent_before_the_worker_starts() {
 }
 
 #[test]
-fn a_burst_preserves_the_newest_pending_codes_with_two_busy_workers() {
+fn a_burst_preserves_the_newest_pending_codes_with_one_busy_worker() {
     let mut policy = Policy::default();
     policy.apply(&snapshot(1, true));
     assert!(policy.enqueue(vec![message("first", 1)]));
     let first = policy.next_batch().unwrap();
-    assert!(policy.enqueue(vec![message("second", 2)]));
-    let second = policy.next_batch().unwrap();
-    for i in 3..15 {
+    for i in 2..15 {
         assert!(!policy.enqueue(vec![message(&format!("pending-{i}"), i)]));
     }
-    assert_eq!(policy.workers, 2);
+    assert_eq!(policy.workers, MAX_WORKERS);
     let pending = policy.next_batch().unwrap();
     assert_eq!(pending.messages.len(), MAX_CANDIDATES);
     assert_eq!(pending.messages[0].email_id, "pending-14");
-    policy
-        .write(pending.epoch, &pending.messages[0], deadline(), || Ok(()))
-        .unwrap();
-    for old in [first, second] {
-        assert!(
-            policy
-                .write(old.epoch, &old.messages[0], deadline(), || panic!(
-                    "old result"
-                ))
-                .is_err()
-        );
-    }
-    assert!(policy.next_batch().is_none());
+    write(
+        &mut policy,
+        pending.epoch,
+        &pending.messages[0],
+        deadline(),
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(
+        write(
+            &mut policy,
+            first.epoch,
+            &first.messages[0],
+            deadline(),
+            || { panic!("old result") }
+        )
+        .is_err()
+    );
     assert!(policy.next_batch().is_none());
     assert_eq!(policy.workers, 0);
     assert!(policy.enqueue(vec![message("next", 20)]));
@@ -88,24 +105,36 @@ fn opt_out_and_reenable_reject_in_flight_work_and_late_snapshots() {
     policy.apply(&snapshot(1, true));
     assert!(!policy.enabled);
     assert!(
-        policy
-            .write(original_epoch, &message("old", 1), deadline(), || panic!(
-                "revoked"
-            ))
-            .is_err()
+        write(
+            &mut policy,
+            original_epoch,
+            &message("old", 1),
+            deadline(),
+            || panic!("revoked")
+        )
+        .is_err()
     );
     policy.apply(&snapshot(3, true));
     assert!(
-        policy
-            .write(original_epoch, &message("old", 1), deadline(), || panic!(
-                "previous opt-in"
-            ))
-            .is_err()
+        write(
+            &mut policy,
+            original_epoch,
+            &message("old", 1),
+            deadline(),
+            || panic!("previous opt-in")
+        )
+        .is_err()
     );
+    let epoch = policy.epoch;
     assert!(
-        policy
-            .write(policy.epoch, &message("new", 2), deadline(), || Ok(()))
-            .is_ok()
+        write(
+            &mut policy,
+            epoch,
+            &message("new", 2),
+            deadline(),
+            || Ok(())
+        )
+        .is_ok()
     );
 }
 
@@ -114,34 +143,49 @@ fn late_old_results_and_duplicate_events_cannot_replace_a_newer_code() {
     let mut policy = Policy::default();
     policy.apply(&snapshot(1, true));
     let epoch = policy.epoch;
-    policy
-        .write(epoch, &message("new", 20), deadline(), || Ok(()))
-        .unwrap();
+    write(&mut policy, epoch, &message("new", 20), deadline(), || {
+        Ok(())
+    })
+    .unwrap();
     assert!(
-        policy
-            .write(epoch, &message("old", 10), deadline(), || panic!(
-                "old result"
-            ))
-            .is_err()
+        write(
+            &mut policy,
+            epoch,
+            &message("old", 10),
+            deadline(),
+            || panic!("old result")
+        )
+        .is_err()
     );
     assert!(
-        policy
-            .write(epoch, &message("new", 20), deadline(), || panic!(
-                "duplicate event"
-            ))
-            .is_err()
+        write(
+            &mut policy,
+            epoch,
+            &message("new", 20),
+            deadline(),
+            || panic!("duplicate event")
+        )
+        .is_err()
     );
     assert!(
-        policy
-            .write(epoch, &message("new", 30), deadline(), || panic!(
-                "duplicate id"
-            ))
-            .is_err()
+        write(
+            &mut policy,
+            epoch,
+            &message("new", 30),
+            deadline(),
+            || panic!("duplicate id")
+        )
+        .is_err()
     );
     assert!(
-        policy
-            .write(epoch, &message("latest", 30), deadline(), || Ok(()))
-            .is_ok()
+        write(
+            &mut policy,
+            epoch,
+            &message("latest", 30),
+            deadline(),
+            || Ok(())
+        )
+        .is_ok()
     );
 }
 
@@ -152,24 +196,20 @@ fn clipboard_failure_does_not_consume_the_candidate_and_expired_work_does_not_wr
     let epoch = policy.epoch;
     let candidate = message("code", 1);
     assert!(
-        policy
-            .write(epoch, &candidate, deadline(), || Err(AppError::new(
-                ErrorCode::Internal
-            )))
-            .is_err()
+        write(&mut policy, epoch, &candidate, deadline(), || Err(
+            AppError::new(ErrorCode::Internal)
+        ))
+        .is_err()
     );
     assert!(policy.copied.is_empty());
     assert!(policy.newest.is_none());
     assert!(
-        policy
-            .write(epoch, &candidate, Instant::now(), || panic!("expired"))
-            .is_err()
+        write(&mut policy, epoch, &candidate, Instant::now(), || panic!(
+            "expired"
+        ))
+        .is_err()
     );
-    assert!(
-        policy
-            .write(epoch, &candidate, deadline(), || Ok(()))
-            .is_ok()
-    );
+    assert!(write(&mut policy, epoch, &candidate, deadline(), || Ok(())).is_ok());
 }
 
 #[test]
@@ -216,14 +256,66 @@ fn successful_copy_history_is_bounded() {
     let mut policy = Policy::default();
     policy.apply(&snapshot(1, true));
     for i in 0..MAX_COPIED + 10 {
-        policy
-            .write(
-                policy.epoch,
-                &message(&i.to_string(), i as i64),
-                deadline(),
-                || Ok(()),
-            )
-            .unwrap();
+        let epoch = policy.epoch;
+        write(
+            &mut policy,
+            epoch,
+            &message(&i.to_string(), i as i64),
+            deadline(),
+            || Ok(()),
+        )
+        .unwrap();
     }
     assert_eq!(policy.copied.len(), MAX_COPIED);
+}
+
+#[test]
+fn new_mail_admission_never_waits_on_the_clipboard() {
+    let auto = AutoCopy::default();
+    let enabled = snapshot(1, true);
+    auto.settings_changed(&enabled);
+    let epoch = auto.policy().epoch;
+    auto.write(&enabled, epoch, &message("code", 1), deadline(), || {
+        // What a NewMail event on a core worker thread does mid-write.
+        assert!(auto.policy.try_lock().is_ok());
+        assert!(auto.policy().enqueue(vec![message("arriving", 2)]));
+        Ok(())
+    })
+    .unwrap();
+    let policy = auto.policy();
+    assert_eq!(policy.copied, ["code"]);
+    assert_eq!(
+        policy.pending.as_ref().unwrap().messages[0].email_id,
+        "arriving"
+    );
+}
+
+#[test]
+fn opt_out_waits_for_an_admitted_write_and_rejects_later_ones() {
+    let auto = std::sync::Arc::new(AutoCopy::default());
+    let enabled = snapshot(1, true);
+    auto.settings_changed(&enabled);
+    let epoch = auto.policy().epoch;
+    let (started, wait) = std::sync::mpsc::channel();
+    let mut opt_out = None;
+    auto.write(&enabled, epoch, &message("code", 1), deadline(), || {
+        let auto = auto.clone();
+        opt_out = Some(std::thread::spawn(move || {
+            started.send(()).unwrap();
+            auto.settings_changed(&snapshot(2, false));
+        }));
+        wait.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!opt_out.as_ref().unwrap().is_finished());
+        Ok(())
+    })
+    .unwrap();
+    opt_out.unwrap().join().unwrap();
+    assert!(!auto.policy().enabled);
+    assert!(
+        auto.write(&enabled, epoch, &message("later", 2), deadline(), || {
+            panic!("revoked")
+        })
+        .is_err()
+    );
 }
