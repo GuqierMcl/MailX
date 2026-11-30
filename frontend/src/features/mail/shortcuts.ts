@@ -14,7 +14,7 @@ type MailKey = Extract<ParseKeys<['mail']>, `mail:${string}`>
 /** Single-key shortcuts, handled by `useMailShortcuts`. */
 export type SingleKeyShortcutId =
   | 'next' | 'previous' | 'open' | 'search' | 'help'
-  | 'archive' | 'delete' | 'star' | 'read'
+  | 'archive' | 'move' | 'delete' | 'star' | 'read'
   | 'reply' | 'replyAll' | 'forward'
 
 /** Shortcuts with a modifier, or Esc: listed only, each is handled by its own component. */
@@ -48,6 +48,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'assistant', keys: [[MOD_KEY, 'J']], group: 'browse', labelKey: 'mail:shortcutAssistant', singleKey: false },
   { id: 'help', keys: [['?']], group: 'browse', labelKey: 'mail:shortcutHelp', singleKey: true, match: ['?'] },
   { id: 'archive', keys: [['E']], group: 'act', labelKey: 'mail:shortcutArchive', singleKey: true, match: ['e'] },
+  { id: 'move', keys: [['V']], group: 'act', labelKey: 'mail:shortcutMove', singleKey: true, match: ['v'] },
   {
     id: 'delete',
     keys: IS_MAC ? [['#'], ['⌫'], ['⌦']] : [['#'], ['Delete'], ['Backspace']],

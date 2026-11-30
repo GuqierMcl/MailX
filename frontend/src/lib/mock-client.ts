@@ -266,6 +266,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const MOCK_DELETE_UNDO_MS = 5000
   const pendingDeletions = new Map<string, { timer: ReturnType<typeof setTimeout>; emails: typeof emails }>()
   const verificationDeletions = new Set<string>()
+  // Moves in their undo window: email id to batch, and each batch's emails
+  // with the folder they came from.
+  const pendingMoves = new Map<string, string>()
+  const moveBatches = new Map<string, { timer: ReturnType<typeof setTimeout>; moved: { email: (typeof emails)[number]; source: string }[] }>()
   const archiveReceipts = new Map<string, { emailIds: string[]; before: boolean; expires: number }>()
   const mailStateListeners = new Set<(change: MailStateChanged) => void>()
 
@@ -994,6 +998,48 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       pendingDeletions.delete(batchId)
       emails.push(...pending.emails)
     },
+    async moveEmails(emailIds, targetFolderId, partial = false) {
+      const requested = [...new Set(emailIds)]
+      if (requested.length === 0) throw new MailxClientError({ code: 'validation', message: '没有要移动的邮件。', field: null })
+      const target = folders.find((folder) => folder.id === targetFolderId)
+      if (!target) throw notFound()
+      if (!target.selectable || target.role === 'drafts') throw new MailxClientError({ code: 'validation', message: '不能移动到这个文件夹。', field: null })
+      const movable = (id: string) => emails.find((row) => row.summary.id === id && !row.summary.localOnly
+        && !pendingMoves.has(id) && row.summary.folderId !== targetFolderId
+        && folders.find((folder) => folder.id === row.summary.folderId)?.role !== 'drafts')
+      const skippedIds = partial ? requested.filter((id) => !movable(id)) : []
+      if (partial && skippedIds.length === requested.length) throw notFound()
+      const picked = requested.filter((id) => !skippedIds.includes(id)).map((id) => {
+        const email = movable(id)
+        if (!email) throw notFound()
+        if (email.summary.accountId !== target.accountId) throw new MailxClientError({ code: 'validation', message: '只能移动同一账号的邮件。', field: null })
+        return email
+      })
+      const batchId = crypto.randomUUID()
+      const moved = picked.map((email) => ({ email, source: email.summary.folderId }))
+      for (const { email } of moved) {
+        email.summary.folderId = targetFolderId
+        pendingMoves.set(email.summary.id, batchId)
+        if (target.role === 'inbox') email.summary.archived = false
+      }
+      const timer = setTimeout(() => {
+        moveBatches.delete(batchId)
+        for (const { email } of moved) pendingMoves.delete(email.summary.id)
+      }, MOCK_DELETE_UNDO_MS)
+      moveBatches.set(batchId, { timer, moved })
+      return { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), skippedIds }
+    },
+    async undoMove(batchId) {
+      const batch = moveBatches.get(batchId)
+      if (!batch) throw notFound()
+      clearTimeout(batch.timer)
+      moveBatches.delete(batchId)
+      for (const { email, source } of batch.moved) {
+        email.summary.folderId = source
+        pendingMoves.delete(email.summary.id)
+      }
+    },
+    onMoves: () => () => undefined,
     async archiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, true, false, partial)
     },

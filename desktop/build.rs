@@ -59,6 +59,8 @@ fn main() {
             "emails_set_flag",
             "emails_delete",
             "emails_undo_delete",
+            "emails_move",
+            "emails_undo_move",
             "emails_archive",
             "emails_unarchive",
             "emails_undo_archive",

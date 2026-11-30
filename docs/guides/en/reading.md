@@ -46,8 +46,9 @@ Hover over a message (or right-click it) for quick actions:
 - **Star / Mark read or unread**: syncs back to your mail server.
 - **Archive**: clears the message from your inbox; find it later under **More → Archive**.
 - **Delete**: gives you a brief chance to undo, then moves the message to Trash on the server. Deleting from Trash asks to confirm and removes it permanently.
+- **Move to a folder**: choose **Move to…** from the right-click menu or the reading pane toolbar, or press `V`, to move messages to any folder of the same account; folders you used recently come first. The message shows in the new folder right away, you can undo for a few seconds, and then it moves on the server. In Trash, **Move to Inbox** brings a deleted message back. Moving between accounts, and moving in Exchange accounts, are not supported yet.
 - **View or group by contact**: right-click a message and choose **Show mail from this contact** to see all mail from them, or **Group mail from this contact** to fold their messages into one row in your inbox (manage grouped contacts under **Settings → Contacts**).
-- **Bulk actions**: click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive or delete them together.
+- **Bulk actions**: click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive, move or delete them together.
 
 :::note
 **Archive** and **Group mail from this contact** apply on this computer only and do not move messages in webmail or other apps.

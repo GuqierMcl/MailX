@@ -155,6 +155,8 @@ fn main() {
         MailStateChanged,
         MessagesDeleted,
         EmailDeletion,
+        MessagesMoved,
+        EmailMove,
         ArchiveScope,
         ArchiveOutcome,
         FlagBatchItemOutcome,

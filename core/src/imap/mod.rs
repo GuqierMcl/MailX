@@ -201,6 +201,8 @@ pub(crate) struct Session {
     body_guard: Option<body::ReceiveGuard>,
     /// The response code that ended the last checked command.
     completion: Option<ResponseCodeKind>,
+    /// The `COPYUID` code of the last checked command, tagged or untagged.
+    copy_uid: Option<CopyUid>,
     /// Capability atoms the server announced after login, upper-cased.
     capabilities: Vec<String>,
     compatibility: &'static dyn ProviderCompatibility,
@@ -213,6 +215,68 @@ enum ResponseCodeKind {
     ReadWrite,
     UidValidity(u32),
     Other,
+}
+
+/// Where a `UID COPY` or `UID MOVE` put each message (RFC 4315 `COPYUID`):
+/// pairs of (source UID, destination UID) in the destination generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyUid {
+    pub uid_validity: u32,
+    pub pairs: Vec<(u32, u32)>,
+}
+
+/// UID sets in a `COPYUID` are expanded; a larger answer is ignored rather
+/// than allocated.
+const MAX_COPY_UIDS: usize = 10_000;
+
+impl CopyUid {
+    /// `None` when the two sets do not pair up one to one.
+    pub(crate) fn parse(
+        uid_validity: u32,
+        source: &[async_imap::imap_proto::rfc4315::UidSetMember],
+        destination: &[async_imap::imap_proto::rfc4315::UidSetMember],
+    ) -> Option<Self> {
+        let source = expand_uid_set(source)?;
+        let destination = expand_uid_set(destination)?;
+        (source.len() == destination.len()).then(|| Self {
+            uid_validity,
+            pairs: source.into_iter().zip(destination).collect(),
+        })
+    }
+
+    /// The destination UID of `source`, if the server reported one.
+    pub(crate) fn destination(&self, source: u32) -> Option<u32> {
+        self.pairs
+            .iter()
+            .find_map(|(from, to)| (*from == source).then_some(*to))
+    }
+}
+
+/// Lists a UID set in order. RFC 4315 pairs the nth source UID with the nth
+/// destination UID, and a range `a:b` covers the same UIDs whichever end is
+/// written first, so ranges are walked upwards.
+fn expand_uid_set(set: &[async_imap::imap_proto::rfc4315::UidSetMember]) -> Option<Vec<u32>> {
+    let mut uids = Vec::new();
+    for member in set {
+        match member {
+            async_imap::imap_proto::rfc4315::UidSetMember::Uid(uid) => uids.push(*uid),
+            async_imap::imap_proto::rfc4315::UidSetMember::UidRange(range) => {
+                let (low, high) = if range.start() <= range.end() {
+                    (*range.start(), *range.end())
+                } else {
+                    (*range.end(), *range.start())
+                };
+                if (high - low) as usize >= MAX_COPY_UIDS {
+                    return None;
+                }
+                uids.extend(low..=high);
+            }
+        }
+        if uids.len() > MAX_COPY_UIDS {
+            return None;
+        }
+    }
+    (!uids.contains(&0)).then_some(uids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,6 +698,7 @@ async fn authenticate(
         inner,
         body_guard: None,
         completion: None,
+        copy_uid: None,
         capabilities: Vec::new(),
         compatibility: crate::providers::for_imap_host(&login.host),
         diagnostics: None,
@@ -692,8 +757,13 @@ impl Session {
     }
 
     /// Moves messages of the selected folder into `target` (RFC 6851). Only
-    /// call this when the server announced `MOVE`.
-    pub(crate) async fn uid_move(&mut self, uids: &[u32], target: &str) -> Result<(), ImapError> {
+    /// call this when the server announced `MOVE`. Returns where the messages
+    /// went when the server says so (`COPYUID`, sent with `UIDPLUS`).
+    pub(crate) async fn uid_move(
+        &mut self,
+        uids: &[u32],
+        target: &str,
+    ) -> Result<Option<CopyUid>, ImapError> {
         let command = format!(
             "UID MOVE {} {}",
             nonempty_uid_set(uids)?,
@@ -701,11 +771,16 @@ impl Session {
         );
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
-        Ok(())
+        Ok(self.copy_uid.take())
     }
 
-    /// Copies messages of the selected folder into `target`.
-    pub(crate) async fn uid_copy(&mut self, uids: &[u32], target: &str) -> Result<(), ImapError> {
+    /// Copies messages of the selected folder into `target`; like
+    /// [`Session::uid_move`] it returns the server's `COPYUID`, if any.
+    pub(crate) async fn uid_copy(
+        &mut self,
+        uids: &[u32],
+        target: &str,
+    ) -> Result<Option<CopyUid>, ImapError> {
         let command = format!(
             "UID COPY {} {}",
             nonempty_uid_set(uids)?,
@@ -713,7 +788,35 @@ impl Session {
         );
         self.checked_command::<()>(&command, |_, _| Ok(None))
             .await?;
-        Ok(())
+        Ok(self.copy_uid.take())
+    }
+
+    /// UIDs from `from` upwards in the examined folder whose `Message-ID`
+    /// header is `message_id`: finds a moved message again when the server
+    /// gave no `COPYUID`. `None` when the header cannot be sent as an IMAP
+    /// quoted string.
+    pub(crate) async fn search_moved(
+        &mut self,
+        from: u32,
+        message_id: &str,
+        mailbox: MailboxInfo,
+    ) -> Result<Option<Vec<u32>>, ImapError> {
+        if from == 0
+            || message_id.is_empty()
+            || !message_id
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        {
+            return Ok(None);
+        }
+        let quoted = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+        let query = format!("UID SEARCH UID {from}:* HEADER Message-ID \"{quoted}\"");
+        let mut mailbox = mailbox;
+        let uids = self
+            .search(&query, Some(&mut mailbox), None, ImapSearchKind::Moved)
+            .await?;
+        // `n:*` also matches the highest UID when it is below `n`.
+        Ok(Some(uids.into_iter().filter(|uid| *uid >= from).collect()))
     }
 
     /// Marks messages of the selected folder `\Deleted`. They stay until an
@@ -1267,6 +1370,7 @@ impl Session {
         command: &str,
         mut collect: impl FnMut(&Response<'_>, &[u8]) -> Result<Option<T>, ImapError>,
     ) -> Result<Vec<T>, ImapError> {
+        self.copy_uid = None;
         let result = step(async {
             let tag = self.inner.run_command(command).await?;
             let mut results = Vec::new();
@@ -1290,6 +1394,11 @@ impl Session {
                         status,
                         outcome,
                     } if response_tag == &tag => {
+                        if let Some(ResponseCode::CopyUid(validity, source, destination)) =
+                            &outcome.code
+                        {
+                            self.copy_uid = CopyUid::parse(*validity, source, destination);
+                        }
                         self.completion = Some(match outcome.code {
                             Some(ResponseCode::ReadOnly) => ResponseCodeKind::ReadOnly,
                             Some(ResponseCode::ReadWrite) => ResponseCodeKind::ReadWrite,
@@ -1321,6 +1430,16 @@ impl Session {
                         ));
                     }
                     response => {
+                        // RFC 6851 sends a MOVE's COPYUID in an untagged OK.
+                        if let Response::Data {
+                            status: Status::Ok,
+                            outcome,
+                        } = response
+                            && let Some(ResponseCode::CopyUid(validity, source, destination)) =
+                                &outcome.code
+                        {
+                            self.copy_uid = CopyUid::parse(*validity, source, destination);
+                        }
                         // Drain to the tagged completion even if one parsed row is
                         // invalid, so a healthy connection can serve later folders.
                         match collect(response, raw) {

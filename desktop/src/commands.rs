@@ -1014,6 +1014,61 @@ pub(crate) async fn emails_delete(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MoveEmailsArgs {
+    email_ids: Vec<String>,
+    target_folder_id: String,
+    /// Skip emails that cannot be moved instead of refusing the batch.
+    #[serde(default)]
+    partial: bool,
+}
+
+/// Shows the emails in the target folder at once and moves them on the
+/// server after the undo window.
+#[tauri::command]
+pub(crate) async fn emails_move(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::EmailMove>, ()> {
+    let args =
+        authorize(&window, "emails_move").and_then(|_| parse::<MoveEmailsArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state
+            .run(move |core| {
+                core.move_emails(&args.email_ids, &args.target_folder_id, args.partial)
+            })
+            .await
+            .inspect(|_| crate::badge::refresh(window.app_handle())),
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UndoMoveArgs {
+    batch_id: String,
+}
+
+/// Takes back a move that has not reached the server yet.
+#[tauri::command]
+pub(crate) async fn emails_undo_move(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args =
+        authorize(&window, "emails_undo_move").and_then(|_| parse::<UndoMoveArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state
+            .run(move |core| core.undo_move(&args.batch_id))
+            .await
+            .inspect(|_| crate::badge::refresh(window.app_handle())),
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UndoDeleteArgs {
     batch_id: String,
 }
