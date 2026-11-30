@@ -30,7 +30,7 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
   return (
     <header className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 p-4')}>
       <div className="flex items-center gap-3.5">
-        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} className="size-11 text-base" />
+        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} className="size-12 text-base" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold tracking-tight">{profile.displayName}</h2>
           <p className="truncate text-xs text-muted-foreground">{account.emailAddress}</p>
@@ -61,7 +61,10 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
         </StatusLine>
       )}
       {!trouble && !retrying && sync?.lastSyncedAt && (
-        <p className="text-xs text-muted-foreground">{t('accounts:lastSynced', { time: formatFullTime(sync.lastSyncedAt) })}</p>
+        <div className="flex items-center gap-2 border-t border-(--settings-divider) pt-3">
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
+          <p className="text-xs text-muted-foreground">{t('accounts:lastSynced', { time: formatFullTime(sync.lastSyncedAt) })}</p>
+        </div>
       )}
       {!needsTrust && stoppedHere && (stoppedHere.code === 'authentication' || stoppedHere.code === 'providerPolicy') &&
         <ProviderAuthHelp client={client} providerId={account.providerId} reason={stoppedHere.code} />}
@@ -71,7 +74,10 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
 
 function StatusLine({ tone, children }: { tone: 'bad' | 'warn'; children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 text-xs">
+    <div className={cn(
+      'flex items-start gap-2.5 rounded-lg px-3 py-2.5 text-xs',
+      tone === 'bad' ? 'bg-destructive/8' : 'bg-amber-500/10',
+    )}>
       <span aria-hidden className={cn('mt-1 size-1.5 shrink-0 rounded-full', tone === 'bad' ? 'bg-destructive' : 'bg-amber-500')} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">{children}</div>
     </div>

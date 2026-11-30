@@ -188,19 +188,15 @@ describe('accounts dialog', () => {
     expect(within(again.dialog).getByText(/邮箱服务器拒绝了账号登录/)).toBeInTheDocument()
   })
 
-  it('keeps removing on the left of the fixed footer, and verifying and editing on the right', async () => {
+  it('places connection actions in the connection group and keeps removing in its own bottom section without a fixed footer', async () => {
     const { dialog } = renderDialog()
     const remove = await within(dialog).findByRole('button', { name: '移除账号' })
-    const footer = dialog.querySelector('footer')!
-    expect(remove.parentElement).toBe(footer)
+    expect(dialog.querySelector('footer')).toBeNull()
     expect(remove).toHaveClass('text-destructive')
-    const verify = within(dialog).getByRole('button', { name: '验证收发连接' })
-    const edit = footer.querySelector('button:last-child')!
-    expect(edit).toHaveTextContent('修改连接')
-    expect(verify.parentElement).toBe(edit.parentElement)
-    expect(verify.parentElement).not.toBe(footer)
-    expect(footer.firstElementChild).toBe(remove)
-    expect(footer.lastElementChild).toBe(verify.parentElement)
+    const connectionGroup = within(dialog).getByRole('group', { name: '连接' })
+    expect(within(connectionGroup).getByRole('button', { name: '修改连接' })).toBeInTheDocument()
+    expect(within(connectionGroup).getByRole('button', { name: '验证收发连接' })).toBeInTheDocument()
+    expect(within(connectionGroup).queryByRole('button', { name: '移除账号' })).not.toBeInTheDocument()
   })
 
   it('folds the connection details, and opens them with the reason under the failing server after a failed check', async () => {
@@ -561,15 +557,14 @@ describe('accounts dialog', () => {
       expect(within(dialog).getByRole('button', { name: '重新登录' })).toBeInTheDocument()
     })
 
-    it('puts the sign-in renewal in the footer, and only a needed one in the header', async () => {
+    it('puts the sign-in renewal in the connection group, and only a needed warning in the header', async () => {
       const { dialog, view } = renderDialog([oauthAccount()])
       const remove = await within(dialog).findByRole('button', { name: '移除账号' })
-      const signIn = within(dialog).getByRole('button', { name: '重新登录' })
-      // Beside verifying on the right of the footer; removing stays on the left.
-      const footer = dialog.querySelector('footer')!
-      expect(footer.contains(signIn) && footer.contains(remove)).toBe(true)
-      expect(signIn.parentElement).toBe(within(dialog).getByRole('button', { name: '验证收发连接' }).parentElement)
-      expect(remove.parentElement).toBe(footer)
+      const connectionGroup = within(dialog).getByRole('group', { name: '连接' })
+      const signIn = within(connectionGroup).getByRole('button', { name: '重新登录' })
+      expect(within(connectionGroup).getByRole('button', { name: '验证收发连接' })).toBeInTheDocument()
+      expect(connectionGroup).not.toContainElement(remove)
+      expect(signIn).toBeInTheDocument()
       expect(within(dialog).queryByText('需要重新登录，这个邮箱才能继续使用')).not.toBeInTheDocument()
       view.unmount()
 
@@ -577,7 +572,7 @@ describe('accounts dialog', () => {
       const warning = await within(second.dialog).findByText('需要重新登录，这个邮箱才能继续使用')
       const buttons = within(second.dialog).getAllByRole('button', { name: '重新登录' })
       expect(buttons).toHaveLength(1)
-      expect(second.dialog.querySelector('footer')).toContainElement(buttons[0])
+      expect(within(second.dialog).getByRole('group', { name: '连接' })).toContainElement(buttons[0])
       expect(second.dialog.querySelector('header')).toContainElement(warning)
     })
 

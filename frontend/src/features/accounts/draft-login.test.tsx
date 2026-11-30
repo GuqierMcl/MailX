@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { AddAccountDialog } from './add-account-dialog'
 import { FEISHU_PROVIDER, GENERIC_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, type MailProvider } from './providers'
 import { testClient } from './test-fixtures'
+
+vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
 
 type Report = Awaited<ReturnType<MailxClient['verifyDraftConnection']>>
 const success: Report = {
@@ -61,6 +64,8 @@ async function chooseOption(label: string, option: string) {
 }
 
 describe('testing a connection before saving an account', () => {
+  beforeEach(() => vi.clearAllMocks())
+
   it.each([
     ...[QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, GENERIC_PROVIDER]
       .map((provider) => ({ provider, domain: defaultDomain(provider), serverDomain: defaultDomain(provider) })),
@@ -74,11 +79,7 @@ describe('testing a connection before saving an account', () => {
     const credential = ' synthetic-authorization-code '
     const emailAddress = fill(provider, `Synthetic@${domain}`, credential, serverDomain)
     await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
-    const result = await screen.findByText(succeeded)
-    const report = within(result.closest('[role="status"]')!)
-    expect(report.getByText(/IMAP/)).toBeInTheDocument()
-    expect(report.getByText(/SMTP/)).toBeInTheDocument()
-    expect(report.getAllByText('已通过')).toHaveLength(2)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: succeeded }))
     expect(client.verifyDraftConnection).toHaveBeenCalledOnce()
     const [connection, signal] = client.verifyDraftConnection.mock.calls[0]
     expect(connection).toMatchObject({
@@ -120,7 +121,7 @@ describe('testing a connection before saving an account', () => {
     expect(screen.getByLabelText('IMAP 主机')).toHaveValue('custom.example.test')
     expect(screen.getByLabelText('SMTP 主机')).toHaveValue('smtp.sina.com')
     await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
-    expect(await screen.findByText(succeeded)).toBeInTheDocument()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: succeeded }))
     const [tested] = client.verifyDraftConnection.mock.calls[0]
     expect(tested).toMatchObject({
       emailAddress: 'Synthetic@SINA.COM',
@@ -255,21 +256,24 @@ describe('testing a connection before saving an account', () => {
     expect(screen.getByLabelText(credentialLabel(provider))).toHaveValue('synthetic-authorization-code')
     await userEvent.click(screen.getByRole('button', { name: '取消测试' }))
     expect(signal?.aborted).toBe(true)
+    expect(toast.info).toHaveBeenCalledWith('验证已取消')
     await act(async () => pending.resolve(success))
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     expect(client.verifyDraftConnection).toHaveBeenCalledOnce()
     expect(client.verifyAccountConnection).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
-    expect(await screen.findByText(succeeded)).toBeInTheDocument()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: succeeded }))
     expect(client.verifyDraftConnection).toHaveBeenCalledTimes(2)
     expect(client.verifyDraftConnection.mock.calls[1][0]).toEqual(connection)
     expect(client.verifyDraftConnection.mock.calls[1][1]!.aborted).toBe(false)
   })
 
-  it('invalidates a pending test when a connection field changes and clears a completed report after a later edit', async () => {
+  it('invalidates a pending test when a connection field changes and clears a failed report after a later edit', async () => {
     const client = testClient()
     const pending = deferred<Report>()
-    client.verifyDraftConnection.mockReturnValueOnce(pending.promise).mockResolvedValue(success)
+    client.verifyDraftConnection
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...success, smtp: { status: 'failed', stage: 'authentication', code: 'authentication' } })
     setup(client)
     await select(GENERIC_PROVIDER)
     fill()
@@ -277,17 +281,17 @@ describe('testing a connection before saving an account', () => {
     const signal = client.verifyDraftConnection.mock.calls[0][1]!
     fireEvent.change(screen.getByLabelText('IMAP 登录用户名'), { target: { value: 'changed-user' } })
     expect(signal.aborted).toBe(true)
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
-    expect(await screen.findByText(succeeded)).toBeInTheDocument()
+    expect(await screen.findByText('未通过')).toBeInTheDocument()
+    expect(toast.error).toHaveBeenCalledWith('发信未通过', { description: '邮箱服务器拒绝了账号登录，请检查密码或授权码。' })
     const checked = client.verifyDraftConnection.mock.calls[1][0]
     if (!('imap' in checked)) throw new Error('IMAP fixture')
     expect(checked.imap.username).toBe('changed-user')
-    await act(async () => pending.resolve({ ...success, smtp: { status: 'failed', stage: 'authentication', code: 'authentication' } }))
-    expect(screen.getByText(succeeded)).toBeInTheDocument()
-    expect(screen.queryByText('未通过')).not.toBeInTheDocument()
+    await act(async () => pending.resolve(success))
+    expect(toast.success).not.toHaveBeenCalled()
     fireEvent.change(screen.getByLabelText('收发密码'), { target: { value: 'changed-secret' } })
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(screen.queryByText('未通过')).not.toBeInTheDocument()
   })
 
   it('tests the selected proxy, encryption and separate login identities without dropping their credentials', async () => {
@@ -308,7 +312,7 @@ describe('testing a connection before saving an account', () => {
     fireEvent.change(screen.getByLabelText('代理用户名'), { target: { value: 'proxy-user' } })
     fireEvent.change(screen.getByLabelText('代理密码'), { target: { value: 'synthetic-proxy-secret' } })
     await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
-    expect(await screen.findByText(succeeded)).toBeInTheDocument()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: succeeded }))
     expect(client.verifyDraftConnection.mock.calls[0][0]).toMatchObject({
       imap: { username: 'receive-user' }, smtp: { port: 587, tls: 'startTls', username: 'send-user' },
       authentication: { kind: 'password', mode: 'separate', imapPassword: { action: 'replace', value: 'synthetic-imap-secret' }, smtpPassword: { action: 'replace', value: 'synthetic-smtp-secret' } },
@@ -333,7 +337,7 @@ describe('testing a connection before saving an account', () => {
     expect(client.verifyDraftConnection.mock.calls[0][1]!.aborted).toBe(true)
     await act(async () => pending.resolve(success))
     await userEvent.click(screen.getByRole('button', { name: '上一步' }))
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByLabelText('授权码')).toHaveValue('synthetic-authorization-code')
     expect(client.createAccount).not.toHaveBeenCalled()
   })
@@ -351,7 +355,7 @@ describe('testing a connection before saving an account', () => {
     expect(client.verifyDraftConnection.mock.calls[0][1]!.aborted).toBe(true)
     await select(NETEASE_YEAH_PROVIDER)
     await act(async () => pending.resolve(success))
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByLabelText('邮箱地址')).toHaveValue('')
     expect(screen.getByLabelText('授权码')).toHaveValue('')
   })
@@ -369,7 +373,7 @@ describe('testing a connection before saving an account', () => {
     await waitFor(() => expect(client.verifyDraftConnection.mock.calls[0][1]!.aborted).toBe(true))
     await userEvent.click(within(confirm).getByRole('button', { name: '继续编辑' }))
     await act(async () => pending.resolve(success))
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByLabelText('授权码')).toHaveValue('synthetic-authorization-code')
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
@@ -378,7 +382,7 @@ describe('testing a connection before saving an account', () => {
     rerender(<AddAccountDialog client={client} accounts={[]} onClose={onClose} onCreated={onCreated} open={false} />)
     rerender(<AddAccountDialog client={client} accounts={[]} onClose={onClose} onCreated={onCreated} open />)
     await select(QQ_PROVIDER)
-    expect(screen.queryByText(succeeded)).not.toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByLabelText('授权码')).toHaveValue('')
   })
 

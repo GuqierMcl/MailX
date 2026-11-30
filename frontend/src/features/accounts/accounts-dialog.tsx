@@ -19,7 +19,7 @@ import {
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import { useSettings, useUpdateLayout } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { sortAccountsForDisplay } from './account-order'
@@ -113,9 +113,9 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
           <SidebarProvider className="settings-sidebar min-h-0 flex-1 flex-col md:flex-row">
             <Sidebar collapsible="none"
               className="h-auto w-full shrink-0 border-b pr-12 md:h-full md:w-(--sidebar-width) md:border-b-0 md:pr-0">
-              <SidebarHeader className="shrink-0 flex-row items-center justify-between gap-3 px-4 py-3 md:pt-5">
+              <SidebarHeader className="shrink-0 flex-row items-center justify-between gap-2 px-4 py-3 md:pt-5">
                 <DialogTitle className="min-w-0 text-base font-semibold">{t('accounts:emailAccounts')}</DialogTitle>
-                <Button size="sm" disabled={removing} onClick={onAddAccount}>
+                <Button variant="ghost" size="sm" disabled={removing} onClick={onAddAccount} className="text-primary hover:bg-sidebar-accent hover:text-primary">
                   <HugeiconsIcon icon={Add01Icon} aria-hidden />
                   {t('accounts:addAccountShort')}
                 </Button>
@@ -263,25 +263,10 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
   const problem = credentialProblem(account)
   const passed = verificationReport(verification.state) !== null && !verificationFailed(verification.state)
 
+  const needsConnectionFix = Boolean(issues.needsTrust || (issues.stopped && !issues.stoppedForSignIn))
+
   return (
-    <SettingsPage footer={<>
-      <Button variant="destructive" disabled={removing || !client.available} onClick={() => setConfirming(true)}>{t('accounts:removeAccount')}</Button>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account} onStart={() => setDetailsOpen(null)} />
-        {issues.oauth ? (
-          <SignInAgain
-            client={client}
-            account={account}
-            disabled={removing}
-            required={issues.stoppedForSignIn}
-            onSignedIn={(renewed) => {
-              replace(renewed)
-              onSaved()
-            }}
-          />
-        ) : <Button variant="outline" disabled={removing} onClick={onEditConnection}>{t('accounts:editConnection')}</Button>}
-      </div>
-    </>}>
+    <SettingsPage>
       <AccountHeader
         client={client}
         account={account}
@@ -299,13 +284,39 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           onSaved()
         }}
       /></fieldset>
-      <SettingsGroup title={t('accounts:connection')} description={t('accounts:connectionDescription')}>
-        <SettingsRow label={t('accounts:connectionMethod')} description={t(passed ? ('ews' in account ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}>
-          <span className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-xs">
-            <span>{connectionMethod(account)}</span>
-            {problem && <span className="text-destructive">· {problem}</span>}
-            <VerificationSummary state={verification.state} />
-          </span>
+      <SettingsGroup title={t('accounts:connection')}>
+        <SettingsRow
+          label={t('accounts:connectionMethod')}
+          description={
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              <span>{connectionMethod(account)}</span>
+              {problem && <span className="text-destructive">· {problem}</span>}
+              <VerificationSummary state={verification.state} />
+            </span>
+          }
+        >
+          {issues.oauth ? (
+            <SignInAgain
+              client={client}
+              account={account}
+              disabled={removing}
+              required={issues.stoppedForSignIn}
+              onSignedIn={(renewed) => {
+                replace(renewed)
+                onSaved()
+              }}
+            />
+          ) : (
+            <Button variant={needsConnectionFix ? 'default' : 'outline'} size="sm" disabled={removing} onClick={onEditConnection}>
+              {t('accounts:editConnection')}
+            </Button>
+          )}
+        </SettingsRow>
+        <SettingsRow
+          label={t('accounts:connectionCheck')}
+          description={t(passed ? ('ews' in account ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
+        >
+          <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account} onStart={() => setDetailsOpen(null)} />
         </SettingsRow>
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
@@ -316,6 +327,15 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           onSaved()
         } : undefined} />
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
+      <section className={`${SETTINGS_CARD_CLASS} px-4`}>
+        <div className="settings-group-body">
+          <SettingsRow label={t('accounts:removeAccount')} description={t('accounts:removeAccountDescription')}>
+            <Button variant="destructive" size="sm" disabled={removing || !client.available} onClick={() => setConfirming(true)}>
+              {t('accounts:removeAccount')}
+            </Button>
+          </SettingsRow>
+        </div>
+      </section>
       {confirming && <RemoveAccountDialog
         key={`${account.id}:${account.revision}`}
         account={account} client={client}
@@ -443,9 +463,9 @@ function ProfileEditor({ client, account, onSaved, onPreview, removal }: Profile
   return (
     <SettingsGroup
       title={t('accounts:profile')}
-      badge={<SaveBadge status={status} />}
-      description={t('accounts:profileDescription')}>
+      badge={<SaveBadge status={status} />}>
       <ProfileFields
+        layout="rows"
         displayName={displayName}
         color={color}
         providerId={account.providerId}

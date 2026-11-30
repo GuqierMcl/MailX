@@ -126,9 +126,13 @@ describe('settings dialog', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', accentColor: '#7c3aed' }) })
   })
 
-  it('commits the font list on Enter, normalized and in order, and clears it back to the default', async () => {
+  it('folds custom fonts by default, commits the font list on Enter, and clears it back to the default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
+    const disclosure = await screen.findByRole('button', { name: /自定义字体/ })
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false')
+    expect(disclosure).toHaveTextContent('系统默认')
+    await userEvent.click(disclosure)
     const input = await screen.findByLabelText('界面字体')
     await userEvent.type(input, `  'Noto Serif SC', , Georgia{Enter}`)
     expect(client.updateSettings).toHaveBeenLastCalledWith({
@@ -143,6 +147,7 @@ describe('settings dialog', () => {
   it('saves the mail body font separately from the interface font', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
+    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     await userEvent.type(await screen.findByLabelText('邮件字体'), 'Georgia{Enter}')
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       appearance: { ...DEFAULT_APPEARANCE, mailFont: 'Georgia' },
@@ -152,8 +157,8 @@ describe('settings dialog', () => {
   it('saves the mail body dark mode choice', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('combobox', { name: '深色模式下的邮件' }))
-    await userEvent.click(await screen.findByRole('option', { name: '始终白底' }))
+    const group = await screen.findByRole('radiogroup', { name: '深色模式下的邮件' })
+    await userEvent.click(within(group).getByRole('radio', { name: '始终白底' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
       appearance: { ...DEFAULT_APPEARANCE, mailTheme: 'light' },
     }))
@@ -162,11 +167,10 @@ describe('settings dialog', () => {
   it('offers list preview lines, one by default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    const select = await screen.findByRole('combobox', { name: '邮件预览行数' })
-    expect(select).toHaveTextContent('1 行')
-    await userEvent.click(select)
-    for (const name of ['不显示', '2 行', '3 行']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('option', { name: '3 行' }))
+    const group = await screen.findByRole('radiogroup', { name: '邮件预览行数' })
+    expect(within(group).getByRole('radio', { name: '1 行' })).toBeChecked()
+    for (const name of ['不显示', '2 行', '3 行']) expect(within(group).getByRole('radio', { name })).toBeInTheDocument()
+    await userEvent.click(within(group).getByRole('radio', { name: '3 行' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
       appearance: { ...DEFAULT_APPEARANCE, previewLines: 'three' },
     }))
@@ -195,11 +199,10 @@ describe('settings dialog', () => {
 
   it('starts with split view and patches only the reading mode', async () => {
     const { client } = renderDialog()
-    const layout = await screen.findByRole('combobox', { name: '邮件布局' })
-    expect(layout).toHaveTextContent('分屏')
-    await userEvent.click(layout)
-    await userEvent.click(await screen.findByRole('option', { name: '单栏视图' }))
-    await waitFor(() => expect(layout).toHaveTextContent('单栏视图'))
+    const layout = await screen.findByRole('radiogroup', { name: '邮件布局' })
+    expect(within(layout).getByRole('radio', { name: '分屏视图' })).toBeChecked()
+    await userEvent.click(within(layout).getByRole('radio', { name: '单栏视图' }))
+    await waitFor(() => expect(within(layout).getByRole('radio', { name: '单栏视图' })).toBeChecked())
     expect(client.updateSettings).toHaveBeenLastCalledWith({ layout: { readingMode: 'single' } })
   })
 
@@ -207,11 +210,10 @@ describe('settings dialog', () => {
     const client = testClient()
     client.updateSettings.mockRejectedValue(new Error('io'))
     renderDialog(client)
-    const layout = await screen.findByRole('combobox', { name: '邮件布局' })
-    await userEvent.click(layout)
-    await userEvent.click(await screen.findByRole('option', { name: '单栏视图' }))
+    const layout = await screen.findByRole('radiogroup', { name: '邮件布局' })
+    await userEvent.click(within(layout).getByRole('radio', { name: '单栏视图' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('未能保存设置')
-    expect(layout).toHaveTextContent('分屏')
+    expect(within(layout).getByRole('radio', { name: '分屏视图' })).toBeChecked()
   })
 
   it('keeps a rejected font list in the field with an error', async () => {
@@ -220,6 +222,7 @@ describe('settings dialog', () => {
       new MailxClientError({ code: 'validation', message: '输入内容无效。', field: 'appearance.interfaceFont' }),
     )
     renderDialog(client, { section: 'appearance' })
+    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     await userEvent.type(await screen.findByLabelText('界面字体'), 'Bad;Font{Enter}')
     expect(await screen.findByText(/字体名里有不能使用的字符/)).toBeInTheDocument()
     expect(screen.getByLabelText('界面字体')).toHaveValue('Bad;Font')

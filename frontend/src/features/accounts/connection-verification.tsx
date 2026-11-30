@@ -22,8 +22,8 @@ export function ConnectionVerificationActions({ verification, client, onStart, i
   useTranslation()
   return (
     <>
-      {verification.checking && <Button variant="ghost" onClick={verification.cancel}>{t('accounts:cancelVerification')}</Button>}
-      <Button variant="outline" disabled={!client.available || verification.checking} onClick={() => {
+      {verification.checking && <Button variant="ghost" size="sm" onClick={verification.cancel}>{t('accounts:cancelVerification')}</Button>}
+      <Button variant="outline" size="sm" disabled={!client.available || verification.checking} onClick={() => {
         onStart?.()
         void verification.verify()
       }}>

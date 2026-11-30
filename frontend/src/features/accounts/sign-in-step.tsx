@@ -2,12 +2,14 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { FieldDescription, FieldSet } from '@/components/ui/field'
-import { SettingsGroup, SettingsPage } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { changeDraft, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
 import type { MailProvider } from './providers'
@@ -186,33 +188,37 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
         <Button onClick={() => void start()} disabled={!client.available}>{t('accounts:signInInBrowser')}</Button>
       </div>
     </>}>
-      <Alert role="status">
-        <AlertTitle>{setup?.title}</AlertTitle>
-        <AlertDescription>{setup?.description}</AlertDescription>
-      </Alert>
+      <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
+        <p className="text-sm font-medium">{setup?.title}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{setup?.description}</p>
+      </div>
       {waiting && (
-        <Alert role="status">
-          <AlertTitle>{t('accounts:signInWaitingTitle')}</AlertTitle>
-          <AlertDescription>{t('accounts:signInWaitingDescription')}</AlertDescription>
-        </Alert>
+        <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
+          <p className="text-sm font-medium">{t('accounts:signInWaitingTitle')}</p>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:signInWaitingDescription')}</p>
+        </div>
       )}
       {askingAddress && (
-        <FieldSet disabled={checking} aria-busy={checking} className="gap-6">
-          <Alert role="status">
-            <AlertDescription>{t('accounts:signInNeedsAddress')}</AlertDescription>
-          </Alert>
-          <SettingsGroup title={t('accounts:emailAddress')} description={setup?.emailHint}>
-            <TextField id="emailAddress" label={t('accounts:emailAddress')} value={address}
+        <FieldSet disabled={checking} aria-busy={checking} className="gap-5">
+          <div role="status" className="rounded-xl bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-foreground">
+            {t('accounts:signInNeedsAddress')}
+          </div>
+          <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
+            <TextField id="emailAddress" label={t('accounts:emailAddress')} description={setup?.emailHint} value={address}
               onChange={(value) => { setAddress(value); setError(null) }}
               placeholder={setup?.emailPlaceholder} inputMode="email" error={addressError} />
-          </SettingsGroup>
+          </div>
         </FieldSet>
       )}
       {phase.kind === 'idle' && (
-        <FieldSet aria-label={t('accounts:networkRoute')} className="gap-6">
-          <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)}>
-            <summary className="cursor-pointer rounded-md py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring">{t('accounts:advancedSettings')}</summary>
-            <div className="flex flex-col gap-6 pt-4">
+        <FieldSet aria-label={t('accounts:networkRoute')} className="gap-5">
+          <details open={advanced} onToggle={(event) => setAdvanced(event.currentTarget.open)} className="group/advanced">
+            <summary className={cn(SETTINGS_CARD_CLASS, 'flex cursor-pointer list-none items-center gap-2 px-4 py-3.5 text-sm font-medium outline-none transition-colors hover:bg-foreground/[0.025] focus-visible:ring-2 focus-visible:ring-ring/30 [&::-webkit-details-marker]:hidden')}>
+              <span>{t('accounts:advancedSettings')}</span>
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
+                className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-open/advanced:rotate-90" />
+            </summary>
+            <div className="flex flex-col gap-5 pt-4">
               <RouteFields draft={draft} change={change} error={error} oldProxyAuth={null} />
             </div>
           </details>

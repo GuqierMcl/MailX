@@ -4,6 +4,8 @@ import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { Radio } from '@base-ui/react/radio'
+import { RadioGroup } from '@base-ui/react/radio-group'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field'
 
@@ -127,5 +129,40 @@ export function SettingsRow({ label, description, htmlFor, children }: {
       </FieldContent>
       {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
     </Field>
+  )
+}
+
+/** Compact segmented control for 2-4 mutually exclusive settings options. */
+export function SettingsSegmentedControl<T extends string>({
+  ariaLabel,
+  value,
+  options,
+  disabled = false,
+  onChange,
+}: {
+  ariaLabel: string
+  value: T
+  options: readonly { value: T; label: string }[]
+  disabled?: boolean
+  onChange: (value: T) => void
+}) {
+  return (
+    <RadioGroup
+      aria-label={ariaLabel}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next as T)}
+      className="inline-flex rounded-lg bg-muted p-0.5 data-disabled:opacity-50"
+    >
+      {options.map((option) => (
+        <Radio.Root
+          key={option.value}
+          value={option.value}
+          className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-xs"
+        >
+          {option.label}
+        </Radio.Root>
+      ))}
+    </RadioGroup>
   )
 }
