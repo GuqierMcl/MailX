@@ -33,5 +33,6 @@ Undo only works while a message is still waiting in the local queue. Once your m
 ## Outbox and Sent
 
 - **Outbox**: shows messages that are queued, failed or have an uncertain outcome.
+- A message that failed to send can be edited and sent again. If you no longer want to send it, choose **Delete**: the message and its draft are deleted together.
 - If a message shows an **uncertain outcome**, the connection dropped at a critical moment and your server may already have accepted it. MailX will not resend it on its own — check with the recipient or your provider's webmail Sent folder before retrying manually.
 - **Sent**: right after sending, MailX shows a local copy. Once your provider's saved copy syncs back, MailX merges them automatically so you don't see duplicates.

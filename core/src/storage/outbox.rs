@@ -198,6 +198,22 @@ fn release_snapshots(tx: &rusqlite::Connection, draft_id: &str, now: &str) -> Re
     Ok(())
 }
 
+/// Deletes a draft together with its failed and canceled items. Nothing can
+/// resend those once the draft is gone, and with `draft_id` cleared they would
+/// stay in the outbox with no way to edit them. Their snapshots become
+/// unreferenced, so the next cleanup frees the blobs. Returns whether the draft
+/// existed.
+pub(super) fn delete_draft_and_dead_sends(
+    tx: &rusqlite::Connection,
+    draft_id: &str,
+) -> Result<bool, AppError> {
+    tx.execute(
+        "DELETE FROM outbox WHERE draft_id = ?1 AND state IN ('failed', 'canceled')",
+        [draft_id],
+    )?;
+    Ok(tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 1)
+}
+
 /// Reconcile accepted sends against current, visible Sent identities. Used in
 /// both arrival orders and at startup; provider rules have already extracted
 /// the optional original identity. Standard IDs take precedence over aliases.
@@ -779,6 +795,39 @@ impl Storage {
         })
     }
 
+    /// "Delete" on a `failed` item in the outbox: removes it and the draft
+    /// behind it, with the draft's other failed and canceled items. An item
+    /// whose draft is already gone is removed alone. `draftLocked` when the
+    /// draft has been queued again; `conflict` when the item is not failed.
+    /// Returns the draft deletion to announce, if there was a draft.
+    pub(crate) fn delete_failed(&self, id: &str) -> Result<Option<DraftChanged>, AppError> {
+        let tx = self.db.unchecked_transaction()?;
+        let item = item_in(&tx, id)?;
+        if item.state != OutboxState::Failed {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        let mut draft = None;
+        match &item.draft_id {
+            Some(draft_id) => {
+                if live_for_draft(&tx, draft_id)? {
+                    return Err(AppError::new(ErrorCode::DraftLocked));
+                }
+                if delete_draft_and_dead_sends(&tx, draft_id)? {
+                    draft = Some(DraftChanged {
+                        draft_id: draft_id.clone(),
+                        account_id: item.account_id.clone(),
+                        change: DraftChange::Deleted,
+                    });
+                }
+            }
+            None => {
+                tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(draft)
+    }
+
     /// "Delete" on a local Sent copy (sending.md section 9.4): hides the item
     /// and releases its snapshot like a server match does, but keeps
     /// `server_copy_message_id` empty. `None` when it was already removed;
@@ -981,7 +1030,7 @@ fn accept_in(
     super::search_index::refresh_local(tx, id)?;
     let mut draft = None;
     if let Some(draft_id) = &before.draft_id
-        && tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 1
+        && delete_draft_and_dead_sends(tx, draft_id)?
     {
         draft = Some(DraftChanged {
             draft_id: draft_id.clone(),

@@ -287,6 +287,39 @@ describe('outbox items', () => {
     expect(client.openComposer).toHaveBeenCalledWith('draft-1', false)
   })
 
+  it('failed: 删除 asks first, then deletes the item with its draft', async () => {
+    const { client, outbox } = await openOutbox(item({ state: 'failed', attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    client.deleteFailedOutbox.mockImplementation(async () => { outbox.current = [] })
+    await userEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('邮件和它的草稿都会从这台电脑上删除')
+    expect(client.deleteFailedOutbox).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteFailedOutbox).toHaveBeenCalledWith('out-1'))
+    // The outbox empties and closes once its last item is gone.
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+  })
+
+  it('failed without a draft: 删除 still works and says only the message goes', async () => {
+    const { client } = await openOutbox(item({ state: 'failed', draftId: null, attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    client.deleteFailedOutbox.mockResolvedValue(undefined)
+    expect(screen.getByRole('button', { name: '编辑并重新发送' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('这封邮件会从发件箱删除')
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteFailedOutbox).toHaveBeenCalledWith('out-1'))
+  })
+
+  it('a deleted draft refreshes the outbox, which may have held its failed send', async () => {
+    const { client, emitDraft, outbox } = await openOutbox(item({ state: 'failed', attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    const before = client.listOutbox.mock.calls.length
+    outbox.current = []
+    await act(async () => emitDraft({ draftId: 'draft-1', accountId: account.id, change: 'deleted' }))
+    await waitFor(() => expect(client.listOutbox.mock.calls.length).toBeGreaterThan(before))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+  })
+
   it('unknown: explains, marks as sent directly, and confirms before a resend', async () => {
     const { client } = await openOutbox(item({ state: 'unknown', error: { reason: 'unknown', smtpCode: null, text: 'connectionLost', rejected: [] } }))
     client.resolveUnknown.mockResolvedValue(item({ state: 'accepted' }))

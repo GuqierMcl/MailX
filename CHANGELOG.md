@@ -24,6 +24,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🩹 Fixed
 
+- Fix messages that failed to send staying in the Outbox with no way to remove them: they can now be deleted together with their draft, and they no longer come back after the message is sent again. / 修复发送失败的邮件一直留在发件箱里、无法删除：现在可以删除（会连同草稿一起删掉），重新发送成功后也不会再出现。 ([#236](https://github.com/GuqierMcl/MailX/pull/236))
 - Fix pictures added to a signature showing "Image missing" and not being saved with it. / 修复在签名中插入的图片显示“图片已丢失”，且保存后签名里没有这张图片。 ([#235](https://github.com/GuqierMcl/MailX/pull/235))
 - Fix the AI button in the corner covering the attachments of a message written in the main window; it now hides there, and the AI button in the message toolbar or Cmd/Ctrl+J still opens AI. / 修复主窗口内写信时右下角的 AI 入口挡住附件，写信时它不再显示，可以用写信工具栏的 AI 按钮或 Cmd/Ctrl+J 打开 AI。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
 - Fix clicking a system notification not opening MailX on macOS and Windows, and the message not showing when MailX was on the Now page, Drafts or Outbox. / 修复 macOS 和 Windows 上点击系统通知后没有打开 MailX，以及停在“此刻”、草稿或发件箱时点击通知看不到对应邮件。 ([#230](https://github.com/GuqierMcl/MailX/pull/230))
