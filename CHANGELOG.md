@@ -18,6 +18,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🩹 Fixed
 
+- Fix clicking a system notification not opening MailX on macOS and Windows, and the message not showing when MailX was on the Now page, Drafts or Outbox. / 修复 macOS 和 Windows 上点击系统通知后没有打开 MailX，以及停在“此刻”、草稿或发件箱时点击通知看不到对应邮件。
 - Fix links in AI replies and summaries doing nothing when they start with http:// or www., and links in the separate compose window's writing help not opening. / 修复 AI 回复和摘要里以 http:// 或 www. 开头的链接点击没有反应，以及独立写信窗口里写作助手回复中的链接无法打开。 ([#227](https://github.com/GuqierMcl/MailX/pull/227))
 
 ## [0.5.4] - 2026-11-29

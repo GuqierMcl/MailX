@@ -485,13 +485,13 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             if crate::verification_codes::undo_native(app, &token).is_err()
                 && let Some((_, locale)) = app.state::<DesktopState>().notification_settings()
             {
-                use tauri_plugin_notification::NotificationExt;
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title(locale.code_undo_failed())
-                    .body(locale.code_undo_failed_hint())
-                    .show();
+                super::present(
+                    app,
+                    locale.code_undo_failed(),
+                    locale.code_undo_failed_hint(),
+                    None,
+                    None,
+                );
             }
             return;
         }
@@ -508,7 +508,8 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
         if let Some(entry) = entry {
             super::open_email(app, &entry.account_id, &entry.email_id);
         } else {
-            crate::window_chrome::focus_main_window(app);
+            // An ordinary notification, or a code whose action expired.
+            super::open_from_token(app, &token);
         }
         return;
     }
@@ -581,18 +582,17 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
 
 #[cfg(any(target_os = "macos", windows))]
 fn copy_unavailable(app: &AppHandle, locale: SupportedLocale, entry: Option<&CodeEntry>) {
-    use tauri_plugin_notification::NotificationExt;
-    let mut notice = app
-        .notification()
-        .builder()
-        .title(locale.copy_code_unavailable())
-        .body(locale.copy_code_open_mail());
-    if let Some(entry) = entry {
-        notice = notice
-            .extra(super::ACCOUNT_KEY, entry.account_id.clone())
-            .extra(super::EMAIL_KEY, entry.email_id.clone());
-    }
-    let _ = notice.show();
+    super::present(
+        app,
+        locale.copy_code_unavailable(),
+        locale.copy_code_open_mail(),
+        None,
+        entry.map(|entry| super::OpenRequest {
+            account_id: entry.account_id.clone(),
+            email_id: Some(entry.email_id.clone()),
+            outbox_id: None,
+        }),
+    );
 }
 
 /// Background cleanup gets its own one-button undo notice. The notification
@@ -629,23 +629,23 @@ pub(crate) fn show_code_undo(
 }
 
 pub(crate) fn show_code_undo_unavailable(app: &AppHandle, locale: SupportedLocale) {
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app
-        .notification()
-        .builder()
-        .title(locale.code_undo_unavailable())
-        .body(locale.code_undo_unavailable_hint())
-        .show();
+    super::present(
+        app,
+        locale.code_undo_unavailable(),
+        locale.code_undo_unavailable_hint(),
+        None,
+        None,
+    );
 }
 
 pub(crate) fn show_code_cleanup_failed(app: &AppHandle, locale: SupportedLocale) {
-    use tauri_plugin_notification::NotificationExt;
-    let _ = app
-        .notification()
-        .builder()
-        .title(locale.code_copied_mail_kept())
-        .body(locale.code_cleanup_failed_hint())
-        .show();
+    super::present(
+        app,
+        locale.code_copied_mail_kept(),
+        locale.code_cleanup_failed_hint(),
+        None,
+        None,
+    );
 }
 
 #[cfg(test)]

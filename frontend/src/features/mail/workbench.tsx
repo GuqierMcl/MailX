@@ -674,11 +674,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (!account) return false
     if (emailId) {
       leaveInlineFor()
-      if (singleReading) {
-        setMailbox((current) => isMailView(current) ? current : INITIAL_MAILBOX)
-      } else {
-        setReaderChoice(false)
-      }
+      // Now, drafts and the outbox have no reader: leave them for the inbox,
+      // or the message would open where nothing shows it.
+      setMailbox((current) => isMailView(current) ? current : INITIAL_MAILBOX)
+      if (!singleReading) setReaderChoice(false)
       setOpened({ id: emailId, accountId, source: account.mailboxSourceId })
       const nextSession = ++threadSessionSeq.current
       savedThreadStates.current.clear()

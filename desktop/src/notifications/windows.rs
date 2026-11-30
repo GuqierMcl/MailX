@@ -1,11 +1,13 @@
-//! Actionable Windows verification-code toasts.
+//! Windows toasts that report clicks: verification-code toasts with their
+//! buttons, and ordinary toasts whose body opens MailX.
 //!
 //! Protocol activation is used for both the banner and Notification Center.
 //! The ordinary plugin's in-process Activated receiver ends at banner timeout,
 //! so keeping that receiver alive is not a substitute for this activation path.
 //! Windows launches our registered executable with an opaque action URI; Tauri's
 //! single-instance callback forwards it to the running process. A cold launch
-//! exits quietly because the parent keeps action tokens only for this launch.
+//! for copy or undo exits quietly because the parent keeps action tokens only
+//! for this launch; a cold launch for open starts MailX normally.
 
 use std::{
     path::Path,
@@ -27,6 +29,8 @@ use super::{CodeAction, CodeActionHandler, CodeNotification, CodeNotificationKin
 const ACTION_ARGUMENT: &str = "--mailx-notification-action";
 const GROUP: &str = "mailx-verification-codes";
 const UNDO_GROUP: &str = "mailx-verification-code-undo";
+/// Ordinary notifications: new mail, send results and the settings sample.
+const MAIL_GROUP: &str = "mailx-mail";
 
 struct Native {
     scheme: String,
@@ -98,9 +102,25 @@ pub(crate) fn handle_launch(app: &AppHandle, args: &[String]) -> bool {
 }
 
 /// A fresh process with this intent has no live action vault. The host checks
-/// this after single-instance setup and exits without creating a main window.
+/// this after single-instance setup and, unless it is an open request, exits
+/// without creating a main window.
 pub(crate) fn is_action_launch(args: &[String]) -> bool {
     args.iter().any(|arg| arg == ACTION_ARGUMENT)
+}
+
+/// Whether the launch asks to open MailX (a click on a notification body).
+/// Unlike copy and undo, a fresh process can honor it by starting normally:
+/// the target is gone with the old process, but the window still opens.
+pub(crate) fn is_open_launch(args: &[String]) -> bool {
+    let Some(index) = args.iter().position(|arg| arg == ACTION_ARGUMENT) else {
+        return false;
+    };
+    args.len() == index + 2
+        && args[index + 1]
+            .split_once("://")
+            .is_some_and(|(scheme, path)| {
+                scheme.ends_with(".notification") && path.starts_with("open/")
+            })
 }
 
 /// Remove only code notifications when preview permission is revoked or an
@@ -145,39 +165,61 @@ pub(super) fn show(app: &AppHandle, notification: CodeNotification) -> Result<()
 fn document(scheme: &str, notification: &CodeNotification) -> windows::core::Result<XmlDocument> {
     // Tokens and scheme are validated before producing XML; message content is
     // always a text node, never XML or activation arguments.
-    let open = action_uri(scheme, "open", &notification.token).ok_or_else(|| {
-        windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057_u32 as i32))
-    })?;
+    let open = action_uri(scheme, "open", &notification.token).ok_or_else(invalid_argument)?;
     let action = match notification.kind {
         CodeNotificationKind::Copy => "copy",
         CodeNotificationKind::Undo => "undo",
     };
-    let button_uri = action_uri(scheme, action, &notification.token).ok_or_else(|| {
-        windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057_u32 as i32))
-    })?;
+    let button_uri =
+        action_uri(scheme, action, &notification.token).ok_or_else(invalid_argument)?;
+    toast_document(
+        &open,
+        &notification.title,
+        &notification.body,
+        Some((notification.copy_label.as_str(), button_uri.as_str())),
+        notification.sound.is_some(),
+    )
+}
+
+fn invalid_argument() -> windows::core::Error {
+    windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057_u32 as i32))
+}
+
+/// A toast whose body (and optional button) activates `launch` through the
+/// registered protocol. Windows starts the registered executable with it
+/// whether the toast is on screen or in Notification Center.
+fn toast_document(
+    launch: &str,
+    title: &str,
+    body: &str,
+    button: Option<(&str, &str)>,
+    sound: bool,
+) -> windows::core::Result<XmlDocument> {
     let document = XmlDocument::new()?;
     let toast = document.CreateElement(h!("toast"))?;
     toast.SetAttribute(h!("activationType"), h!("protocol"))?;
-    toast.SetAttribute(h!("launch"), &HSTRING::from(open))?;
+    toast.SetAttribute(h!("launch"), &HSTRING::from(launch))?;
     let visual = document.CreateElement(h!("visual"))?;
     let binding = document.CreateElement(h!("binding"))?;
     binding.SetAttribute(h!("template"), h!("ToastGeneric"))?;
-    for value in [&notification.title, &notification.body] {
+    for value in [title, body].into_iter().filter(|value| !value.is_empty()) {
         let text = document.CreateElement(h!("text"))?;
         text.AppendChild(&document.CreateTextNode(&HSTRING::from(value))?)?;
         binding.AppendChild(&text)?;
     }
     visual.AppendChild(&binding)?;
     toast.AppendChild(&visual)?;
-    let actions = document.CreateElement(h!("actions"))?;
-    let button = document.CreateElement(h!("action"))?;
-    button.SetAttribute(h!("content"), &HSTRING::from(&notification.copy_label))?;
-    button.SetAttribute(h!("activationType"), h!("protocol"))?;
-    button.SetAttribute(h!("arguments"), &HSTRING::from(button_uri))?;
-    actions.AppendChild(&button)?;
-    toast.AppendChild(&actions)?;
+    if let Some((label, arguments)) = button {
+        let actions = document.CreateElement(h!("actions"))?;
+        let button = document.CreateElement(h!("action"))?;
+        button.SetAttribute(h!("content"), &HSTRING::from(label))?;
+        button.SetAttribute(h!("activationType"), h!("protocol"))?;
+        button.SetAttribute(h!("arguments"), &HSTRING::from(arguments))?;
+        actions.AppendChild(&button)?;
+        toast.AppendChild(&actions)?;
+    }
     let audio = document.CreateElement(h!("audio"))?;
-    if notification.sound.is_some() {
+    if sound {
         audio.SetAttribute(h!("src"), h!("ms-winsoundevent:Notification.Default"))?;
     } else {
         audio.SetAttribute(h!("silent"), h!("true"))?;
@@ -185,6 +227,26 @@ fn document(scheme: &str, notification: &CodeNotification) -> windows::core::Res
     toast.AppendChild(&audio)?;
     document.AppendChild(&toast)?;
     Ok(document)
+}
+
+/// Show an ordinary toast without buttons. A click comes back as an `open`
+/// action carrying `token`, also from Notification Center, where the plugin's
+/// in-process click handler no longer exists.
+pub(super) fn show_plain(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    sound: bool,
+    token: &str,
+) -> Result<(), ()> {
+    let native = app.try_state::<Native>().ok_or(())?;
+    let open = action_uri(&native.scheme, "open", token).ok_or(())?;
+    let document = toast_document(&open, title, body, None, sound).map_err(|_| ())?;
+    let toast = ToastNotification::CreateToastNotification(&document).map_err(|_| ())?;
+    toast.SetGroup(&HSTRING::from(MAIL_GROUP)).map_err(|_| ())?;
+    ToastNotificationManager::CreateToastNotifierWithId(&native.app_id)
+        .and_then(|notifier| notifier.Show(&toast))
+        .map_err(|_| ())
 }
 
 fn scheme(identifier: &str) -> Option<String> {
@@ -295,6 +357,37 @@ mod tests {
         extra.push("--extra".into());
         assert!(parse_launch(scheme, &extra).is_none());
         assert!(!is_action_launch(&["MailX.exe".into()]));
+    }
+
+    #[test]
+    fn only_open_actions_start_a_fresh_process() {
+        let scheme = "com.mailxapp.desktop.notification";
+        assert!(is_open_launch(&args(&format!("{scheme}://open/{TOKEN}"))));
+        for uri in [
+            format!("{scheme}://copy/{TOKEN}"),
+            format!("{scheme}://undo/{TOKEN}"),
+            format!("other://open/{TOKEN}"),
+        ] {
+            assert!(is_action_launch(&args(&uri)));
+            assert!(!is_open_launch(&args(&uri)));
+        }
+        let mut extra = args(&format!("{scheme}://open/{TOKEN}"));
+        extra.push("--extra".into());
+        assert!(!is_open_launch(&extra));
+        assert!(!is_open_launch(&["MailX.exe".into()]));
+    }
+
+    #[test]
+    fn plain_toast_opens_through_the_protocol_and_has_no_button() {
+        let launch = action_uri("com.mailxapp.desktop.notification", "open", TOKEN).unwrap();
+        let document = toast_document(&launch, "Lin <x> & co", "", None, true).unwrap();
+        let xml = document.GetXml().unwrap().to_string();
+        assert!(xml.contains(&format!("launch=\"{launch}\"")));
+        assert_eq!(xml.matches("activationType=\"protocol\"").count(), 1);
+        assert!(!xml.contains("<actions"));
+        assert!(xml.contains("Lin &lt;x&gt; &amp; co"));
+        assert_eq!(xml.matches("<text").count(), 1);
+        assert!(xml.contains("Notification.Default"));
     }
 
     #[test]

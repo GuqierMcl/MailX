@@ -630,6 +630,24 @@ describe('clicked notifications', () => {
     })))
   })
 
+  it('leaves the Now page for the inbox to show a single-message notification', async () => {
+    const arrived = email('arrived', { subject: '新到的周报' })
+    const { client, click } = withNotifications([arrived])
+    const snapshot = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...snapshot,
+      settings: { ...snapshot.settings, general: { ...snapshot.settings.general, startupView: 'now' } },
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    const now = await screen.findByRole('button', { name: '此刻' })
+    await waitFor(() => expect(now).toHaveAttribute('data-active'))
+
+    click({ accountId: account.id, emailId: arrived.id })
+    expect(await screen.findByRole('heading', { name: '新到的周报' })).toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: '邮件列表' })).toBeInTheDocument()
+    expect(now).not.toHaveAttribute('data-active')
+  })
+
   it('ignores a notification of an account that no longer exists', async () => {
     const { client, click } = withNotifications([email('one')])
     render(withTitleBar(<Workbench client={client} />))

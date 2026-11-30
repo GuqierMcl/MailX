@@ -13,10 +13,10 @@ mod sounds;
 mod windows;
 
 pub(crate) use codes::write_verification_code;
-pub(crate) use codes::{new_mail, retire_codes, settings_changed, setup};
+pub(crate) use codes::{new_mail, retire_codes, settings_changed};
 pub(crate) use codes::{show_code_cleanup_failed, show_code_undo, show_code_undo_unavailable};
 #[cfg(windows)]
-pub(crate) use windows::{handle_launch, is_action_launch};
+pub(crate) use windows::{handle_launch, is_action_launch, is_open_launch};
 
 #[cfg(any(target_os = "macos", windows))]
 const CODE_ACTION_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -224,28 +224,152 @@ pub(crate) fn plan_send_result_localized(
     })
 }
 
-pub(crate) fn show<R: Runtime>(app: &AppHandle<R>, shown: Shown) {
-    let mut builder = app
-        .notification()
-        .builder()
-        .title(shown.title)
-        .extra(ACCOUNT_KEY, shown.account_id);
-    if !shown.body.is_empty() {
-        builder = builder.body(shown.body);
-    }
-    if let Some(email_id) = shown.email_id {
-        builder = builder.extra(EMAIL_KEY, email_id);
-    }
-    if let Some(outbox_id) = shown.outbox_id {
-        builder = builder.extra(OUTBOX_KEY, outbox_id);
-    }
-    if let Some(sound) = shown.system_sound {
-        builder = builder.sound(sound);
-    }
-    if builder.show().is_ok()
-        && let Some(sound) = shown.own_sound
+pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
+    #[cfg(windows)]
+    app.manage(OpenTargets::default());
+    codes::setup(app, accounts);
+}
+
+pub(crate) fn show(app: &AppHandle, shown: Shown) {
+    let target = OpenRequest {
+        account_id: shown.account_id,
+        email_id: shown.email_id,
+        outbox_id: shown.outbox_id,
+    };
+    if present(
+        app,
+        shown.title,
+        shown.body,
+        shown.system_sound,
+        Some(target),
+    ) && let Some(sound) = shown.own_sound
     {
         sounds::play(sound);
+    }
+}
+
+/// Shows a notification without buttons; a click on it brings MailX forward
+/// and, with a `target`, opens it. `false` when it could not be shown.
+///
+/// macOS and Windows use their own native paths, since the plugin does not
+/// report those clicks there (see `macos::show_plain`, `windows::show_plain`).
+/// The plugin remains the fallback and the path on Linux.
+fn present(
+    app: &AppHandle,
+    title: String,
+    body: String,
+    system_sound: Option<&'static str>,
+    target: Option<OpenRequest>,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let opened = target.clone();
+        if macos::show_plain(
+            app,
+            title.clone(),
+            body.clone(),
+            system_sound,
+            Box::new(move || open(&handle, opened)),
+        )
+        .is_ok()
+        {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let token = open_token(app, target.clone());
+        if windows::show_plain(app, &title, &body, system_sound.is_some(), &token).is_ok() {
+            return true;
+        }
+    }
+    let mut builder = app.notification().builder().title(title);
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+    if let Some(target) = target {
+        builder = builder.extra(ACCOUNT_KEY, target.account_id);
+        if let Some(email_id) = target.email_id {
+            builder = builder.extra(EMAIL_KEY, email_id);
+        }
+        if let Some(outbox_id) = target.outbox_id {
+            builder = builder.extra(OUTBOX_KEY, outbox_id);
+        }
+    }
+    if let Some(sound) = system_sound {
+        builder = builder.sound(sound);
+    }
+    builder.show().is_ok()
+}
+
+/// What the ordinary Windows toasts of this launch open, by the opaque token
+/// their activation URI carries. Bounded; an evicted or unknown token still
+/// brings the window forward.
+#[cfg(windows)]
+#[derive(Default)]
+struct OpenTargets(Mutex<std::collections::VecDeque<(String, Option<OpenRequest>)>>);
+
+#[cfg(windows)]
+const MAX_OPEN_TARGETS: usize = 256;
+
+#[cfg(windows)]
+fn open_token(app: &AppHandle, target: Option<OpenRequest>) -> String {
+    let token = uuid::Uuid::new_v4().to_string();
+    if let Some(targets) = app.try_state::<OpenTargets>() {
+        let mut targets = targets.0.lock().unwrap_or_else(|error| error.into_inner());
+        while targets.len() >= MAX_OPEN_TARGETS {
+            targets.pop_front();
+        }
+        targets.push_back((token.clone(), target));
+    }
+    token
+}
+
+/// A click on an ordinary notification body that came back with `token`.
+#[cfg(any(target_os = "macos", windows))]
+fn open_from_token(app: &AppHandle, token: &str) {
+    #[cfg(windows)]
+    let target = app.try_state::<OpenTargets>().and_then(|targets| {
+        targets
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|(known, _)| known == token)
+            .and_then(|(_, target)| target.clone())
+    });
+    #[cfg(not(windows))]
+    let target = {
+        let _ = token;
+        None
+    };
+    open(app, target);
+}
+
+/// Forgets what notifications of a removed account would open.
+pub(crate) fn retire_open_targets(app: &AppHandle, account_id: &str) {
+    #[cfg(windows)]
+    if let Some(targets) = app.try_state::<OpenTargets>() {
+        targets
+            .0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(_, target)| {
+                target
+                    .as_ref()
+                    .is_none_or(|target| target.account_id != account_id)
+            });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, account_id);
+}
+
+/// Brings the window forward and, with a target, tells the page what to show.
+fn open(app: &AppHandle, target: Option<OpenRequest>) {
+    window_chrome::focus_main_window(app);
+    if let Some(target) = target {
+        crate::lifecycle::dispatch_open_request(app, target);
     }
 }
 
@@ -260,8 +384,8 @@ fn window_in_front<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Handles a send result from the core, off the core's worker for the same
 /// reason as `new_mail`. `lookup` returns the notification settings and the
 /// item's subject (read only to be shown when previews are on).
-pub(crate) fn send_result<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn send_result(
+    app: &AppHandle,
     change: OutboxChanged,
     accounts: Arc<AccountNotifications>,
     lookup: impl FnOnce() -> Option<(NotificationSettings, Option<String>, SupportedLocale)>
@@ -292,22 +416,14 @@ pub(crate) fn send_result<R: Runtime>(
 
 /// A sample notification under the current settings, ignoring whether the
 /// window is in front: the user is looking at the settings when asking.
-pub(crate) fn test<R: Runtime>(
-    app: &AppHandle<R>,
-    settings: &NotificationSettings,
-    locale: SupportedLocale,
-) {
+pub(crate) fn test(app: &AppHandle, settings: &NotificationSettings, locale: SupportedLocale) {
     let (system_sound, own_sound) = sounds_for(settings.sound);
     let (title, body) = if settings.show_preview {
         ("MailX".to_owned(), locale.test_notification())
     } else {
         ("MailX".to_owned(), locale.new_mail(1))
     };
-    let mut builder = app.notification().builder().title(title).body(body);
-    if let Some(sound) = system_sound {
-        builder = builder.sound(sound);
-    }
-    if builder.show().is_ok()
+    if present(app, title, body, system_sound, None)
         && let Some(sound) = own_sound
     {
         sounds::play(sound);
@@ -319,7 +435,7 @@ pub(crate) fn preview(sound: NotificationSound) {
     sounds::play(sound);
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpenRequest {
     account_id: String,
@@ -328,8 +444,9 @@ pub(crate) struct OpenRequest {
     outbox_id: Option<String>,
 }
 
-/// A click on a notification brings the window forward and tells the page
-/// what to show. Clicks on notifications of an older launch report nothing.
+/// A click on a notification shown through the plugin (Linux, and the
+/// fallback elsewhere) brings the window forward and tells the page what to
+/// show. Clicks on notifications of an older launch report nothing.
 pub(crate) fn on_click(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.notification().on_action(move |performed| {
@@ -351,17 +468,13 @@ pub(crate) fn on_click(app: &AppHandle) {
                 .and_then(|value| value.as_str())
                 .map(str::to_owned)
         };
-        window_chrome::focus_main_window(&handle);
-        let Some(account_id) = text(ACCOUNT_KEY) else {
-            return;
-        };
-        crate::lifecycle::dispatch_open_request(
+        open(
             &handle,
-            OpenRequest {
+            text(ACCOUNT_KEY).map(|account_id| OpenRequest {
                 account_id,
                 email_id: text(EMAIL_KEY),
                 outbox_id: text(OUTBOX_KEY),
-            },
+            }),
         );
     });
 }
