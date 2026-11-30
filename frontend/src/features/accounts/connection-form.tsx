@@ -135,14 +135,14 @@ function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixe
           <TextField id={`${protocol}.port`} label={t('accounts:serverPort', { name })} value={value.port} inputMode="numeric" error={error} readOnly={fixedEndpoint}
             onChange={(port) => { if (!fixedEndpoint) onChange('port', port) }} />
           <Field>
-            <FieldLabel htmlFor={`${protocol}.tls`}>{t('accounts:connectionSecurity')}</FieldLabel>
+            <FieldLabel htmlFor={`${protocol}.tls`} className="text-sm leading-snug font-medium">{t('accounts:connectionSecurity')}</FieldLabel>
             <Select value={value.tls} disabled={fixedEndpoint} onValueChange={(tls: TlsMode | null) => {
               if (!tls || tls === value.tls) return
               if (tls === 'none') setConfirmPlaintext(true)
               else onChange('tls', tls)
             }}
               items={securityItems}>
-              <SelectTrigger id={`${protocol}.tls`} className="w-full" aria-label={t('accounts:serverSecurity', { name })}><SelectValue /></SelectTrigger>
+              <SelectTrigger id={`${protocol}.tls`} className="w-full data-[size=default]:h-8" aria-label={t('accounts:serverSecurity', { name })}><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="implicit">TLS</SelectItem>
                 <SelectItem value="startTls">STARTTLS</SelectItem>
@@ -218,14 +218,14 @@ export function RouteFields({ draft, change, error, oldProxyAuth }: {
   useTranslation()
   return (<SettingsGroup title={t('accounts:networkRoute')} description={t('accounts:routeDescription')}>
               <Field>
-                <FieldLabel htmlFor="routeKind">{t('accounts:connectionMode')}</FieldLabel>
+                <FieldLabel htmlFor="routeKind" className="text-sm leading-snug font-medium">{t('accounts:connectionMode')}</FieldLabel>
                 <Select value={draft.routeKind} onValueChange={(value) => {
                   if (!value) return
                   change('routeKind', value)
                   if (value !== 'custom') change('proxyPassword', { ...draft.proxyPassword, value: '' })
                 }}
                   items={{ direct: t('accounts:directConnection'), inherit: t('accounts:appDefault'), custom: t('accounts:customProxy') }}>
-                  <SelectTrigger id="routeKind" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="routeKind" className="w-full data-[size=default]:h-8"><SelectValue /></SelectTrigger>
                   <SelectContent><SelectItem value="direct">{t('accounts:directConnection')}</SelectItem><SelectItem value="inherit">{t('accounts:appDefault')}</SelectItem><SelectItem value="custom">{t('accounts:customProxy')}</SelectItem></SelectContent>
                 </Select>
                 <FieldDescription>{draft.routeKind === 'inherit' ? t('accounts:appDefaultHint') : draft.routeKind === 'direct' ? t('accounts:directConnectionHint') : t('accounts:proxyNoFallbackHint')}</FieldDescription>
@@ -233,26 +233,26 @@ export function RouteFields({ draft, change, error, oldProxyAuth }: {
               {draft.routeKind === 'custom' && <>
                 <div className="grid grid-cols-[1fr_1.5fr_0.75fr] gap-4">
                   <Field>
-                    <FieldLabel htmlFor="proxyKind">{t('accounts:proxyType')}</FieldLabel>
+                    <FieldLabel htmlFor="proxyKind" className="text-sm leading-snug font-medium">{t('accounts:proxyType')}</FieldLabel>
                     <Select value={draft.proxyKind} onValueChange={(value) => { if (value) change('proxyKind', value) }} items={{ socks5: 'SOCKS5', httpConnect: 'HTTP CONNECT' }}>
-                      <SelectTrigger id="proxyKind" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectTrigger id="proxyKind" className="w-full data-[size=default]:h-8"><SelectValue /></SelectTrigger>
                       <SelectContent><SelectItem value="socks5">SOCKS5</SelectItem><SelectItem value="httpConnect">HTTP CONNECT</SelectItem></SelectContent>
                     </Select>
                   </Field>
                   <TextField id="proxyHost" label={t('accounts:proxyHost')} value={draft.proxyHost} onChange={(value) => change('proxyHost', value)} placeholder="127.0.0.1" error={error} />
                   <TextField id="proxyPort" label={t('accounts:proxyPort')} value={draft.proxyPort} onChange={(value) => change('proxyPort', value)} inputMode="numeric" error={error} />
                 </div>
-                <Field orientation="horizontal">
-                  <FieldContent><FieldLabel htmlFor="proxyAuth">{t('accounts:proxyAuthentication')}</FieldLabel><FieldDescription>{t('accounts:proxyAuthenticationHint')}</FieldDescription></FieldContent>
+                <Field orientation="horizontal" className="items-center gap-x-6">
+                  <FieldContent className="gap-1"><FieldLabel htmlFor="proxyAuth" className="text-sm leading-snug font-medium">{t('accounts:proxyAuthentication')}</FieldLabel><FieldDescription>{t('accounts:proxyAuthenticationHint')}</FieldDescription></FieldContent>
                   <Switch id="proxyAuth" checked={draft.proxyAuth} onCheckedChange={(value) => { change('proxyAuth', value); change('proxyPassword', { replace: !oldProxyAuth, value: '' }) }} />
                 </Field>
                 {draft.proxyAuth && <>
                   <TextField id="proxyUsername" label={t('accounts:proxyUsername')} value={draft.proxyUsername} onChange={(value) => change('proxyUsername', value)} error={error} />
                   <PasswordField id="proxyPassword" label={t('accounts:proxyPassword')} value={draft.proxyPassword} onChange={(value) => change('proxyPassword', value)} canKeep={!!oldProxyAuth?.passwordConfigured} error={error} placeholder={t('accounts:enterProxyPassword')} />
                 </>}
-                <Field orientation="horizontal">
-                  <FieldContent>
-                    <FieldLabel htmlFor="imageProxyDns">{t('accounts:proxyHttpsImages')}</FieldLabel>
+                <Field orientation="horizontal" className="items-center gap-x-6">
+                  <FieldContent className="gap-1">
+                    <FieldLabel htmlFor="imageProxyDns" className="text-sm leading-snug font-medium">{t('accounts:proxyHttpsImages')}</FieldLabel>
                     <FieldDescription>{t('accounts:proxyHttpsImagesHint')}</FieldDescription>
                   </FieldContent>
                   <Switch id="imageProxyDns" checked={draft.imageProxyDns} onCheckedChange={(value) => change('imageProxyDns', value)} />
@@ -411,8 +411,8 @@ export function ConnectionForm({
       fixedEndpoint={fixedEndpoint} error={error} onChange={(field, value) => changeServer('smtp', field, value)} />
   </>
   const modeFields = oauth ? <FieldDescription>{t('accounts:oauthManagedCredentials')}</FieldDescription> : (<><RadioGroup value={draft.mode} onValueChange={(value) => changeMode(value as AuthenticationMode)} aria-label={t('accounts:authenticationMode')}>
-                <Field orientation="horizontal"><RadioGroupItem id="auth-shared" value="shared" /><FieldLabel htmlFor="auth-shared">{t('accounts:sharedPassword')}</FieldLabel></Field>
-                <Field orientation="horizontal"><RadioGroupItem id="auth-separate" value="separate" /><FieldLabel htmlFor="auth-separate">{t('accounts:separatePasswords')}</FieldLabel></Field>
+                <Field orientation="horizontal" className="items-center"><RadioGroupItem id="auth-shared" value="shared" /><FieldLabel htmlFor="auth-shared" className="text-sm leading-snug font-medium">{t('accounts:sharedPassword')}</FieldLabel></Field>
+                <Field orientation="horizontal" className="items-center"><RadioGroupItem id="auth-separate" value="separate" /><FieldLabel htmlFor="auth-separate" className="text-sm leading-snug font-medium">{t('accounts:separatePasswords')}</FieldLabel></Field>
               </RadioGroup>
               {account && !sameMode && <FieldDescription>{t('accounts:authenticationChanged')}</FieldDescription>}</>)
   const passwordFields = oauth ? null : (<>{draft.mode === 'shared'

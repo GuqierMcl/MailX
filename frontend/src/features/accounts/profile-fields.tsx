@@ -170,6 +170,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
         <div className="flex items-center gap-3">
           <AccountAvatar displayName={displayName} color={color} providerId={providerId} useProviderIcon={useProviderIcon} className="size-8 text-sm" />
           <Input id="displayName" value={displayName} disabled={disabled} placeholder={t('accounts:accountNamePlaceholder')}
+            className="h-8"
             aria-invalid={!!nameError} aria-describedby={nameError ? 'displayName-error' : undefined}
             onChange={(event) => onDisplayNameChange(event.target.value)}
             onBlur={() => onDisplayNameCommit?.()}
@@ -185,6 +186,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
       <Field data-invalid={!!senderNameError}>
         <FieldLabel htmlFor="senderName" className="text-sm leading-snug font-medium">{t('accounts:senderName')}</FieldLabel>
         <Input id="senderName" value={senderName} disabled={disabled} placeholder={t('accounts:senderNamePlaceholder')} maxLength={128}
+          className="h-8"
           autoComplete="off"
           aria-invalid={!!senderNameError} aria-describedby={senderNameError ? 'senderName-error' : undefined}
           onChange={(event) => onSenderNameChange(event.target.value)}
@@ -220,7 +222,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
             disabled={disabled}
             onValueChange={(value) => onSyncWindowChange(value === FOLLOW_GLOBAL ? null : value as SyncWindow)}
           >
-            <SelectTrigger id="accountSyncWindow" aria-label={t('accounts:syncWindow')} className="w-56">
+            <SelectTrigger id="accountSyncWindow" aria-label={t('accounts:syncWindow')} className="w-56 data-[size=default]:h-8">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
