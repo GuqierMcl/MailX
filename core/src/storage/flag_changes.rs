@@ -45,6 +45,11 @@ impl Flag {
     }
 }
 
+/// A change that kept failing this often is left alone until the user acts on
+/// that message again (which resets the count), instead of retrying every few
+/// minutes. It then no longer holds its folder's unread number either.
+pub(crate) const MAX_ATTEMPTS: u32 = 12;
+
 /// Where a message lives on the server, enough to address it in a new session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingChange {

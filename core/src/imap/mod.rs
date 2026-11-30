@@ -1057,13 +1057,26 @@ impl Session {
                 _ => Ok(None),
             })
             .await?;
-        // A server may stay silent when `.SILENT` semantics apply or the message
-        // is gone; without the flags back the write cannot be confirmed.
-        let flags = results
-            .into_iter()
-            .find(|(fetched, _)| *fetched == uid)
-            .map(|(_, flags)| flags)
-            .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?;
+        // RFC 3501 only says a server SHOULD send the new flags. Outlook and
+        // others stay silent when nothing changed (the flag was already there,
+        // set by another client). Ask once: what the server holds now is the
+        // answer. No answer at all means the message is gone, so nothing is
+        // confirmed.
+        let flags = match results.into_iter().find(|(fetched, _)| *fetched == uid) {
+            Some((_, flags)) => flags,
+            None => {
+                let query = format!("UID FETCH {uid} (UID FLAGS)");
+                self.checked_command(&query, |response, _| match response {
+                    Response::Fetch(_, attributes) => fetch_identity(attributes, &[uid]),
+                    _ => Ok(None),
+                })
+                .await?
+                .into_iter()
+                .find(|(fetched, _)| *fetched == uid)
+                .map(|(_, flags)| flags)
+                .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?
+            }
+        };
         let present = flags.iter().any(|kept| kept.eq_ignore_ascii_case(flag));
         if present != set {
             return Err(ImapError::Mailbox(
@@ -2938,11 +2951,17 @@ mod tests {
                 "UID STORE 1".into(),
                 "{tag} NO [READONLY] cannot write\r\n".into(),
             ),
-            // OK but no FETCH data: the message may be gone, nothing is confirmed.
+            // OK but no FETCH data, and asking shows nothing: the message is gone.
             ("UID STORE 2".into(), "{tag} OK done\r\n".into()),
-            // Confirmed, but for a different UID than the one asked about.
+            ("UID FETCH 2 (UID FLAGS)".into(), "{tag} OK done\r\n".into()),
+            // Confirmed, but for a different UID than the one asked about; asking
+            // again only shows that other UID too.
             (
                 "UID STORE 3".into(),
+                "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 3 (UID FLAGS)".into(),
                 "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
             ),
             // Acknowledged yet the flag is not there: the server ignored it.
@@ -2963,6 +2982,51 @@ mod tests {
             );
             assert!(error.session_usable());
         }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_silent_store_is_confirmed_by_asking_for_the_flags() {
+        let (mut session, server) = writable_session(vec![
+            // Outlook: the flag was already set, so STORE answers OK and nothing else.
+            (
+                "UID STORE 1526 +FLAGS (\\Seen)".into(),
+                "{tag} OK STORE completed.\r\n".into(),
+            ),
+            (
+                "UID FETCH 1526 (UID FLAGS)".into(),
+                "* 3 FETCH (FLAGS (\\Seen) UID 1526)\r\n{tag} OK FETCH completed.\r\n".into(),
+            ),
+            // Silent, and asking shows the flag is still missing: not applied.
+            (
+                "UID STORE 8 +FLAGS (\\Seen)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 8 (UID FLAGS)".into(),
+                "* 4 FETCH (UID 8 FLAGS ())\r\n{tag} OK done\r\n".into(),
+            ),
+            // Clearing works the same way.
+            (
+                "UID STORE 9 -FLAGS (\\Flagged)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 9 (UID FLAGS)".into(),
+                "* 5 FETCH (UID 9 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+        ])
+        .await;
+        assert_eq!(
+            session.store_flag(1526, "\\Seen", true).await.unwrap(),
+            ["\\Seen"]
+        );
+        let error = session.store_flag(8, "\\Seen", true).await.unwrap_err();
+        assert!(matches!(error, ImapError::Mailbox(_)), "{error:?}");
+        assert_eq!(
+            session.store_flag(9, "\\Flagged", false).await.unwrap(),
+            ["\\Seen"]
+        );
         server.await.unwrap();
     }
 

@@ -177,14 +177,18 @@ impl Storage {
         // sidebar jump back. The local number stays until those changes are sent;
         // the next round then reads the server's own. An unread message waiting
         // to be deleted is the same case: hidden here, still counted there.
+        // A change that will never be sent does not count: one given up after
+        // too many failures, or one on a message the server no longer has.
+        // Holding the number for those would freeze it for good.
         let waiting: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
-                           WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending')
+                           WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
+                             AND c.attempts < ?2 AND m.remote_state = 'present')
                  OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
                            WHERE d.folder_id = ?1 AND m.is_read = 0)
                  OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
                            WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0)",
-            [folder_id],
+            params![folder_id, crate::storage::MAX_FLAG_ATTEMPTS],
             |row| row.get(0),
         )?;
         // An empty synced_at marks counts as unknown, so filling it in is a change too.

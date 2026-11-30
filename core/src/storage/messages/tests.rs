@@ -1973,6 +1973,40 @@ fn a_sync_round_does_not_bounce_the_number_back_while_the_change_is_waiting() {
 }
 
 #[test]
+fn a_change_that_will_never_be_sent_does_not_freeze_the_number() {
+    let mut f = setup();
+    put(&mut f, &[record(1), record(2)]);
+    server_counts(&mut f, 2);
+    let given_up = message_id(&f, 1);
+    let gone = message_id(&f, 2);
+    f.service
+        .set_message_flag(&given_up, Flag::Seen, true)
+        .unwrap();
+    f.service.set_message_flag(&gone, Flag::Seen, true).unwrap();
+    assert_eq!(folder_counts(&f).0, 0);
+    // Still being tried: the server's old number is not taken.
+    server_counts(&mut f, 2);
+    assert_eq!(folder_counts(&f).0, 0);
+    // One was given up after too many failures, the other's message left the server.
+    f.db.execute(
+        "UPDATE flag_changes SET attempts = ?2 WHERE message_id = ?1",
+        rusqlite::params![given_up, crate::storage::MAX_FLAG_ATTEMPTS],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET remote_state = 'deleted' WHERE id = ?1",
+        [&gone],
+    )
+    .unwrap();
+    server_counts(&mut f, 1);
+    assert_eq!(
+        folder_counts(&f).0,
+        1,
+        "changes that will never be sent must not hold the server's number back"
+    );
+}
+
+#[test]
 fn only_read_changes_in_that_folder_hold_the_number_and_a_star_never_does() {
     let mut f = setup();
     put(&mut f, &[record(1)]);
