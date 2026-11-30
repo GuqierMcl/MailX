@@ -309,6 +309,11 @@ impl MailxCore {
         self.accounts()?.get(id)
     }
 
+    /// Accounts the user has sent from (not undone), the most recent first.
+    pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.accounts()?.recent_sender_accounts()
+    }
+
     /// Checks durable account metadata without consulting the host's credentials.
     pub(crate) fn require_account_exists(&self, id: &str) -> Result<(), AppError> {
         self.accounts()?.check_account(id)

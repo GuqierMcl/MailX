@@ -66,7 +66,8 @@ impl AccountService {
     }
 
     /// An explicit account, else `default_account_id` if it names an account,
-    /// else the first account in `list` order.
+    /// else the account the user last sent from, else the first account in
+    /// `list` order (sending.md section 4).
     fn resolve_account(
         &self,
         requested: Option<&str>,
@@ -81,6 +82,9 @@ impl AccountService {
             && self.storage.account_exists(default_account_id)?
         {
             return Ok(default_account_id.to_owned());
+        }
+        if let Some(id) = self.storage.recent_sender_accounts()?.into_iter().next() {
+            return Ok(id);
         }
         self.storage
             .account_ids()?
@@ -98,6 +102,11 @@ impl AccountService {
             Some((draft, saved)) if saved == canonical => Ok(Some(draft)),
             Some(_) => Err(AppError::new(ErrorCode::IdempotencyConflict)),
         }
+    }
+
+    /// Accounts that have sent (not undone), the most recent first.
+    pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.storage.recent_sender_accounts()
     }
 
     /// `default_account_id` is the `compose.defaultAccountId` setting; the

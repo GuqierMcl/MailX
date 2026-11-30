@@ -16,6 +16,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
 
+### ✨ Optimization
+
+- The default sender option "Follow current mailbox" is now "Automatic": in All inboxes and similar views, new mail is sent from the account of the message you're reading, or the account you last sent from. / 默认发件账号的“跟随当前邮箱”改为“自动”：在“全部收件箱”等地方写新邮件时，用正在看的邮件所属的账号，没打开邮件时用上次发信的账号。
+
 ### 🩹 Fixed
 
 - Fix clicking a system notification not opening MailX on macOS and Windows, and the message not showing when MailX was on the Now page, Drafts or Outbox. / 修复 macOS 和 Windows 上点击系统通知后没有打开 MailX，以及停在“此刻”、草稿或发件箱时点击通知看不到对应邮件。 ([#230](https://github.com/GuqierMcl/MailX/pull/230))

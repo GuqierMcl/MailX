@@ -406,6 +406,64 @@ async fn list_accounts_reports_only_scoped_accounts_without_secrets() {
 }
 
 #[tokio::test]
+async fn default_sender_without_a_setting_is_the_last_send_within_the_grant() {
+    let f = fx();
+    let other = f.add_account();
+    let third = f.add_account();
+    for (account, at) in [
+        (&f.account, "2026-01-01T00:00:00.000Z"),
+        (&other, "2026-01-02T00:00:00.000Z"),
+    ] {
+        f.db.execute(
+            "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+             envelope, subject, recipients_preview, recipient_count, state, not_before,
+             first_queued_at, created_at, updated_at, accepted_at)
+             VALUES (?1, ?2, ?3, '{}', '<x@example.com>', '{}', 's', '[\"ann@example.com\"]', 1,
+                     'accepted', ?4, ?4, ?4, ?4, ?4)",
+            params![
+                Uuid::new_v4().to_string(),
+                account,
+                Uuid::new_v4().to_string(),
+                at
+            ],
+        )
+        .unwrap();
+    }
+    for ctx in both() {
+        for (scope, expected) in [
+            (AccountScope::All, &other),
+            (
+                AccountScope::Only(vec![f.account.clone(), other.clone()]),
+                &other,
+            ),
+            // The latest sender is outside the grant: the latest one inside it.
+            (
+                AccountScope::Only(vec![third.clone(), f.account.clone()]),
+                &f.account,
+            ),
+            // Nobody inside the grant has sent: the first account in it.
+            (AccountScope::Only(vec![third.clone()]), &third),
+        ] {
+            let mut scoped = ctx.clone();
+            scoped.grant.accounts = scope;
+            let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+            let default = listed["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|account| account["isDefault"] == true)
+                .unwrap()["id"]
+                .clone();
+            assert_eq!(default, json!(expected));
+            let draft = f
+                .call(&scoped, "draft_create", draft_input(json!({})))
+                .unwrap();
+            assert_eq!(draft["accountId"], json!(expected));
+        }
+    }
+}
+
+#[tokio::test]
 async fn reported_default_matches_draft_sender_for_settings_and_scopes() {
     let f = fx();
     let other = f.add_account();
