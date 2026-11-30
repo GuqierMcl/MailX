@@ -540,3 +540,39 @@ fn the_next_due_time_and_the_target_snapshot_are_kept() {
         (Some(20), Some(51))
     );
 }
+
+#[test]
+fn marking_read_while_moving_counts_in_the_target_and_undo_stays_balanced() {
+    let mut f = setup();
+    let first = id(&f, &f.inbox.clone(), 1);
+    let target = f.work.folder_id.clone();
+    let scheduled = schedule(&mut f, std::slice::from_ref(&first), &target);
+    assert_eq!((unread(&f, &f.inbox), unread(&f, &f.work)), (1, 1));
+    f.service
+        .set_message_flag(&first, crate::storage::Flag::Seen, true)
+        .unwrap();
+    assert_eq!((unread(&f, &f.inbox), unread(&f, &f.work)), (1, 0));
+    f.service.cancel_move(&scheduled.batch_id).unwrap();
+    assert_eq!((unread(&f, &f.inbox), unread(&f, &f.work)), (1, 0));
+}
+
+#[test]
+fn a_copy_sync_stores_before_the_move_lands_is_not_new_mail() {
+    let mut f = setup();
+    let fifty = id(&f, &f.work.clone(), 50);
+    f.db.execute("UPDATE messages SET is_read = 0 WHERE id = ?1", [&fifty])
+        .unwrap();
+    let target = f.inbox.folder_id.clone();
+    schedule(&mut f, std::slice::from_ref(&fifty), &target);
+    claim(&mut f);
+    // The server moved it to INBOX UID 4; the inbox sync gets there first.
+    let inbox = f.inbox.clone();
+    let mut copy = record(50, false);
+    copy.uid = 4;
+    f.service.store_message_batch(&inbox, &[copy], 4).unwrap();
+    let arrivals = f
+        .service
+        .new_arrivals(&inbox, &[4], "2000-01-01T00:00:00.000Z")
+        .unwrap();
+    assert!(arrivals.is_empty());
+}

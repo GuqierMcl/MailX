@@ -637,6 +637,11 @@ impl SyncManager {
                     match end {
                         writeback::RoundEnd::Done(report) => {
                             failures = 0;
+                            // Read / starred changes made while a message was
+                            // moving wait for it to land; send them now.
+                            if report.moved > 0 {
+                                continue;
+                            }
                             // A deletion still in its undo window wakes the
                             // worker when it falls due.
                             let Some(due) = report.next_deletion_in else {

@@ -363,6 +363,12 @@ impl Storage {
              WHERE m.folder_id = ? AND m.uid_validity = ? AND m.remote_state = 'present'
                AND f.role = 'inbox' AND m.is_read = 0 AND m.received_at >= ?
                AND m.uid IN ({placeholders})
+               -- A copy of a message the user is moving here is not new mail,
+               -- even when this sync stores it before the move lands.
+               AND NOT EXISTS (SELECT 1 FROM message_moves v JOIN messages s ON s.id = v.message_id
+                   WHERE v.target_folder_id = m.folder_id AND v.started = 1
+                     AND COALESCE(s.message_id_header, '') <> ''
+                     AND s.message_id_header = m.message_id_header)
              ORDER BY m.received_at DESC, m.uid DESC"
         ))?;
         let mut values: Vec<Value> = vec![

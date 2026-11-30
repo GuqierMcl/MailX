@@ -126,7 +126,11 @@ impl Storage {
         if flag == Flag::Seen {
             tx.execute(
                 "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
-                 WHERE id = (SELECT folder_id FROM messages WHERE id = ?1) AND synced_at <> ''",
+                 WHERE id = COALESCE(
+                     -- A moving message already counts in its target folder.
+                     (SELECT target_folder_id FROM message_moves WHERE message_id = ?1),
+                     (SELECT folder_id FROM messages WHERE id = ?1))
+                   AND synced_at <> ''",
                 params![message_id, if wanted { -1 } else { 1 }],
             )?;
         }

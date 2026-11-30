@@ -1538,7 +1538,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         }}
       />
       <DeleteForGoodDialog {...deleteEmail.confirmation} />
-      <MoveToFolderDialog {...moveEmail.picker} folders={folders} />
+      <MoveToFolderDialog
+        {...moveEmail.picker}
+        folders={folders}
+        // `V` set the reader to advance; a cancelled picker moved nothing.
+        onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
+      />
       <RemoveLocalCopyDialog
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}
