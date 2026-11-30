@@ -14,12 +14,12 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
-- Drag files onto a message to attach them, in its own window or in the main window; pictures dropped on the text go where you let go. / 写信时可以把文件拖进来添加为附件，独立窗口和主窗口内写信都支持；图片拖到正文里会插在松手的位置。
+- Drag files onto a message to attach them, in its own window or in the main window; pictures dropped on the text go where you let go. / 写信时可以把文件拖进来添加为附件，独立窗口和主窗口内写信都支持；图片拖到正文里会插在松手的位置。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
 - Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
 
 ### 🩹 Fixed
 
-- Fix the AI button in the corner covering the attachments of a message written in the main window; it now hides there, and the AI button in the message toolbar or Cmd/Ctrl+J still opens AI. / 修复主窗口内写信时右下角的 AI 入口挡住附件，写信时它不再显示，可以用写信工具栏的 AI 按钮或 Cmd/Ctrl+J 打开 AI。
+- Fix the AI button in the corner covering the attachments of a message written in the main window; it now hides there, and the AI button in the message toolbar or Cmd/Ctrl+J still opens AI. / 修复主窗口内写信时右下角的 AI 入口挡住附件，写信时它不再显示，可以用写信工具栏的 AI 按钮或 Cmd/Ctrl+J 打开 AI。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
 - Fix clicking a system notification not opening MailX on macOS and Windows, and the message not showing when MailX was on the Now page, Drafts or Outbox. / 修复 macOS 和 Windows 上点击系统通知后没有打开 MailX，以及停在“此刻”、草稿或发件箱时点击通知看不到对应邮件。 ([#230](https://github.com/GuqierMcl/MailX/pull/230))
 - Fix links in AI replies and summaries doing nothing when they start with http:// or www., and links in the separate compose window's writing help not opening. / 修复 AI 回复和摘要里以 http:// 或 www. 开头的链接点击没有反应，以及独立写信窗口里写作助手回复中的链接无法打开。 ([#227](https://github.com/GuqierMcl/MailX/pull/227))
 
