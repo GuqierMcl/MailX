@@ -126,10 +126,11 @@ fn ews_cannot_silently_replace_an_existing_imap_account() {
 }
 
 #[test]
-fn ews_requires_verified_https_and_shared_passwords() {
+fn ews_requires_a_clean_http_or_https_url_and_shared_passwords() {
     let (directory, secrets, mut service) = setup();
+    // Plain http is the user's confirmed choice and is accepted elsewhere.
     for url in [
-        "http://mail.example.com/EWS/Exchange.asmx",
+        "ftp://mail.example.com/EWS/Exchange.asmx",
         "https://user:pass@mail.example.com/",
         "https://mail.example.com/?token=x",
         "https://mail.example.com/#secret",

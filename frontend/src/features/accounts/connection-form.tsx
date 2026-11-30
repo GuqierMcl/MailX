@@ -468,6 +468,7 @@ export function ConnectionForm({
             {currentTest.kind === 'ready' && <ConnectionVerificationReport report={currentTest.report} client={verificationClient} providerId={provider.id}
               hosts={{ imap: draftServer(draft, 'imap', newProvider).host.trim(), smtp: draftServer(draft, 'smtp', newProvider).host.trim() }}
               onTrustCertificate={(protocol, sha256) => {
+                if (protocol === 'ews') return
                 const trusted = changeDraftServer(draft, protocol, 'trustedCertificate', sha256)
                 edit(() => trusted)
                 // Check again right away with the certificate trusted.

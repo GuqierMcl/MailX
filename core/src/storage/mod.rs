@@ -180,12 +180,16 @@ impl Storage {
             ))
         };
         let (mail_connection, authentication, imap_id, smtp_id) = if basic.10 == "ews" {
-            let (url, username, auth_id): (String, String, String) = self.db.query_row(
-                "SELECT url,username,auth_profile_id FROM ews_connections WHERE account_id=?1",
+            let (url, username, auth_id, trusted_certificate): (String, String, String, Option<String>) = self.db.query_row(
+                "SELECT url,username,auth_profile_id,trusted_certificate FROM ews_connections WHERE account_id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-            let config = EwsConnectionConfig { url, username };
+            let config = EwsConnectionConfig {
+                url,
+                username,
+                trusted_certificate,
+            };
             let profile = profiles
                 .iter()
                 .find(|p| p.id == auth_id && p.oauth.is_none())
@@ -447,7 +451,7 @@ impl Storage {
                 }
             }
             MailConnection::Ews { ews, .. } => {
-                tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id) VALUES (?1,?2,?3,?4)",params![account.id,ews.url,ews.username,account.authentication.receive().id])?;
+                tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
             }
         }
         tx.execute(

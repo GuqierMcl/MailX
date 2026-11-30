@@ -78,7 +78,7 @@ Outlook 入口已用个人 Outlook.com 账号测试；Microsoft 365 入口尚未
 
 账号通过轮询同步，按需下载正文和附件，支持已读、星标、带撤销的删除及共用发送队列，已缓存邮件可离线阅读。发送成功表示 Exchange 已接受；无法确定是否接受时，MailX 不自动重发。同步使用下文说明的有界本地缓存窗口与覆盖限制，不完整列表不会被用来推断服务器删除。
 
-HTTPS 证书必须受操作系统信任。暂不提供 Basic、仅 Kerberos、共享或代理邮箱、EWS OAuth 和 DNS SRV 发现。支持通过 Negotiate 协商 NTLM；仅接受 Kerberos 的服务器暂不支持。Exchange 部署、扩展保护和企业代理需要实测，验收方式见[验证指引](../../development/validation.md#exchange-ews-validation)。需要改用其他邮件协议时，请新增相应类型的账号。
+HTTPS 证书默认按操作系统信任库验证；无法验证时，可以查看证书后只为这个账号信任它。服务器只有 `http://` 地址时，可以确认后不加密使用。暂不提供 Basic、仅 Kerberos、共享或代理邮箱、EWS OAuth 和 DNS SRV 发现。支持通过 Negotiate 协商 NTLM；仅接受 Kerberos 的服务器暂不支持。Exchange 部署、扩展保护和企业代理需要实测，验收方式见[验证指引](../../development/validation.md#exchange-ews-validation)。需要改用其他邮件协议时，请新增相应类型的账号。
 
 ## 管理账号
 

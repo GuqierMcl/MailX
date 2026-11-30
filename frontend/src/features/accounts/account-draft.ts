@@ -12,7 +12,15 @@ type EndpointField = 'host' | 'port' | 'tls'
 export type AccountDraft = {
   emailAddress: string
   /** Only used by the separate Exchange form; never interpreted by IMAP/SMTP. */
-  ews?: { url: string; username: string; manual: boolean }
+  ews?: {
+    url: string
+    username: string
+    manual: boolean
+    /** The trusted certificate of this exact URL; dropped when the URL changes. */
+    trustedCertificate?: string
+    /** The plain `http` URL whose missing encryption the user confirmed. */
+    plaintextUrl?: string
+  }
   imap: ConnectionDraft
   smtp: ConnectionDraft
   /** Track explicit edits only for new presets with domain-specific defaults. */

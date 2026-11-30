@@ -289,6 +289,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["mail_connections"],
         sql: include_str!("migrations/0043_connection_security.sql"),
     },
+    Migration {
+        version: 44,
+        description: "trusted certificates for self-hosted Exchange",
+        required_tables: &["ews_connections"],
+        sql: include_str!("migrations/0044_ews_trusted_certificate.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -736,7 +742,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 43);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 44);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1652,7 +1658,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            43
+            44
         );
     }
 
@@ -1732,6 +1738,51 @@ mod tests {
         assert!(set("implicit", Some(&pin.to_ascii_uppercase())).is_err());
         assert!(set("implicit", Some(&pin[..63])).is_err());
         assert!(set("plain", None).is_err());
+    }
+
+    #[test]
+    fn ews_trusted_certificate_migration_keeps_rows_and_requires_https() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(43)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at,mail_backend)
+             VALUES ('a',1,'Exchange','alice@example.test','src','t','t','ews');
+             INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
+             VALUES ('p','a','password',1,1,'ref','[]');
+             INSERT INTO ews_connections(account_id,url,username,auth_profile_id)
+             VALUES ('a','https://mail.example.test/EWS/Exchange.asmx','alice','p');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let pin: Option<String> = db
+            .query_row("SELECT trusted_certificate FROM ews_connections", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(pin, None);
+        let fingerprint = "0123456789abcdef".repeat(4);
+        let set = |url: &str, pin: Option<&str>| {
+            db.execute(
+                "UPDATE ews_connections SET url=?1, trusted_certificate=?2",
+                rusqlite::params![url, pin],
+            )
+        };
+        assert!(
+            set(
+                "https://mail.example.test/EWS/Exchange.asmx",
+                Some(&fingerprint)
+            )
+            .is_ok()
+        );
+        assert!(
+            set(
+                "http://mail.example.test/EWS/Exchange.asmx",
+                Some(&fingerprint)
+            )
+            .is_err()
+        );
+        assert!(set("http://mail.example.test/EWS/Exchange.asmx", None).is_ok());
+        assert!(set("https://mail.example.test/EWS/Exchange.asmx", Some("ABC")).is_err());
     }
 
     #[test]

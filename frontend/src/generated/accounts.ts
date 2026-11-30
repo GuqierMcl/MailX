@@ -22,7 +22,12 @@ export type ConnectionConfig = { host: string, port: number, tls: TlsMode, usern
  */
 trustedCertificate?: string, };
 
-export type EwsConnectionConfig = { url: string, username: string, };
+export type EwsConnectionConfig = { url: string, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. HTTPS only.
+ */
+trustedCertificate?: string, };
 
 export type EwsBackend = "ews";
 

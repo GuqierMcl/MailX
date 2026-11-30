@@ -97,7 +97,7 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
   client: MailxClient
   providerId: string | null
   /** The servers checked, to explain a certificate issued for another name. */
-  hosts?: Record<MailProtocol, string>
+  hosts?: Partial<Record<MailProtocol, string>>
   /** Offers to trust a refused certificate; omitted where that is not possible. */
   onTrustCertificate?: (protocol: MailProtocol, sha256: string) => void
 }) {
@@ -106,7 +106,8 @@ export function ConnectionVerificationReport({ report, client, providerId, hosts
   return <div className="flex w-full flex-col gap-3">
     {passed && <p className="text-xs text-muted-foreground">{t(report.ews ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded')}</p>}
     <div className="flex flex-col gap-2">
-      {report.ews ? <ReportRow result={report.ews} label={t('accounts:ewsConnection')} /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
+      {report.ews ? <ReportRow result={report.ews} label={t('accounts:ewsConnection')}
+        host={hosts?.ews} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} /> : (['imap', 'smtp'] as const).map((protocol) => <ReportRow key={protocol} result={report[protocol]}
         label={t(protocol === 'imap' ? 'accounts:verificationIncoming' : 'accounts:verificationOutgoing')}
         host={hosts?.[protocol]} onTrust={onTrustCertificate && ((sha256) => onTrustCertificate(protocol, sha256))} />)}
     </div>

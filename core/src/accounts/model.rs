@@ -31,7 +31,12 @@ impl TrustEndpoint {
             protocol: "ewsNtlm".into(),
             host: url.host_str().unwrap_or_default().to_owned(),
             port: url.port_or_known_default().unwrap_or(443),
-            tls: Some(TlsMode::Implicit),
+            // Plain HTTP is a different recipient for the password.
+            tls: Some(if url.scheme() == "https" {
+                TlsMode::Implicit
+            } else {
+                TlsMode::Plaintext
+            }),
             username: config.username.clone(),
             path: Some(url.path().to_owned()),
         })

@@ -42,12 +42,19 @@ impl ConnectionConfig {
     }
 }
 
-/// A self-hosted Exchange endpoint. Authentication is NTLMv2 over verified HTTPS.
+/// A self-hosted Exchange endpoint. Authentication is NTLMv2, normally over
+/// verified HTTPS. An `http` URL is an explicit, confirmed choice of no
+/// encryption; it is never discovered or used as a fallback.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EwsConnectionConfig {
     pub url: String,
     pub username: String,
+    /// SHA-256 (64 lower-case hex characters) of a server certificate the
+    /// user chose to trust although the system refuses it. HTTPS only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trusted_certificate: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

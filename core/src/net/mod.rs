@@ -11,9 +11,10 @@
 //! `with_tls_fallback`, over the same route, only when the server rejects
 //! every parameter rustls offered.
 //!
-//! IMAP and SMTP may also accept one certificate the user trusted for that
-//! account endpoint, identified by its SHA-256 fingerprint (`certificate`).
-//! Other connections (HTTPS, OAuth, EWS, images) never do.
+//! IMAP, SMTP and a configured self-hosted Exchange endpoint may also accept
+//! one certificate the user trusted for that account endpoint, identified by
+//! its SHA-256 fingerprint (`certificate`). Other connections (Exchange
+//! discovery, OAuth, images, translation, AI) never do.
 
 pub(crate) mod certificate;
 pub(crate) mod http;
@@ -177,16 +178,51 @@ async fn mail_handshake(
     inner: Arc<dyn ServerCertVerifier>,
     pin: Option<CertificatePin>,
 ) -> Result<BoxedStream, NetError> {
+    Ok(Box::new(mail_tls_stream(stream, host, inner, pin).await?))
+}
+
+async fn mail_tls_stream(
+    stream: BoxedStream,
+    host: &str,
+    inner: Arc<dyn ServerCertVerifier>,
+    pin: Option<CertificatePin>,
+) -> Result<tokio_rustls::client::TlsStream<BoxedStream>, NetError> {
     let share_resumption = pin.is_none();
     let verifier = Arc::new(MailVerifier::new(inner, pin));
     let config = mail_tls_config(verifier.clone(), share_resumption)?;
     match tls_handshake(stream, host, config).await {
-        Ok(stream) => Ok(Box::new(stream)),
+        Ok(stream) => Ok(stream),
         Err(error) => Err(verifier
             .take_rejected()
             .map(|details| NetError::Certificate(Box::new(details)))
             .unwrap_or(error)),
     }
+}
+
+/// The self-hosted Exchange handshake: like a mail protocol handshake (a
+/// refused certificate is described, a trusted one accepted by fingerprint),
+/// and it returns the server certificate NTLM binds to.
+pub(crate) async fn upgrade_mail_tls_with_peer_certificate(
+    stream: BoxedStream,
+    host: &str,
+    pin: Option<CertificatePin>,
+) -> Result<(BoxedStream, Vec<u8>), NetError> {
+    let stream = mail_tls_stream(stream, host, platform_verifier()?, pin).await?;
+    let certificate = peer_certificate(&stream)?;
+    Ok((Box::new(stream), certificate))
+}
+
+fn peer_certificate(
+    stream: &tokio_rustls::client::TlsStream<BoxedStream>,
+) -> Result<Vec<u8>, NetError> {
+    Ok(stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| NetError::Tls("server certificate unavailable".into()))?
+        .as_ref()
+        .to_vec())
 }
 
 fn crypto_provider() -> Arc<CryptoProvider> {
@@ -367,14 +403,7 @@ pub(crate) async fn upgrade_tls_with_peer_certificate(
     host: &str,
 ) -> Result<(BoxedStream, Vec<u8>), NetError> {
     let stream = tls_handshake(stream, host, tls_config()?).await?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| NetError::Tls("server certificate unavailable".into()))?
-        .as_ref()
-        .to_vec();
+    let certificate = peer_certificate(&stream)?;
     Ok((Box::new(stream), certificate))
 }
 

@@ -20,8 +20,11 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
   useTranslation()
   return (
     <SettingsDisclosure title={t('accounts:connectionDetails')} open={open} onOpenChange={onOpenChange}>
-      {'ews' in account ? <DetailRow label={t('accounts:ewsConnection')} value={`${account.ews.url} · ${account.ews.username}`}>
-        <ProtocolOutcome state={verification} protocol="ews" />
+      {'ews' in account ? <DetailRow label={t('accounts:ewsConnection')}
+        value={`${account.ews.url}${account.ews.trustedCertificate ? ` (${t('accounts:trustedCertificateDetail')})` : ''} · ${account.ews.username}`}>
+        {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+        <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
+          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} />
       </DetailRow> : <>
       <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
         {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
@@ -51,6 +54,10 @@ function DetailRow({ label, value, children }: { label: string; value: string; c
       {children}
     </div>
   )
+}
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname } catch { return '' }
 }
 
 function server(protocol: string, connection: import('@/generated/accounts').ConnectionConfig) {
