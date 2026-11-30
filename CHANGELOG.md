@@ -18,7 +18,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### ✨ Optimization
 
-- The default sender option "Follow current mailbox" is now "Automatic": in All inboxes and similar views, new mail is sent from the account of the message you're reading, or the account you last sent from. / 默认发件账号的“跟随当前邮箱”改为“自动”：在“全部收件箱”等地方写新邮件时，用正在看的邮件所属的账号，没打开邮件时用上次发信的账号。
+- The default sender option "Follow current mailbox" is now "Automatic": in All inboxes and similar views, new mail is sent from the account of the message you're reading, or the account you last sent from. / 默认发件账号的“跟随当前邮箱”改为“自动”：在“全部收件箱”等地方写新邮件时，用正在看的邮件所属的账号，没打开邮件时用上次发信的账号。 ([#233](https://github.com/GuqierMcl/MailX/pull/233))
 
 ### 🩹 Fixed
 
