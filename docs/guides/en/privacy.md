@@ -13,6 +13,8 @@ MailX has no mail server of its own. Your mail and passwords stay on your own co
 - **Passwords and keys**: kept in the system's own password store (macOS Keychain, Windows Credential Manager or the Secret Service on Linux) and never shown again.
 - **AI chats, email summaries and translations**: stored locally.
 
+Verification codes are recognized locally. Automatically copying incoming codes is off by default; enabling it replaces the system clipboard. Clipboard history and other apps with clipboard access may retain the text. Cross-device clipboard tools handle transmission and storage under their own settings and privacy policies. MailX does not connect directly to keyboard services or revoke copies on other devices.
+
 ## What MailX connects to
 
 | Connection | When | What is sent |

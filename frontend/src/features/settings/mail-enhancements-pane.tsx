@@ -42,6 +42,11 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={t('verificationCodes')}>
+      <SettingsRow label={t('autoCopyVerificationCodes')} description={t('autoCopyVerificationCodesHint')} htmlFor="mail.autoCopyVerificationCodes">
+        <Switch id="mail.autoCopyVerificationCodes" checked={settings.data?.settings.mail.autoCopyVerificationCodes ?? false}
+          disabled={!settings.data || update.isPending}
+          onCheckedChange={(autoCopyVerificationCodes) => update.mutate({ autoCopyVerificationCodes })} />
+      </SettingsRow>
       <SettingsRow label={t('trashVerificationMailAfterCopy')} description={t('trashVerificationMailAfterCopyHint')} htmlFor="mail.trashVerificationMailAfterCopy">
         <Switch id="mail.trashVerificationMailAfterCopy" checked={settings.data?.settings.mail.trashVerificationMailAfterCopy ?? false}
           disabled={!settings.data || update.isPending}

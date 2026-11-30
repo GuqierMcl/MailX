@@ -423,7 +423,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now" },
-                "mail": { "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -1724,6 +1724,56 @@ fn malformed_verification_cleanup_ipc_is_rejected() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn automatic_code_copy_is_opt_in_repairs_invalid_values_and_persists() {
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!("yes"),
+        serde_json::json!(1),
+    ] {
+        let directory = TempDir::new().unwrap();
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version": 1, "settings": {
+                "mail": {"autoCopyVerificationCodes": value, "trashVerificationMailAfterCopy": true},
+                "notifications": {"enabled": false}
+            }}).to_string(),
+        ).unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert!(!snapshot.recovered);
+        assert!(!snapshot.settings.mail.auto_copy_verification_codes);
+        assert!(snapshot.settings.mail.trash_verification_mail_after_copy);
+        assert!(!snapshot.settings.notifications.enabled);
+        let mut mail = snapshot.settings.mail;
+        mail.auto_copy_verification_codes = true;
+        store
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..Default::default()
+            })
+            .unwrap();
+        let restored = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(restored.settings.mail.auto_copy_verification_codes);
+        assert!(!restored.settings.notifications.enabled);
+        assert!(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "mail": {"autoCopyVerificationCodes": value}
+            }))
+            .is_err()
+        );
+    }
+    let old: MailSettings = serde_json::from_value(serde_json::json!({
+        "trashVerificationMailAfterCopy": true
+    }))
+    .unwrap();
+    assert!(!old.auto_copy_verification_codes);
+    assert!(!MailSettings::default().auto_copy_verification_codes);
 }
 
 #[test]

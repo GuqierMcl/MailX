@@ -826,6 +826,11 @@ startupView: StartupView, };
 
 export type MailSettings = {
 /**
+ * Copy newly arrived, unambiguous verification codes to the system clipboard.
+ * Independent of notification delivery; never cleans up the email.
+ */
+autoCopyVerificationCodes: boolean,
+/**
  * After a dedicated verification-code copy succeeds, move that email to
  * the account's Trash. Never authorizes a permanent deletion.
  */

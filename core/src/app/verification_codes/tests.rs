@@ -82,6 +82,58 @@ async fn cached_notification_detection_has_no_network_or_state_effects() {
 }
 
 #[tokio::test]
+async fn automatic_copy_rechecks_recent_unread_inbox_eligibility_before_writing() {
+    for update in [
+        "UPDATE messages SET is_read = 1",
+        "UPDATE messages SET received_at = '2000-01-01T00:00:00Z'",
+        "UPDATE messages SET received_at = '2200-01-01T00:00:00Z'",
+        "UPDATE messages SET remote_state = 'deleted'",
+        "UPDATE folders SET role = 'sent'",
+        "UPDATE accounts SET mailbox_source_id = 'different-source'",
+    ] {
+        let f = fixture(true);
+        let status = recognize(&f).await;
+        f.db.execute(update, []).unwrap();
+        assert!(
+            f.core
+                .copy_new_verification_code(
+                    &f.id,
+                    status.recognition_id.as_deref().unwrap(),
+                    |_| panic!("stale mail: {update}")
+                )
+                .is_err(),
+            "{update}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn automatic_copy_keeps_mail_unread_and_never_queues_cleanup() {
+    let f = fixture(true);
+    add_trash(&f);
+    let status = recognize(&f).await;
+    let before = f.core.get_email(&f.id).unwrap();
+    let result = f
+        .core
+        .copy_new_verification_code(&f.id, status.recognition_id.as_deref().unwrap(), |code| {
+            assert_eq!(code, "482913");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(result.cleanup, VerificationCodeCleanup::Disabled);
+    assert!(result.deletion.is_none());
+    assert_eq!(f.core.get_email(&f.id).unwrap(), before);
+    assert!(
+        f.core
+            .copy_new_verification_code(&f.id, status.recognition_id.as_deref().unwrap(), |_| Err(
+                internal()
+            ))
+            .is_err()
+    );
+    assert_eq!(f.core.get_email(&f.id).unwrap(), before);
+}
+
+#[tokio::test]
 async fn only_current_unread_recent_inbox_candidates_are_fetched() {
     for update in [
         "UPDATE messages SET is_read = 1",

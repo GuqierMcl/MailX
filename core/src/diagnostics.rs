@@ -109,6 +109,10 @@ pub enum DiagnosticEvent {
     UiFailure {
         area: UiArea,
     },
+    /// An optional automatic clipboard operation failed. No code or mail data.
+    VerificationCodeCopyFailure {
+        code: crate::ErrorCode,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a

@@ -4,6 +4,7 @@ mod action_items;
 mod app_menu;
 mod assistant;
 mod attachment_save;
+mod auto_copy;
 mod autostart;
 mod badge;
 mod body_protocol;
@@ -71,6 +72,7 @@ fn main() {
     let notification_launch =
         notifications::is_action_launch(&std::env::args().collect::<Vec<_>>());
     let builder = tauri::Builder::default()
+        .manage(auto_copy::AutoCopy::default())
         .manage(verification_codes::VerificationCodes::default())
         .manage(compose::InlineComposerDraft::default())
         .manage(signatures::StagedSignaturePreviews::default())
@@ -233,6 +235,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
+                        auto_copy::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
                             mail.clone(),
@@ -301,6 +304,7 @@ fn main() {
             // Registered before initialization so the ready hook fires; the
             // single-instance plugin has already let this process live.
             mcp::setup(app.handle(), &state);
+            auto_copy::setup(app.handle(), &state);
             badge::setup(app.handle());
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));

@@ -968,6 +968,9 @@ impl<'de> Deserialize<'de> for SyncWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailSettings {
+    /// Copy newly arrived, unambiguous verification codes to the system clipboard.
+    /// Independent of notification delivery; never cleans up the email.
+    pub auto_copy_verification_codes: bool,
     /// After a dedicated verification-code copy succeeds, move that email to
     /// the account's Trash. Never authorizes a permanent deletion.
     pub trash_verification_mail_after_copy: bool,
@@ -980,6 +983,7 @@ pub struct MailSettings {
 impl Default for MailSettings {
     fn default() -> Self {
         Self {
+            auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
@@ -1654,11 +1658,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         }
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
-                if mail
-                    .get("trashVerificationMailAfterCopy")
-                    .is_some_and(|value| !value.is_boolean())
-                {
-                    mail.remove("trashVerificationMailAfterCopy");
+                for key in [
+                    "autoCopyVerificationCodes",
+                    "trashVerificationMailAfterCopy",
+                ] {
+                    if mail.get(key).is_some_and(|value| !value.is_boolean()) {
+                        mail.remove(key);
+                    }
                 }
                 if mail.get("syncWindow").is_some_and(|value| {
                     matches!(
