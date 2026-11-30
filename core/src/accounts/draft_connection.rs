@@ -87,8 +87,11 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
         },
         super::MailConnection::Ews { ews, .. } => DraftConnectionPlan::Ews {
             route,
-            endpoint: crate::ews::Endpoint::parse(&ews.url)
-                .map_err(|_| AppError::validation("ews.url"))?,
+            endpoint: crate::ews::Endpoint::configured(
+                &ews.url,
+                ews.trusted_certificate.as_deref(),
+            )
+            .map_err(|_| AppError::validation("ews.url"))?,
             user: ews.username,
             password: receive_password,
         },

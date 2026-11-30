@@ -14,7 +14,7 @@ EWS 使用一个 NTLM 密码配置，输入仍沿用 `password/shared` 与 `Secr
 
 ## 2. 来源与信任
 
-协议、规范化主机和端口、实际路径、登录身份参与 EWS 凭据信任。URL 必须为 HTTPS，不接受 userinfo、查询串、fragment 或无效端口；路径不转换大小写、不随意删去尾斜杠。同邮箱域名和有效 TLS 证书不自动扩大可接收密码的目标。
+协议、规范化主机和端口、实际路径、登录身份参与 EWS 凭据信任。URL 为 HTTPS；用户也可以在确认弹窗后填写 `http` 地址（不加密），自动发现不会产生 `http` 地址。不接受 userinfo、查询串、fragment 或无效端口；路径不转换大小写、不随意删去尾斜杠。同邮箱域名和有效 TLS 证书不自动扩大可接收密码的目标。
 
 更改 EWS 端点或登录身份会建立新 `mailboxSourceId`；只改密码、代理或资料不更换来源。`keep` 保留密码原有受信范围，新目标需要重新提供凭据。账号配置版本和代理版本仍按既有规则推进，在途读取必须通过来源与版本检查后才能提交。
 
@@ -30,9 +30,9 @@ EWS 使用一个 NTLM 密码配置，输入仍沿用 `password/shared` 与 `Secr
 
 ## 4. 网络与认证
 
-EWS 通过既有 `net::connect` 建立直连、SOCKS5 或 HTTP CONNECT 流，再用系统信任库验证 HTTPS。NTLMv2 握手与后续请求保持同一 HTTP/1.1 连接，不使用跨账号连接池，不自动重放提交请求。
+EWS 通过既有 `net::connect` 建立直连、SOCKS5 或 HTTP CONNECT 流，再用系统信任库验证 HTTPS。系统拒绝已保存端点的证书时，验证结果带回证书摘要，用户可以只信任这一张证书（`ews.trustedCertificate`，与 IMAP / SMTP 同一规则，见[网络与安全](network-security.md#用户自定义服务器的危险选项)）；自动发现始终严格验证证书，不使用信任证书。`http` 地址不建立 TLS。NTLMv2 握手与后续请求保持同一 HTTP/1.1 连接，不使用跨账号连接池，不自动重放提交请求。
 
-认证使用现有维护的 SSPI 实现，密码学和 XML 解析依赖库完成。TLS 握手保留实际连接的服务端证书信息用于 channel binding；不提供关闭证书验证或关闭服务器扩展保护的开关。具体 NTLM/EPA 组合、证书拓扑与企业代理仍需真实环境验证。
+认证使用现有维护的 SSPI 实现，密码学和 XML 解析依赖库完成。TLS 握手保留实际连接的服务端证书信息用于 channel binding，信任证书时绑定的就是那张证书；不提供全局关闭证书验证或关闭服务器扩展保护的开关。用户确认的 `http` 地址没有 TLS 通道，NTLM 不带 channel binding，服务器启用扩展保护时会拒绝；明文 NTLM 也可能被中间人中继，这是用户确认时被告知的风险。具体 NTLM/EPA 组合、证书拓扑与企业代理仍需真实环境验证。
 
 `Negotiate` 是协商入口，不能仅凭这个响应头断定为 Kerberos-only。除直接 NTLM 外，支持由 SSPI 完成的 SPNEGO 协商，协议列表明确限定为 NTLM；不会自动选择 Kerberos 或访问域控制器。握手有轮数上限并检查最终协议，仍使用同一连接与通道绑定。不实现 EWS Basic 收发、Kerberos、EWS OAuth、共享邮箱或代理邮箱；Autodiscover 的 Basic 仅用于用户已授权的 HTTPS 目标。
 

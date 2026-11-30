@@ -86,6 +86,8 @@ If Feishu or Lark hosts your company mailbox, choose **Feishu Mail (China)** or 
 
 For a company-hosted Exchange mailbox, choose **Exchange (self-hosted)**. Enter your email address and click **Find server**, or enter the server address from your administrator, then enter your login name (such as `DOMAIN\user`) and password. If you need a proxy, set it before clicking **Find server**.
 
+If the server certificate can't be verified (common with self-signed certificates), the login test also offers **View certificate**, and you can trust it for this account only. If the server only has an `http://` address, you can enter it; you'll be asked to confirm using no encryption before testing or saving.
+
 </details>
 
 <details>

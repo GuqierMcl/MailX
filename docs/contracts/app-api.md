@@ -1103,7 +1103,7 @@ type DraftConnectionVerification = {
 
 ### 自建 Exchange（EWS）账号与自动发现
 
-账号的连接字段为互斥分支：旧格式继续使用顶层 `imap` / `smtp`，EWS 使用 `backend: "ews"` 和 `ews: { url, username }`。创建和连接更新沿用同一接口，EWS 只接受 `password/shared` 的 `SecretUpdate`。返回的认证摘要为 `{ kind: "ewsNtlm", credential: AuthenticationSummary }`，没有 IMAP/SMTP 占位端点；已保存账号禁止直接切换协议。旧账号、恢复日志及创建请求 canonical 的兼容边界见[Exchange 接入](../architecture/exchange-ews.md)。
+账号的连接字段为互斥分支：旧格式继续使用顶层 `imap` / `smtp`，EWS 使用 `backend: "ews"` 和 `ews: { url, username, trustedCertificate? }`：`url` 为 `https`，或用户确认后的 `http`；`trustedCertificate` 只能与 `https` 同用，格式与 IMAP / SMTP 相同，否则返回 `validation`（字段 `ews.url` / `ews.trustedCertificate`）。验证结果的 `ews.code` 为 `certificate` 时同样带回证书摘要。创建和连接更新沿用同一接口，EWS 只接受 `password/shared` 的 `SecretUpdate`。返回的认证摘要为 `{ kind: "ewsNtlm", credential: AuthenticationSummary }`，没有 IMAP/SMTP 占位端点；已保存账号禁止直接切换协议。旧账号、恢复日志及创建请求 canonical 的兼容边界见[Exchange 接入](../architecture/exchange-ews.md)。
 
 `accounts_discover_ews_settings` 仅授权受信主窗口，参数为 `{ request: DiscoverEwsSettings }`：
 

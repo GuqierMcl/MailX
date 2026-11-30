@@ -119,7 +119,10 @@ async fn ntlm_server(listener: TcpListener, expected_binding: &'static [u8], exp
     )
     .await;
     let mut server = Ntlm::new();
-    server.set_channel_bindings(expected_binding);
+    // An empty binding stands for plain HTTP: no TLS channel at all.
+    if !expected_binding.is_empty() {
+        server.set_channel_bindings(expected_binding);
+    }
     let identity = AuthIdentity {
         username: Username::parse("EXAMPLE\\alice").unwrap(),
         password: "controlled-password".to_owned().into(),
@@ -195,6 +198,42 @@ async fn ntlmv2_mic_and_cbt_use_one_connection_and_reject_wrong_channel() {
         }
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_confirmed_plain_http_endpoint_authenticates_without_channel_binding() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(ntlm_server(listener, b"", true));
+    let endpoint =
+        Endpoint::configured(&format!("http://{address}/EWS/Exchange.asmx"), None).unwrap();
+    http::Connection::connect(
+        &NetRoute::default(),
+        &endpoint,
+        "EXAMPLE\\alice",
+        &SecretValue::new("controlled-password".into()),
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+}
+
+#[test]
+fn only_a_configured_endpoint_may_be_plain_http_and_only_https_may_trust_a_certificate() {
+    let pin = "ab".repeat(32);
+    assert!(Endpoint::parse("http://mail.example/EWS/Exchange.asmx").is_err());
+    let plain = Endpoint::configured("http://mail.example/EWS/Exchange.asmx", None).unwrap();
+    assert!(!plain.secure());
+    assert_eq!(plain.port(), 80);
+    assert!(Endpoint::configured("http://mail.example/EWS/Exchange.asmx", Some(&pin)).is_err());
+    assert!(Endpoint::configured("https://mail.example/EWS/Exchange.asmx", Some("bad")).is_err());
+    let pinned =
+        Endpoint::configured("https://mail.example/EWS/Exchange.asmx", Some(&pin)).unwrap();
+    assert_eq!(
+        pinned.trusted_certificate,
+        crate::net::CertificatePin::parse(&pin)
+    );
+    assert!(Endpoint::configured("ftp://mail.example/EWS", None).is_err());
 }
 
 fn accept_negotiate(

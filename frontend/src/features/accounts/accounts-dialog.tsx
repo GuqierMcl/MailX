@@ -310,7 +310,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
       <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
-        onTrustCertificate={client.available && !removing && account.authentication.kind === 'password' ? async (protocol, sha256) => {
+        onTrustCertificate={client.available && !removing && account.authentication.kind !== 'oauth2' ? async (protocol, sha256) => {
           const saved = await trustSavedCertificate(client, account, protocol, sha256)
           replace(saved)
           onSaved()

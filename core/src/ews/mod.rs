@@ -15,15 +15,43 @@ use crate::smtp::{DataStarted, message::SmtpEnvelope};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     pub url: Url,
+    /// The one certificate the user trusted for this endpoint, if any.
+    pub trusted_certificate: Option<crate::net::CertificatePin>,
 }
 
 impl Endpoint {
+    /// An HTTPS endpoint, as discovery may produce. Never unencrypted.
     pub(crate) fn parse(value: &str) -> Result<Self, EwsError> {
+        let endpoint = Self::parse_any(value)?;
+        if !endpoint.secure() {
+            return Err(EwsError::Protocol);
+        }
+        Ok(endpoint)
+    }
+
+    /// The endpoint saved on an account: HTTPS, optionally with a trusted
+    /// certificate, or plain HTTP that the user explicitly confirmed.
+    pub(crate) fn configured(
+        value: &str,
+        trusted_certificate: Option<&str>,
+    ) -> Result<Self, EwsError> {
+        let mut endpoint = Self::parse_any(value)?;
+        if let Some(fingerprint) = trusted_certificate {
+            if !endpoint.secure() {
+                return Err(EwsError::Protocol);
+            }
+            endpoint.trusted_certificate =
+                Some(crate::net::CertificatePin::parse(fingerprint).ok_or(EwsError::Protocol)?);
+        }
+        Ok(endpoint)
+    }
+
+    fn parse_any(value: &str) -> Result<Self, EwsError> {
         if value.len() > 2048 || value.chars().any(char::is_control) {
             return Err(EwsError::Protocol);
         }
         let url = Url::parse(value.trim()).map_err(|_| EwsError::Protocol)?;
-        if url.scheme() != "https"
+        if !matches!(url.scheme(), "https" | "http")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -33,7 +61,15 @@ impl Endpoint {
         {
             return Err(EwsError::Protocol);
         }
-        Ok(Self { url })
+        Ok(Self {
+            url,
+            trusted_certificate: None,
+        })
+    }
+
+    /// Whether the endpoint uses TLS. Plain HTTP is only ever configured.
+    pub(crate) fn secure(&self) -> bool {
+        self.url.scheme() == "https"
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -45,7 +81,7 @@ impl Endpoint {
     }
 
     pub(crate) fn port(&self) -> u16 {
-        self.url.port_or_known_default().expect("HTTPS endpoint")
+        self.url.port_or_known_default().expect("HTTP(S) endpoint")
     }
 }
 

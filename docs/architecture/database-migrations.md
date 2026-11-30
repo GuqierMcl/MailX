@@ -145,6 +145,10 @@ frontend/src/features/startup/
 
 `0043_connection_security.sql` 重建 `mail_connections`：`tls` 的取值增加 `none`，新增可空的 `trusted_certificate`（64 位小写十六进制，`tls = 'none'` 时必须为空）。SQLite 不能原地修改 CHECK 约束，因此先建新表、原样复制全部行再替换；已有连接的值不变，新列为空。没有其他表引用 `mail_connections`。旧版本读不了使用 `none` 或信任证书的账号；只用 TLS 且未信任证书的账号不受影响。行为见[网络与安全](network-security.md)。
 
+### 自建 Exchange 信任证书
+
+`0044_ews_trusted_certificate.sql` 为 `ews_connections` 新增可空的 `trusted_certificate`（64 位小写十六进制，仅 `https` 地址可填）。已有行为空。`http` 地址不需要迁移，`url` 列本身没有协议约束。旧版本读不了使用信任证书或 `http` 地址的 Exchange 账号。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

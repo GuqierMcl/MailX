@@ -549,6 +549,9 @@ fn ews_failure(error: EwsError) -> ProtocolVerification {
     use ConnectionVerificationCode as C;
     use ConnectionVerificationStage as S;
     let (stage, code) = match error {
+        EwsError::Net(NetError::Certificate(details)) => {
+            return ProtocolVerification::untrusted_certificate(*details);
+        }
         EwsError::Authentication => (S::Authentication, C::Authentication),
         EwsError::AuthUnsupported => (S::Authentication, C::AuthUnavailable),
         EwsError::Net(NetError::Proxy(_)) => (S::Connection, C::Proxy),

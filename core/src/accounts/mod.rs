@@ -917,7 +917,8 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
             return Err(AppError::validation("ews.url"));
         }
         let url = url::Url::parse(ews.url.trim()).map_err(|_| AppError::validation("ews.url"))?;
-        if url.scheme() != "https"
+        // `http` is the user's explicit choice of no encryption.
+        if !matches!(url.scheme(), "https" | "http")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -930,6 +931,11 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
         }
         let mut host = url.host_str().unwrap_or_default().to_owned();
         validate_host(&mut host, "ews.url")?;
+        if let Some(fingerprint) = &ews.trusted_certificate
+            && (url.scheme() != "https" || crate::net::CertificatePin::parse(fingerprint).is_none())
+        {
+            return Err(AppError::validation("ews.trustedCertificate"));
+        }
         ews.url = url.to_string();
         if !matches!(
             config.authentication,
