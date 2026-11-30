@@ -89,7 +89,7 @@ SMTP 连接器已支持显式 OAuth 凭证的 XOAUTH2，且不向 PLAIN / LOGIN 
 
 ### 发件账号
 
-默认用触发写信时的上下文账号：回复 / 转发用原邮件所属账号；在某个账号的文件夹里新建时用该账号；在统一收件箱新建时用设置中的默认发件账号（`compose.defaultAccountId`），未设置或该账号已删除时用最早添加的账号（按创建时间、id 排序）。`layout.accountOrder` 只控制界面显示顺序，不参与默认发件账号选择。可以在窗口里改选。
+默认用触发写信时的上下文账号：回复 / 转发用原邮件所属账号；在某个账号的文件夹里新建时用该账号；在统一收件箱等跨账号视图新建时用设置中的默认发件账号（`compose.defaultAccountId`）；未设置（设置界面显示为“自动”）或该账号已删除时，阅读区打开着邮件则由前端传该邮件所属账号，否则由核心选上次发信的账号（`outbox` 中最新一条非 `canceled` 队列项的账号，撤销发送不算），从未发过信时用最早添加的账号（按创建时间、id 排序）。`layout.accountOrder` 只控制界面显示顺序，不参与默认发件账号选择。可以在窗口里改选。
 
 每个账号有自己的**发件人名称**（`senderName`），即收件人看到的名字，如"张三"；它和账号名称（给自己看的标签，如"工作邮箱"）不同，单独保存。发件人名称属于账号资料：在账号管理弹窗的资料里直接编辑并自动保存，添加账号第 3 步（命名）也填写。留空时 `From` 只有地址。改名称不影响已入队的快照。
 
@@ -673,8 +673,9 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 
 ### 16.9 宿主与权限
 
-- 写信窗口的 capability 增加 `attachments_add`、`attachments_add_dropped`、`attachments_remove`、`attachments_policy` 四条命令（已实现）；前三条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口不获得这些命令（`window_access` 的 `COMPOSER_ONLY`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
-- 拖放保持 Tauri 默认的拖放处理开启（它只截获操作系统层面的文件拖入，不影响编辑器内的文本拖动；代价是 Windows 上网页自己的 HTML5 放置目标失效，所以界面不依赖拖入高亮）。宿主在 `watch_close` 里匹配写信窗口的 `WindowEvent::DragDrop`，把路径存在宿主侧并只通知页面 `composer://files-dropped`（无载荷），页面再用 `attachments_add_dropped { draftId, expectedRevision }` 认领；路径不经过页面。
+- 写信窗口的 capability 增加 `attachments_add`、`attachments_add_dropped`、`attachments_remove`、`attachments_policy` 四条命令（已实现）；前三条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口为内嵌写信也获得这四条命令，可指定任意草稿（`window_access` 的 `BOTH`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
+- 拖放保持 Tauri 默认的拖放处理开启（它只截获操作系统层面的文件拖入，不影响编辑器内的文本拖动；代价是网页自己的 HTML5 放置目标收不到文件，所以高亮由宿主转发的事件驱动）。宿主在 `watch_close` 里匹配 main 与写信窗口的 `WindowEvent::DragDrop`：进入时按窗口记下路径并生成 `dropId`，略过文件夹等非普通文件，按扩展名判断是否全是图片；进入、移动、松手、离开都以 `composer://files-dropped` 通知页面（坐标换算成 CSS 像素，不含路径）。松手时以松手事件给出的路径为准，标记为可认领；新的拖动替换未认领的上一次，窗口销毁时清除。
+- 页面只认写信区域内的拖放：main 里按内嵌写信的区域判断，写信窗口整个窗口都算；不能添加时（草稿只读、正在添加、只有文件夹）不高亮。拖动中区域整体显示“松开以添加附件”；全是图片且落在正文上时改为在落点画插入光标并提示“松开以插入到正文”。松手后用 `attachments_add_dropped { draftId, expectedRevision, dropId, placement }` 认领：宿主先读完全部文件（合计超过上限直接拒绝）。`placement = inline` 时用 `MailxCore::inline_image_supported` 挑出正文能显示的图片，其余文件（含正文拒收的图片）先逐个作为附件加入，图片最后一次批量存为内嵌图片并插在落点（保存期间文档变短时位置截到文档末尾）。图片必须最后加：每次添加都会清掉已保存正文没有引用的内嵌图片，先加的图片还没写进正文。添加中途失败时停在第一个，已加入的保留。失败显示在写信底栏；“已跳过 N 个文件夹”“N 张图片已作为附件添加”这类不影响结果的说明用 Toast。查找落点出错时按附件处理。
 - 文件选择对话框由宿主打开，`attachments_add { draftId, expectedRevision }` 不带路径；宿主在阻塞线程读取所选文件（读之前先按总上限拒绝过大的文件），对每个文件各调用一次 `add_attachment`，`expectedRevision` 依次取上一次返回的 revision，返回最后一个 `Draft`，取消对话框返回 `null`；中途失败时已加入的文件保留，页面重新取草稿。前端只拿到 `DraftAttachmentSummary`（附件 ID、文件名、媒体类型、字节数、来源）。
 - 应用 API 的 `Draft` 增加附件列表、`FailureReason` 的 `messageTooLarge` 补充服务器上限，实现时同步[应用 API](../contracts/app-api.md)。
 
@@ -777,8 +778,8 @@ S0–S4 已实现；S5 的实际执行结果记入[验证指引](../development/
 
 - **转发保留原邮件的内嵌图片**：引用正文时，被原邮件引用的图片留在引用里；创建草稿时把这些段复制为新草稿的内嵌记录（`origin = 'forwarded'`），换用发送域名下的新 Content-ID 并改写引用，计入上限。原邮件里的远程图片地址仍不保留，远程图片照旧按阅读区规则处理，不进草稿。
 - **实现要点**：`mail::render::inline_contents` 一次解析取出全部内嵌段；`drafts::attachments::forwarded_inline_files` 逐个按内嵌图片规则校验（PNG / JPEG / GIF / WebP、尺寸与像素上限），不合格的跳过、由引用的替代文字代替；`drafts::body::quote` 在转发模式下读出缓存正文里的 `data-mailx-cid` 或 `cid:`，按“原 Content-ID → 新 Content-ID”的映射改写成新引用。草稿表里内嵌行由 `insert_draft_with` 写入 `inline = 1` 与 `content_id`。
-- **未做的部分**：回复与回复全部仍不保留图片（引用只留替代文字）；拖到正文区直接内嵌、缩放手柄、按服务商上限的裁剪按原计划另行实施。
-- **拖到正文区的图片直接内嵌**：按 Tauri `DragDrop` 事件给出的落点坐标判断，落在编辑区且全是可接受的图片时内嵌，否则仍作为附件。
+- **未做的部分**：回复与回复全部仍不保留图片（引用只留替代文字）；缩放手柄、按服务商上限的裁剪按原计划另行实施。
+- **拖到正文区的图片直接内嵌（已实现）**：按 Tauri `DragDrop` 事件给出的落点坐标判断，落在编辑区且全是可接受的图片时内嵌，否则仍作为附件，流程见 16.9。
 - **缩放手柄**：只写 `width` / `height`，不重新编码图片。
 - **按服务商上限动态调整**：与普通附件共用 16.4、16.10 的计划。
 

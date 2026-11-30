@@ -129,4 +129,15 @@ describe('inline image view', () => {
     rerender({ onInsertImage, readOnly: true })
     expect(screen.getByRole('button', { name: '插入图片' })).toBeDisabled()
   })
+
+  it('inserts dropped images at a given position, clamped to the document, and finds drop targets only over the body', async () => {
+    const { editorRef, onChange } = renderEditor({ value: '<p>Hi there</p>' })
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    act(() => editorRef.current?.insertInlineImages([{ attachmentId: 'att-1', contentId: 'a@x.test', fileName: 'a.png' }], 2))
+    expect(String(onChange.mock.lastCall?.[0])).toMatch(/^<p>H<img[^>]*cid:a@x\.test[^>]*>i there<\/p>$/)
+    act(() => editorRef.current?.insertInlineImages([{ attachmentId: 'att-2', contentId: 'b@x.test', fileName: 'b.png' }], 10_000))
+    expect(String(onChange.mock.lastCall?.[0])).toContain('cid:b@x.test')
+    // jsdom lays nothing out: the body has no area, so a point beside it is not a target.
+    expect(editorRef.current?.dropTargetAt({ x: 500, y: 500 })).toBeNull()
+  })
 })

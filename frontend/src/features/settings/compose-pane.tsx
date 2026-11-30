@@ -12,8 +12,8 @@ import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateCompose } from './settings-queries'
 
-/** Empty value: no fixed account, so a new mail follows the mailbox being viewed. */
-const FOLLOW = '__follow__'
+/** Empty value: no fixed account; views across accounts use the open message's account or the last sender. */
+const AUTOMATIC = '__automatic__'
 
 export function ComposePane({ client }: { client: MailxClient }) {
   useTranslation()
@@ -36,16 +36,16 @@ export function ComposePane({ client }: { client: MailxClient }) {
 
   const compose = settings.data.settings.compose
   const list = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
-  // An account that was deleted since reads as "follow"; the core also falls back to the first account.
-  const accountValue = list.some((account) => account.id === compose.defaultAccountId) ? compose.defaultAccountId : FOLLOW
-  const accountItems: Record<string, string> = { [FOLLOW]: t('settings:followMailbox'), ...Object.fromEntries(list.map((account) => [account.id, `${account.displayName}（${account.emailAddress}）`])) }
+  // An account that was deleted since reads as automatic, which is also what the core does with it.
+  const accountValue = list.some((account) => account.id === compose.defaultAccountId) ? compose.defaultAccountId : AUTOMATIC
+  const accountItems: Record<string, string> = { [AUTOMATIC]: t('settings:automaticSender'), ...Object.fromEntries(list.map((account) => [account.id, `${account.displayName}（${account.emailAddress}）`])) }
 
   return <SettingsPage>
     <SettingsGroup title={t('settings:write')}>
       <SettingsRow label={t('settings:senderAccount')} htmlFor="compose.defaultAccount"
         description={t('settings:senderAccountDescription')}>
         <Select value={accountValue} items={accountItems}
-          onValueChange={(value: string | null) => value && update.mutate({ defaultAccountId: value === FOLLOW ? '' : value })}>
+          onValueChange={(value: string | null) => value && update.mutate({ defaultAccountId: value === AUTOMATIC ? '' : value })}>
           <SelectTrigger id="compose.defaultAccount" className="w-56"><SelectValue /></SelectTrigger>
           <SelectContent>
             {Object.entries(accountItems).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}

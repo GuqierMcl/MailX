@@ -339,11 +339,19 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     () => mutateAttachments((expectedRevision) => client.addAttachments(draftId, expectedRevision)),
     [client, draftId, mutateAttachments],
   )
-  /** Attaches the files the OS dropped on the window. */
-  const addDroppedAttachments = useCallback(
-    () => mutateAttachments((expectedRevision) => client.addDroppedAttachments(draftId, expectedRevision)),
-    [client, draftId, mutateAttachments],
-  )
+  /**
+   * Adds the files of an OS drop, as attachments or as body images. Resolves with the images to insert and how many
+   * images the body refused and were attached instead.
+   */
+  const addDroppedAttachments = useCallback(async (dropId: string, placement: 'attachment' | 'inline') => {
+    let attachedInstead = 0
+    const inserted = await mutateAttachments(async (expectedRevision) => {
+      const result = await client.addDroppedAttachments({ draftId, expectedRevision, dropId, placement })
+      attachedInstead = result?.attachedInstead ?? 0
+      return result
+    })
+    return { inserted, attachedInstead }
+  }, [client, draftId, mutateAttachments])
   /** Opens the host's image picker; resolves with the images added (empty when cancelled). */
   const addInlineImages = useCallback(
     () => mutateAttachments((expectedRevision) => client.addInlineImages(draftId, expectedRevision)),

@@ -264,6 +264,20 @@ pub(super) fn reconcile_sent_copies(
 }
 
 impl Storage {
+    /// Accounts that have sent, the most recent first; a send that was undone
+    /// does not count. Used to pick the sender of a new mail when the user has
+    /// not fixed one. Rows go with their account, so every id names an
+    /// existing account.
+    pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
+        let mut statement = self.db.prepare(
+            "SELECT account_id FROM outbox WHERE state <> 'canceled'
+             GROUP BY account_id ORDER BY MAX(created_at) DESC, MAX(rowid) DESC",
+        )?;
+        Ok(statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Moves snapshots that predate migration 14 out of `outbox.mime` into the
     /// blob store. Idempotent: the blob is written (and synced) before the row
     /// is touched, so a crash leaves either the old row or the new one.

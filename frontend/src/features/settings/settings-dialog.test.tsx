@@ -86,13 +86,13 @@ describe('settings dialog', () => {
     expect(within(dialog).getByRole('button', { name: '发信' })).toBeInTheDocument()
 
     const sender = await within(dialog).findByRole('combobox', { name: '默认发件账号' })
-    expect(sender).toHaveTextContent('跟随当前邮箱')
+    expect(sender).toHaveTextContent('自动')
     await userEvent.click(sender)
     await userEvent.click(await screen.findByRole('option', { name: /个人邮箱/ }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', undoSendSeconds: 0, openMode: 'window' } }))
 
     await userEvent.click(sender)
-    await userEvent.click(await screen.findByRole('option', { name: '跟随当前邮箱' }))
+    await userEvent.click(await screen.findByRole('option', { name: '自动' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' } }))
 
     const undo = within(dialog).getByRole('combobox', { name: '撤销发送' })

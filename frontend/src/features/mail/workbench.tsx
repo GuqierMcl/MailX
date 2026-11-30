@@ -379,8 +379,6 @@ export function Workbench({ client }: { client: MailxClient }) {
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : archivedView ? 'inbox' : null
   const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : activeMailbox.kind === 'archived' ? activeMailbox.accountId : null
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const compose = useComposeActions(client, accounts, selectedAccountId, { mode: openMode, inline })
-  useEffect(() => { composeActions.current = compose })
   const inlineShown = inline.current !== null && !nowPage
   const sourceIdentity = JSON.stringify(accounts.filter((account) => !selectedAccountId || account.id === selectedAccountId)
     .map((account) => [account.id, account.mailboxSourceId]).sort())
@@ -506,6 +504,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   )
   const closedByLoss = Boolean(activeNotFound && !hasOtherInThread)
   const opened = openedState && !closedByAccount && !closedByLoss ? openedState : null
+  // A view across accounts with no fixed sender: write from the open message's account.
+  // With no message open, `null` lets the core pick the account last sent from.
+  const fixedSender = settingsQuery.data?.settings.compose.defaultAccountId
+  const automaticSender = settingsQuery.isSuccess && !accounts.some((account) => account.id === fixedSender)
+  const composeAccountId = selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
+  const compose = useComposeActions(client, accounts, composeAccountId, { mode: openMode, inline })
+  useEffect(() => { composeActions.current = compose })
   const listHidden = singlePane && Boolean(opened || inlineShown)
   const readerHidden = singlePane ? !listHidden : readerCollapsed
   const singleMessage = singlePane && opened && !inlineShown ? anchorId ?? opened.id : null
@@ -1109,7 +1114,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         : mailView && opened && !readerHidden
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady
+  // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
+  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -1514,7 +1520,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         )}
         {/* The Now page has no reader to fold. */}
         {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
-        {capsuleShown && <AssistantCapsule view={assistantView} raised={inlineShown} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
+        {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
       </AvatarSourceProvider>
       {dialog}

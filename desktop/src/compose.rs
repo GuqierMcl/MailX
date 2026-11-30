@@ -926,7 +926,8 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             api.prevent_close();
             composer_close_requested(&app, &label);
         }
-        (WindowEvent::DragDrop(drop), WindowKind::Composer(_)) => {
+        // The main window's inline composer takes drops as well as composer windows.
+        (WindowEvent::DragDrop(drop), _) => {
             crate::compose_files::on_drag_drop(&app, &label, drop);
         }
         (WindowEvent::Destroyed, WindowKind::Main) => {

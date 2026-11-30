@@ -157,6 +157,7 @@ fn accounts_list(
         &identities,
         &call.ctx.grant.accounts,
         &call.default_account_id(),
+        &call.core.recent_sender_accounts()?,
     )
     .map(|account| account.id.clone());
     let accounts = identities
@@ -183,10 +184,15 @@ pub(super) fn default_account<'a>(
     accounts: &'a [AccountIdentity],
     scope: &AccountScope,
     configured: &str,
+    recent_senders: &[String],
 ) -> Option<&'a AccountIdentity> {
-    accounts
-        .iter()
-        .find(|account| account.id == configured.trim() && scope.permits(&account.id))
+    let permitted = |id: &str| {
+        accounts
+            .iter()
+            .find(|account| account.id == id && scope.permits(&account.id))
+    };
+    permitted(configured.trim())
+        .or_else(|| recent_senders.iter().find_map(|id| permitted(id)))
         .or_else(|| match scope {
             AccountScope::All => accounts.first(),
             AccountScope::Only(ids) => ids

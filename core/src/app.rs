@@ -309,6 +309,11 @@ impl MailxCore {
         self.accounts()?.get(id)
     }
 
+    /// Accounts the user has sent from (not undone), the most recent first.
+    pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
+        self.accounts()?.recent_sender_accounts()
+    }
+
     /// Checks durable account metadata without consulting the host's credentials.
     pub(crate) fn require_account_exists(&self, id: &str) -> Result<(), AppError> {
         self.accounts()?.check_account(id)
@@ -876,6 +881,12 @@ impl MailxCore {
             .add_attachment_with_origin(request, bytes, origin, inline)?;
         self.announce_draft(&draft, DraftChange::Updated);
         Ok(draft)
+    }
+
+    /// Whether `add_inline_images` would accept these bytes, so a caller can
+    /// attach the ones it refuses instead of failing the whole batch.
+    pub fn inline_image_supported(bytes: &[u8]) -> bool {
+        crate::accounts::inline_image_supported(bytes)
     }
 
     /// Stores several pictures as inline images of a draft, all or nothing,

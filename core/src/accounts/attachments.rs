@@ -25,6 +25,12 @@ fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
     Ok(media_type)
 }
 
+/// Whether `add_inline_images` would take these bytes: a supported type whose
+/// pixels pass the inline checks.
+pub(crate) fn inline_image_supported(bytes: &[u8]) -> bool {
+    sniff_image_type(bytes).is_ok_and(|media_type| validate_image(bytes, media_type).is_ok())
+}
+
 impl AccountService {
     /// What a draft of this account may carry. The enforced limits are one
     /// default; the server's last advertised `SIZE` only adds a hint

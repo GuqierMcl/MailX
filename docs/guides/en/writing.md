@@ -13,9 +13,9 @@ Click **Compose** at the top of the sidebar — or click Reply, Reply all or For
 
 ## Recipients, attachments and drafts
 
-- **Pick the sending mailbox**: when you have several accounts, choose which one to send from at the top; small text beneath shows the address recipients will see.
+- **Pick the sending mailbox**: when you have several accounts, choose which one to send from at the top; small text beneath shows the address recipients will see. Writing from a mailbox starts with that mailbox, and replies and forwards use the original message's mailbox. A new message from **All inboxes** and similar views starts with the mailbox of the message you're reading, or the one you last sent from when none is open. To always start with one mailbox, choose it under **Settings → Sending → Default sender account**.
 - **Recipient suggestions**: start typing a name or address and MailX suggests people from mail already on your computer. Drag addresses freely between To, Cc and Bcc.
-- **Attachments and pictures**: attach files, insert pictures or paste screenshots directly. Attachments and inline images together default to a **20 MB** limit (your provider may set a lower one).
+- **Attachments and pictures**: attach files, insert pictures or paste screenshots directly. You can also drag files from your desktop or a folder onto the message: pictures dropped on the text go where you let go, while other files, and pictures dropped elsewhere, are attached. Folders can't be attached. Attachments and inline images together default to a **20 MB** limit (your provider may set a lower one).
 - **Missing attachment reminder**: if your message mentions an attachment and none is added, MailX reminds you on the first click of Send so you can attach one or send anyway.
 - **Local drafts**: MailX saves drafts on your computer as you type. Open **Drafts** in the sidebar to preview, continue editing or discard them. Drafts stay on this computer and do not sync to other devices.
 
