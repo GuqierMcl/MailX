@@ -23,7 +23,11 @@
     "conflictBeforeSend": "This draft changed elsewhere. Review the latest version before sending.",
     "attachmentMentioned": "You mentioned an attachment but haven’t added one",
     "addAttachment": "Add attachment",
-    "sendAnyway": "Send anyway"
+    "sendAnyway": "Send anyway",
+    "foldersSkipped_one": "Folders can't be attached. Skipped {{count}} folder.",
+    "foldersSkipped_other": "Folders can't be attached. Skipped {{count}} folders.",
+    "imagesAttachedInstead_one": "{{count}} image couldn't go in the message, so it was attached instead.",
+    "imagesAttachedInstead_other": "{{count}} images couldn't go in the message, so they were attached instead."
   },
   "draft": {
     "createdViaMcp": "Created via MCP",
@@ -271,7 +275,9 @@
     "overSize": "Attachments exceed the {{limit}} total limit. Remove some before sending.",
     "overCount_one": "Only {{count}} attachment is allowed. Remove some before sending.",
     "overCount_other": "Up to {{count}} attachments are allowed. Remove some before sending.",
-    "serverHint": "The sending server may reject messages over about {{limit}} MB."
+    "serverHint": "The sending server may reject messages over about {{limit}} MB.",
+    "dropHere": "Drop to attach",
+    "dropInline": "Drop to add to the message"
   },
   "signature": {
     "button": "Signature",

@@ -223,7 +223,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `drafts_get`、`drafts_update`、`drafts_delete` | 是 | 仅自己的草稿 | 草稿 id 必须等于窗口标签里的 id，否则拒绝 |
 | `drafts_prepare_body { draftId, expectedRevision }` | 是 | 否 | 为已保存版本创建只读正文令牌；HTML、内嵌图片及链接使用隔离正文协议，见“按需正文与外链” |
 | `attachments_add { request: { draftId, expectedRevision } }`、`attachments_remove { request: { draftId, attachmentId, expectedRevision } }` | 是（主窗口内写信） | 仅自己的草稿 | 见下一行说明 |
-| `attachments_add_dropped { request: { draftId, expectedRevision } }` | 否（`validation`） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖入（`composer://files-dropped` 通知页面，无载荷；没有待认领路径返回 `null`）。均返回最新 `Draft`；已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
+| `attachments_add_dropped { request: { draftId, expectedRevision, dropId, placement } }` | 是（内嵌写信） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖放（见下方 `composer://files-dropped`）：`dropId` 必须是该窗口最近一次已松手的拖放，否则返回 `null`；`placement` 为 `attachment` 或 `inline`，返回 `{ draft, inserted, attachedInstead }`，`inline` 时正文拒收的图片（`unsupportedImage`）改为附件并计入 `attachedInstead`。`attachments_add` 返回最新 `Draft`；均已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
 | `attachments_policy { accountId }` | 是 | 是 | 返回 `AttachmentPolicy { maxTotalBytes, maxCount, serverLimitMb }`；`serverLimitMb` 只是提示，核心在添加与入队时仍然裁决 |
 | `drafts_create { request }`、`drafts_create_from { request }`、`drafts_list { accountId? }` | 是 | 否 | 创建在 main 完成；`drafts_create` 由宿主读取 `compose.defaultAccountId` 传给核心；`drafts_create_from` 由宿主读取当前 `effectiveLocale` 生成引用头 |
 | `outbox_queue_send { draftId, expectedRevision, clientMutationId }` | 是（主窗口内写信，任意草稿） | 仅自己的草稿 | 宿主读取 `compose.undoSendSeconds`；主体按窗口为 `MainWindow` 或 `Composer`，核心两者都接受 |
@@ -256,6 +256,8 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 回复 / 转发的语言由宿主读取设置后传给 `create_draft_from_localized`，请求不增加客户端可指定的 locale 字段。引用头标签、句子和图片替代文字的占位标签使用创建时的有效语言，并按现有路径转义；图片 alt 保留原值、不再次解析模板参数，整个占位计入既有 512 KiB 引用上限。原邮件、主题前缀识别、线程字段和日期格式沿用现状。引用内容创建后作为草稿内容固化，语言切换不重写已有草稿，也不改变草稿 revision、dirty 状态或发送确认进度；相同 mutation 重放保留首次创建的语言。
 
 事件：`mailx://outbox`（载荷 `OutboxChanged`）与 `mailx://drafts`（载荷 `DraftChanged`）发给 main，并发给受影响草稿的 `composer-{draftId}`（若该窗口存在）。`mailx://app-closing` 在明确退出应用时发给每个写信窗口；`mailx://composer-close-requested` 在系统要求关闭某写信窗口时发给它，两者载荷均为 `{ generation: number }`。保存或明确放弃后调用 `composer_close({ force: false, generation })`，取消时调用 composer 专属的 `composer_cancel_close({ generation })`。`mailx://app-close-cancelled` 的同形载荷撤销这一轮关闭；迟到确认不能关闭新一轮窗口。普通关闭不强制超时销毁；整应用等待最多 30 秒，未能安全完成时取消退出并显示主窗口，详见[后台运行与退出](../architecture/desktop-lifecycle.md)。
+
+`composer://files-dropped` 在系统文件拖到 main 或写信窗口上时发给该窗口，载荷 `FileDragEvent { dropId, phase, position, files, folders, images }`：`phase` 为 `enter` / `over` / `drop` / `leave`；`position` 是窗口内的 CSS 像素坐标（`leave` 时为 `null`）；`files` 是可添加的普通文件数，`folders` 是被略过的文件夹等条目数，`images` 表示全部文件按扩展名看都是正文可显示的图片。载荷不含路径。同一次拖动从进入到松手沿用一个 `dropId`，新的拖动替换窗口里未认领的上一次。
 
 ### 文件夹与同步状态
 

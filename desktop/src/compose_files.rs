@@ -22,55 +22,208 @@ use tauri::{AppHandle, DragDropEvent, Emitter, EventTarget, Manager, State, Webv
 use crate::commands::{authorize, parse, respond};
 use crate::state::DesktopState;
 
-/// Told to a composer when files were dropped on it; the page answers with
-/// `attachments_add_dropped`. The payload is empty on purpose.
+/// Tells a window about an OS file drag over it: entering, moving, dropping,
+/// leaving. The payload never carries a path; the page claims a drop with
+/// `attachments_add_dropped` and the drop's id.
 pub(crate) const FILES_DROPPED_EVENT: &str = "composer://files-dropped";
 
 /// More than this many paths in one drop or pick is a mistake, not a use case.
 const MAX_PATHS: usize = 100;
 
-/// Paths from OS drops, waiting for the page to claim them. Only the latest
-/// drop per window is kept.
-#[derive(Default)]
-pub(crate) struct DroppedFiles {
-    pending: Mutex<HashMap<String, Vec<PathBuf>>>,
+/// Extensions the body accepts as inline images; the core checks the bytes.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DragPhase {
+    Enter,
+    Over,
+    Drop,
+    Leave,
 }
 
-impl DroppedFiles {
-    fn put(&self, label: &str, paths: Vec<PathBuf>) {
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(label.to_owned(), paths);
+/// What the page learns about a drag: where it is (CSS pixels of the window)
+/// and what it holds, never which files.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DragNotice {
+    drop_id: String,
+    phase: DragPhase,
+    position: Option<DragPosition>,
+    /// Regular files that can be attached.
+    files: u32,
+    /// Folders and other entries that cannot; they are left out.
+    folders: u32,
+    /// Every file looks like an image the body can show.
+    images: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct DragPosition {
+    x: f64,
+    y: f64,
+}
+
+/// One drag the OS reported to a window.
+#[derive(Debug)]
+struct PendingDrag {
+    id: String,
+    /// The regular files, in the order the OS gave them.
+    paths: Vec<PathBuf>,
+    folders: u32,
+    images: bool,
+    /// Set once the files were released; only then may the page claim them.
+    dropped: bool,
+}
+
+impl PendingDrag {
+    fn new(paths: &[PathBuf]) -> Self {
+        let mut files = Vec::new();
+        let mut folders = 0;
+        for path in paths.iter().take(MAX_PATHS) {
+            if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+                files.push(path.clone());
+            } else {
+                folders += 1;
+            }
+        }
+        let images = !files.is_empty() && files.iter().all(|path| looks_like_image(path));
+        Self {
+            id: uuid::Uuid::new_v4().hyphenated().to_string(),
+            paths: files,
+            folders,
+            images,
+            dropped: false,
         }
     }
 
-    fn take(&self, label: &str) -> Vec<PathBuf> {
-        self.pending
-            .lock()
-            .ok()
-            .and_then(|mut pending| pending.remove(label))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn forget(&self, label: &str) {
-        self.take(label);
+    fn notice(&self, phase: DragPhase, position: Option<DragPosition>) -> DragNotice {
+        DragNotice {
+            drop_id: self.id.clone(),
+            phase,
+            position,
+            files: u32::try_from(self.paths.len()).unwrap_or(u32::MAX),
+            folders: self.folders,
+            images: self.images,
+        }
     }
 }
 
-/// Called for every window event of a composer. Only a drop matters.
+fn looks_like_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+/// Drags in progress and drops waiting to be claimed, one per window. A new
+/// drag replaces whatever the window had, so an unclaimed drop never lingers
+/// past the next one.
+#[derive(Default)]
+pub(crate) struct DroppedFiles {
+    pending: Mutex<HashMap<String, PendingDrag>>,
+}
+
+impl DroppedFiles {
+    /// Records one OS drag event and returns what to tell the page, if anything.
+    fn record(
+        &self,
+        label: &str,
+        event: &DragDropEvent,
+        position: Option<DragPosition>,
+    ) -> Option<DragNotice> {
+        let mut pending = self.pending.lock().ok()?;
+        match event {
+            DragDropEvent::Enter { paths, .. } => {
+                let drag = PendingDrag::new(paths);
+                let notice = drag.notice(DragPhase::Enter, position);
+                pending.insert(label.to_owned(), drag);
+                Some(notice)
+            }
+            DragDropEvent::Over { .. } => pending
+                .get(label)
+                .filter(|drag| !drag.dropped)
+                .map(|drag| drag.notice(DragPhase::Over, position)),
+            DragDropEvent::Drop { paths, .. } => {
+                // The drop names the files again; it is the authority.
+                let mut drag = PendingDrag::new(paths);
+                if let Some(previous) = pending.get(label).filter(|drag| !drag.dropped) {
+                    drag.id.clone_from(&previous.id);
+                }
+                drag.dropped = true;
+                let notice = drag.notice(DragPhase::Drop, position);
+                pending.insert(label.to_owned(), drag);
+                Some(notice)
+            }
+            DragDropEvent::Leave => {
+                let drag = pending.remove(label)?;
+                if drag.dropped {
+                    // Some platforms report a leave after the drop; keep it claimable.
+                    pending.insert(label.to_owned(), drag);
+                    return None;
+                }
+                Some(drag.notice(DragPhase::Leave, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// The files of this window's drop, if `drop_id` names it. Once only.
+    fn take(&self, label: &str, drop_id: &str) -> Option<PendingDrag> {
+        let mut pending = self.pending.lock().ok()?;
+        let matches = pending
+            .get(label)
+            .is_some_and(|drag| drag.dropped && drag.id == drop_id);
+        if matches { pending.remove(label) } else { None }
+    }
+
+    pub(crate) fn forget(&self, label: &str) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(label);
+        }
+    }
+}
+
+/// Called for every OS drag event over the main window or a composer.
 pub(crate) fn on_drag_drop(app: &AppHandle, label: &str, event: &DragDropEvent) {
-    let DragDropEvent::Drop { paths, .. } = event else {
-        return;
-    };
     let Some(dropped) = app.try_state::<DroppedFiles>() else {
         return;
     };
-    let mut paths = paths.clone();
-    paths.truncate(MAX_PATHS);
-    if paths.is_empty() {
-        return;
+    let position = match event {
+        DragDropEvent::Enter { position, .. }
+        | DragDropEvent::Over { position }
+        | DragDropEvent::Drop { position, .. } => {
+            let scale = app
+                .get_webview_window(label)
+                .and_then(|window| window.scale_factor().ok())
+                .unwrap_or(1.0);
+            Some(css_position(position.x, position.y, scale))
+        }
+        _ => None,
+    };
+    if let Some(notice) = dropped.record(label, event, position) {
+        let _ = app.emit_to(
+            EventTarget::webview_window(label),
+            FILES_DROPPED_EVENT,
+            notice,
+        );
     }
-    dropped.put(label, paths);
-    let _ = app.emit_to(EventTarget::webview_window(label), FILES_DROPPED_EVENT, ());
+}
+
+/// The OS reports physical pixels; the page lays out in CSS pixels.
+fn css_position(x: f64, y: f64, scale: f64) -> DragPosition {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    DragPosition {
+        x: x / scale,
+        y: y / scale,
+    }
 }
 
 // ---------------------------------------------------------------- commands
@@ -141,31 +294,67 @@ pub(crate) async fn attachments_add(
     Ok(respond(result))
 }
 
-/// Attaches the files the OS dropped on this composer since the page was told.
-/// `None` means there was nothing waiting.
+/// Where a drop's files go: the attachment list, or the body as images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Placement {
+    Attachment,
+    Inline,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddDroppedRequest {
+    draft_id: String,
+    expected_revision: u32,
+    drop_id: String,
+    placement: Placement,
+}
+
+/// The draft after a drop was added, the images to insert into the body, and
+/// how many images the body refused and were attached instead.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DroppedFilesAdded {
+    draft: Draft,
+    inserted: Vec<InlineImage>,
+    attached_instead: u32,
+}
+
+/// Adds the files of the drop `dropId` names to this window's draft. `None`
+/// means that drop is gone (claimed already, or replaced by a newer drag).
 #[tauri::command]
 pub(crate) async fn attachments_add_dropped(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<Draft>>, ()> {
+) -> Result<ApiResult<Option<DroppedFilesAdded>>, ()> {
     let args = authorize(&window, "attachments_add_dropped").and_then(|kind| {
-        let args = parse::<RequestArgs<AddFilesRequest>>(request.body())?;
+        let args = parse::<RequestArgs<AddDroppedRequest>>(request.body())?;
         crate::window_access::check_draft(kind, "attachments_add_dropped", &args.request.draft_id)?;
         Ok(args)
     });
     let result = async {
         let args = args?.request;
         let core = state.core()?;
-        let paths = app
+        let Some(drag) = app
             .try_state::<DroppedFiles>()
-            .map(|dropped| dropped.take(window.label()))
-            .unwrap_or_default();
-        if paths.is_empty() {
+            .and_then(|dropped| dropped.take(window.label(), &args.drop_id))
+        else {
             return Ok(None);
-        }
-        attach_files(core, args, paths).await
+        };
+        let request = AddFilesRequest {
+            draft_id: args.draft_id,
+            expected_revision: args.expected_revision,
+        };
+        let placement = args.placement;
+        let added = tauri::async_runtime::spawn_blocking(move || {
+            add_dropped(&core, request, placement, &drag.paths)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(Some(added))
     }
     .await;
     Ok(respond(result))
@@ -428,6 +617,69 @@ fn add_all(
     }
 }
 
+/// Adds a drop's files. Placed inline, the images the body can show go in as
+/// one batch, last: adding anything after them would drop them again, since
+/// the saved body does not reference them yet. The rest, including images the
+/// body refuses, are attached one by one first. Every file is read before
+/// anything is added; a failure while adding stops the rest and keeps what
+/// was already added (the page reloads the draft after an error).
+fn add_dropped(
+    core: &MailxCore,
+    request: AddFilesRequest,
+    placement: Placement,
+    paths: &[PathBuf],
+) -> Result<DroppedFilesAdded, AppError> {
+    let draft = core.get_draft(&request.draft_id)?;
+    let limit = core.attachment_policy(&draft.account_id)?.max_total_bytes;
+    let mut total = 0u64;
+    let mut attach = Vec::new();
+    let mut inline = Vec::new();
+    let mut attached_instead = 0;
+    for path in paths {
+        let (file_name, bytes) = read_file(path, limit)?;
+        total = total.saturating_add(bytes.len() as u64);
+        if total > limit {
+            return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+        }
+        if placement == Placement::Inline {
+            if MailxCore::inline_image_supported(&bytes) {
+                inline.push((file_name, bytes));
+                continue;
+            }
+            attached_instead += 1;
+        }
+        attach.push((file_name, bytes));
+    }
+    let mut revision = request.expected_revision;
+    let mut latest = None;
+    for (file_name, bytes) in attach {
+        let added = core.add_attachment(
+            AddAttachmentRequest {
+                draft_id: request.draft_id.clone(),
+                expected_revision: revision,
+                file_name,
+            },
+            &bytes,
+        )?;
+        revision = added.revision;
+        latest = Some(added);
+    }
+    let mut inserted = Vec::new();
+    if !inline.is_empty() {
+        let (added, images) = core.add_inline_images(&request.draft_id, revision, inline)?;
+        latest = Some(added);
+        inserted = images;
+    }
+    match latest {
+        Some(draft) => Ok(DroppedFilesAdded {
+            draft,
+            inserted,
+            attached_instead,
+        }),
+        None => Err(AppError::validation("files")),
+    }
+}
+
 /// Reads a regular file whole, refusing anything larger than `limit` before
 /// it is read so a huge file never fills memory.
 fn read_file(path: &Path, limit: u64) -> Result<(String, Vec<u8>), AppError> {
@@ -451,15 +703,221 @@ fn read_file(path: &Path, limit: u64) -> Result<(String, Vec<u8>), AppError> {
 mod tests {
     use super::*;
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mailx-drop-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn enter(file: &Path) -> DragDropEvent {
+        DragDropEvent::Enter {
+            paths: vec![file.to_path_buf()],
+            position: tauri::PhysicalPosition::new(0.0, 0.0),
+        }
+    }
+
+    fn drop_event(file: &Path) -> DragDropEvent {
+        DragDropEvent::Drop {
+            paths: vec![file.to_path_buf()],
+            position: tauri::PhysicalPosition::new(0.0, 0.0),
+        }
+    }
+
     #[test]
-    fn dropped_paths_are_claimed_once_and_per_window() {
+    fn a_drop_is_claimed_once_by_its_id_and_per_window() {
+        let dir = temp_dir("claim");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"a").unwrap();
         let dropped = DroppedFiles::default();
-        dropped.put("composer-a", vec![PathBuf::from("/a")]);
-        dropped.put("composer-b", vec![PathBuf::from("/b")]);
-        assert_eq!(dropped.take("composer-a"), vec![PathBuf::from("/a")]);
-        assert!(dropped.take("composer-a").is_empty());
-        dropped.forget("composer-b");
-        assert!(dropped.take("composer-b").is_empty());
+        let entered = dropped.record("main", &enter(&file), None).unwrap();
+        // Hovering is not a drop: nothing can be claimed yet.
+        assert!(dropped.take("main", &entered.drop_id).is_none());
+        let released = dropped.record("main", &drop_event(&file), None).unwrap();
+        assert_eq!(released.drop_id, entered.drop_id);
+        assert_eq!(released.phase, DragPhase::Drop);
+        // A leave after the drop does not discard it.
+        assert!(
+            dropped
+                .record("main", &DragDropEvent::Leave, None)
+                .is_none()
+        );
+        assert!(dropped.take("composer-x", &released.drop_id).is_none());
+        assert!(dropped.take("main", "other").is_none());
+        assert_eq!(
+            dropped.take("main", &released.drop_id).unwrap().paths,
+            vec![file.clone()]
+        );
+        assert!(dropped.take("main", &released.drop_id).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_drag_replaces_an_unclaimed_drop_and_a_leave_clears_a_hover() {
+        let dir = temp_dir("replace");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"a").unwrap();
+        let dropped = DroppedFiles::default();
+        let first = dropped.record("main", &drop_event(&file), None).unwrap();
+        let second = dropped.record("main", &enter(&file), None).unwrap();
+        assert_ne!(first.drop_id, second.drop_id);
+        assert!(dropped.take("main", &first.drop_id).is_none());
+        let left = dropped.record("main", &DragDropEvent::Leave, None).unwrap();
+        assert_eq!((left.phase, left.position), (DragPhase::Leave, None));
+        assert!(
+            dropped
+                .record(
+                    "main",
+                    &DragDropEvent::Over {
+                        position: tauri::PhysicalPosition::new(1.0, 1.0)
+                    },
+                    None
+                )
+                .is_none()
+        );
+        dropped.record("main", &drop_event(&file), None).unwrap();
+        dropped.forget("main");
+        assert!(dropped.pending.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_are_counted_apart_and_images_are_told_by_extension() {
+        let dir = temp_dir("kinds");
+        let folder = dir.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let png = dir.join("a.PNG");
+        let jpeg = dir.join("b.jpeg");
+        let text = dir.join("c.txt");
+        for file in [&png, &jpeg, &text] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        let images = PendingDrag::new(&[png.clone(), jpeg.clone(), folder.clone()]);
+        assert_eq!(
+            (images.paths.len(), images.folders, images.images),
+            (2, 1, true)
+        );
+        let mixed = PendingDrag::new(&[png.clone(), text.clone()]);
+        assert!(!mixed.images);
+        let only_folder = PendingDrag::new(&[folder.clone(), dir.join("missing.png")]);
+        assert_eq!(
+            (
+                only_folder.paths.len(),
+                only_folder.folders,
+                only_folder.images
+            ),
+            (0, 2, false)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropped_images_go_inline_and_ones_the_body_refuses_are_attached() {
+        use base64::Engine as _;
+        let directory = tempfile::TempDir::new().unwrap();
+        let (core, _) = MailxCore::body_test_fixture(
+            directory.path(),
+            tokio::runtime::Handle::current(),
+            &[b"Subject: hi\r\n\r\nhi\r\n"],
+        )
+        .unwrap();
+        let account: String = rusqlite::Connection::open(directory.path().join("mailx.sqlite3"))
+            .unwrap()
+            .query_row("SELECT id FROM accounts", [], |row| row.get(0))
+            .unwrap();
+        let draft = core
+            .draft_create(
+                serde_json::from_value(serde_json::json!({
+                    "accountId": account, "to": [], "cc": [], "bcc": [], "subject": "",
+                    "bodyHtml": "", "clientMutationId": uuid::Uuid::new_v4().to_string(),
+                }))
+                .unwrap(),
+                &account,
+            )
+            .unwrap();
+        let files = temp_dir("inline");
+        let png = files.join("dot.png");
+        std::fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+                .unwrap(),
+        )
+        .unwrap();
+        // Named like an image, but not one.
+        let fake = files.join("fake.png");
+        std::fs::write(&fake, b"not an image").unwrap();
+        let request = |revision| AddFilesRequest {
+            draft_id: draft.id.clone(),
+            expected_revision: revision,
+        };
+
+        let second = files.join("dot2.png");
+        std::fs::copy(&png, &second).unwrap();
+        let added = add_dropped(
+            &core,
+            request(draft.revision),
+            Placement::Inline,
+            &[png.clone(), fake.clone(), second],
+        )
+        .unwrap();
+        // Both images survive: neither is dropped by adding the other file.
+        let names: Vec<_> = added
+            .inserted
+            .iter()
+            .map(|image| image.file_name.as_str())
+            .collect();
+        assert_eq!(names, ["dot.png", "dot2.png"]);
+        assert_eq!(added.attached_instead, 1);
+        let mut kinds: Vec<_> = added
+            .draft
+            .attachments
+            .iter()
+            .map(|item| (item.file_name.as_str(), item.inline))
+            .collect();
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            [("dot.png", true), ("dot2.png", true), ("fake.png", false)]
+        );
+
+        let attached = add_dropped(
+            &core,
+            request(added.draft.revision),
+            Placement::Attachment,
+            std::slice::from_ref(&png),
+        )
+        .unwrap();
+        assert!(attached.inserted.is_empty());
+        assert!(!attached.draft.attachments.last().unwrap().inline);
+
+        // A stale revision is refused, not attached against the newer draft.
+        let stale = add_dropped(
+            &core,
+            request(draft.revision),
+            Placement::Attachment,
+            &[png],
+        );
+        assert_eq!(
+            stale.err().map(|error| error.code),
+            Some(ErrorCode::Conflict)
+        );
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn positions_become_css_pixels() {
+        assert_eq!(
+            css_position(200.0, 100.0, 2.0),
+            DragPosition { x: 100.0, y: 50.0 }
+        );
+        assert_eq!(
+            css_position(30.0, 40.0, 0.0),
+            DragPosition { x: 30.0, y: 40.0 }
+        );
+        assert_eq!(
+            css_position(30.0, 40.0, f64::NAN),
+            DragPosition { x: 30.0, y: 40.0 }
+        );
     }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
