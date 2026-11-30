@@ -360,6 +360,7 @@ fn external_errors_are_reduced_to_fixed_codes() {
         reason: FailureReason::AuthRejected,
         code: Some(535),
         text: Some(marker.into()),
+        certificate: None,
     }));
     for result in [imap, smtp] {
         let value = serde_json::to_string(&result).unwrap();

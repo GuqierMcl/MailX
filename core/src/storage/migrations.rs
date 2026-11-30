@@ -283,6 +283,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["message_moves"],
         sql: include_str!("migrations/0042_message_moves.sql"),
     },
+    Migration {
+        version: 43,
+        description: "unencrypted mail connections and trusted certificates",
+        required_tables: &["mail_connections"],
+        sql: include_str!("migrations/0043_connection_security.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -730,7 +736,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 42);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 43);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1646,7 +1652,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            42
+            43
         );
     }
 
@@ -1679,6 +1685,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cursor, ("2026-10-01".into(), 0, "idle".into(), None));
+    }
+
+    #[test]
+    fn connection_security_migration_keeps_connections_and_constrains_new_values() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(42)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','alice@example.test','src','t','t');
+             INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
+             VALUES ('p','a','password',1,1,'ref','[]');
+             INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id)
+             VALUES ('a','imap','imap.example.test',993,'implicit','alice','p'),
+                    ('a','smtp','smtp.example.test',587,'startTls','alice','p');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let rows: Vec<(String, String, Option<String>)> = db
+            .prepare(
+                "SELECT protocol,tls,trusted_certificate FROM mail_connections ORDER BY protocol",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("imap".into(), "implicit".into(), None),
+                ("smtp".into(), "startTls".into(), None)
+            ]
+        );
+        let pin = "0123456789abcdef".repeat(4);
+        let set = |tls: &str, pin: Option<&str>| {
+            db.execute(
+                "UPDATE mail_connections SET tls=?1, trusted_certificate=?2 WHERE protocol='imap'",
+                rusqlite::params![tls, pin],
+            )
+        };
+        assert!(set("none", None).is_ok());
+        assert!(set("implicit", Some(&pin)).is_ok());
+        assert!(set("none", Some(&pin)).is_err());
+        assert!(set("implicit", Some(&pin.to_ascii_uppercase())).is_err());
+        assert!(set("implicit", Some(&pin[..63])).is_err());
+        assert!(set("plain", None).is_err());
     }
 
     #[test]

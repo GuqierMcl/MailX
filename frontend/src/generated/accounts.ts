@@ -12,9 +12,15 @@ export type ApiFailure = { ok: false, error: AppError, requestId: string, };
 
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-export type TlsMode = "implicit" | "startTls";
+export type TlsMode = "implicit" | "startTls" | "none";
 
-export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string, };
+export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string, };
 
 export type EwsConnectionConfig = { url: string, username: string, };
 
@@ -198,9 +204,30 @@ export type ConnectionVerificationStatus = "verified" | "failed";
 
 export type ConnectionVerificationStage = "configuration" | "connection" | "tls" | "authentication" | "mailbox" | "complete";
 
-export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
+export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
 
-export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null, };
+export type CertificateProblem = "nameMismatch" | "expired" | "notYetValid" | "untrustedIssuer" | "revoked" | "badSignature" | "wrongPurpose" | "other";
+
+export type CertificateDetails = { problem: CertificateProblem, subject: string, issuer: string,
+/**
+ * DNS names and IP addresses the certificate is valid for.
+ */
+names: Array<string>,
+/**
+ * RFC 3339; empty when the certificate cannot be parsed.
+ */
+notBefore: string, notAfter: string, selfSigned: boolean,
+/**
+ * Lower-case hexadecimal SHA-256 of the DER certificate.
+ */
+sha256: string, };
+
+export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null,
+/**
+ * The refused server certificate, with code `certificate`. The user may
+ * trust it by saving its `sha256` as the endpoint's `trustedCertificate`.
+ */
+certificate?: CertificateDetails, };
 
 export type AccountConnectionVerification = { accountId: string, revision: number, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, };
 
@@ -584,7 +611,7 @@ export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, 
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
-export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
+export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
 
 export type SyncFailure = { code: SyncFailureCode, message: string,
 /**

@@ -71,6 +71,9 @@ pub enum SyncFailureCode {
     Network,
     Proxy,
     Tls,
+    /// The system refused the server certificate. Not retried until the
+    /// account changes (for example, the user trusts the certificate).
+    Certificate,
     Timeout,
     /// The server lacks something required, such as STARTTLS.
     Unsupported,
@@ -1583,6 +1586,9 @@ pub(super) fn classify(error: ImapError) -> Outcome {
         ImapError::Net(NetError::Tls(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Tls, detail, true))
         }
+        ImapError::Net(NetError::Certificate(_)) => {
+            Outcome::Blocked(failure(SyncFailureCode::Certificate, None, false))
+        }
         ImapError::Net(NetError::Connect(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Network, detail, true))
         }
@@ -1614,6 +1620,7 @@ pub(crate) fn failure(
         SyncFailureCode::Network => "无法连接到邮件服务器。",
         SyncFailureCode::Proxy => "无法通过代理连接到邮件服务器。",
         SyncFailureCode::Tls => "无法与邮件服务器建立安全连接。",
+        SyncFailureCode::Certificate => "邮件服务器的证书无法验证，请在账号设置中检查连接。",
         SyncFailureCode::Timeout => "邮件服务器响应超时。",
         SyncFailureCode::Unsupported => "邮件服务器不支持所需的功能。",
         SyncFailureCode::Protocol => "邮件服务器返回了无法识别的响应。",

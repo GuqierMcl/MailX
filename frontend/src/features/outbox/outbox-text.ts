@@ -19,6 +19,7 @@ const REASONS: Record<string, string> = {
   get protocol() { return t('composer:reason.protocol') },
   get server() { return t('composer:reason.server') },
   get tlsVerification() { return t('composer:reason.tlsVerification') },
+  get certificate() { return t('composer:reason.certificate') },
   get tlsUnavailable() { return t('composer:reason.tlsUnavailable') },
   get authorizationRequired() { return t('composer:reason.authorizationRequired') },
   get authorizationUnavailable() { return t('composer:reason.authorizationUnavailable') },

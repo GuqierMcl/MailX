@@ -52,6 +52,8 @@ pub(crate) struct SmtpLogin {
     pub tls: TlsMode,
     pub username: String,
     pub credential: ProtocolCredential,
+    /// The one certificate the user trusted for this endpoint, if any.
+    pub trusted_certificate: Option<crate::net::CertificatePin>,
 }
 
 /// Per-step budgets. Defaults follow RFC 5321 §4.5.3.2.
@@ -119,6 +121,9 @@ pub(crate) enum FailureReason {
     Server,
     /// The TLS handshake or certificate verification failed.
     TlsVerification,
+    /// The system refused the server certificate; the failure carries it so
+    /// the user can decide whether to trust it.
+    Certificate,
     /// STARTTLS mode, but the server does not offer STARTTLS.
     TlsUnavailable,
     /// The server offers no AUTH mechanism MailX supports.
@@ -152,6 +157,7 @@ impl fmt::Display for FailureReason {
             Self::Protocol => "protocol",
             Self::Server => "server",
             Self::TlsVerification => "tlsVerification",
+            Self::Certificate => "certificate",
             Self::TlsUnavailable => "tlsUnavailable",
             Self::AuthUnavailable => "authUnavailable",
             Self::AuthRejected => "authRejected",
@@ -174,6 +180,8 @@ pub(crate) struct PreDataFailure {
     pub code: Option<u16>,
     /// Sanitized server text, at most [`reply::MAX_TEXT_CHARS`] characters.
     pub text: Option<String>,
+    /// The refused server certificate, for [`FailureReason::Certificate`].
+    pub certificate: Option<Box<net::CertificateDetails>>,
 }
 
 impl PreDataFailure {
@@ -182,6 +190,7 @@ impl PreDataFailure {
             reason,
             code: None,
             text: None,
+            certificate: None,
         }
     }
 }
@@ -302,11 +311,14 @@ impl TlsSource {
     async fn upgrade(
         &self,
         stream: BoxedStream,
-        host: &str,
+        login: &SmtpLogin,
         stack: net::TlsStack,
     ) -> Result<BoxedStream, NetError> {
+        let host = login.host.as_str();
         match self {
-            Self::Platform => net::upgrade_tls_on(stream, host, stack).await,
+            Self::Platform => {
+                net::upgrade_tls_on(stream, host, stack, login.trusted_certificate.clone()).await
+            }
             // The platform library cannot trust the test CA; tests stand in for
             // it with the same rustls configuration to exercise the fallback.
             #[cfg(test)]
@@ -423,6 +435,10 @@ fn net_outcome(error: NetError) -> SmtpOutcome {
         NetError::Proxy(_) => transient(FailureReason::Proxy),
         NetError::Timeout => transient(FailureReason::Timeout),
         NetError::Tls(_) => permanent(FailureReason::TlsVerification),
+        NetError::Certificate(details) => SmtpOutcome::Permanent(PreDataFailure {
+            certificate: Some(details),
+            ..PreDataFailure::new(FailureReason::Certificate)
+        }),
     }
 }
 
@@ -444,6 +460,7 @@ fn refusal(reply: &Reply, secret: &SecretValue, size_verdict: bool) -> SmtpOutco
         reason: FailureReason::Server,
         code: Some(reply.code),
         text: Some(sanitize(&reply.text(), secret)),
+        certificate: None,
     };
     match reply.code / 100 {
         4 => SmtpOutcome::Transient(failure),
@@ -550,6 +567,7 @@ async fn authenticate(
                     reason: FailureReason::AuthRejected,
                     code: Some(code),
                     text: Some(sanitize(&reply.text(), secret)),
+                    certificate: None,
                 };
                 // 454 and friends are temporary; everything else is a verdict on the credentials.
                 Err(if code / 100 == 4 {
@@ -594,6 +612,7 @@ async fn authenticate(
                     reason: FailureReason::ProviderPolicy,
                     code: Some(reply.code),
                     text: None,
+                    certificate: None,
                 }));
             }
         }
@@ -695,10 +714,12 @@ async fn authenticated_connection(
                     reason: FailureReason::AuthRejected,
                     code,
                     text,
+                    ..
                 })) => Err(SmtpOutcome::Permanent(PreDataFailure {
                     reason: FailureReason::SignInRequired,
                     code,
                     text,
+                    certificate: None,
                 })),
                 Err(outcome) => Err(outcome),
             }
@@ -746,10 +767,11 @@ async fn connect_and_ehlo_on(
         .map_err(net_outcome)?;
     let stream = match login.tls {
         TlsMode::Implicit => tls
-            .upgrade(stream, &login.host, stack)
+            .upgrade(stream, login, stack)
             .await
             .map_err(tls_setup_failure)?,
-        TlsMode::StartTls => stream,
+        // STARTTLS upgrades below; an unencrypted server was chosen explicitly.
+        TlsMode::StartTls | TlsMode::Plaintext => stream,
     };
     let mut conn = Conn::new(stream);
 
@@ -783,7 +805,7 @@ async fn connect_and_ehlo_on(
         }
         let plain = conn.reader.into_inner();
         let secured = tls
-            .upgrade(plain, &login.host, stack)
+            .upgrade(plain, login, stack)
             .await
             .map_err(tls_setup_failure)?;
         conn = Conn::new(secured);

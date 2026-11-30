@@ -185,6 +185,7 @@ async fn preview_session_validity(
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
             "synthetic-password".into(),
         )),
+        trusted_certificate: None,
     };
     let session = imap::test_body_session(Box::new(client), &login)
         .await

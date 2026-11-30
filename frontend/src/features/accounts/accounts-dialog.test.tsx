@@ -226,6 +226,33 @@ describe('accounts dialog', () => {
     expect(details).toHaveAttribute('aria-expanded', 'false')
   })
 
+  it('trusts a refused certificate on the saved account without asking for the password again', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    const sha256 = 'cd'.repeat(32)
+    client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+      accountId, revision,
+      imap: { status: 'verified', stage: 'complete', code: null },
+      smtp: {
+        status: 'failed', stage: 'tls', code: 'certificate',
+        certificate: { problem: 'untrustedIssuer', subject: 'CN=smtp.example.com', issuer: 'CN=smtp.example.com', names: ['smtp.example.com'], notBefore: '', notAfter: '', selfSigned: true, sha256 },
+      },
+    }))
+    client.updateConnection.mockImplementation(async ({ connection }) => ({ ...account, revision: account.revision + 1, smtp: 'smtp' in connection ? connection.smtp : account.smtp }))
+    const { dialog } = renderDialog([account], {}, client)
+    await userEvent.click(await within(dialog).findByRole('button', { name: '验证收发连接' }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: '查看证书' }))
+    const certificate = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    expect(within(certificate).getByText('自签名')).toBeInTheDocument()
+    await userEvent.click(within(certificate).getByRole('button', { name: '信任此证书' }))
+    await waitFor(() => expect(client.updateConnection).toHaveBeenCalledTimes(1))
+    const { connection } = client.updateConnection.mock.calls[0][0]
+    expect('smtp' in connection && connection.smtp.trustedCertificate).toBe(sha256)
+    expect('imap' in connection && connection.imap.trustedCertificate).toBeUndefined()
+    expect(connection.authentication).toEqual({ kind: 'password', mode: 'shared', password: { action: 'keep' } })
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
   it('says a passed check does not test delivery', async () => {
     const { dialog } = renderDialog()
     expect(await within(dialog).findByText('验证已保存的连接和登录，不发送邮件。')).toBeInTheDocument()
@@ -505,6 +532,20 @@ describe('accounts dialog', () => {
     })
     const failure = (code: 'signInRequired' | 'providerPolicy' | 'credentialMissing') => exampleSyncState({
       accountId: exampleAccount().id, phase: 'failed', failure: { code, message: '', detail: null, willRetry: false },
+    })
+
+    it('shows a refused certificate without offering to trust it', async () => {
+      const account = oauthAccount()
+      const client = testClient([account])
+      client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+        accountId, revision,
+        imap: { status: 'failed', stage: 'tls', code: 'certificate', certificate: { problem: 'other', subject: '', issuer: '', names: [], notBefore: '', notAfter: '', selfSigned: false, sha256: 'ef'.repeat(32) } },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      }))
+      const { dialog } = renderDialog([account], {}, client)
+      await userEvent.click(await within(dialog).findByRole('button', { name: '验证收发连接' }))
+      expect(await within(dialog).findByText('服务器证书无法验证。')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: '查看证书' })).not.toBeInTheDocument()
     })
 
     it('has no edit-connection button, but keeps removing and verifying, and shows the real servers', async () => {

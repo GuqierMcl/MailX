@@ -36,7 +36,7 @@ MailX 面向需要管理多个邮箱的开发者与个人用户，将可靠收�
 | 139 邮箱 | IMAP / SMTP + 客户端授权码；已有预设 | 账号资格、授权码有效期、真实收发与路由；已有用户手测反馈，见[接入方案](../reference/139-mail-integration.md) |
 | Gmail（后续） | OAuth 2.0 + XOAUTH2 通用基础已有实现，Gmail 接入尚未开放 | 同意范围、刷新、标签文件夹语义、走代理 |
 | Outlook.com / Microsoft 365（后续） | OAuth 2.0 + XOAUTH2 通用基础已有实现，Microsoft 接入尚未开放 | 租户策略、SMTP 可用性、刷新失败提示 |
-| 企业邮箱 | 手动端点 + 届时已实现的认证方式 | 协议与 TLS 证书可用性；私有 CA 的显式配置尚未提供 |
+| 企业邮箱 | 手动端点 + 届时已实现的认证方式；证书无法验证时可信任单张证书，不支持加密的服务器可确认后不加密 | 协议与 TLS 证书可用性；私有 CA 的显式配置尚未提供 |
 
 Google 文档描述 Gmail 的 XOAUTH2 接入与公开应用验证要求；Microsoft 文档描述 Outlook.com / Microsoft 365 的 OAuth 邮件接入。由此将应用注册、授权与发送权限验证列为实施依赖，而不假设普通密码普遍可用。[Google 官方说明](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol)、[Microsoft 官方说明](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)。
 

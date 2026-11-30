@@ -1105,12 +1105,14 @@ fn trusted_mail_policy_binds_servers_tls_and_both_sasl_identities() {
         port: 993,
         tls: crate::TlsMode::Implicit,
         username: "lin@example.com".into(),
+        trusted_certificate: None,
     };
     let smtp = crate::ConnectionConfig {
         host: "smtp.example.com".into(),
         port: 465,
         tls: crate::TlsMode::Implicit,
         username: "lin@example.com".into(),
+        trusted_certificate: None,
     };
     assert!(
         registration

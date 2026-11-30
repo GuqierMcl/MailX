@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Account, RouteConfig } from '@/generated/accounts'
+import type { MailProtocol } from './connection-trust'
 import { t } from '@/i18n'
 import { SettingsDisclosure } from '@/features/settings/settings-layout'
 import { needsTrust } from './account-status'
@@ -8,11 +9,13 @@ import { ProtocolOutcome } from './connection-verification'
 import type { VerificationState } from './use-connection-verification'
 
 /** The folded server, credential and route summary; verification outcomes appear under their server. */
-export function ConnectionDetails({ account, verification, open, onOpenChange }: {
+export function ConnectionDetails({ account, verification, open, onOpenChange, onTrustCertificate }: {
   account: Account
   verification: VerificationState
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Trusts a refused server certificate on the saved account. */
+  onTrustCertificate?: (protocol: MailProtocol, sha256: string) => Promise<void>
 }) {
   useTranslation()
   return (
@@ -21,10 +24,14 @@ export function ConnectionDetails({ account, verification, open, onOpenChange }:
         <ProtocolOutcome state={verification} protocol="ews" />
       </DetailRow> : <>
       <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
-        <ProtocolOutcome state={verification} protocol="imap" />
+        {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+        <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
+          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('imap', sha256))} />
       </DetailRow>
       <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
-        <ProtocolOutcome state={verification} protocol="smtp" />
+        {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+        <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
+          onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
       </DetailRow>
       </>}
       <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
@@ -47,8 +54,9 @@ function DetailRow({ label, value, children }: { label: string; value: string; c
 }
 
 function server(protocol: string, connection: import('@/generated/accounts').ConnectionConfig) {
-  const security = connection.tls === 'implicit' ? 'TLS' : 'STARTTLS'
-  return `${protocol} · ${connection.host}:${connection.port} · ${security} · ${connection.username}`
+  const security = connection.tls === 'implicit' ? 'TLS' : connection.tls === 'startTls' ? 'STARTTLS' : t('accounts:securityNone')
+  const trusted = connection.tls !== 'none' && connection.trustedCertificate ? ` (${t('accounts:trustedCertificateDetail')})` : ''
+  return `${protocol} · ${connection.host}:${connection.port} · ${security}${trusted} · ${connection.username}`
 }
 
 function credentials(account: Account, trustNeeded: boolean) {

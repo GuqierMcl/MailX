@@ -58,6 +58,8 @@ pub(crate) struct ImapLogin {
     pub tls: TlsMode,
     pub username: String,
     pub credential: ProtocolCredential,
+    /// The one certificate the user trusted for this endpoint, if any.
+    pub trusted_certificate: Option<crate::net::CertificatePin>,
 }
 
 /// A folder as the server lists it.
@@ -408,6 +410,7 @@ pub(crate) async fn prove_mailbox_access(
         tls,
         username: mailbox.to_owned(),
         credential: ProtocolCredential::OAuth2(bearer.clone()),
+        trusted_certificate: None,
     };
     let session = open_session(route, &login).await.map_err(proof_error)?;
     // The login already succeeded; a failed goodbye proves nothing more.
@@ -424,7 +427,7 @@ fn proof_error(error: ImapError) -> crate::auth::OAuthError {
             OAuthError::MailboxRefused
         }
         ImapError::Net(NetError::Proxy(_)) => OAuthError::Proxy,
-        ImapError::Net(NetError::Tls(_)) => OAuthError::Tls,
+        ImapError::Net(NetError::Tls(_) | NetError::Certificate(_)) => OAuthError::Tls,
         ImapError::Net(NetError::Timeout) | ImapError::Timeout => OAuthError::Timeout,
         ImapError::Net(NetError::Connect(_)) => OAuthError::Network,
         _ => OAuthError::ServerUnavailable,
@@ -441,13 +444,21 @@ impl ImapTlsSource {
     async fn upgrade(
         &self,
         stream: BoxedStream,
-        host: &str,
+        login: &ImapLogin,
         stack: net::TlsStack,
     ) -> Result<BoxedStream, NetError> {
         match self {
-            Self::Platform => net::upgrade_tls_on(stream, host, stack).await,
+            Self::Platform => {
+                net::upgrade_tls_on(
+                    stream,
+                    &login.host,
+                    stack,
+                    login.trusted_certificate.clone(),
+                )
+                .await
+            }
             #[cfg(test)]
-            Self::Test(config) => net::upgrade_tls_with(stream, host, config.clone()).await,
+            Self::Test(config) => net::upgrade_tls_with(stream, &login.host, config.clone()).await,
         }
     }
 }
@@ -489,7 +500,7 @@ async fn connect_client_on(
     let stream = net::connect(route, &login.host, login.port).await?;
     match login.tls {
         TlsMode::Implicit => {
-            let stream = tls.upgrade(stream, &login.host, stack).await?;
+            let stream = tls.upgrade(stream, login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             Ok((greet(stream).await?, gate))
         }
@@ -503,10 +514,15 @@ async fn connect_client_on(
                     _ => ImapError::Unsupported("STARTTLS".into()),
                 })?;
             plaintext.disable();
-            let stream = tls.upgrade(client.into_inner(), &login.host, stack).await?;
+            let stream = tls.upgrade(client.into_inner(), login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             // STARTTLS continues inside TLS without another greeting.
             Ok((Client::new(stream), gate))
+        }
+        // The user explicitly chose no encryption for this server.
+        TlsMode::Plaintext => {
+            let (stream, gate) = guard.wrap(stream);
+            Ok((greet(stream).await?, gate))
         }
     }
 }
@@ -1832,6 +1848,7 @@ mod tests {
             credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
                 "app \"pass\"".into(),
             )),
+            trusted_certificate: None,
         }
     }
 
@@ -3143,6 +3160,7 @@ mod tests {
                 },
                 username: "user@example.test".into(),
                 credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+                trusted_certificate: None,
             };
             let guard = body::ReceiveGuard::default();
             let result =
@@ -3180,6 +3198,7 @@ mod tests {
             tls: TlsMode::Implicit,
             username: "user@localhost".into(),
             credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+            trusted_certificate: None,
         };
         let guard = body::ReceiveGuard::default();
         let error = connect_client_with_tls(

@@ -112,6 +112,7 @@ pub(crate) async fn dead_port() -> u16 {
 pub(crate) struct TestTls {
     pub server: Arc<rustls::ServerConfig>,
     pub client: Arc<rustls::ClientConfig>,
+    pub certificate: rustls::pki_types::CertificateDer<'static>,
 }
 
 impl TestTls {
@@ -130,13 +131,14 @@ impl TestTls {
             )
             .unwrap();
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(cert).unwrap();
+        roots.add(cert.clone()).unwrap();
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         Self {
             server: Arc::new(server),
             client: Arc::new(client),
+            certificate: cert,
         }
     }
 }
