@@ -112,7 +112,7 @@ export function SignatureDialog({ client, editing, onClose }: SignatureDialogPro
     setStagedImages((prev) => [...prev, ...items])
     const nodes = items.map((img) => ({
       type: 'inlineImage',
-      attrs: { src: `cid:${img.contentId}`, alt: img.fileName },
+      attrs: { cid: img.contentId, alt: img.fileName },
     }))
     editor.chain().focus().insertContent(nodes).run()
   }
