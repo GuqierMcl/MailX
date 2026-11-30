@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -15,12 +15,60 @@ use tauri::{AppHandle, Manager};
 use crate::{state::DesktopState, verification_codes};
 
 const MAX_CANDIDATES: usize = 5;
+/// One worker leaves the shared two-read gate at least one slot for
+/// notification previews and the reader's own recognition.
+const MAX_WORKERS: usize = 1;
 const MAX_COPIED: usize = 512;
 const BATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct AutoCopy {
+    /// Held only for short bookkeeping, never across clipboard I/O: NewMail
+    /// admission runs on core worker threads and must not wait on the OS.
     policy: Mutex<Policy>,
+    /// Serializes the final clipboard write with settings changes, so an
+    /// opt-out either lands before a write's admission or after it finishes.
+    write_gate: Mutex<()>,
+}
+
+impl AutoCopy {
+    fn policy(&self) -> MutexGuard<'_, Policy> {
+        self.policy
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn settings_changed(&self, snapshot: &SettingsSnapshot) {
+        let _gate = self
+            .write_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.policy().apply(snapshot);
+    }
+
+    /// Admission and commit take the policy lock briefly; the clipboard call
+    /// runs between them under the write gate only.
+    fn write(
+        &self,
+        snapshot: &SettingsSnapshot,
+        epoch: u64,
+        message: &Message,
+        deadline: Instant,
+        write: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let _gate = self
+            .write_gate
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        {
+            let mut policy = self.policy();
+            policy.apply(snapshot);
+            policy.admit(epoch, message, deadline)?;
+        }
+        write()?;
+        self.policy().record(message);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -54,7 +102,7 @@ impl Policy {
 
     /// Capture consent when the event arrives, before any async scheduling.
     /// Bursts coalesce to five newest pending candidates instead of losing the
-    /// newest event while both workers wait on older network reads.
+    /// newest event while the worker waits on older network reads.
     fn enqueue(&mut self, messages: Vec<Message>) -> bool {
         if !self.enabled || messages.is_empty() {
             return false;
@@ -65,7 +113,7 @@ impl Policy {
         });
         pending.messages.extend(messages);
         sort_candidates(&mut pending.messages);
-        if self.workers >= 2 {
+        if self.workers >= MAX_WORKERS {
             return false;
         }
         self.workers += 1;
@@ -80,13 +128,7 @@ impl Policy {
         batch
     }
 
-    fn write(
-        &mut self,
-        epoch: u64,
-        message: &Message,
-        deadline: Instant,
-        write: impl FnOnce() -> Result<(), AppError>,
-    ) -> Result<(), AppError> {
+    fn admit(&self, epoch: u64, message: &Message, deadline: Instant) -> Result<(), AppError> {
         let rank = (message.received_at, message.email_id.clone());
         if !self.enabled
             || self.epoch != epoch
@@ -96,13 +138,16 @@ impl Policy {
         {
             return Err(AppError::new(ErrorCode::Forbidden));
         }
-        write()?;
-        self.newest = Some(rank);
+        Ok(())
+    }
+
+    /// Only after a successful write, so a failure does not consume the candidate.
+    fn record(&mut self, message: &Message) {
+        self.newest = Some((message.received_at, message.email_id.clone()));
         self.copied.push_back(message.email_id.clone());
         while self.copied.len() > MAX_COPIED {
             self.copied.pop_front();
         }
-        Ok(())
     }
 }
 
@@ -150,11 +195,7 @@ fn candidates(mail: &NewMail, now: DateTime<Utc>) -> Vec<Message> {
 
 pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
     if let Some(state) = app.try_state::<AutoCopy>() {
-        state
-            .policy
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .apply(snapshot);
+        state.settings_changed(snapshot);
     }
 }
 
@@ -187,26 +228,35 @@ pub(crate) fn new_mail(app: &AppHandle, mail: &NewMail) {
         return;
     }
     let state = app.state::<AutoCopy>();
-    if !state
-        .policy
-        .lock()
-        .is_ok_and(|mut policy| policy.enqueue(messages))
-    {
+    if !state.policy().enqueue(messages) {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let mut slot = WorkerSlot(Some(app.clone()));
         loop {
-            let next = app
-                .state::<AutoCopy>()
-                .policy
-                .lock()
-                .ok()
-                .and_then(|mut policy| policy.next_batch());
+            // A separate statement: the guard must drop before the batch runs.
+            let next = app.state::<AutoCopy>().policy().next_batch();
             let Some(batch) = next else { break };
             process_batch(&app, batch).await;
         }
+        // `next_batch` released the slot when it found nothing to do.
+        slot.0 = None;
     });
+}
+
+/// Returns the worker slot if the task unwinds, so a panic cannot leave the
+/// feature permanently busy until restart.
+struct WorkerSlot(Option<AppHandle>);
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        if let Some(app) = self.0.take() {
+            let state = app.state::<AutoCopy>();
+            let mut policy = state.policy();
+            policy.workers = policy.workers.saturating_sub(1);
+        }
+    }
 }
 
 async fn process_batch(app: &AppHandle, batch: Batch) {
@@ -267,23 +317,25 @@ fn copy(
     let recognition = status
         .recognition_id
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
-    // Lock order: core service -> settings read -> auto policy -> clipboard.
-    // No code under the policy lock calls back into core.
-    core.copy_new_verification_code(&message.email_id, &recognition, |code| {
+    let mut locale = None;
+    // Lock order: core service -> settings read -> write gate -> clipboard.
+    // The policy lock is never held across the clipboard call or core.
+    let outcome = core.copy_new_verification_code(&message.email_id, &recognition, |code| {
         let snapshot = app
             .state::<DesktopState>()
             .notification_snapshot()
             .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
-        let state = app.state::<AutoCopy>();
-        let mut policy = state
-            .policy
-            .lock()
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        policy.apply(&snapshot);
-        policy.write(epoch, message, deadline, || {
-            verification_codes::write_clipboard(app, code)
-        })
+        locale = Some(snapshot.effective_locale);
+        app.state::<AutoCopy>()
+            .write(&snapshot, epoch, message, deadline, || {
+                verification_codes::write_clipboard(app, code)
+            })
     })?;
+    // Same workbench toast as a notification-button copy; auto-copy never
+    // arranges cleanup, so this only announces the result.
+    if let Some(locale) = locale {
+        verification_codes::finish_copy(app, core, outcome, true, locale);
+    }
     Ok(())
 }
 
