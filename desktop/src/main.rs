@@ -68,9 +68,13 @@ const PREVIEWS_EVENT: &str = "mailx://email-previews";
 const SENT_COPIES_EVENT: &str = "mailx://sent-copies";
 
 fn main() {
+    // A copy or undo action reaching a fresh process has nothing to act on;
+    // an open action starts MailX normally.
     #[cfg(windows)]
-    let notification_launch =
-        notifications::is_action_launch(&std::env::args().collect::<Vec<_>>());
+    let notification_launch = {
+        let args = std::env::args().collect::<Vec<_>>();
+        notifications::is_action_launch(&args) && !notifications::is_open_launch(&args)
+    };
     let builder = tauri::Builder::default()
         .manage(auto_copy::AutoCopy::default())
         .manage(verification_codes::VerificationCodes::default())
@@ -222,6 +226,7 @@ fn main() {
                         badge::refresh(&handle);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
+                        notifications::retire_open_targets(&handle, &removed.account_id);
                         verification_codes::retire(&handle, &removed.account_id);
                         if let Some(protocol) =
                             handle.try_state::<std::sync::Arc<body_protocol::BodyProtocol>>()

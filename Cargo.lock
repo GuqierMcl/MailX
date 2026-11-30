@@ -3280,6 +3280,7 @@ dependencies = [
  "jsonc-parser",
  "keyring",
  "libappindicator-sys",
+ "mac-notification-sys",
  "mailx-core",
  "mailx-mcp-server",
  "objc2",

@@ -959,7 +959,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 **设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，发出的内容里就不含发件人和主题，任何宿主（包括以后的 webhook）都不会泄露。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
 
-**桌面宿主。** 使用 `tauri-plugin-notification`。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件。
+**桌面宿主。** Linux 使用 `tauri-plugin-notification`；macOS 与 Windows 上没有按钮的通知（新邮件、发送结果、示例通知，以及验证码相关的提示）走宿主自己的原生路径，因为插件在这两个平台上回报不了点击：macOS 上没有按钮的通知插件不等待点击，Windows 上通知进入操作中心后插件收不到点击。原生路径失败时退回插件。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱；当前页面没有阅读区时，例如“此刻”、草稿和发件箱，先切到统一收件箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件。
 
 | MailxClient 方法 | Tauri 命令与参数 | 结果 |
 | --- | --- | --- |
@@ -967,7 +967,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 | `previewSound(sound)` | `notifications_preview_sound`，`{ sound }` | 播放 MailX 自带音效；`system` 与 `none` 不播放 |
 | `onNotificationOpen(listener)` | 事件 `mailx://notification-open` | 通知被点击 |
 
-**普通通知的平台差异（来自插件与系统实现，尚未在 Windows / Linux 实机确认）。** macOS：开发模式（`tauri dev`）下通知以“终端”的名义发出，真实效果以打包版本为准；每条可点击的通知占一个等待线程，直到它被点击、关闭或自动消失（横幅样式会自动消失；用户改成“提醒”样式时会一直等到被处理，数量受按账号合并限制）。Windows：只有通知还在屏幕上时点击才会回报，进入操作中心后点击只会唤起应用；开发构建不设 AppUserModelID。Linux：取决于通知服务器，部分服务器不支持声音提示或点击回报；自带音效走 ALSA。
+**普通通知的平台差异（来自系统实现，尚未在 Windows / Linux 实机确认）。** macOS：直接用 `mac-notification-sys` 发送并等待点击；开发模式（`tauri dev`）下通知以“终端”的名义发出，真实效果以打包版本为准；每条等待点击的通知占一个线程，直到它被点击、清除或离开通知中心；同时等待的超过 32 条时，之后的通知不再回报点击。Windows：与验证码通知共用按用户注册的协议激活，通知的启动参数只带一个本次运行内有效的随机标识（最多记住 256 条），在屏幕上或操作中心里点击都由正在运行的实例打开对应内容；标识已失效时只把窗口带到前台；MailX 没在运行时点击会正常启动它。Linux：取决于通知服务器，部分服务器不支持声音提示或点击回报；自带音效走 ALSA。
 
 ### 应用图标未读角标
 
