@@ -184,6 +184,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "draft_attachments",
         ];
         if audience == Audience::Mcp {
+            expected.insert(13, "mail_move");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -1126,6 +1127,95 @@ fn file_into_trash_and_junk(f: &Fx) {
         )
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn mcp_move_checks_scope_and_source_before_queuing_and_reports_pending() {
+    let f = fx_real(3);
+    file_into_trash_and_junk(&f);
+    let folders = f.call(&mcp(), "mail_folders", json!({})).unwrap();
+    let folder_id = |role: &str| {
+        folders["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|folder| folder["role"] == role)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let inbox = folder_id("inbox");
+    let trash = folder_id("trash");
+    let archive = folder_id("junk");
+    f.db.execute(
+        "UPDATE folders SET role = 'archive' WHERE id = ?1",
+        [&archive],
+    )
+    .unwrap();
+    let intent = |source: &str, target: &str| {
+        json!({"emailIds": [&f.emails[0]], "accountId": f.account,
+               "sourceFolderId": source, "targetFolderId": target})
+    };
+    let denied = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![]), [Action::MailMove]),
+    );
+    assert_eq!(
+        code(f.call(&denied, "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::NotFound
+    );
+    let read_only = with_grant(mcp(), Grant::new(AccountScope::All, [Action::MailRead]));
+    assert_eq!(
+        code(f.call(&read_only, "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&trash, &archive))),
+        ToolErrorCode::InvalidInput
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&inbox, &trash))),
+        ToolErrorCode::InvalidInput
+    );
+    f.db.execute(
+        "UPDATE folders SET attributes = ?2 WHERE id = ?1",
+        params![archive, r#"["\\All"]"#],
+    )
+    .unwrap();
+    assert_eq!(
+        code(f.call(&mcp(), "mail_move", intent(&inbox, &archive))),
+        ToolErrorCode::InvalidInput
+    );
+    f.db.execute(
+        "UPDATE folders SET attributes = '[]' WHERE id = ?1",
+        [&archive],
+    )
+    .unwrap();
+    let queued = f
+        .call(&mcp(), "mail_move", intent(&inbox, &archive))
+        .unwrap();
+    assert!(queued["batchId"].is_string());
+    assert!(queued["undoUntil"].is_string());
+    let moved = f
+        .call(&mcp(), "mail_search", json!({"folderId": archive}))
+        .unwrap();
+    let email = moved["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|email| email["id"] == f.emails[0])
+        .unwrap();
+    assert_eq!(email["pendingChanges"], true);
+    f.core
+        .undo_move(queued["batchId"].as_str().unwrap())
+        .unwrap();
+    let restored = f
+        .call(&mcp(), "mail_search", json!({"folderId": inbox}))
+        .unwrap();
+    let restored = &restored["emails"][0];
+    assert_eq!(restored["folderId"], inbox);
+    assert_eq!(restored["pendingChanges"], false);
 }
 
 fn hit_ids(out: &Value) -> Vec<String> {

@@ -983,7 +983,7 @@ pub(super) use archived_sql;
 const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
-    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
+    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, (EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending') OR EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!()
 );
 /// Same 18 columns for a local Sent copy; `to` is the stored recipient preview

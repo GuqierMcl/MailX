@@ -176,6 +176,7 @@ pub struct EmailHit {
     pub is_read: bool,
     pub is_starred: bool,
     pub archived: bool,
+    /// A server flag change or folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
     pub has_attachment: bool,
@@ -336,6 +337,7 @@ pub struct ReadEmailOutput {
     pub is_read: bool,
     pub is_starred: bool,
     pub archived: bool,
+    /// A server flag change or folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
     /// Untrusted third-party content.

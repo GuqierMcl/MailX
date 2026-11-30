@@ -161,7 +161,7 @@ UID 下界只用移动前记录的 `UIDNEXT`，因此不会认领移动前就在
 - 事件 `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`，前端刷新列表与侧栏，`givenBack > 0` 时提示。
 - 错误：目标不属于同一账号、不可选、是草稿或就是当前文件夹 → `validation`；邮件不可见、已在删除或移动中 → `notFound`（非 partial）；Exchange 账号 → `unsupported`。
 
-MCP 第一期不新增移动工具；[邮件整理工具](mail-organize-tools.md)中“服务器文件夹移动不在本批”的说明保持不变。
+MCP 的 `mail_move` 复用该移动队列，限制同账号、同源文件夹和普通 IMAP 文件夹。权限、参数与回读方式见[邮件整理工具](mail-organize-tools.md#移至服务器文件夹)。
 
 ## 9. 前端
 
@@ -203,7 +203,7 @@ MCP 第一期不新增移动工具；[邮件整理工具](mail-organize-tools.md
 | --- | --- |
 | 第一期（本稿） | 第 1–11 节。 |
 | 第二期 | 服务器执行后的撤销与“移回原文件夹”（记录原文件夹，按新 UID 移回）；删除到“已删除”改走同一流程以保留本地身份；Exchange `MoveItem`（同邮箱内返回新 ItemId）。 |
-| 第三期 | 拖到侧栏文件夹、MCP 移动工具（按动作与账号范围授权）、Gmail 兼容规则、跨账号移动（复制 + 删除）。 |
+| 第三期 | 拖到侧栏文件夹、Gmail 兼容规则、跨账号移动（复制 + 删除）。 |
 
 ## 13. 需同步更新的文档
 
