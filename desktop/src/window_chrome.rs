@@ -97,18 +97,27 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
     if crate::compose::is_quitting(app) || !crate::lifecycle::can_recreate_main_window(app) {
         return;
     }
+    // Never build the WebView inside the caller. On the main thread
+    // `run_on_main_thread` runs the task inline, and on Windows the
+    // single-instance handler is a cross-process SendMessage (WM_COPYDATA):
+    // WebView2 cannot finish creating there, so the new window never appears
+    // and the main thread hangs. Posting from a worker queues the task on the
+    // event loop, so it runs after the caller has returned.
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if crate::compose::is_quitting(&handle) {
-            return;
-        }
-        if focus_existing_main_window(&handle) {
-            return;
-        }
-        if create_main_window(&handle, true).is_ok() {
-            #[cfg(target_os = "macos")]
-            let _ = handle.show();
-        }
+    tauri::async_runtime::spawn(async move {
+        let main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if crate::compose::is_quitting(&main) {
+                return;
+            }
+            if focus_existing_main_window(&main) {
+                return;
+            }
+            if create_main_window(&main, true).is_ok() {
+                #[cfg(target_os = "macos")]
+                let _ = main.show();
+            }
+        });
     });
 }
 
