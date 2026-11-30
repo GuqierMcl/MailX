@@ -14,6 +14,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
+- Move messages to any folder of the same account from the right-click menu, the reading pane or with `V`, with undo; mail in Trash can be moved back to the inbox. / 支持把邮件移到同一账号的任意文件夹（右键菜单、阅读区或按 `V`），可撤销；“已删除”中的邮件可移回收件箱。
 - Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
 
 ### 🩹 Fixed

@@ -15,6 +15,8 @@ import {
   MoreHorizontalIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
+import { MoveButtons } from './move-buttons'
+import type { MoveMenu } from './email-menu-actions'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type {
@@ -153,6 +155,8 @@ export type ConversationViewProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** Moves the active message to another folder; see `useMoveEmail`. */
+  moving?: MoveMenu
   onRequestPreviews: (ids: string[]) => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
@@ -185,6 +189,7 @@ export function ConversationView({
   onDelete,
   onRemoveLocal,
   onArchive,
+  moving,
   onRequestPreviews,
   translation,
   aiSummary,
@@ -439,6 +444,7 @@ export function ConversationView({
               >
                 <HugeiconsIcon icon={activeSummary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
               </IconButton>
+              <MoveButtons summary={activeSummary ?? null} moving={moving} />
               <IconButton
                 label={t('mail:delete')}
                 disabled={!activeSummary || !onDelete}

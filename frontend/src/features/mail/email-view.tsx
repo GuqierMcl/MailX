@@ -43,6 +43,8 @@ import { displayName, formatFullTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
 import { ReadStatusButton } from './read-status-button'
+import { MoveButtons } from './move-buttons'
+import type { MoveMenu } from './email-menu-actions'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
 import { TranslationBar } from './translation/translation-bar'
@@ -102,6 +104,8 @@ type EmailViewProps = {
   onDelete?: (email: EmailSummary) => void
   /** Archives (or, with `false`, restores) the email locally; set only where the email is in an inbox. */
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** Moves the email to another folder; see `useMoveEmail`. */
+  moving?: MoveMenu
   /** Translation of the open message, shared with the command palette; absent where nothing can be translated. */
   translation?: EmailTranslation
   /** The AI summary of the open message; absent where the assistant cannot summarize. */
@@ -124,7 +128,7 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
+export function EmailView({ email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
   useTranslation()
   const showSkeleton = useDelayedFlag(loading)
   // Dates and to-dos run in their own component and boundary (see `ActionItemsSource`); the
@@ -170,7 +174,7 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
         <ActionItemsSource slot={actionSlot} client={client} email={email} summaryWorking={aiSummary?.phase === 'working'} />
       </FailureBoundary>
       {open && <AddonValue slot={actionSlot}>{(actionItems) => (
-        <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} translation={translation} aiSummary={aiSummary} actionItems={actionItems ?? undefined} report={reportFailureTo(client)} />
+        <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} moving={moving} translation={translation} aiSummary={aiSummary} actionItems={actionItems ?? undefined} report={reportFailureTo(client)} />
       )}</AddonValue>}
       {frame ? frame(content) : content}
       {email && <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
@@ -195,7 +199,7 @@ const RESPOND_ACTIONS = [
   ['forward', 'mail:forward', Forward01Icon],
 ] as const satisfies readonly (readonly ['reply' | 'replyAll' | 'forward', string, IconSvgElement])[]
 
-function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, translation, aiSummary, actionItems, report }: { report: (area: UiArea) => void; translation?: EmailTranslation; aiSummary?: EmailSummaryState; actionItems?: EmailActionItemsState; summary: EmailSummary | null; onFlag: EmailViewProps['onFlag']; onClose: () => void; backButton?: EmailViewProps['backButton']; onRespond: EmailViewProps['onRespond']; onRemoveLocal?: EmailViewProps['onRemoveLocal']; onDelete?: EmailViewProps['onDelete']; onArchive?: EmailViewProps['onArchive'] }) {
+function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, translation, aiSummary, actionItems, report }: { moving?: MoveMenu; report: (area: UiArea) => void; translation?: EmailTranslation; aiSummary?: EmailSummaryState; actionItems?: EmailActionItemsState; summary: EmailSummary | null; onFlag: EmailViewProps['onFlag']; onClose: () => void; backButton?: EmailViewProps['backButton']; onRespond: EmailViewProps['onRespond']; onRemoveLocal?: EmailViewProps['onRemoveLocal']; onDelete?: EmailViewProps['onDelete']; onArchive?: EmailViewProps['onArchive'] }) {
   useTranslation()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   // A local sent copy has no server message: it cannot be read-flagged, starred, archived or deleted remotely.
@@ -232,6 +236,7 @@ function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLoca
             >
               <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
             </IconButton>
+            <MoveButtons summary={summary} moving={moving} />
             <IconButton label={t('mail:delete')} disabled={!summary || !onDelete} onClick={() => summary && onDelete?.(summary)}>
               <HugeiconsIcon icon={Delete02Icon} />
             </IconButton>

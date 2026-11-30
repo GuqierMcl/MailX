@@ -21,6 +21,8 @@ use crate::{
 };
 
 mod ews;
+mod moves;
+pub(crate) use moves::MoveQueue;
 
 enum WritePlan {
     Imap(crate::accounts::sync_plan::SyncPlan),
@@ -52,8 +54,13 @@ pub struct WriteBackReport {
     /// Deletions that could not be done and whose messages show again. Hosts
     /// tell the user when this is non-zero.
     pub deletions_given_back: usize,
-    /// When the next scheduled deletion falls due, counted from the end of
-    /// this round. The worker wakes for it without a new user action.
+    /// Messages the server moved to another folder.
+    pub moved: usize,
+    /// Moves that could not be done and whose messages show in their source
+    /// folder again. Hosts tell the user when this is non-zero.
+    pub moves_given_back: usize,
+    /// When the next scheduled deletion or move falls due, counted from the
+    /// end of this round. The worker wakes for it without a new user action.
     pub next_deletion_in: Option<Duration>,
 }
 
@@ -193,6 +200,8 @@ impl WriteBackReport {
             || self.local_only_stars > 0
             || self.deleted > 0
             || self.deletions_given_back > 0
+            || self.moved > 0
+            || self.moves_given_back > 0
     }
 }
 
@@ -289,9 +298,9 @@ pub(crate) async fn push_deletions(
             continue;
         }
         let result = match &target {
-            Some(trash) if moves => session.uid_move(&uids, trash).await,
+            Some(trash) if moves => session.uid_move(&uids, trash).await.map(|_| ()),
             Some(trash) => match session.uid_copy(&uids, trash).await {
-                Ok(()) => match session.mark_deleted(&uids).await {
+                Ok(_) => match session.mark_deleted(&uids).await {
                     Ok(()) => session.uid_expunge(&uids).await,
                     Err(error) => Err(error),
                 },
@@ -338,23 +347,31 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
             .into_iter()
             .filter(|change| change.attempts < MAX_ATTEMPTS)
             .collect();
+        let (moves, moves_given_back) = service.claim_due_moves(&id, Utc::now())?;
         let (deletions, given_back) = service.claim_due_deletions(&id, Utc::now())?;
-        let plan = (!changes.is_empty() || !deletions.is_empty()).then(|| {
+        let plan = (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()).then(|| {
             match service.ews_plan(&id)? {
                 Some(plan) => Ok(WritePlan::Ews(plan)),
                 None => service.sync_plan(&id).map(WritePlan::Imap),
             }
         });
-        Ok::<_, AppError>((changes, deletions, given_back, plan))
+        Ok::<_, AppError>((
+            changes,
+            (moves, moves_given_back),
+            deletions,
+            given_back,
+            plan,
+        ))
     })
     .await;
-    let (changes, deletions, given_back, plan) = match prepared {
+    let (changes, (moves, moves_given_back), deletions, given_back, plan) = match prepared {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(error)) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked,
         _ => return RoundEnd::Retry(WriteBackReport::default()),
     };
     let mut report = WriteBackReport {
         deletions_given_back: given_back as usize,
+        moves_given_back: moves_given_back as usize,
         ..WriteBackReport::default()
     };
     let Some(plan) = plan else {
@@ -372,31 +389,50 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     };
     let plan = match plan {
         WritePlan::Ews(plan) => {
+            // Exchange accounts cannot schedule moves; a row from before the
+            // account changed backend is given back.
+            if !moves.is_empty() {
+                let ids: Vec<String> = moves.iter().map(|m| m.message_id.clone()).collect();
+                let service_for_moves = service.clone();
+                if let Ok(Ok(count)) = tokio::task::spawn_blocking(move || {
+                    MoveQueue::impossible(service_for_moves.as_ref(), &ids)
+                })
+                .await
+                {
+                    report.moves_given_back += count as usize;
+                }
+            }
             return ews::run(service, account_id, plan, changes, deletions, report).await;
         }
         WritePlan::Imap(plan) => plan,
     };
-    let queued = changes.len() + deletions.len();
+    let queued = changes.len() + deletions.len() + moves.len();
     let mut session = match imap::open_session(&plan.route, &plan.login).await {
         Ok(session) => session,
         Err(error) => return failed_round(error, queued),
     };
     // Flags first: a message about to leave its folder should still get the
-    // read state the user gave it, since Trash keeps it.
+    // read state the user gave it, since Trash keeps it. Moves before
+    // deletions, which cannot pick a message that is moving.
     let result = match push_changes(&mut session, service.as_ref(), changes).await {
-        Ok(flags) => push_deletions(&mut session, service.as_ref(), deletions)
-            .await
-            .map(|deleted| (flags, deleted)),
+        Ok(flags) => match moves::push_moves(&mut session, service.as_ref(), moves).await {
+            Ok(moved) => push_deletions(&mut session, service.as_ref(), deletions)
+                .await
+                .map(|deleted| (flags, moved, deleted)),
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     };
     let _ = session.logout().await;
     match result {
-        Ok((flags, deleted)) => {
+        Ok((flags, moved, deleted)) => {
             report.sent = flags.sent;
             report.local_only_stars = flags.local_only_stars;
-            report.waiting = flags.waiting + deleted.waiting;
+            report.waiting = flags.waiting + deleted.waiting + moved.waiting;
             report.deleted = deleted.deleted;
             report.deletions_given_back += deleted.deletions_given_back;
+            report.moved = moved.moved;
+            report.moves_given_back += moved.given_back;
             report.next_deletion_in = next_deletion_in(service, account_id).await;
             if report.waiting > 0 {
                 RoundEnd::Retry(report)
@@ -416,9 +452,10 @@ async fn next_deletion_in(
     let service = service.clone();
     let id = account_id.to_owned();
     let due = tokio::task::spawn_blocking(move || {
-        crate::accounts::lock_service(&service)
-            .next_deletion_due(&id)
-            .ok()?
+        let service = crate::accounts::lock_service(&service);
+        let deletion = service.next_deletion_due(&id).ok()?;
+        let moving = service.next_move_due(&id).ok()?;
+        deletion.into_iter().chain(moving).min()
     })
     .await
     .ok()??;

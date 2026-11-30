@@ -162,6 +162,19 @@ pub struct MessagesDeleted {
     pub given_back: u32,
 }
 
+/// Scheduled moves a write-back round carried out or gave back. Lists of the
+/// account refetch; a non-zero `given_back` means messages the user moved show
+/// in their source folder again and the host should say so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesMoved {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub moved: u32,
+    #[ts(type = "number")]
+    pub given_back: u32,
+}
+
 #[derive(Clone)]
 pub(super) struct WorkerToken {
     pub(super) account_id: String,
@@ -299,6 +312,13 @@ impl Shared {
                 account_id: token.account_id.clone(),
                 deleted: report.deleted as u32,
                 given_back: report.deletions_given_back as u32,
+            }));
+        }
+        if report.moved > 0 || report.moves_given_back > 0 {
+            self.events.emit(&CoreEvent::Moves(MessagesMoved {
+                account_id: token.account_id.clone(),
+                moved: report.moved as u32,
+                given_back: report.moves_given_back as u32,
             }));
         }
     }
@@ -605,7 +625,7 @@ impl SyncManager {
                         }
                         // The messages land in Trash and folder counts move;
                         // let the header sync pick that up now.
-                        if report.deleted > 0
+                        if (report.deleted > 0 || report.moved > 0)
                             && let Some(sync) = sync_wakers
                                 .lock()
                                 .ok()

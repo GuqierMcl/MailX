@@ -63,6 +63,9 @@ import { ShortcutHelpDialog } from './shortcut-help'
 import type { SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
+import { canMove, inboxOf, useMoveEmail, type MoveItem } from './use-move-email'
+import { MoveToFolderDialog } from './move-to-folder-dialog'
+import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -650,6 +653,24 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (email) removeLocalCopy(email)
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
+  const moveEmail = useMoveEmail(client, folders, letGo)
+  // Exchange accounts cannot move mail between folders yet.
+  const isEws = useCallback((accountId: string) => {
+    const account = accounts.find((item) => item.id === accountId)
+    return Boolean(account && 'ews' in account)
+  }, [accounts])
+  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, isEws), [folders, isEws])
+  const moving: MoveMenu = useMemo(() => ({
+    onMove: (email) => moveEmail.choose([email]),
+    canMove: (email) => canMoveItems([email]),
+    onMoveToInbox: (email) => {
+      const inbox = inboxOf(folders, email.accountId)
+      if (inbox) void moveEmail.moveTo([email], inbox)
+    },
+    canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
+      && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
+      && Boolean(inboxOf(folders, email.accountId)),
+  }), [canMoveItems, folders, isEws, moveEmail])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     setOpened((current) => current?.id === email.id ? null : current)
@@ -658,6 +679,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !contactView,
     deleteMany: deleteEmail.requestBatch,
+    moveMany: moveEmail.choose,
+    canMoveMany: canMoveItems,
     archiveMany: archiveEmails,
     flagMany: setFlags,
   })
@@ -915,6 +938,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (state.none) return false
       if (id === 'archive' && !state.archiveBlocked) selectionActions.onArchive()
       else if (id === 'delete' && state.deletable > 0) selectionActions.onDelete()
+      else if (id === 'move' && selectionActions.onMove && selectionActions.canMovePicked) selectionActions.onMove()
       else if (id === 'star' && state.changeable > 0) selectionActions.onFlag('starred', state.anyUnstarred)
       else if (id === 'read' && state.changeable > 0) selectionActions.onFlag('read', state.anyUnread)
       else return false
@@ -959,6 +983,11 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (summary.localOnly) requestRemoveLocal(summary)
         else deleteEmail.request(summary)
         return true
+      case 'move':
+        if (!canMoveItems([summary])) return false
+        advance()
+        moveEmail.choose([summary])
+        return true
       case 'star':
       case 'read': {
         if (summary.localOnly) return false
@@ -975,7 +1004,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   useMailShortcuts(singleKeys, runShortcut)
   const menuBlocked = Boolean(settings || accountsTarget || addingAccount || paletteOpen || helpOpen ||
-    deleteEmail.confirmation.open || removeLocalChoice)
+    deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
   const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
     ? pickedMessagesVisible && !selectionState.none && selectionState.changeable > 0
@@ -1312,6 +1341,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDelete={deleteEmail.request}
               onRemoveLocal={requestRemoveLocal}
               canArchive={(email) => canArchive(email, folders)}
+              moving={moving}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
               selection={selection}
@@ -1427,6 +1457,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
+              moving={moving}
               onRequestPreviews={requestPreviews}
               translation={translation ?? undefined}
               aiSummary={summary ?? undefined}
@@ -1465,6 +1496,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onAskAi={openAssistant}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               onDelete={deleteEmail.request}
+              moving={moving}
               frame={threaded && threadPage && opened ? (content) => (
                 <SingleModeThreadBar
                   count={threadPage.messages.length}
@@ -1506,6 +1538,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         }}
       />
       <DeleteForGoodDialog {...deleteEmail.confirmation} />
+      <MoveToFolderDialog {...moveEmail.picker} folders={folders} />
       <RemoveLocalCopyDialog
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}

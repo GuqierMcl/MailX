@@ -181,7 +181,9 @@ impl Storage {
             "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
                            WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending')
                  OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                           WHERE d.folder_id = ?1 AND m.is_read = 0)",
+                           WHERE d.folder_id = ?1 AND m.is_read = 0)
+                 OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                           WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0)",
             [folder_id],
             |row| row.get(0),
         )?;
@@ -439,7 +441,9 @@ impl Storage {
         }
         let timestamp = now();
         let mut changed = 0;
-        let mut statement = tx.prepare("UPDATE messages SET remote_state = 'deleted', updated_at = ?1 WHERE folder_id = ?2 AND uid_validity = ?3 AND uid = ?4 AND remote_state = 'present'")?;
+        // A message the write-back worker is moving leaves its source on the
+        // server first; the worker, not this sync, records where it went.
+        let mut statement = tx.prepare("UPDATE messages SET remote_state = 'deleted', updated_at = ?1 WHERE folder_id = ?2 AND uid_validity = ?3 AND uid = ?4 AND remote_state = 'present' AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = messages.id)")?;
         for uid in uids {
             changed += statement.execute(params![
                 timestamp,
@@ -526,7 +530,7 @@ impl Storage {
                            COUNT(*) OVER (PARTITION BY lower(m.from_address)) AS total,
                            SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) OVER (PARTITION BY lower(m.from_address)) AS unread,
                            ROW_NUMBER() OVER (PARTITION BY lower(m.from_address) ORDER BY m.received_at DESC, m.id DESC) AS rn
-                    {VISIBLE_MESSAGES} AND {} AND {SENDER_GROUPED}
+                    {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {} AND {SENDER_GROUPED}
                  ) WHERE rn = 1) ",
                 scope.sql()
             );
@@ -542,17 +546,22 @@ impl Storage {
                 }
             );
         }
+        let moving = moving_filter(query, validated.cursor.as_ref())?;
         values.extend(filter.values.iter().cloned());
         values.extend(local.values.iter().cloned());
+        values.extend(moving.values.iter().cloned());
         values.extend(group_values);
         values.push((i64::from(validated.limit) + 1).into());
         let sql = format!(
-            "{prefix}SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {VISIBLE_MESSAGES} AND {}
+            "{prefix}SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {}
              UNION ALL
              SELECT {LOCAL_SUMMARY_COLUMNS}, NULL, NULL, NULL {LOCAL_COPIES} AND {}
+             UNION ALL
+             SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {MOVING_MESSAGES} AND {}
              {group_branch}ORDER BY 7 DESC, 1 DESC LIMIT ?",
             filter.sql(),
-            local.sql()
+            local.sql(),
+            moving.sql()
         );
         let mut statement = self.db.prepare(&sql)?;
         let mut items = statement
@@ -597,16 +606,21 @@ impl Storage {
         limit: u32,
     ) -> Result<EmailSelection, AppError> {
         let (filter, local, _) = list_filters(query, None)?;
+        let moving = moving_filter(query, None)?;
         let mut values = filter.values.clone();
         values.extend(local.values.iter().cloned());
+        values.extend(moving.values.iter().cloned());
         values.push((i64::from(limit) + 1).into());
         let sql = format!(
-            "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES} AND {}
+            "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {}
              UNION ALL
              SELECT {LOCAL_SELECTED_COLUMNS} {LOCAL_COPIES} AND {}
+             UNION ALL
+             SELECT {SELECTED_COLUMNS} {MOVING_MESSAGES} AND {}
              ORDER BY 4 DESC, 1 DESC LIMIT ?",
             filter.sql(),
-            local.sql()
+            local.sql(),
+            moving.sql()
         );
         let mut statement = self.db.prepare(&sql)?;
         let mut items = statement
@@ -943,6 +957,13 @@ impl Storage {
     }
 }
 
+/// The folder a message shows in: where it is moving to, else where it is.
+macro_rules! shown_folder {
+    () => {
+        "COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)"
+    };
+}
+
 /// An inbox message is archived locally when `message_archives` holds its
 /// Message-ID (or, without one, its local id) for the account's current source.
 /// Only inbox-role folders count, so a copy elsewhere is never archived.
@@ -954,7 +975,9 @@ macro_rules! archived_sql {
 pub(super) use archived_sql;
 
 const SUMMARY_COLUMNS: &str = concat!(
-    "m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
+    "m.id, m.account_id, ",
+    shown_folder!(),
+    ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!()
 );
 /// Same 18 columns for a local Sent copy; `to` is the stored recipient preview
@@ -962,12 +985,25 @@ const SUMMARY_COLUMNS: &str = concat!(
 const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, a.display_name, a.email_address, o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, o.recipient_count, 1, 0";
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
-    "m.id, m.account_id, m.folder_id, m.received_at, m.is_read, m.is_flagged, ",
+    "m.id, m.account_id, ",
+    shown_folder!(),
+    ", m.received_at, m.is_read, m.is_flagged, ",
     archived_sql!(),
     ", 0"
 );
 const LOCAL_SELECTED_COLUMNS: &str =
     "'local-sent:' || o.id, o.account_id, f.id, o.accepted_at, 1, 0, 0, 1";
+/// Messages on their way to another folder of the same account (see
+/// `storage::moves`), joined to the folder they are moving to: lists show them
+/// there while the messages row still names the source. Pair with
+/// `{VISIBLE_MESSAGES} AND {NOT_MOVING}` so each message is listed once.
+pub(super) const MOVING_MESSAGES: &str = "FROM message_moves mv JOIN messages m ON m.id = mv.message_id
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = mv.target_folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity WHERE m.remote_state = 'present' AND f.selectable = 1
+ AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+pub(super) const NOT_MOVING: &str =
+    "NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
 /// Outbox items that are Sent-folder rows: accepted, no server copy found, not
 /// removed, snapshot still held. Joined to the account's single sent-role folder.
 pub(super) const LOCAL_COPIES: &str = "FROM outbox o JOIN accounts a ON a.id = o.account_id
@@ -1149,6 +1185,23 @@ fn list_filters(
             .extend([cursor.r.clone().into(), cursor.i.clone().into()]);
     }
     Ok((filter, local, terms))
+}
+
+/// The filters for messages on their way to another folder. They are never
+/// folded into sender groups: a moving message is listed on its own for the
+/// few seconds until it lands.
+fn moving_filter(
+    query: &EmailListQuery,
+    cursor: Option<&PageCursor>,
+) -> Result<ScopeFilter, AppError> {
+    let (mut filter, _, _) = base_filters(query)?;
+    if let Some(cursor) = cursor {
+        filter.clauses.push("(m.received_at, m.id) < (?, ?)".into());
+        filter
+            .values
+            .extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+    }
+    Ok(filter)
 }
 
 /// Every content filter of a query except the page cursor and grouping.

@@ -3,7 +3,9 @@ import {
   Archive02Icon,
   ArchiveRestoreIcon,
   Delete02Icon,
+  FolderExportIcon,
   Forward01Icon,
+  InboxIcon,
   Mail01Icon,
   MailOpen01Icon,
   MailReply01Icon,
@@ -25,6 +27,14 @@ export type EmailMenuCallbacks = {
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onDelete?: (email: EmailSummary) => void
+  /** Opens the folder picker for the message. */
+  onMove?: (email: EmailSummary) => void
+  /** Whether the message can be moved to another folder (server mail of an IMAP account, outside Drafts). */
+  canMove?: (email: EmailSummary) => boolean
+  /** Moves a message from Trash back to its account's inbox; offered only in Trash. */
+  onMoveToInbox?: (email: EmailSummary) => void
+  /** Whether "move back to inbox" applies: the message is in Trash and its account has an inbox. */
+  canMoveToInbox?: (email: EmailSummary) => boolean
   onRemoveLocal?: (email: EmailSummary) => void
   /** Whether local archive is available for this message's current folder. */
   canArchive?: (email: EmailSummary) => boolean
@@ -38,12 +48,15 @@ export type EmailMenuCallbacks = {
   viewingContact?: string | null
 }
 
+/** The move actions of a message, shared by the menu and the reader toolbars; see `useMoveEmail`. */
+export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox'>
+
 export type EmailMenuAction = {
-  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'delete' | 'removeLocal'
+  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'delete' | 'removeLocal'
   label:
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
-    | 'mail:archive' | 'mail:unarchive' | 'mail:delete' | 'mail:removeLocalCopy'
+    | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact'
   icon: IconSvgElement
   destructive?: boolean
@@ -57,7 +70,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onViewContact, onAggregate, isAggregated, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onRemoveLocal, canArchive, onViewContact, onAggregate, isAggregated, viewingContact } = available
   const localOnly = email.localOnly
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
@@ -94,6 +107,12 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
         ? { kind: 'unarchive', label: 'mail:unarchive', icon: ArchiveRestoreIcon, run: () => onArchive(email, false) }
         : { kind: 'archive', label: 'mail:archive', icon: Archive02Icon, run: () => onArchive(email, true) }]
     : []
+  if (onMoveToInbox && !localOnly && canMoveToInbox?.(email)) {
+    archive.push({ kind: 'moveToInbox', label: 'mail:moveToInbox', icon: InboxIcon, run: () => onMoveToInbox(email) })
+  }
+  if (onMove && !localOnly && canMove?.(email)) {
+    archive.push({ kind: 'move', label: 'mail:moveTo', icon: FolderExportIcon, run: () => onMove(email) })
+  }
   const remove: EmailMenuAction[] = localOnly
     ? onRemoveLocal ? [{ kind: 'removeLocal', label: 'mail:removeLocalCopy', icon: Delete02Icon, destructive: true, run: () => onRemoveLocal(email) }] : []
     : onDelete ? [{ kind: 'delete', label: 'mail:delete', icon: Delete02Icon, destructive: true, run: () => onDelete(email) }] : []

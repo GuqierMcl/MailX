@@ -39,7 +39,8 @@ fn inbox_key(
          JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
          WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
            AND f.role = 'inbox'
-           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
         [message_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
@@ -127,7 +128,8 @@ fn collect_effects(
         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
           AND CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END = ?3
           AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+          AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
     let count: u32 = tx.query_row(
         &format!("SELECT COUNT(*) {predicate}"),
         params![key.account_id, key.source_id, key.key],

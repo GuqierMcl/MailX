@@ -277,6 +277,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["signatures", "account_signatures"],
         sql: include_str!("migrations/0041_signature_default_mode.sql"),
     },
+    Migration {
+        version: 42,
+        description: "scheduled moves to another server folder",
+        required_tables: &["message_moves"],
+        sql: include_str!("migrations/0042_message_moves.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -724,7 +730,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 41);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 42);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1640,7 +1646,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            41
+            42
         );
     }
 

@@ -15,7 +15,7 @@ use crate::mail::{MailAddress, PreviewState};
 use crate::send::types::{DraftChanged, OutboxChanged};
 use crate::settings::NotificationSettings;
 use crate::sync::backfill::AccountBackfillTask;
-use crate::sync::manager::{AccountSyncState, FlagWriteBack, MessagesDeleted};
+use crate::sync::manager::{AccountSyncState, FlagWriteBack, MessagesDeleted, MessagesMoved};
 
 /// Maximum message details used in the ordinary notification summary.
 pub const NEW_MAIL_DETAILS: usize = 3;
@@ -36,6 +36,9 @@ pub enum CoreEvent {
     /// A write-back round deleted messages on the server or gave deletions
     /// back; lists of the account refetch.
     Deletions(MessagesDeleted),
+    /// A write-back round moved messages to another folder on the server or
+    /// gave moves back; lists of the account refetch.
+    Moves(MessagesMoved),
     /// List previews arrived (or were given up on) for rows on screen.
     Previews(EmailPreviews),
     /// Unread mail arrived in an inbox since the last completed sync round.

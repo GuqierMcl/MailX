@@ -80,6 +80,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             CoreEvent::NewMail(mail) => arrived.lock().unwrap().push(mail.clone()),
             CoreEvent::FlagWriteBack(_)
             | CoreEvent::Deletions(_)
+            | CoreEvent::Moves(_)
             | CoreEvent::Outbox(_)
             | CoreEvent::DraftChanged(_)
             | CoreEvent::SentCopies(_)

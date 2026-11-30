@@ -25,7 +25,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
     ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailPage, EmailSelection, Folder,
+    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -595,6 +595,41 @@ impl MailxCore {
             permanent: scheduled.permanent,
             skipped_ids: scheduled.skipped_ids,
         })
+    }
+
+    /// Moves emails to another folder of the same account. They show in the
+    /// target at once and move on the server once the undo window passes;
+    /// the local email ids stay the same. See `storage::moves` for the rules.
+    pub fn move_emails(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        partial: bool,
+    ) -> Result<EmailMove, AppError> {
+        let scheduled = self.accounts()?.schedule_move(
+            email_ids,
+            target_folder_id,
+            partial,
+            chrono::Utc::now(),
+            DELETE_UNDO_WINDOW,
+        )?;
+        self.sync.changes_waiting(&scheduled.account_id);
+        Ok(EmailMove {
+            batch_id: scheduled.batch_id,
+            undo_until: scheduled
+                .due_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            skipped_ids: scheduled.skipped_ids,
+        })
+    }
+
+    /// Takes back a move from [`MailxCore::move_emails`]; its emails show in
+    /// their source folder again. Refused with `alreadyMoving` once the server
+    /// work began.
+    pub fn undo_move(&self, batch_id: &str) -> Result<(), AppError> {
+        let account_id = self.accounts()?.cancel_move(batch_id)?;
+        self.sync.changes_waiting(&account_id);
+        Ok(())
     }
 
     /// Archives inbox emails on this device only; nothing is sent to the

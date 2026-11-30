@@ -547,6 +547,17 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - 未读数：隐藏的未读邮件立即从所在文件夹的 `unread_count` 中扣除，撤销或退回时加回；期间头部同步不以服务器计数覆盖。
 - 服务器命令、降级规则与已知限制见[邮件同步](../architecture/mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)。
 
+### 移动到文件夹
+
+`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
+
+- **先显示、后执行。** 调用成功时邮件已出现在目标文件夹（列表、计数、详情中的 `folderId` 都是目标），`emailId` 不变；服务器移动在 `undoUntil`（调用后 5 秒）之后由写回任务执行。
+- **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`，Exchange 账号为 `unsupported`。
+- **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动、来自旧 UID 世代时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。
+- **撤销。** 执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。
+- **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。
+- 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
+
 ### 归档（仅本机）
 
 `archiveEmails(emailIds)` 对应 `emails_archive`，`unarchiveEmails(emailIds)` 对应 `emails_unarchive`，参数均为 `{ emailIds }`，返回 `ArchiveOutcome { processedCount, changedCount, undoToken }`（无变化时 undoToken 为 null）；只开放给主窗口。归档**只改本机显示，不向服务器发任何命令**：邮件仍在服务器的 INBOX 里，其他设备和网页版照常显示。命名预留了以后按账号加“同时移到服务器归档文件夹”的策略，前端接口不需要变。

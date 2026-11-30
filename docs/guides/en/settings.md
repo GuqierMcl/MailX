@@ -40,6 +40,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `Enter` / `O` | Open the first message |
 | `/` | Search mail |
 | `E` | Archive (or move back to inbox) |
+| `V` | Move to folder |
 | `S` | Add or remove star |
 | `U` | Mark read or unread |
 | `#` / `Delete` | Delete message |

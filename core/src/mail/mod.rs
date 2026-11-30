@@ -67,6 +67,20 @@ pub struct EmailDeletion {
     pub skipped_ids: Vec<String>,
 }
 
+/// A scheduled move to another folder of the same account: the emails show
+/// in the target folder at once and move on the server once `undo_until`
+/// passes. Take it back with the batch id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailMove {
+    pub batch_id: String,
+    /// RFC 3339, UTC.
+    pub undo_until: String,
+    /// Ids skipped by a `partial` request, in input order; always empty
+    /// otherwise.
+    pub skipped_ids: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MailAddress {

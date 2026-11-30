@@ -170,6 +170,9 @@ impl Storage {
                   AND f.mailbox_source_id = m.mailbox_source_id
              JOIN folder_sync_cursors s ON s.folder_id = m.folder_id AND s.uid_validity = m.uid_validity
              WHERE m.account_id = ?1 AND c.state = 'pending' AND m.remote_state = 'present'
+               -- A message on its way to another folder gets its flags at
+               -- the new place once the move lands.
+               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
              ORDER BY c.updated_at, c.message_id
              LIMIT ?2",
         )?;
