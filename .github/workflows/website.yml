@@ -10,7 +10,9 @@ name: Website
 #     good. Cloudflare only uploads assets that changed.
 #   - release published, or run by hand: deploys the head of main, again only
 #     if its CI result passed, so the download page and changelog show the new
-#     version.
+#     version. If CI on that commit is still running when a release is
+#     published, the release run skips without failing: the CI-triggered run
+#     deploys the commit once CI passes, and by then the release is out.
 # Pull requests are checked by the Website job in ci.yml.
 on:
   workflow_run:
@@ -62,8 +64,20 @@ jobs:
           echo "CI result on $sha: ${conclusions:-none}"
           case " $conclusions " in
             *" success "*) ;;
+            *" failure "*|*" cancelled "*|*" timed_out "*|*" action_required "*|*" startup_failure "*|*" stale "*|*" skipped "*|*" neutral "*)
+              echo "::error::CI on main did not pass for $sha (${conclusions}). Fix main; the site deploys once its CI passes."
+              exit 1
+              ;;
             *)
-              echo "::error::CI on main has not passed for $sha yet (${conclusions:-no run}). The site deploys once it does; for a release, re-run this workflow then."
+              # CI on this commit is still queued or running. When it passes, the
+              # CI-triggered run deploys this commit, after the release was
+              # published, so a release has nothing to do here.
+              if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+                echo "::notice::CI on main is still running for $sha (${conclusions:-no run yet}). The site deploys when it passes."
+                echo "deploy=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::error::CI on main has not finished for $sha yet (${conclusions:-no run}). Run this workflow again once it passes."
               exit 1
               ;;
           esac
