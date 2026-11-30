@@ -12,13 +12,16 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
-## [0.5.5] - 2026-12-01
-
 ### 🚀 Feature
 
 - Self-hosted Exchange can trust a server certificate the system refuses, and can use an http:// address after confirming. / 自建 Exchange 可以信任系统无法验证的服务器证书，也可以在确认后使用 http:// 地址。 ([#244](https://github.com/GuqierMcl/MailX/pull/244))
 - When the system can't verify a mail server's certificate, you can view it and trust it for that account only; you'll be asked again if it changes. / 邮件服务器的证书无法验证时，可以查看证书并只为这个账号信任它；证书变化后会再次询问。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
 - Incoming and outgoing servers can be set to no encryption after confirming, for servers that don't support it. / 收发服务器可以在确认后设为不加密，用于不支持加密的服务器。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
+
+## [0.5.5] - 2026-12-01
+
+### 🚀 Feature
+
 - Move messages to any folder of the same account from the right-click menu, the reading pane or with `V`, with undo; mail in Trash can be moved back to the inbox. / 支持把邮件移到同一账号的任意文件夹（右键菜单、阅读区或按 `V`），可撤销；“已删除”中的邮件可移回收件箱。 ([#234](https://github.com/GuqierMcl/MailX/pull/234))
 - Drag files onto a message to attach them, in its own window or in the main window; pictures dropped on the text go where you let go. / 写信时可以把文件拖进来添加为附件，独立窗口和主窗口内写信都支持；图片拖到正文里会插在松手的位置。 ([#232](https://github.com/GuqierMcl/MailX/pull/232))
 - Optionally copy incoming verification codes to your system clipboard automatically, including while MailX runs in the background. / 支持开启收到验证码后自动复制到系统剪贴板，MailX 后台运行时也可使用。 ([#228](https://github.com/GuqierMcl/MailX/pull/228))
