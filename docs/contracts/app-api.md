@@ -997,6 +997,8 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 
 ### 验证码通知（桌面）
 
+`mail.autoCopyVerificationCodes` 为布尔值，默认 false，缺失或磁盘值非法时按 false 处理，IPC 非布尔值拒绝；通过邮件增强设置保存。启用后，可信桌面宿主在真正的 `NewMail` 事件上调用识别服务，再用 `copy_new_verification_code` 在核心服务锁内复核近期、未读 INBOX 和识别凭据后写入系统剪贴板。此路径独立于通知设置，不提供任意文本写剪贴板的 IPC 或 MCP，不触发复制后清理；设置撤销、批次预算、重复抑制与顺序规则见[新邮件自动复制](../architecture/verification-codes.md#9-新邮件自动复制)。
+
 允许通知内容预览时，宿主对真正新到达、主题疑似验证码的近期未读收件箱邮件进行本地识别。`MailxCore::notification_verification_code(email_id)` 是可信宿主使用的内部应用服务，最多 4 秒、2 个并发、完整 MIME 1 MiB；按账号路由只读获取且不改正文缓存或已读状态。下载后核对当前来源、revision、UIDVALIDITY 与邮件可见性。通知专用方法不直接对前端暴露；主窗口使用上面的共享状态与复制命令，没有新增 MCP 工具。
 
 桌面每批最多探测 5 封、总等待上限 5 秒，识别成功后逐封通知并从普通摘要中移除，同批只响一次；失败、歧义、超限或超时沿用普通通知。Windows / macOS 提供显式复制按钮，Linux 只在通知文字中突出验证码。通知总开关、账号静音、前台通知与隐藏预览均适用；隐藏预览不抓取或显示验证码。

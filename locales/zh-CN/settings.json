@@ -143,6 +143,8 @@
   "autostartHint": "登录此电脑后自动启动 MailX。",
   "mailEnhancements": "增强",
   "verificationCodes": "验证码",
+  "autoCopyVerificationCodes": "收到验证码后自动复制",
+  "autoCopyVerificationCodesHint": "MailX 运行时自动复制新邮件中识别到的唯一验证码，覆盖当前剪贴板。独立于通知设置，不标为已读，也不删除邮件。已关联的跨设备剪贴板可继续同步，实际可用性取决于输入法和设备设置。",
   "trashVerificationMailAfterCopy": "复制验证码后移到已删除",
   "trashVerificationMailAfterCopyHint": "在邮件列表、阅读区或系统通知中使用“复制验证码”后生效。复制失败或没有已删除文件夹时保留邮件，不会永久删除。",
   "silentStart": "静默启动",

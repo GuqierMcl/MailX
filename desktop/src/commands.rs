@@ -1459,6 +1459,7 @@ pub(crate) async fn settings_update(
 }
 
 pub(crate) fn emit_settings_changed(app: &tauri::AppHandle, snapshot: &SettingsSnapshot) {
+    crate::auto_copy::settings_changed(app, snapshot);
     crate::notifications::settings_changed(app, snapshot);
     crate::badge::refresh(app);
     let change = mailx_core::SettingsChanged {

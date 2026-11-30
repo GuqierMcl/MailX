@@ -143,6 +143,8 @@
   "autostartHint": "Start MailX automatically when you sign in to this computer.",
   "mailEnhancements": "Enhancements",
   "verificationCodes": "Verification codes",
+  "autoCopyVerificationCodes": "Automatically copy incoming verification codes",
+  "autoCopyVerificationCodesHint": "While MailX is running, copy the unique code recognized in a new email, replacing your current clipboard. Works independently of notifications and never marks mail as read or deletes it. Linked clipboard apps can sync the text; availability depends on your keyboard and device settings.",
   "trashVerificationMailAfterCopy": "Move email to Trash after copying a code",
   "trashVerificationMailAfterCopyHint": "Applies after using Copy code in the message list, reader or system notification. Keeps the email if copying fails or no Trash folder is available; never deletes permanently.",
   "silentStart": "Start silently",

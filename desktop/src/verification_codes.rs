@@ -86,20 +86,28 @@ pub(crate) fn copy(
             email_id,
             recognition_id,
             native_token,
-            || {
-                let state = app.state::<VerificationCodes>();
-                let mut clipboard = state.clipboard.lock().map_err(|_| internal())?;
-                if clipboard.is_none() {
-                    *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
-                }
-                clipboard
-                    .as_mut()
-                    .ok_or_else(internal)?
-                    .set_text(code.to_owned())
-                    .map_err(|_| internal())
-            },
+            || write_clipboard(app, code),
         )
     })
+}
+
+pub(crate) fn write_clipboard(app: &AppHandle, code: &str) -> Result<(), AppError> {
+    let state = app.state::<VerificationCodes>();
+    state.write(code)
+}
+
+impl VerificationCodes {
+    fn write(&self, code: &str) -> Result<(), AppError> {
+        let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
+        if clipboard.is_none() {
+            *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
+        }
+        clipboard
+            .as_mut()
+            .ok_or_else(internal)?
+            .set_text(code.to_owned())
+            .map_err(|_| internal())
+    }
 }
 
 /// Register undo for both UI and native callers. The UI gets its own response;
@@ -340,6 +348,16 @@ pub(crate) async fn emails_undo_verification_code_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Writes synthetic text to the real system clipboard; run explicitly on desktop"]
+    fn native_clipboard_round_trip() {
+        let state = VerificationCodes::default();
+        state.write("482913").unwrap();
+        assert_eq!(
+            arboard::Clipboard::new().unwrap().get_text().unwrap(),
+            "482913"
+        );
+    }
     #[test]
     fn input_cannot_supply_a_code_or_opt_into_permanent_deletion() {
         let valid = serde_json::json!({ "emailId": "mail", "recognitionId": "opaque" });

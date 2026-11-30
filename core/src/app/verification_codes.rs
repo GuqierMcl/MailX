@@ -305,10 +305,37 @@ impl MailxCore {
         recognition_id: &str,
         write_and_policy: impl FnOnce(&str) -> Result<bool, AppError>,
     ) -> Result<VerificationCodeCopyOutcome, AppError> {
+        self.copy_verification_code_inner(email_id, recognition_id, false, write_and_policy)
+    }
+
+    /// Trusted new-mail automation only: recheck freshness, unread INBOX status
+    /// under the same service lock as the write, and never arrange cleanup.
+    pub fn copy_new_verification_code(
+        &self,
+        email_id: &str,
+        recognition_id: &str,
+        write: impl FnOnce(&str) -> Result<(), AppError>,
+    ) -> Result<VerificationCodeCopyOutcome, AppError> {
+        self.copy_verification_code_inner(email_id, recognition_id, true, |code| {
+            write(code)?;
+            Ok(false)
+        })
+    }
+
+    fn copy_verification_code_inner(
+        &self,
+        email_id: &str,
+        recognition_id: &str,
+        new_mail_only: bool,
+        write_and_policy: impl FnOnce(&str) -> Result<bool, AppError>,
+    ) -> Result<VerificationCodeCopyOutcome, AppError> {
         if Uuid::parse_str(recognition_id).is_err() {
             return Err(AppError::validation("recognitionId"));
         }
         let mut service = self.accounts()?;
+        if new_mail_only && eligible(&service, email_id, true)?.is_none() {
+            return Err(conflict());
+        }
         let Some((_subject, identity)) = visible_identity(&service, email_id)? else {
             return Err(not_found());
         };
