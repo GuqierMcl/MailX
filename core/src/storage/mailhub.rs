@@ -50,6 +50,58 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn mailhub_directory(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<crate::MailHubDirectory, AppError> {
+        let mut addresses = std::collections::BTreeSet::new();
+        let mut projects = std::collections::BTreeMap::new();
+        let mut statement = self.db.prepare(
+            "SELECT DISTINCT h.received_address, h.project_id, h.project_name
+             FROM mailhub_messages h JOIN folders f ON f.id = h.folder_id
+             WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2",
+        )?;
+        let mut rows = statement.query(params![account_id, source])?;
+        while let Some(row) = rows.next()? {
+            addresses.insert(row.get::<_, String>(0)?);
+            if let (Some(id), Some(name)) = (
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ) {
+                projects.insert(id, name);
+            }
+        }
+        let snapshot: Option<String> = self
+            .db
+            .query_row(
+                "SELECT addresses_json FROM mailhub_directory WHERE account_id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(snapshot) = snapshot {
+            let directory: Vec<crate::mailhub::Address> =
+                serde_json::from_str(&snapshot).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            for address in directory {
+                addresses.insert(address.email);
+                projects.extend(
+                    address
+                        .projects
+                        .into_iter()
+                        .map(|project| (project.id, project.name)),
+                );
+            }
+        }
+        Ok(crate::MailHubDirectory {
+            addresses: addresses.into_iter().collect(),
+            projects: projects
+                .into_iter()
+                .map(|(id, name)| crate::MailHubProject { id, name })
+                .collect(),
+        })
+    }
+
     pub(crate) fn mailhub_cursors(
         &self,
         target: &SyncTarget,

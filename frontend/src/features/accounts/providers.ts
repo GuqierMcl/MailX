@@ -87,7 +87,7 @@ export type MailProvider = {
   /** Present for providers that sign in in the browser instead of with a password. */
   signIn?: SignInSetup
   /** The explicit self-hosted Exchange path; independent from browser OAuth. */
-  connectionKind?: 'ews'
+  connectionKind?: 'ews' | 'mailHub'
 }
 
 export const GENERIC_PROVIDER: MailProvider = {
@@ -109,6 +109,15 @@ export const EXCHANGE_PROVIDER: MailProvider = {
   logo: exchangeLogo,
   icon: Mail01Icon,
   connectionKind: 'ews',
+}
+
+const MAILHUB_PROVIDER: MailProvider = {
+  id: 'mailhub',
+  name: 'MailHub',
+  get domain() { return t('accounts:mailHubReadOnly') },
+  get description() { return t('accounts:mailHubHint') },
+  icon: Mail01Icon,
+  connectionKind: 'mailHub',
 }
 
 const QQ_DOMAINS = ['qq.com', 'vip.qq.com', 'foxmail.com'] as const
@@ -391,7 +400,7 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
 export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
   QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER,
-  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, EXCHANGE_PROVIDER, GENERIC_PROVIDER,
+  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, EXCHANGE_PROVIDER, MAILHUB_PROVIDER, GENERIC_PROVIDER,
 ]
 
 const CREDENTIAL_TEXT_KEYS = {

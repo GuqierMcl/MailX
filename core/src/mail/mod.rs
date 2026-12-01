@@ -236,6 +236,26 @@ pub enum ArchiveScope {
     Include,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MailHubFilter {
+    Address { address: String },
+    Project { id: String },
+    Unclassified,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct MailHubProject {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct MailHubDirectory {
+    pub addresses: Vec<String>,
+    pub projects: Vec<MailHubProject>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmailListQuery {
@@ -262,6 +282,8 @@ pub struct EmailListQuery {
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.
     pub from_address: Option<String>,
+    #[ts(optional)]
+    pub mail_hub: Option<MailHubFilter>,
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,

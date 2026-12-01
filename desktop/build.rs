@@ -16,6 +16,7 @@ fn main() {
             "accounts_list",
             "accounts_get",
             "accounts_create",
+            "accounts_mailhub_directory",
             "accounts_mailhub_verify",
             "accounts_mailhub_create",
             "accounts_mailhub_rotate_credential",

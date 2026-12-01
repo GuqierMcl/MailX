@@ -111,3 +111,11 @@ Open **Accounts** in the sidebar to adjust any mailbox:
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.
 - **Remove account**: click **Remove account** in red at the bottom left to remove the account and its local cache from this computer. Mail on your provider's server is not deleted.
+
+## MailHub
+
+In your MailHub instance, generate a MailX read-only token. In MailX, add an account, choose **MailHub**, and enter the instance HTTPS address and token. Select a network route, verify the instance, then add it. One account covers all regular project inboxes on that instance.
+
+Open the MailHub inbox to filter by mailbox, project, or **Unclassified**. An address can appear before it receives mail. MailX initially imports up to 30 days of available history, checks for new mail periodically, and downloads bodies and attachments as needed. Read state, stars, and archive are local. Sending, server moves, and server deletion are unavailable.
+
+If a token is revoked or replaced, open the account settings and choose **Replace token**. A new token from the same instance lets syncing resume without removing the account or its downloaded mail.

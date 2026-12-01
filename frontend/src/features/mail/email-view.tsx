@@ -97,7 +97,7 @@ type EmailViewProps = {
   hidden?: boolean
   /** Starts a reply, reply-all or forward of the open message (opens the composer window). */
   /** `intent` carries a Shift-click (open the other way this once). */
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond?: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   /** Drops a local-only sent copy from this device after the user confirmed; the server is untouched. */
   onRemoveLocal?: (email: EmailSummary) => void
   /** Deletes a server email (to Trash, or for good after confirming), with undo. */
@@ -245,7 +245,7 @@ function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLoca
       </div>
       <div className="flex items-center gap-1 not-first:ml-3">
         {RESPOND_ACTIONS.map(([kind, key, icon]) => (
-          <IconButton key={kind} label={t(key)} disabled={!summary} onClick={(event) => onRespond(kind, openIntent(event))}>
+          <IconButton key={kind} label={t(key)} disabled={!summary || !onRespond} onClick={(event) => onRespond?.(kind, openIntent(event))}>
             <HugeiconsIcon icon={icon} />
           </IconButton>
         ))}

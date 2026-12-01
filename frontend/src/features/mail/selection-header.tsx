@@ -15,6 +15,7 @@ export type SelectionActions = {
   /** Archive in inbox scopes, "move back to inbox" in the archived view. */
   archiveMode: 'archive' | 'unarchive'
   /** Whether a picked message can take the archive action (inbox mail, not a local copy). */
+  canDeleteItem?: (item: SelectedEmail) => boolean
   canArchiveItem: (item: SelectedEmail) => boolean
   onArchive: () => void
   onDelete: () => void
@@ -81,7 +82,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         )}
         <IconButton
           label={t('mail:delete')}
-          tip={count > 0 && deletable === 0 ? t('mail:deleteLocalOnlyBatch') : undefined}
+          tip={count > 0 && deletable === 0 && selection.items.every((item) => item.localOnly) ? t('mail:deleteLocalOnlyBatch') : undefined}
           disabled={none || deletable === 0}
           className="text-destructive hover:text-destructive"
           onClick={actions.onDelete}

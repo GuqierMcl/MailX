@@ -68,6 +68,9 @@ fn item(id: &str, subject: &str) -> serde_json::Value {
 #[tokio::test]
 async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime() {
     let delta = json!({"items":[item("older","Existing"), item("new/one","Fresh mail")],"nextCursor":"d1","hasMore":false}).to_string();
+    let mut historical = item("oldest", "More history");
+    historical["project"] = json!(null);
+    historical["toEmail"] = json!("discovered@example.test");
     let mime = concat!(
         "From: Sender <sender@example.test>\r\nTo: team@example.test\r\nMIME-Version: 1.0\r\n",
         "Content-Type: multipart/mixed; boundary=fixture\r\n\r\n--fixture\r\nContent-Type: text/html\r\n\r\n",
@@ -81,7 +84,7 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
         ("/v1/mailbox-client/messages?mode=bootstrap", JSON, json!({"items":[item("older","Existing")],"nextCursor":"h0","deltaCursor":"d0","hasMore":true}).to_string()),
         ("/v1/mailbox-client/messages?mode=delta&cursor=d0", JSON, delta.clone()),
         ("/v1/mailbox-client/messages?mode=delta&cursor=d0", JSON, delta),
-        ("/v1/mailbox-client/messages?mode=history&cursor=h0", JSON, json!({"items":[item("oldest","More history")],"nextCursor":null,"hasMore":false}).to_string()),
+        ("/v1/mailbox-client/messages?mode=history&cursor=h0", JSON, json!({"items":[historical],"nextCursor":null,"hasMore":false}).to_string()),
         ("/v1/mailbox-client/messages?mode=delta&cursor=d1", JSON, json!({"items":[],"nextCursor":"d1","hasMore":false}).to_string()),
         ("/v1/mailbox-client/messages/new%2Fone/raw", "200 OK\r\nContent-Type: message/rfc822", mime.into()),
     ]).await;
@@ -140,6 +143,16 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
     };
     drop(service);
     let mut storage = Storage::open(temp.path()).unwrap();
+    assert!(
+        storage
+            .mailhub_directory(&target.account_id, &target.mailbox_source_id)
+            .unwrap()
+            .addresses
+            .is_empty()
+    );
+    storage
+        .replace_mailhub_directory(&target.account_id, directory.items)
+        .unwrap();
     let bootstrap = client.messages(Mode::Bootstrap).await.unwrap();
     assert!(bootstrap.has_more);
     assert_eq!(
@@ -221,12 +234,65 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
     let id = storage.mailhub_remote_id(&target, new[0]).unwrap().unwrap();
     identity.mail_epoch = "restored".into();
     assert!(storage.mailhub_cursors(&target, &identity).is_err());
+    let directory = storage
+        .mailhub_directory(&target.account_id, &target.mailbox_source_id)
+        .unwrap();
     drop(storage);
     let service = AccountService::open(temp.path(), Arc::new(MemorySecrets::default())).unwrap();
     let inbox = EmailListQuery {
         folder_role: Some(FolderRole::Inbox),
         ..Default::default()
     };
+    assert_eq!(
+        directory.addresses,
+        [
+            "discovered@example.test",
+            "empty@example.test",
+            "team@example.test"
+        ]
+    );
+    assert_eq!(directory.projects[0].id, "p");
+    use crate::MailHubFilter;
+    let project = EmailListQuery {
+        account_ids: Some(vec![target.account_id.clone()]),
+        mail_hub: Some(MailHubFilter::Project { id: "p".into() }),
+        limit: Some(1),
+        ..inbox.clone()
+    };
+    let first = service.list_emails(&project).unwrap();
+    let second = service
+        .list_emails(&EmailListQuery {
+            cursor: first.next_cursor.clone(),
+            ..project.clone()
+        })
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_ne!(first.items[0].id, second.items[0].id);
+    assert!(second.next_cursor.is_none());
+    for (scope, count) in [
+        (
+            MailHubFilter::Address {
+                address: "empty@example.test".into(),
+            },
+            0,
+        ),
+        (
+            MailHubFilter::Address {
+                address: "discovered@example.test".into(),
+            },
+            1,
+        ),
+        (MailHubFilter::Unclassified, 1),
+    ] {
+        let result = service
+            .list_emails(&EmailListQuery {
+                mail_hub: Some(scope),
+                text: Some("history".into()),
+                ..project.clone()
+            })
+            .unwrap();
+        assert_eq!(result.items.len(), count);
+    }
     let listed = service.list_emails(&inbox).unwrap();
     assert_eq!(
         listed.items.len(),

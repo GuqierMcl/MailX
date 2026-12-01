@@ -353,6 +353,7 @@ fn main() {
             commands::accounts_list,
             commands::accounts_get,
             commands::accounts_create,
+            commands::accounts_mailhub_directory,
             commands::accounts_mailhub_verify,
             commands::accounts_mailhub_create,
             commands::accounts_mailhub_rotate_credential,

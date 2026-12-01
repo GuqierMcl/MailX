@@ -134,6 +134,8 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 
 ## Privacy & Data
 
+When you connect MailHub, MailX contacts the instance URL you enter over HTTPS, using your selected network route. It sends your read-only token to that instance and downloads its mailbox directory and received mail. MailX stores the token in the system credential store and caches mail locally. Revoking the token stops new downloads without erasing downloaded mail.
+
 | Data | Where it lives or goes | Control |
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |

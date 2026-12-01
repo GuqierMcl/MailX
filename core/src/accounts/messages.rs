@@ -465,6 +465,22 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
             validate_uuid(account, "accountIds")?;
         }
     }
+    if let Some(scope) = &query.mail_hub {
+        if !matches!(&query.account_ids, Some(ids) if ids.len() == 1) {
+            return Err(AppError::validation("accountIds"));
+        }
+        let valid = match scope {
+            crate::MailHubFilter::Address { address } => {
+                !address.is_empty() && address.len() <= 320
+            }
+            crate::MailHubFilter::Project { id } => !id.is_empty() && id.len() <= 512,
+            crate::MailHubFilter::Unclassified => true,
+        };
+        if !valid {
+            return Err(AppError::validation("mailHub"));
+        }
+        query.group_senders = false;
+    }
     if query.folder_id.is_some() && query.folder_role.is_some() {
         return Err(AppError::validation("folderId"));
     }

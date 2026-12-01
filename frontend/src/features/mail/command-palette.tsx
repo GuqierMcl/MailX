@@ -77,7 +77,7 @@ export type CommandPaletteProps = {
   onOpenAccounts: () => void
   onAddAccount: () => void
   onOpenSettings: (target: SettingsTarget) => void
-  onCompose: () => void
+  onCompose?: () => void
   /** "问 AI": the caller opens the Now page and focuses its input. Offered only while the assistant is usable. */
   onAskAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
@@ -216,7 +216,7 @@ function PaletteBody({
     }] : []),
     ...(assistant.usable && onAskAi ? [{ id: 'cmd:ask-ai', title: t('mail:askAi'), keywords: 'ai ask assistant chat 助手 问', icon: SparklesIcon, run: onAskAi }] : []),
     ...translationCommand,
-    ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
+    ...(onCompose ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
     { id: 'cmd:add-account', title: t('mail:addAccount'), keywords: 'account 新增', icon: UserAdd01Icon, run: onAddAccount },

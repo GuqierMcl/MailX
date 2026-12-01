@@ -378,6 +378,16 @@ impl AccountService {
 
     // Background/body owners take this under the service lock, then release it
     // before I/O. Recheck revision/source before applying results.
+    pub(crate) fn mailhub_directory(&self, id: &str) -> Result<crate::MailHubDirectory, AppError> {
+        validate_uuid(id, "accountId")?;
+        let account = self.storage.load(id)?.account;
+        if account.connection.mail_hub().is_none() {
+            return Err(AppError::validation("accountId"));
+        }
+        self.storage
+            .mailhub_directory(id, &account.mailbox_source_id)
+    }
+
     pub(crate) fn mailhub_plan(&self, id: &str) -> Result<MailHubPlan, AppError> {
         validate_uuid(id, "accountId")?;
         let snapshot = self.storage.load(id)?;

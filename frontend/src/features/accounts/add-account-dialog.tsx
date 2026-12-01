@@ -14,6 +14,7 @@ import { clearSecrets, type AccountDraft } from './account-draft'
 import { nextAccountColor } from './account-color'
 import { ConnectionForm } from './connection-form'
 import { EwsConnectionForm } from './ews-connection-form'
+import { MailHubConnect } from './mailhub-connection'
 import { useLeaveGuard } from './leave-guard'
 import { ProfileFields } from './profile-fields'
 import { ProviderPicker } from './provider-picker'
@@ -26,6 +27,7 @@ const PROFILE_FIELDS = new Set(['displayName', 'color', 'senderName', 'useProvid
 
 type Step =
   | { kind: 'method'; selected: MailProvider | null }
+  | { kind: 'mailHub'; method: MailProvider }
   | { kind: 'ews'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
   | { kind: 'connection'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
   /** Step 2 of a browser sign-in provider: sign in first, the address is learned from it. */
@@ -116,7 +118,7 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
 
   const showConnection = (method: MailProvider, resume?: AccountDraft, error?: ClientFailure, way: 'forward' | 'back' = 'forward') => {
     setDirection(way)
-    setStep(method.connectionKind === 'ews' ? { kind: 'ews', method, resume, error } : method.signIn ? { kind: 'signIn', method, resume, error } : { kind: 'connection', method, resume, error })
+    setStep(method.connectionKind === 'mailHub' ? { kind: 'mailHub', method } : method.connectionKind === 'ews' ? { kind: 'ews', method, resume, error } : method.signIn ? { kind: 'signIn', method, resume, error } : { kind: 'connection', method, resume, error })
     setFormVersion((version) => version + 1)
   }
 
@@ -128,7 +130,7 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
 
   const back = () => {
     // The chosen method stays selected, so going back and forth is one click.
-    if (step.kind === 'connection' || step.kind === 'signIn' || step.kind === 'ews') {
+    if (step.kind === 'connection' || step.kind === 'signIn' || step.kind === 'ews' || step.kind === 'mailHub') {
       guard.leave(() => {
         setDirection('back')
         setStep({ kind: 'method', selected: step.method })
@@ -197,7 +199,7 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
           <header className="flex shrink-0 items-baseline gap-2 px-6 pt-5 pb-3 pr-12">
             <DialogTitle className="shrink-0 text-lg font-semibold tracking-tight">{t('accounts:addAccount')}</DialogTitle>
             {step.kind !== 'method' && <span className="min-w-0 truncate text-sm text-muted-foreground">{step.method.name}</span>}
-            <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{t('accounts:stepProgress', { step: stepNumber, total: STEP_COUNT })}</span>
+            <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{t('accounts:stepProgress', { step: stepNumber, total: step.kind === 'mailHub' || selectedMethod?.connectionKind === 'mailHub' ? 2 : STEP_COUNT })}</span>
           </header>
           {/* Keyed by step so each change replays the slide; skipped when reduced motion is preferred. */}
           <div key={step.kind} className={cn(
@@ -213,6 +215,8 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
                 </footer>
               </>
             )}
+            {step.kind === 'mailHub' && <MailHubConnect client={client} requestId={requestId} color={nextAccountColor(accounts)}
+              onBack={back} onCreated={onCreated} onDirty={guard.setDirty} onBusy={guard.setBusy} />}
             {step.kind === 'ews' && (
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 <EwsConnectionForm key={formVersion} client={client} account={null}

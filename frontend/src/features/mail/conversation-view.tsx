@@ -151,7 +151,7 @@ export type ConversationViewProps = {
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
-  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond?: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -458,22 +458,22 @@ export function ConversationView({
         <div className="flex items-center gap-1 not-first:ml-2">
           <IconButton
             label={t('mail:reply')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'reply', openIntent(event))}
+            disabled={!activeSummary || !onRespond}
+            onClick={(event) => activeSummary && onRespond?.(activeSummary.id, 'reply', openIntent(event))}
           >
             <HugeiconsIcon icon={MailReply01Icon} />
           </IconButton>
           <IconButton
             label={t('mail:replyAll')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'replyAll', openIntent(event))}
+            disabled={!activeSummary || !onRespond}
+            onClick={(event) => activeSummary && onRespond?.(activeSummary.id, 'replyAll', openIntent(event))}
           >
             <HugeiconsIcon icon={MailReplyAll01Icon} />
           </IconButton>
           <IconButton
             label={t('mail:forward')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'forward', openIntent(event))}
+            disabled={!activeSummary || !onRespond}
+            onClick={(event) => activeSummary && onRespond?.(activeSummary.id, 'forward', openIntent(event))}
           >
             <HugeiconsIcon icon={Forward01Icon} />
           </IconButton>
@@ -616,7 +616,7 @@ export function ConversationView({
                   onCollapse={() => collapseCard(message)}
                   onFlag={onFlag}
                   onMarkRead={onMarkRead}
-                  onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
+                  onRespond={onRespond ? (kind, intent) => onRespond(message.id, kind, intent) : undefined}
                   onDelete={onDelete}
                   onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
                   onArchive={onArchive}
@@ -771,7 +771,7 @@ function ExpandedCard({
   onCollapse: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
-  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond?: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -972,15 +972,15 @@ function ExpandedCard({
               <HugeiconsIcon icon={MoreHorizontalIcon} />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => onRespond('reply')}>
+              <DropdownMenuItem disabled={!onRespond} onClick={() => onRespond?.('reply')}>
                 <HugeiconsIcon icon={MailReply01Icon} />
                 {t('mail:reply')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+              <DropdownMenuItem disabled={!onRespond} onClick={() => onRespond?.('replyAll')}>
                 <HugeiconsIcon icon={MailReplyAll01Icon} />
                 {t('mail:replyAll')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onRespond('forward')}>
+              <DropdownMenuItem disabled={!onRespond} onClick={() => onRespond?.('forward')}>
                 <HugeiconsIcon icon={Forward01Icon} />
                 {t('mail:forward')}
               </DropdownMenuItem>
@@ -1100,13 +1100,13 @@ function ExpandedCard({
 
       {/* Spark-style quiet quick-reply actions at bottom-right of each expanded card. */}
       <div className="flex items-center justify-end gap-0.5 px-3 pt-0.5 pb-2.5 text-muted-foreground">
-        <IconButton label={t('mail:reply')} onClick={(event) => onRespond('reply', openIntent(event))}>
+        <IconButton label={t('mail:reply')} disabled={!onRespond} onClick={(event) => onRespond?.('reply', openIntent(event))}>
           <HugeiconsIcon icon={MailReply01Icon} />
         </IconButton>
-        <IconButton label={t('mail:replyAll')} onClick={(event) => onRespond('replyAll', openIntent(event))}>
+        <IconButton label={t('mail:replyAll')} disabled={!onRespond} onClick={(event) => onRespond?.('replyAll', openIntent(event))}>
           <HugeiconsIcon icon={MailReplyAll01Icon} />
         </IconButton>
-        <IconButton label={t('mail:forward')} onClick={(event) => onRespond('forward', openIntent(event))}>
+        <IconButton label={t('mail:forward')} disabled={!onRespond} onClick={(event) => onRespond?.('forward', openIntent(event))}>
           <HugeiconsIcon icon={Forward01Icon} />
         </IconButton>
       </div>

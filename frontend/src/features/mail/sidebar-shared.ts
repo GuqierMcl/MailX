@@ -32,7 +32,7 @@ export type MailSidebarProps = {
   onOpenAccounts: () => void
   onOpenSettings: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
-  onCompose: (intent?: OpenIntent) => void
+  onCompose?: (intent?: OpenIntent) => void
   /** Unfinished drafts; the entry is always there. */
   draftCount: number
   /** Unfinished sends (queued, sending, failed, unknown); the entry only appears when there are some. */

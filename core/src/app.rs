@@ -311,6 +311,10 @@ impl MailxCore {
         self.accounts()?.get(id)
     }
 
+    pub fn mailhub_directory(&self, id: &str) -> Result<crate::MailHubDirectory, AppError> {
+        self.accounts()?.mailhub_directory(id)
+    }
+
     /// Accounts the user has sent from (not undone), the most recent first.
     pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
         self.accounts()?.recent_sender_accounts()

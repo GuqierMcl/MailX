@@ -50,6 +50,40 @@ async function setup(items: EmailSummary[]) {
   return { client, user }
 }
 
+it('queries MailHub scope before listing and keeps local actions while blocking remote controls', async () => {
+  const fixture = exampleAccount()
+  const hub = {
+    ...fixture, displayName: 'Test Hub', emailAddress: '', backend: 'mailHub' as const,
+    mailHub: { name: 'Test Hub', origin: 'https://mail.example.test', instanceId: 'instance', mailEpoch: 'epoch' },
+    authentication: { kind: 'mailHub' as const, credential: { ...fixture.authentication.imap, credentialConfigured: true } },
+  }
+  const hubInbox = { ...inbox, accountId: hub.id, name: 'Hub Inbox' }
+  const message = email('a', { accountId: hub.id })
+  const client = testClient([hub])
+  client.listFolders.mockResolvedValue([hubInbox])
+  client.listEmails.mockResolvedValue(page([message]))
+  client.getEmail.mockResolvedValue(detail(message))
+  client.mailHubDirectory.mockResolvedValue({ addresses: ['empty@example.test'], projects: [{ id: 'p', name: 'Project One' }] })
+  const user = userEvent.setup()
+  render(withTitleBar(<Workbench client={client} />))
+  const accountButton = await screen.findByRole('button', { name: 'Test Hub' })
+  if (accountButton.getAttribute('aria-expanded') === 'false') await user.click(accountButton)
+  await user.click(await within(accountButton.closest('li')!).findByRole('button', { name: '收件箱' }))
+  const scope = await screen.findByRole('combobox', { name: '邮箱或项目' })
+  expect(await within(scope).findByRole('option', { name: /empty@example.test/ })).toBeInTheDocument()
+  await user.selectOptions(scope, await within(scope).findByRole('option', { name: /Project One/ }))
+  await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({
+    accountIds: [hub.id], mailHub: { kind: 'project', id: 'p' }, cursor: null,
+  })))
+  await user.click(rows()[0])
+  await screen.findByRole('heading', { name: message.subject! })
+  expect(reader().getByRole('button', { name: '回复' })).toBeDisabled()
+  expect(reader().getByRole('button', { name: '移动到…' })).toBeDisabled()
+  expect(reader().getByRole('button', { name: '归档' })).toBeEnabled()
+  expect(reader().getByRole('button', { name: '删除' })).toBeDisabled()
+  expect(reader().getByRole('button', { name: '加星标' })).toBeEnabled()
+})
+
 const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
 const reader = () => within(screen.getByRole('toolbar', { name: '邮件操作' }))
 

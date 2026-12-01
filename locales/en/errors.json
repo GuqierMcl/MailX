@@ -1,4 +1,7 @@
 {
+  "mailHubUnavailable": "Could not reach the MailHub instance. Check the address and try again.",
+  "mailHubProxy": "Could not reach MailHub through the selected proxy.",
+  "mailHubInvalidResponse": "This address did not return a compatible MailHub response.",
   "validation": "Some settings are invalid. Check the highlighted fields.",
   "notFound": "This item no longer exists or is unavailable.",
   "conflict": "These settings have changed. Reload and try again.",

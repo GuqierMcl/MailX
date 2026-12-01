@@ -14,7 +14,7 @@ describe('mail providers', () => {
   it('lists each new provider once ahead of the manual paths without moving existing presets', () => {
     expect(PROVIDERS.map((provider) => provider.id)).toEqual([
       'gmail', 'icloud', 'microsoft-personal', 'microsoft-work', 'qq', 'netease163', 'netease126', 'neteaseYeah', '139',
-      'sina', 'feishu', 'lark', 'exchange-self-hosted', null,
+      'sina', 'feishu', 'lark', 'exchange-self-hosted', 'mailhub', null,
     ])
   })
 

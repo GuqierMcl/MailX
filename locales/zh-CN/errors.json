@@ -1,4 +1,7 @@
 {
+  "mailHubUnavailable": "无法访问 MailHub 实例，请检查网址后重试。",
+  "mailHubProxy": "无法通过所选代理访问 MailHub。",
+  "mailHubInvalidResponse": "此网址未返回兼容的 MailHub 响应。",
   "validation": "配置参数无效，请检查标记的字段。",
   "notFound": "内容不存在或已不可用。",
   "conflict": "配置已被修改，请重新加载后重试。",

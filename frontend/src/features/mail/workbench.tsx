@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole } from '@/generated/accounts'
+import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole, MailHubFilter } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
@@ -18,6 +18,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import { MailHubFilterPicker } from './mailhub-filter'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
@@ -390,6 +391,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
+  const mailHubAccount = (inboxView || (archivedView && !contactView))
+    ? accounts.find((account) => account.id === selectedAccountId && 'mailHub' in account) : undefined
+  const [mailHubChoice, setMailHubChoice] = useState<{ source: string; filter: MailHubFilter }>()
+  const mailHubFilter = mailHubChoice?.source === mailHubAccount?.mailboxSourceId ? mailHubChoice?.filter : undefined
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
@@ -415,7 +420,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   }) : emailQuery({
     folderId,
     folderRole,
-    accountIds: archivedView && selectedAccountId ? [selectedAccountId] : null,
+    accountIds: (archivedView || mailHubFilter) && selectedAccountId ? [selectedAccountId] : null,
+    ...(mailHubFilter ? { mailHub: mailHubFilter } : {}),
     archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
     starred: starredView ? true : null,
     excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
@@ -424,9 +430,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedAfter,
     receivedBefore,
     // Grouped senders collapse into one row, in inbox views only.
-    groupSenders: inboxView && !hasActiveSearch,
+    groupSenders: inboxView && !hasActiveSearch && !mailHubFilter,
     limit: PAGE_SIZE,
-  }), [contactView, folderId, folderRole, archivedView, starredView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
+  }), [contactView, folderId, folderRole, archivedView, starredView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore, mailHubFilter])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -458,7 +464,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     // (going into or out of a contact view starts from an empty list).
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[2] === sourceIdentity &&
-      (previousQuery.queryKey[3] as EmailListQuery).fromAddress === listQuery.fromAddress ? previous : undefined,
+      (previousQuery.queryKey[3] as EmailListQuery).fromAddress === listQuery.fromAddress &&
+      JSON.stringify((previousQuery.queryKey[3] as EmailListQuery).mailHub) === JSON.stringify(listQuery.mailHub) ? previous : undefined,
   })
 
   // Only data in this view's folders refreshes it; a refetch reloads every
@@ -661,12 +668,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
-  // Exchange accounts cannot move mail between folders yet.
-  const isEws = useCallback((accountId: string) => {
+  const isReadOnlyAccount = useCallback((accountId: string) => accounts.some((account) => account.id === accountId && 'mailHub' in account), [accounts])
+  const openedReadOnly = !!opened && isReadOnlyAccount(opened.accountId)
+  // Exchange and MailHub accounts cannot move mail between server folders.
+  const blocksRemoteMove = useCallback((accountId: string) => {
     const account = accounts.find((item) => item.id === accountId)
-    return Boolean(account && 'ews' in account)
+    return Boolean(account && ('ews' in account || 'mailHub' in account))
   }, [accounts])
-  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, isEws), [folders, isEws])
+  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, blocksRemoteMove), [folders, blocksRemoteMove])
   const moving: MoveMenu = useMemo(() => ({
     onMove: (email) => moveEmail.choose([email]),
     canMove: (email) => canMoveItems([email]),
@@ -674,10 +683,10 @@ export function Workbench({ client }: { client: MailxClient }) {
       const inbox = inboxOf(folders, email.accountId)
       if (inbox) void moveEmail.moveTo([email], inbox)
     },
-    canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
+    canMoveToInbox: (email) => !email.localOnly && !blocksRemoteMove(email.accountId)
       && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
       && Boolean(inboxOf(folders, email.accountId)),
-  }), [canMoveItems, folders, isEws, moveEmail])
+  }), [canMoveItems, folders, blocksRemoteMove, moveEmail])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     setOpened((current) => current?.id === email.id ? null : current)
@@ -685,6 +694,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const archiveEmails = useArchiveEmails(client, hideOpened)
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !contactView,
+    canDeleteItem: (email) => !isReadOnlyAccount(email.accountId),
     deleteMany: deleteEmail.requestBatch,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
@@ -746,7 +756,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [accounts, folders, openNotification])
 
   // Cmd/Ctrl+N writes a new mail from anywhere in the main window.
-  const composeNew = compose.compose
+  const composeNew = sendingAccounts.length > 0 ? compose.compose : undefined
   useSettingsRequests(setSettings)
   useDesktopActions((action) => {
     if (typeof action === 'object') {
@@ -754,14 +764,14 @@ export function Workbench({ client }: { client: MailxClient }) {
         toast.info(t('appMenu:unavailable'))
       }
     } else if (action === 'settings') setSettings({ section: 'general' })
-    else if (action === 'compose') void composeNew()
+    else if (action === 'compose') void composeNew?.()
   }, notificationListenerReady)
   useEffect(() => {
     // Keyboard opens follow the setting; only a Shift-click flips it.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() === 'n' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
         event.preventDefault()
-        void composeNew()
+        void composeNew?.()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -986,6 +996,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         void archiveEmail(summary, !summary.archived)
         return true
       case 'delete':
+        if (isReadOnlyAccount(summary.accountId)) return false
         advance()
         if (summary.localOnly) requestRemoveLocal(summary)
         else deleteEmail.request(summary)
@@ -1005,6 +1016,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       case 'reply':
       case 'replyAll':
       case 'forward':
+        if (isReadOnlyAccount(summary.accountId)) return false
         void compose.respond(summary.id, id)
         return true
     }
@@ -1012,7 +1024,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   useMailShortcuts(singleKeys, runShortcut)
   const menuBlocked = Boolean(settings || accountsTarget || addingAccount || paletteOpen || helpOpen ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
-  const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
+  const responseEnabled = !menuBlocked && !selecting && !!actionSummary && !isReadOnlyAccount(actionSummary.accountId)
   const flagsEnabled = !menuBlocked && (selecting
     ? pickedMessagesVisible && !selectionState.none && selectionState.changeable > 0
     : Boolean(actionSummary && !actionSummary.localOnly))
@@ -1020,7 +1032,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const addStar = selecting ? selectionState.anyUnstarred : !actionSummary?.isStarred
   useAppMenuCommands({
     accounts: { run: () => setAccountsTarget({}), enabled: !menuBlocked },
-    compose: { run: () => composeNew(), enabled: !menuBlocked && accounts.length > 0 },
+    compose: { run: () => composeNew?.(), enabled: !menuBlocked && sendingAccounts.length > 0 },
     search: { run: () => setPaletteOpen(true), enabled: !menuBlocked && accounts.length > 0 },
     selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && pickedMessagesVisible && !selectionActions.busy },
     toggleReader: {
@@ -1047,7 +1059,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
     delete: {
       run: () => { runShortcut('delete') },
-      enabled: !menuBlocked && (selecting ? pickedMessagesVisible && !selectionState.none && selectionState.deletable > 0 : Boolean(actionSummary)),
+      enabled: !menuBlocked && (selecting ? pickedMessagesVisible && !selectionState.none && selectionState.deletable > 0 : !!actionSummary && !isReadOnlyAccount(actionSummary.accountId)),
       label: t(!selecting && actionSummary?.localOnly ? 'mail:removeLocalCopy' : 'mail:delete'),
     },
   })
@@ -1150,7 +1162,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onSelect: selectMailbox,
     onOpenAccounts: () => setAccountsTarget({}),
     onOpenSettings: () => setSettings({ section: 'general' }),
-    onCompose: (intent?: OpenIntent) => void compose.compose(intent),
+    onCompose: sendingAccounts.length > 0 ? (intent?: OpenIntent) => void compose.compose(intent) : undefined,
     draftCount,
     outboxCount,
   }
@@ -1226,7 +1238,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             setSearch(next)
             openEmail(email)
           }}
-          onCompose={() => void compose.compose()}
+          onCompose={sendingAccounts.length > 0 ? () => void compose.compose() : undefined}
           onAskAi={askAi}
           onSelectMailbox={selectMailbox}
           onOpenAccounts={() => setAccountsTarget({})}
@@ -1314,6 +1326,8 @@ export function Workbench({ client }: { client: MailxClient }) {
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
               verification={verification ?? undefined}
+              scopeControl={mailHubAccount && <MailHubFilterPicker client={client} accountId={mailHubAccount.id} revision={scopeRevision}
+                value={mailHubFilter} onChange={(next) => setMailHubChoice(next ? { source: mailHubAccount.mailboxSourceId, filter: next } : undefined)} />}
               onRequestPreviews={requestPreviews}
               title={contactView ? contactView.name ?? contactView.address : baseTitle}
               accountName={accounts.find((account) => account.id === selectedAccountId)?.displayName}
@@ -1350,6 +1364,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
               onDelete={deleteEmail.request}
+              isReadOnlyAccount={isReadOnlyAccount}
               onRemoveLocal={requestRemoveLocal}
               canArchive={(email) => canArchive(email, folders)}
               moving={moving}
@@ -1464,8 +1479,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               onClose={closeReader}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onMarkRead={markReadInThread}
-              onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
-              onDelete={deleteEmail.request}
+              onRespond={openedReadOnly ? undefined : (emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
+              onDelete={openedReadOnly ? undefined : deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
               moving={moving}
@@ -1500,13 +1515,13 @@ export function Workbench({ client }: { client: MailxClient }) {
               error={opened && body.detail.isError ? errorText(body.detail.error) : removeError}
               downloading={body.pending}
               onDownload={body.download}
-              onRespond={(kind, intent) => opened && void compose.respond(opened.id, kind, intent)}
+              onRespond={openedReadOnly ? undefined : (kind, intent) => opened && void compose.respond(opened.id, kind, intent)}
               onRemoveLocal={removeLocalCopy}
               translation={translation ?? undefined}
               aiSummary={summary ?? undefined}
               onAskAi={openAssistant}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
-              onDelete={deleteEmail.request}
+              onDelete={openedReadOnly ? undefined : deleteEmail.request}
               moving={moving}
               frame={threaded && threadPage && opened ? (content) => (
                 <SingleModeThreadBar

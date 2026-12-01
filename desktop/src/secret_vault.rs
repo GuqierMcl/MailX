@@ -567,7 +567,10 @@ mod tests {
         assert_eq!(accounts.len(), 3);
         assert!(accounts.iter().all(|account| {
             account.authentication.receive().credential_configured
-                && account.authentication.submit().credential_configured
+                && account
+                    .authentication
+                    .submit()
+                    .is_some_and(|credential| credential.credential_configured)
         }));
         drop(service);
         let raw = backend.raw_vault().expect("the vault was written");

@@ -26,6 +26,7 @@ type ProfileFieldsProps = {
   onUseProviderIconChange?(value: boolean): void
   nameError?: ClientFailure | null
   /** The name recipients see in `From`; empty sends with the bare address. */
+  hideSenderName?: boolean
   senderName: string
   senderNameError?: ClientFailure | null
   onSenderNameChange(value: string): void
@@ -48,7 +49,7 @@ const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 const FOLLOW_GLOBAL = 'follow'
 
 /** Name and identification color: how the account looks in MailX, nothing more. */
-export function ProfileFields({ layout = 'form', displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, disabled }: ProfileFieldsProps) {
+export function ProfileFields({ layout = 'form', displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, nameError, hideSenderName, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, disabled }: ProfileFieldsProps) {
   useTranslation()
   const customColor = color !== null && !ACCOUNT_COLORS.some((preset) => preset.value === color)
   const choices: { value: string | null; name: string }[] = [{ value: null, name: t('accounts:noColor') }, ...ACCOUNT_COLORS]
@@ -111,7 +112,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
             {nameError && <FieldError id="displayName-error" className="w-full text-right">{errorText(nameError)}</FieldError>}
           </div>
         </SettingsRow>
-        <SettingsRow label={t('accounts:senderName')} description={t('accounts:senderNameHint')} htmlFor="senderName">
+        {!hideSenderName && <SettingsRow label={t('accounts:senderName')} description={t('accounts:senderNameHint')} htmlFor="senderName">
           <div className="flex w-full flex-col items-end gap-1 sm:w-56">
             <Input id="senderName" value={senderName} disabled={disabled} placeholder={t('accounts:senderNamePlaceholder')} maxLength={128}
               autoComplete="off"
@@ -126,7 +127,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
               }} />
             {senderNameError && <FieldError id="senderName-error" className="w-full text-right">{errorText(senderNameError)}</FieldError>}
           </div>
-        </SettingsRow>
+        </SettingsRow>}
         {hasProviderLogo && onUseProviderIconChange && (
           <SettingsRow label={t('accounts:useProviderIcon')} description={t('accounts:useProviderIconHint')} htmlFor="useProviderIcon">
             <Switch id="useProviderIcon" checked={useProviderIcon} onCheckedChange={onUseProviderIconChange} disabled={disabled} />

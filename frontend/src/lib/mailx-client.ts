@@ -83,6 +83,11 @@ import type {
   EmailDetail,
   EmailPreviews,
   EmailListQuery,
+  CreateMailHubAccountRequest,
+  MailHubConnectionConfig,
+  MailHubDirectory,
+  RotateMailHubCredentialRequest,
+  VerifyMailHubConnection,
   EmailPage,
   Folder,
   SettingsSnapshot,
@@ -187,6 +192,10 @@ export interface MailxClient {
   confirmOAuthMailbox(request: ConfirmOAuthMailbox): Promise<OAuthSignInResult>
   /** Creates the account from a verified session; only the profile comes from the page. */
   createOAuthAccount(request: CreateOAuthAccount): Promise<Account>
+  mailHubDirectory(accountId: string): Promise<MailHubDirectory>
+  verifyMailHub(request: VerifyMailHubConnection): Promise<MailHubConnectionConfig>
+  createMailHub(request: CreateMailHubAccountRequest): Promise<Account>
+  rotateMailHub(request: RotateMailHubCredentialRequest): Promise<Account>
   /** Abandons a pending or signed-in session and drops its tokens; unknown ones are ignored. */
   cancelOAuthAccount(sessionId: string): Promise<void>
   /** Starts signing an existing OAuth account in again; finish with `finishOAuthReauthorization`. */
@@ -733,6 +742,10 @@ export function createDesktopClient(): MailxClient {
     finishOAuthAccount: (sessionId) => call<OAuthSignInResult>('accounts_oauth_finish', { request: { sessionId } }),
     confirmOAuthMailbox: (request) => call<OAuthSignInResult>('accounts_oauth_confirm_mailbox', { request }),
     createOAuthAccount: (request) => call<Account>('accounts_oauth_create', { request }),
+    mailHubDirectory: (accountId) => call('accounts_mailhub_directory', { accountId }),
+    verifyMailHub: (request) => call('accounts_mailhub_verify', { request }),
+    createMailHub: (request) => call('accounts_mailhub_create', { request }),
+    rotateMailHub: (request) => call('accounts_mailhub_rotate_credential', { request }),
     cancelOAuthAccount: (sessionId) => call<void>('accounts_oauth_cancel', { request: { sessionId } }),
     reauthorizeOAuthAccount: (request) => call<OAuthSessionHandle>('accounts_oauth_reauthorize', { request }),
     finishOAuthReauthorization: (sessionId) => call<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),

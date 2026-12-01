@@ -42,3 +42,7 @@ Each mail account can have its own proxy. If the proxy cannot be reached, MailX 
 ## Letting other AI tools use your mail
 
 MailX can let other AI tools on this computer read and handle your mail. This is off by default. Once on, connected tools can access all accounts, manage drafts, add and export attachments, and send mail directly without asking for each message; they may pass mail content to their own AI provider. They cannot delete mail. Turn it off in Settings to stop access.
+
+## MailHub
+
+When you connect MailHub, MailX contacts the instance URL you enter over HTTPS, using your selected network route. It sends your read-only token to that instance and downloads its mailbox directory and received mail. MailX stores the token in the system credential store and caches mail locally. Revoking the token stops new downloads without erasing downloaded mail.

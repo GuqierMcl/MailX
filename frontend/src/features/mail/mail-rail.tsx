@@ -121,7 +121,7 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
 
   return (
     <div data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
-      <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
+      {onCompose && <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />}
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
         <RailItem

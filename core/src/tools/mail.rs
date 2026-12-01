@@ -570,6 +570,7 @@ fn mail_search(
         limit: Some(limit),
         cursor: input.cursor,
         from_address: input.from_address,
+        mail_hub: None,
         group_senders: false,
     })?;
     Ok(SearchEmailsOutput {

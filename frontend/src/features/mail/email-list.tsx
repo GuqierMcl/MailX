@@ -104,12 +104,14 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   onArchive?: (email: EmailSummary, archive: boolean) => void
   /** Deletes a server message through the existing undo / confirmation flow. */
   onDelete?: (email: EmailSummary) => void
+  isReadOnlyAccount?: (accountId: string) => boolean
   /** Requests confirmation before removing a local-only sent copy. */
   onRemoveLocal?: (email: EmailSummary) => void
   /** Whether local archive is available for this message's current folder. */
   canArchive?: (email: EmailSummary) => boolean
   /** Starts a reply, reply-all or forward from the right-click menu (opens the composer window). */
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
+  scopeControl?: React.ReactNode
   onFilterChange: (filter: ListFilter) => void
   onSelect: (email: EmailSummary) => void
   onLoadMore: () => void
@@ -160,6 +162,7 @@ export function EmailList(props: EmailListProps) {
           </>
         )}
       </div>
+      {!selecting && props.scopeControl}
       {selecting && selection?.truncated && (
         <p className="-mt-1 shrink-0 px-4 pb-1 text-xs text-muted-foreground">{t('mail:selectionLimit')}</p>
       )}
@@ -212,7 +215,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, isReadOnlyAccount, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -285,7 +288,7 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
     <VirtualRows
       sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
-      onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
+      onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} isReadOnlyAccount={isReadOnlyAccount} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} onSelect={onSelect} onLoadMore={onLoadMore}
@@ -358,6 +361,7 @@ type VirtualRowsProps = {
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onDelete?: (email: EmailSummary) => void
+  isReadOnlyAccount?: (accountId: string) => boolean
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
@@ -382,7 +386,7 @@ type VirtualRowsProps = {
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, isReadOnlyAccount, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -649,7 +653,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
                 mailboxLabel={mailboxLabel}
                 onFlag={onFlag}
                 onArchive={onArchive}
-                onDelete={onDelete}
+                onDelete={isReadOnlyAccount?.(email.accountId) ? undefined : onDelete}
                 onRemoveLocal={onRemoveLocal}
                 canArchive={canArchive}
                 verification={verification}
@@ -666,10 +670,10 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
             email={menu.email}
             // A group row is no single message: only its contact items are offered.
             onOpen={menu.email.senderGroup ? undefined : onSelect}
-            onRespond={menu.email.senderGroup ? undefined : onRespond}
+            onRespond={menu.email.senderGroup || isReadOnlyAccount?.(menu.email.accountId) ? undefined : onRespond}
             onFlag={menu.email.senderGroup ? undefined : onFlag}
             onArchive={menu.email.senderGroup ? undefined : onArchive}
-            onDelete={menu.email.senderGroup ? undefined : onDelete}
+            onDelete={menu.email.senderGroup || isReadOnlyAccount?.(menu.email.accountId) ? undefined : onDelete}
             onRemoveLocal={menu.email.senderGroup ? undefined : onRemoveLocal}
             canArchive={canArchive}
             {...(menu.email.senderGroup ? {} : moving)}

@@ -1275,6 +1275,24 @@ fn base_filters(
         filter.add("lower(m.from_address) = ?", address.clone());
         local.add("lower(a.email_address) = ?", address.clone());
     }
+    if let Some(scope) = &query.mail_hub {
+        use crate::MailHubFilter;
+        let mapped = "SELECT 1 FROM mailhub_messages h WHERE h.folder_id = m.folder_id AND h.local_uid = m.uid";
+        match scope {
+            MailHubFilter::Address { address } => filter.add(
+                &format!("EXISTS ({mapped} AND h.received_address = ?)"),
+                address.clone(),
+            ),
+            MailHubFilter::Project { id } => filter.add(
+                &format!("EXISTS ({mapped} AND h.project_id = ?)"),
+                id.clone(),
+            ),
+            MailHubFilter::Unclassified => filter
+                .clauses
+                .push(format!("EXISTS ({mapped} AND h.project_id IS NULL)")),
+        }
+        local.clauses.push("0 = 1".into());
+    }
     let terms = match &query.text {
         Some(text) => super::search_index::parse_query(text)?,
         None => None,

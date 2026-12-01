@@ -1139,15 +1139,16 @@ type EwsSettingsDiscovery = {
 
 发件箱 `serverReply.code` 对 SMTP 保持数字，对 EWS 为 `null`，不伪造 SMTP 返回码。旧持久化数字记录仍可读取，accepted/failed/unknown 状态语义不变。
 
-### MailHub 只读实例账号（内部接线）
+### MailHub 只读实例账号
 
-以下命令只允许可信主窗口，参数均为 `{ request }`；写信窗口、正文和 MCP 无权调用。DTO 来自 `core/src/accounts/types.rs`。当前没有 MailHub 设置入口。
+以下命令只允许可信主窗口；写信窗口、正文和 MCP 无权调用。连接写操作以 `{ request }` 传参。
 
 | IPC | 请求 DTO | 返回 |
 | --- | --- | --- |
 | `accounts_mailhub_verify` | `VerifyMailHubConnection { origin, token, route }` | `MailHubConnectionConfig`，不落盘 |
 | `accounts_mailhub_create` | `CreateMailHubAccountRequest { requestId, connection, profile }`，`connection` 同验证请求 | `Account` |
 | `accounts_mailhub_rotate_credential` | `RotateMailHubCredentialRequest { accountId, expectedRevision, token }` | `Account` |
+| `accounts_mailhub_directory` | `{ accountId }` | `MailHubDirectory { addresses, projects }` |
 
 只接受 HTTPS 来源，无路径、用户信息、查询或片段。通过账号路由调用 `GET /v1/mailbox-client/connection`，不跟随重定向、不在代理失败时直连。新建再次验证服务，不信任 UI 回传的实例信息；同一规范化 `origin` 与 `instanceId` 只允许一个本机账号。新建重试仍验证远端，再按 `requestId`、配置、密钥及初始版本判定重放。拒绝的密钥、实例冲突或不匹配分别报告 `forbidden`、`conflict`，服务、代理与响应失败分别有 `mailHubUnavailable`、`mailHubProxy` 和 `mailHubInvalidResponse`。
 
@@ -1159,7 +1160,7 @@ MailHub 新建、轮换与桌面启动时使用同一个账号同步管理器，
 
 内部接线：`AccountService::mailhub_plan(account_id)` 提供路由及实例、世代、本机 source 和 revision。HTTP 在服务锁外执行；轮询和正文下载均先核对 `Client::connection()` 的实例与世代。提交前重新核对账号版本和 `mailboxSourceId`，旧任务不能写入。`fetch_body`、隔离阅读与附件保存沿用现有接口；未缓存正文按远端投递 ID 获取 MIME 原件，附件从已下载的原件读取。失去远端授权不擦除已下载内容。
 
-目录和类别筛选暂未对外接线。后续从 `mailhub_directory` 读取完整目录快照，从 `mailhub_messages` 读取信封地址和单封邮件归属；目录失败或尚未刷新时也要保留从来信发现的地址。现有邮件列表和搜索仍使用本机收件箱，不新增 IPC 或事件 DTO。
+目录从本机 `mailhub_directory` 的完整快照和 `mailhub_messages` 的投递记录合并。同一地址只显示一次；目录未刷新时仍能看到从来信发现的地址，目录中的空邮箱也会出现。`emails_list` 与 `emails_select` 的 `EmailListQuery` 可用 `mailHub: { kind: "address", address }`、`{ kind: "project", id }` 或 `{ kind: "unclassified" }`，此时 `accountIds` 必须包含恰好一个账号。筛选按单封邮件的信封地址与存储的项目归属应用在搜索和分页之前，不按当前目录绑定重新归类。MailHub 筛选不折叠聚合发件人。
 
 ### 移除本机账号
 

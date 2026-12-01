@@ -17,6 +17,7 @@ type Options = {
   folders: Folder[]
   /** The local archived view, where archiving turns into "move back to inbox". */
   archivedView: boolean
+  canDeleteItem?: (item: SelectedEmail) => boolean
   deleteMany: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Opens the folder picker for the picked messages; absent where moving is not offered. */
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
@@ -31,7 +32,7 @@ type Options = {
  * and flag hooks. After an action the finished messages leave the selection
  * and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, deleteMany, moveMany, canMoveMany, archiveMany, flagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, canDeleteItem, deleteMany, moveMany, canMoveMany, archiveMany, flagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
@@ -53,6 +54,7 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     busy,
     archiveMode: archivedView ? 'unarchive' : 'archive',
     canArchiveItem,
+    canDeleteItem,
     onSelectAll: () => {
       void selection.selectAll(() => client.selectEmails({ ...listQuery, limit: null, cursor: null })).catch((error: unknown) => {
         toast.error(t('mail:selectAllFailed'), { description: errorText(error) })
@@ -65,7 +67,10 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
       (result) => { if (result.failed.length > 0) selection.keep(result.failed) },
     ),
     onArchive: () => run((settle) => void archiveMany(selection.items, !archivedView, canArchiveItem, settle), leaveDone),
-    onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
+    onDelete: () => {
+      const eligible = canDeleteItem ? selection.items.filter(canDeleteItem) : selection.items
+      if (eligible.length > 0) run((settle) => deleteMany(eligible, settle), leaveDone)
+    },
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
   }
@@ -77,7 +82,7 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
  * unread → mark read. With nothing picked the flags rest on "mark as read" and
  * "add star".
  */
-export function selectionAvailability(selection: Pick<ListSelection, 'items' | 'count'>, actions: Pick<SelectionActions, 'busy' | 'canArchiveItem'>) {
+export function selectionAvailability(selection: Pick<ListSelection, 'items' | 'count'>, actions: Pick<SelectionActions, 'busy' | 'canArchiveItem' | 'canDeleteItem'>) {
   const { items, count } = selection
   const none = count === 0 || actions.busy
   const changeable = items.filter((item) => !item.localOnly)
@@ -89,6 +94,6 @@ export function selectionAvailability(selection: Pick<ListSelection, 'items' | '
     anyUnstarred: changeable.length === 0 || changeable.some((item) => !item.isStarred),
     archivable,
     archiveBlocked: count > 0 && archivable === 0,
-    deletable: changeable.length,
+    deletable: actions.canDeleteItem ? changeable.filter(actions.canDeleteItem).length : changeable.length,
   }
 }

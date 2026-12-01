@@ -6,6 +6,7 @@ import { MailxClientError } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { exampleAccount, testClient } from './test-fixtures'
 import { AddAccountDialog } from './add-account-dialog'
+import { MailHubRotate } from './mailhub-connection'
 import { GMAIL_PROVIDER, ICLOUD_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, type MailProvider } from './providers'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
@@ -25,6 +26,50 @@ function fillConnection(dialog: HTMLElement, password = 'synthetic-secret') {
     '收发密码': password,
   })) fireEvent.change(within(dialog).getByLabelText(label), { target: { value } })
 }
+
+it('verifies one MailHub instance before creating an account and never displays its token', async () => {
+  await i18n.changeLanguage('zh-CN')
+  const { client, dialog, onCreated } = renderDialog()
+  const config = { origin: 'https://mail.example.test', name: 'Test Hub', instanceId: 'instance', mailEpoch: 'epoch' }
+  client.verifyMailHub.mockResolvedValue(config)
+  const saved = exampleAccount()
+  client.createMailHub.mockResolvedValue(saved)
+  fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'MailHub' } })
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'MailHub' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+  const token = within(dialog).getByLabelText('只读令牌')
+  expect(token).toHaveAttribute('type', 'password')
+  fireEvent.change(within(dialog).getByLabelText('实例网址（HTTPS）'), { target: { value: config.origin } })
+  fireEvent.change(token, { target: { value: 'test-only-token' } })
+  fireEvent.submit(token.closest('form')!)
+  expect(await within(dialog).findByText(/Test Hub ·/)).toBeVisible()
+  expect(client.createMailHub).not.toHaveBeenCalled()
+  expect(dialog).not.toHaveTextContent('test-only-token')
+  fireEvent.submit(token.closest('form')!)
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith(saved))
+  expect(client.createMailHub).toHaveBeenCalledTimes(1)
+  expect(client.createMailHub.mock.calls[0]?.[0].connection).toEqual(client.verifyMailHub.mock.calls[0]?.[0])
+  expect(token).toHaveValue('')
+})
+
+it('rotates with the saved account revision without reading the old token', async () => {
+  await i18n.changeLanguage('zh-CN')
+  const client = testClient()
+  const account = exampleAccount()
+  const renewed = { ...account, revision: account.revision + 1 }
+  client.rotateMailHub.mockResolvedValue(renewed)
+  const onSaved = vi.fn()
+  render(<MailHubRotate account={account} client={client} disabled={false} onSaved={onSaved} />)
+  await userEvent.click(screen.getByRole('button', { name: '更换令牌' }))
+  const dialog = screen.getByRole('dialog', { name: '更换令牌' })
+  const input = within(dialog).getByLabelText('只读令牌')
+  expect(input).toHaveValue('')
+  expect(input).toHaveAttribute('type', 'password')
+  fireEvent.change(input, { target: { value: 'new-test-only-token' } })
+  await userEvent.click(within(dialog).getByRole('button', { name: '更换令牌' }))
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith(renewed))
+  expect(client.rotateMailHub).toHaveBeenCalledWith({ accountId: account.id, expectedRevision: account.revision, token: 'new-test-only-token' })
+})
 
 async function chooseImap(dialog: HTMLElement) {
   await userEvent.click(within(dialog).getByRole('radio', { name: /IMAP\/SMTP/ }))

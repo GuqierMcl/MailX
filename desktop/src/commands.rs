@@ -25,6 +25,24 @@ struct GetArgs {
     account_id: String,
 }
 
+#[tauri::command]
+pub(crate) async fn accounts_mailhub_directory(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::MailHubDirectory>, ()> {
+    let args = authorize(&window, "accounts_mailhub_directory")
+        .and_then(|_| parse::<GetArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.mailhub_directory(&args.account_id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WriteArgs<T> {

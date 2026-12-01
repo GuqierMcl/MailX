@@ -359,6 +359,12 @@ address: string, };
 
 export type SnippetSegment = { text: string, hit: boolean, };
 
+export type MailHubDirectory = { addresses: Array<string>, projects: Array<MailHubProject>, };
+
+export type MailHubProject = { id: string, name: string, };
+
+export type MailHubFilter = { "kind": "address", address: string, } | { "kind": "project", id: string, } | { "kind": "unclassified" };
+
 export type EmailListQuery = {
 /**
  * `None` searches every account.
@@ -392,7 +398,7 @@ starred: boolean | null, hasAttachment: boolean | null,
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
  */
-fromAddress: string | null,
+fromAddress: string | null, mailHub?: MailHubFilter,
 /**
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.

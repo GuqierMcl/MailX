@@ -706,6 +706,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       session.mailbox = typed
       return { kind: 'verified', emailAddress: typed } satisfies OAuthSignInResult
     },
+    async mailHubDirectory() { return { addresses: [], projects: [] } },
+    async verifyMailHub() { throw new MailxClientError({ code: 'forbidden', message: '', field: null }) },
+    async createMailHub() { throw new MailxClientError({ code: 'forbidden', message: '', field: null }) },
+    async rotateMailHub() { throw new MailxClientError({ code: 'forbidden', message: '', field: null }) },
     async createOAuthAccount({ sessionId, profile }) {
       const session = oauthSessions.signedIn(sessionId)
       if (session.mailbox === null) throw new MailxClientError({ code: 'oauthMailboxRefused', message: '', field: null })

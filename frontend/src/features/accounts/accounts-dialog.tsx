@@ -30,6 +30,7 @@ import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, Ve
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
 import { trustSavedCertificate } from './connection-trust'
 import { ConnectionDetails } from './connection-details'
+import { MailHubRotate } from './mailhub-connection'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
 import { ProfileFields } from './profile-fields'
@@ -290,12 +291,13 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           description={
             <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
               <span>{connectionMethod(account)}</span>
+              {'mailHub' in account && <span className="break-all">{account.mailHub.name} · {account.mailHub.origin} · {t('accounts:mailHubReadOnly')}</span>}
               {problem && <span className="text-destructive">· {problem}</span>}
               <VerificationSummary state={verification.state} />
             </span>
           }
         >
-          {'mailHub' in account ? null : issues.oauth ? (
+          {'mailHub' in account ? <MailHubRotate client={client} account={account} disabled={removing} onSaved={(saved) => { replace(saved); onSaved() }} /> : issues.oauth ? (
             <SignInAgain
               client={client}
               account={account}
@@ -476,6 +478,7 @@ function ProfileEditor({ client, account, onSaved, onPreview, removal }: Profile
           save({ useProviderIcon: next })
         }}
         nameError={nameError}
+        hideSenderName={'mailHub' in account}
         senderName={senderName}
         senderNameError={senderNameError}
         onSenderNameChange={(value) => {
@@ -501,7 +504,7 @@ function ProfileEditor({ client, account, onSaved, onPreview, removal }: Profile
         }}
         syncWindow={syncWindow}
         globalSyncWindow={settings.data?.settings.mail.syncWindow}
-        onSyncWindowChange={(next) => {
+        onSyncWindowChange={'mailHub' in account ? undefined : (next) => {
           setSyncWindow(next)
           save({ syncWindow: next })
         }}
