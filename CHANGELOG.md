@@ -27,7 +27,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🩹 Fixed
 
-- The assistant now uses the context window reported by the selected model, so it can continue longer conversations on providers with larger windows. / 助手现在会使用所选模型报告的上下文长度，支持大窗口的服务商可以继续处理较长的对话。 ([#257](https://github.com/GuqierMcl/MailX/pull/257))
+- The assistant now uses the context window reported by the selected model, so it can continue longer conversations on providers with larger windows. Reselect a model you chose earlier to pick up its window. / 助手现在会使用所选模型报告的上下文长度，支持大窗口的服务商可以继续处理较长的对话。之前选好的模型需要重新选择一次才会生效。 ([#257](https://github.com/GuqierMcl/MailX/pull/257))
 
 ## [0.5.5] - 2026-12-01
 
