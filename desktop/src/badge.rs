@@ -131,8 +131,9 @@ mod imp {
     struct Overlay(std::sync::atomic::AtomicU32);
 
     /// Stores the number, then updates the tray dot and, when the main window
-    /// exists, the taskbar overlay. Without a window there is nothing to
-    /// draw on yet; `reapply_overlay` catches up when it appears.
+    /// exists, the taskbar overlay. Reports whether the overlay was set, so
+    /// with no window the same number is tried again on the next refresh;
+    /// `reapply_overlay` also catches up whenever the window is shown.
     #[cfg(target_os = "windows")]
     async fn apply_badge(app: &AppHandle, count: Option<i64>) -> bool {
         let count = count.map_or(0, |value| u32::try_from(value).unwrap_or(u32::MAX));
@@ -140,17 +141,16 @@ mod imp {
             .0
             .store(count, std::sync::atomic::Ordering::SeqCst);
         crate::tray::set_unread(app, count);
-        reapply_overlay(app);
-        true
+        reapply_overlay(app)
     }
 
     #[cfg(target_os = "windows")]
-    pub(super) fn reapply_overlay(app: &AppHandle) {
+    pub(super) fn reapply_overlay(app: &AppHandle) -> bool {
         let Some(overlay) = app.try_state::<Overlay>() else {
-            return;
+            return false;
         };
         let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-            return;
+            return false;
         };
         let count = overlay.0.load(std::sync::atomic::Ordering::SeqCst);
         let image = crate::unread_icons::overlay(count).map(|pixels| {
@@ -160,7 +160,7 @@ mod imp {
                 crate::unread_icons::SIZE,
             )
         });
-        let _ = window.set_overlay_icon(image);
+        window.set_overlay_icon(image).is_ok()
     }
 
     pub(super) fn refresh(app: &AppHandle) {

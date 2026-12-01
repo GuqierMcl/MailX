@@ -450,11 +450,19 @@ mod windows_icon {
         }
     }
 
-    /// Main thread only. A flash already running just keeps going.
+    /// Main thread only. A flash already running just keeps going. Nothing
+    /// starts while the main window is in front (focus may have arrived
+    /// since the caller checked), without a tray icon, or without pictures.
     pub(super) fn start(app: &AppHandle) {
         let Some(tray) = app.try_state::<TrayState>() else {
             return;
         };
+        if crate::notifications::window_in_front(app)
+            || app.tray_by_id(ID).is_none()
+            || frames().is_none()
+        {
+            return;
+        }
         let state = &tray.windows;
         let generation = {
             let mut flash = state
@@ -485,14 +493,24 @@ mod windows_icon {
                     if current != Some(generation) {
                         return;
                     }
-                    if let Some(frames) = frames() {
-                        let pixels = if lit {
-                            steady(frames, state.unread.load(Ordering::SeqCst))
-                        } else {
-                            &frames.blank
-                        };
-                        set_picture(&handle, frames, pixels);
+                    // The window came forward without a focus event reaching
+                    // us, or the tray went away: the flash has no job left.
+                    let Some(frames) = frames() else {
+                        stop(&handle, state);
+                        return;
+                    };
+                    if crate::notifications::window_in_front(&handle)
+                        || handle.tray_by_id(ID).is_none()
+                    {
+                        stop(&handle, state);
+                        return;
                     }
+                    let pixels = if lit {
+                        steady(frames, state.unread.load(Ordering::SeqCst))
+                    } else {
+                        &frames.blank
+                    };
+                    set_picture(&handle, frames, pixels);
                 });
                 if tick.is_err() {
                     return;

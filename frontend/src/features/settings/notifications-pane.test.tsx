@@ -136,6 +136,12 @@ describe('notification settings', () => {
     await waitFor(() => expect(flash).toHaveAttribute('aria-disabled', 'true'))
   })
 
+  it('shows the Windows set together in a browser preview without a host', async () => {
+    const { dialog } = renderPane()
+    expect(await within(dialog).findByRole('switch', { name: '托盘图标闪烁' })).toBeInTheDocument()
+    expect(within(dialog).getByText('在任务栏图标上显示未读邮件数，托盘图标显示蓝点。')).toBeInTheDocument()
+  })
+
   it('hides the tray flash where the tray cannot flash', async () => {
     const { dialog } = renderPane(testClient([work, home]), { platform: 'macos', trayFlashAvailable: false })
     await within(dialog).findByRole('switch', { name: '显示角标' })

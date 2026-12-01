@@ -41,9 +41,9 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
   const lifecycle = useLifecycle()
   // The desktop host says whether it can show a badge; a browser preview without one shows the group.
   const badgeAvailable = lifecycle ? lifecycle.snapshot?.badgeAvailable === true : true
-  // Only a tray that can flash (Windows) offers it; a browser preview without a host shows it too.
+  // Both read the host; a browser preview without one shows the Windows set, so the flash switch and the badge hint agree.
   const trayFlashAvailable = lifecycle ? lifecycle.snapshot?.trayFlashAvailable === true : true
-  const windows = lifecycle?.snapshot?.platform === 'windows'
+  const windows = lifecycle ? lifecycle.snapshot?.platform === 'windows' : true
   // The mail tree already holds the accounts and refreshes when they change.
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
   if (settings.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>

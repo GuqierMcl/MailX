@@ -995,7 +995,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 ### 托盘图标闪烁
 
-`notifications.trayFlash`（默认关，旧文件缺少该字段时为关）只在 Windows 生效。`NewMail` 到达时，若该开关开、`NewMail::for_delivery` 认为这批邮件会被通知（总开关开、账号未静音），且主窗口不在前台，宿主让托盘图标在当前图标与透明图之间每 500 ms 交替闪烁；已在闪烁时不重复开始。闪烁不受 `whenFocused` 影响，也与是否实际弹出通知无关。以下任一情况停止并恢复静态图标：主窗口获得焦点（包括点击托盘或通知打开窗口）、未读角标的数字变为 0、设置保存后 `trayFlash` 或通知总开关为关。所有图标变更在主线程依次执行，避免闪烁与停止交错。`app_get_lifecycle` 的 `trayFlashAvailable`（仅 Windows 为 true）决定设置页“新邮件通知”分组是否显示“托盘图标闪烁”开关；浏览器预览没有桌面宿主时显示，带 `?platform=` 的预览按所选平台取值。实现见 `desktop/src/tray.rs`。
+`notifications.trayFlash`（默认关，旧文件缺少该字段时为关）只在 Windows 生效。`NewMail` 到达时，若该开关开、`NewMail::for_delivery` 认为这批邮件会被通知（总开关开、账号未静音），且主窗口不在前台，宿主让托盘图标在当前图标与透明图之间每 500 ms 交替闪烁；已在闪烁时不重复开始，开始前在主线程上再确认一次主窗口不在前台，托盘图标不存在或图形无法生成时不开始。闪烁不受 `whenFocused` 影响，也与是否实际弹出通知无关。以下任一情况停止并恢复静态图标：主窗口获得焦点、被显示或重建后显示（从托盘、通知或菜单打开，即使没有焦点变化事件）、每次切换时发现主窗口已在前台或托盘图标已不存在、未读角标的数字变为 0、设置保存后 `trayFlash` 或通知总开关为关。所有图标变更在主线程依次执行，避免闪烁与停止交错。`app_get_lifecycle` 的 `trayFlashAvailable`（仅 Windows 为 true）决定设置页“新邮件通知”分组是否显示“托盘图标闪烁”开关；浏览器预览没有桌面宿主时显示，带 `?platform=` 的预览按所选平台取值。实现见 `desktop/src/tray.rs`。
 
 ### 应用图标未读角标
 
@@ -1003,7 +1003,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 `MailxCore::badge_count(&BadgeSettings) -> u32` 只读本地数据：各账号可选择的收件箱（`role = inbox`）`unreadCount` 之和，即侧边栏统一收件箱显示的同一个数，已扣除本机归档与等待删除的未读邮件；`countsKnown = false` 的收件箱不计入，避免用猜测显示偏小的数；`excludedAccounts` 中的账号不计入；`enabled = false` 时为 0。
 
-**桌面宿主。** `desktop/src/badge.rs` 在后台按需重算，不依赖前端，主窗口隐藏时照常更新。触发：核心就绪、设置保存（`emit_settings_changed`）、`Sync`、`FlagWriteBack`、`MailStateChanged`（本机与 MCP 的已读、归档、取消归档及其撤销）、`Deletions`、`NewMail`、`AccountRemoved`，以及没有核心事件的本机删除、撤销删除和验证码复制后的清理与撤销。多次触发合并为一次：触发后等待约 300 ms 再在阻塞线程池读取，数字未变时不调用系统接口；核心未就绪或设置读取失败时保持图标原样。macOS 与 Linux 上计数为 0 时调用 `set_badge_count(None)` 清除，否则传入实际数字，由系统绘制。Windows 没有系统角标：宿主把数字画成 32×32 的红底白字图标（1–9，超过 9 显示“9+”），用任务栏叠加图标（`set_overlay_icon`）放在主窗口按钮上，为 0 时清除；叠加图标跟随任务栏按钮，窗口隐藏或释放后按钮消失，因此宿主记住最后的数字，主窗口每次获得焦点时重新设置。同一个数字还驱动 Windows 托盘图标：大于 0 时图标右上角加蓝点，提示文字为“MailX · N 封未读”（随界面语言），为 0 时恢复原图标与“MailX”。图形在 `desktop/src/unread_icons.rs` 中由代码绘制，不另存美术资源；托盘图标按系统小图标尺寸（`SM_CXSMICON`，启动时读取）从 256px 应用图标按面积平均缩小后再加蓝点，不交给系统缩放，避免 Logo 笔画糊掉。`app_get_lifecycle` 的 `badgeAvailable` 告诉前端本平台能否显示角标（macOS、Linux、Windows 均为 true），设置页据此决定是否显示“应用图标角标”分组；浏览器预览没有桌面宿主时显示该分组，带 `?platform=` 的预览按所选平台取值。
+**桌面宿主。** `desktop/src/badge.rs` 在后台按需重算，不依赖前端，主窗口隐藏时照常更新。触发：核心就绪、设置保存（`emit_settings_changed`）、`Sync`、`FlagWriteBack`、`MailStateChanged`（本机与 MCP 的已读、归档、取消归档及其撤销）、`Deletions`、`NewMail`、`AccountRemoved`，以及没有核心事件的本机删除、撤销删除和验证码复制后的清理与撤销。多次触发合并为一次：触发后等待约 300 ms 再在阻塞线程池读取，数字未变时不调用系统接口；核心未就绪或设置读取失败时保持图标原样。macOS 与 Linux 上计数为 0 时调用 `set_badge_count(None)` 清除，否则传入实际数字，由系统绘制。Windows 没有系统角标：宿主把数字画成 32×32 的红底白字图标（1–9，超过 9 显示“9+”），用任务栏叠加图标（`set_overlay_icon`）放在主窗口按钮上，为 0 时清除；叠加图标跟随任务栏按钮，窗口隐藏或释放后按钮消失，因此宿主记住最后的数字，主窗口每次显示或获得焦点时重新设置；主窗口不存在时本次应用视为未成功，下次重算时重试。同一个数字还驱动 Windows 托盘图标：大于 0 时图标右上角加蓝点，提示文字为“MailX · N 封未读”（随界面语言），为 0 时恢复原图标与“MailX”。图形在 `desktop/src/unread_icons.rs` 中由代码绘制，不另存美术资源；托盘图标按系统小图标尺寸（`SM_CXSMICON`，启动时读取）从 256px 应用图标按面积平均缩小后再加蓝点，不交给系统缩放，避免 Logo 笔画糊掉。`app_get_lifecycle` 的 `badgeAvailable` 告诉前端本平台能否显示角标（macOS、Linux、Windows 均为 true），设置页据此决定是否显示“应用图标角标”分组；浏览器预览没有桌面宿主时显示该分组，带 `?platform=` 的预览按所选平台取值。
 
 Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 `libunity`，且桌面报告 Unity 启动器接口在运行；Tauri 按 `<productName>.desktop`（即 `MailX.desktop`）定位启动器条目。它与安装包生成的 desktop 文件名是否一致、哪些桌面环境实际显示，尚未实机确认，见[验证指引](../development/validation.md)。
 
