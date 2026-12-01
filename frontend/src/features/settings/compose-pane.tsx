@@ -12,6 +12,7 @@ import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateCompose } from './settings-queries'
 import { SignaturesSection } from './signatures-pane'
+import { TemplatesSection } from './templates-pane'
 
 /** Empty value: no fixed account; views across accounts use the open message's account or the last sender. */
 const AUTOMATIC = '__automatic__'
@@ -78,5 +79,6 @@ export function ComposePane({ client }: { client: MailxClient }) {
       <SettingsSaveError update={update} fields={['undoSendSeconds']} />
     </SettingsGroup>
     <SignaturesSection client={client} />
+    <TemplatesSection client={client} />
   </SettingsPage>
 }

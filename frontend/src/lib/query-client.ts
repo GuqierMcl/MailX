@@ -49,6 +49,11 @@ export const signatureKeys = {
   state: () => [...signatureKeys.all, 'state'] as const,
 }
 
+export const templateKeys = {
+  all: ['templates'] as const,
+  state: () => [...templateKeys.all, 'state'] as const,
+}
+
 /**
  * Drafts and the send queue. Sync rounds never touch them; `mailx://outbox` and
  * `mailx://drafts` events invalidate them (see `features/composer/compose-queries.ts`).

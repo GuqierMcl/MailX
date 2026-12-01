@@ -116,6 +116,7 @@ impl Fixture {
             body_html: String::new(),
             client_mutation_id: id(),
             signature: None,
+            template: None,
         }
     }
 
@@ -125,6 +126,7 @@ impl Fixture {
             kind,
             client_mutation_id: id(),
             signature: None,
+            template: None,
         })
     }
 }
@@ -766,6 +768,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         kind: DraftKind::Reply,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     };
     let first = f.core.create_draft_from(request.clone()).unwrap();
     assert_eq!(
@@ -814,6 +817,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
         kind: DraftKind::Reply,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     };
     let english = f
         .core
@@ -842,6 +846,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
                 kind: DraftKind::Forward,
                 client_mutation_id: id(),
                 signature: None,
+                template: None,
             },
             crate::SupportedLocale::En,
         )
@@ -894,6 +899,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         kind: DraftKind::Reply,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     });
     assert_eq!(code(unknown).0, ErrorCode::NotFound);
     let malformed = f.core.create_draft_from(CreateDraftFromRequest {
@@ -901,6 +907,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         kind: DraftKind::Reply,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     });
     assert_eq!(
         code(malformed),
@@ -1197,6 +1204,7 @@ async fn localized_image_labels_follow_creation_language_and_replay_unchanged() 
             kind,
             client_mutation_id: id(),
             signature: None,
+            template: None,
         };
         let english = f
             .core
@@ -1479,6 +1487,7 @@ async fn forward_carries_non_inline_attachments_only_and_replays_add_nothing() {
         kind: DraftKind::Forward,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     };
     let draft = f.core.create_draft_from(request.clone()).unwrap();
     let [file] = &draft.attachments[..] else {
@@ -2059,6 +2068,7 @@ async fn local_sent_copy_can_be_replied_to_and_forwarded() {
             kind,
             client_mutation_id: id(),
             signature: None,
+            template: None,
         })
     };
     let reply = derive(DraftKind::Reply).unwrap();
@@ -2174,6 +2184,7 @@ async fn local_sent_copy_with_a_missing_or_corrupt_snapshot_is_a_clean_error() {
         kind: DraftKind::Reply,
         client_mutation_id: id(),
         signature: None,
+        template: None,
     });
     assert!(reply.is_err());
 }
@@ -2219,6 +2230,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 kind: DraftKind::Forward,
                 client_mutation_id: id(),
                 signature: None,
+                template: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2264,6 +2276,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 kind: DraftKind::Reply,
                 client_mutation_id: id(),
                 signature: None,
+                template: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2381,6 +2394,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
             kind: DraftKind::Reply,
             client_mutation_id: id(),
             signature: None,
+            template: None,
         })
         .unwrap();
     let sig_pos = reply
@@ -2447,3 +2461,6 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
     assert_eq!(state.signatures.len(), 1);
     assert!(state.account_defaults.is_empty());
 }
+
+#[path = "template_tests.rs"]
+mod template_tests;

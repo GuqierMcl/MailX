@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Draft, DraftAttachmentSummary, DraftKind, DraftOrigin, InlineImage } from '@/generated/accounts'
 import { clientFailure, clientFailureCode, type MailxClient, type ClientFailure } from '@/lib/mailx-client'
 import { recipientsFromAddresses, toMailAddresses, type Recipient } from './address-parse'
-import { draftHtmlIsEmpty } from './draft-html'
+import { draftHtmlIsEmpty, draftIsUntouched } from './draft-html'
 
 /** Typing pauses this long before the draft is written. */
 export const AUTOSAVE_DELAY_MS = 1000
@@ -44,6 +44,19 @@ export function fieldsAreEmpty(fields: EditorFields) {
   return fields.to.length + fields.cc.length + fields.bcc.length === 0 && !fields.subject.trim() && draftHtmlIsEmpty(fields.bodyHtml)
 }
 
+/** The template last applied, and the fingerprint of what the app made (see `Draft.untouchedFingerprint`). */
+export type TemplateStamp = { templateId: string | null; fingerprint: string | null }
+
+/**
+ * No recipients, and nothing written: empty, or (new mail only, as in the core) still exactly what the app put
+ * there, such as an untouched template.
+ */
+export function fieldsAreBlank(fields: EditorFields, stamp: TemplateStamp, kind: DraftKind) {
+  return fieldsAreEmpty(fields) || (
+    kind === 'new' && fields.to.length + fields.cc.length + fields.bcc.length === 0 && draftIsUntouched(fields.subject, fields.bodyHtml, stamp.fingerprint)
+  )
+}
+
 /** Content identity for "changed since the window opened" (recipient chips compare by address). */
 function contentKey(fields: EditorFields) {
   return JSON.stringify([
@@ -81,6 +94,14 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   // User edits and reloads withdraw send confirmation; an acknowledgement that
   // merely canonicalizes HTML must not invalidate the save it just confirmed.
   const [changeToken, setChangeToken] = useState(0)
+  const [templateStamp, setTemplateStamp] = useState<TemplateStamp>({ templateId: null, fingerprint: null })
+  const stamp = useRef<TemplateStamp>({ templateId: null, fingerprint: null })
+  const kindRef = useRef<DraftKind>('new')
+  const applyStamp = useCallback((draft: Draft) => {
+    const next = { templateId: draft.templateId, fingerprint: draft.untouchedFingerprint }
+    stamp.current = next
+    setTemplateStamp(next)
+  }, [])
 
   const latest = useRef<EditorFields | null>(null)
   // The content as it was when the window opened; "不保存" on an existing draft restores it.
@@ -112,11 +133,13 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     failed.current = false
     setFields(next)
     applyAttachments(draft.attachments)
+    applyStamp(draft)
     setChangeToken((value) => value + 1)
+    kindRef.current = draft.kind
     setKind(draft.kind)
     setOrigin(draft.origin)
     setStatus('idle')
-  }, [applyAttachments])
+  }, [applyAttachments, applyStamp])
 
   const setLocked = useCallback((locked: boolean) => {
     lockedRef.current = locked
@@ -216,7 +239,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
                 setFields(canonical)
               }
               const empty = saved.to.length + saved.cc.length + saved.bcc.length === 0 && !saved.subject.trim() && !saved.bodyText.trim()
-              setStatus(empty ? 'idle' : 'saved')
+              setStatus(empty || fieldsAreBlank(latest.current ?? snapshot, stamp.current, kindRef.current) ? 'idle' : 'saved')
             }
           } catch (cause) {
             clearTimeout(slow)
@@ -260,7 +283,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     setFields(next)
     setChangeToken((value) => value + 1)
     // A blank draft is not kept, so don't leave "已保存" up while it waits to save.
-    if (fieldsAreEmpty(next)) setStatus('idle')
+    if (fieldsAreBlank(next, stamp.current, kindRef.current)) setStatus('idle')
     clearTimeout(timer.current)
     timer.current = setTimeout(() => { void runSave() }, AUTOSAVE_DELAY_MS)
   }, [runSave])
@@ -367,23 +390,23 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     [client, draftId, mutateAttachments],
   )
 
-  /** Replaces or removes the draft's signature block after flushing pending edits. */
-  const applySignature = useCallback(async (signatureId: string | null): Promise<Draft | null> => {
+  /**
+   * Runs one command that rewrites the saved body (a signature or template switch) after flushing pending edits,
+   * then takes the body, subject, attachments and template stamp from the answer.
+   */
+  const rewriteBody = useCallback(async (command: (expectedRevision: number) => Promise<Draft>): Promise<Draft | null> => {
     if (detached.current || !alive.current || lockedRef.current || mutating.current) return null
     setAttaching(true)
     const run = (async (): Promise<Draft | null> => {
       const { ok } = await flush()
       if (!ok) throw new DraftUnsavedError()
       try {
-        const draft = await client.applyDraftSignature({
-          draftId,
-          expectedRevision: revision.current,
-          signatureId,
-        })
+        const draft = await command(revision.current)
         if (!alive.current || detached.current) return null
         revision.current = draft.revision
         applyAttachments(draft.attachments)
-        const next = latest.current ? { ...latest.current, bodyHtml: draft.bodyHtml } : fieldsOf(draft)
+        applyStamp(draft)
+        const next = latest.current ? { ...latest.current, subject: draft.subject, bodyHtml: draft.bodyHtml } : fieldsOf(draft)
         latest.current = next
         setFields(next)
         setChangeToken((value) => value + 1)
@@ -403,7 +426,19 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       mutating.current = null
       if (alive.current) setAttaching(false)
     }
-  }, [applyAttachments, client, draftId, flush, reload, setLocked])
+  }, [applyAttachments, applyStamp, flush, reload, setLocked])
+
+  /** Replaces or removes the draft's signature block after flushing pending edits. */
+  const applySignature = useCallback(
+    (signatureId: string | null) => rewriteBody((expectedRevision) => client.applyDraftSignature({ draftId, expectedRevision, signatureId })),
+    [client, draftId, rewriteBody],
+  )
+
+  /** Replaces what the user wrote with a template (`null` clears it); new mail may take the template's subject. */
+  const applyTemplate = useCallback(
+    (templateId: string | null) => rewriteBody((expectedRevision) => client.applyDraftTemplate({ draftId, expectedRevision, templateId })),
+    [client, draftId, rewriteBody],
+  )
 
   /** Retries a failed save now. */
   const retry = useCallback(() => {
@@ -474,6 +509,10 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     addInlineImageBytes,
     removeAttachment,
     applySignature,
+    applyTemplate,
+    templateStamp,
+    /** Whether the draft still holds only what the app made, so a template switch needs no confirmation. */
+    isUntouched: () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint) : false),
     changeToken,
     update,
     flush,
@@ -484,7 +523,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     restoreBaseline,
     markLocked: () => setLocked(true),
     revision: () => revision.current,
-    isEmpty: () => (latest.current ? fieldsAreEmpty(latest.current) && attachmentCount.current === 0 : false),
+    isEmpty: () => (latest.current ? fieldsAreBlank(latest.current, stamp.current, kindRef.current) && attachmentCount.current === 0 : false),
     latest: () => latest.current,
     isAvailable: () => alive.current && !detached.current,
   }

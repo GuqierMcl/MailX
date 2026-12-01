@@ -273,6 +273,8 @@ mod tests {
             account_id: "a".into(),
             kind: DraftKind::New,
             origin: DraftOrigin::User,
+            template_id: None,
+            untouched_fingerprint: None,
             source_email_id: None,
             to: vec![who(Some("李四"), "li@example.org")],
             cc: vec![],

@@ -79,6 +79,13 @@ pub use drafts::signatures::{
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureImage,
     SignaturesState, StagedSignatureImage,
 };
+pub use drafts::templates::{
+    AccountTemplateDefault, AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,
+    MAX_TEMPLATE_HTML_BYTES, MAX_TEMPLATE_IMAGE_BYTES, MAX_TEMPLATE_IMAGES,
+    MAX_TEMPLATE_NAME_BYTES, MAX_TEMPLATES, SaveTemplateFromDraftRequest, SaveTemplateRequest,
+    SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplateDefault, TemplateImage,
+    TemplatesState,
+};
 pub use drafts::types::*;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{

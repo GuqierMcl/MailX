@@ -627,6 +627,8 @@ async fn a_built_message_survives_the_session_and_parses_back() {
         account_id: "a".into(),
         kind: DraftKind::New,
         origin: DraftOrigin::User,
+        template_id: None,
+        untouched_fingerprint: None,
         source_email_id: None,
         to: vec![MailAddress {
             name: Some("李四".into()),

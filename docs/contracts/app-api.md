@@ -258,6 +258,15 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 事件：`mailx://outbox`（载荷 `OutboxChanged`）与 `mailx://drafts`（载荷 `DraftChanged`）发给 main，并发给受影响草稿的 `composer-{draftId}`（若该窗口存在）。`mailx://app-closing` 在明确退出应用时发给每个写信窗口；`mailx://composer-close-requested` 在系统要求关闭某写信窗口时发给它，两者载荷均为 `{ generation: number }`。保存或明确放弃后调用 `composer_close({ force: false, generation })`，取消时调用 composer 专属的 `composer_cancel_close({ generation })`。`mailx://app-close-cancelled` 的同形载荷撤销这一轮关闭；迟到确认不能关闭新一轮窗口。普通关闭不强制超时销毁；整应用等待最多 30 秒，未能安全完成时取消退出并显示主窗口，详见[后台运行与退出](../architecture/desktop-lifecycle.md)。
 
+**发信模板（[发信设计](../architecture/sending.md) 17.10）。** 命令：`templates_list`（两种窗口）、`templates_save` / `templates_delete` / `templates_set_default` / `templates_set_account_default` / `templates_image_preview`（仅 main）、`templates_save_from_draft` 与 `drafts_apply_template`（两种窗口，写信窗口只能指定自己的草稿）。除预览外都返回完整的 `TemplatesState { templates, defaults, accountDefaults }`，改动后向所有窗口发 `mailx://templates-changed`（载荷同上）。模板编辑器的图片沿用 `signatures_add_image` / `signatures_add_image_bytes` 暂存，保存时只留下正文引用的图片。
+
+- `SetDefaultTemplateRequest { kind, templateId | null }` 只接受 `new` / `reply` / `forward`，`replyAll` 返回 `validation`（`field` 为 `kind`）。`SetAccountTemplateRequest { accountId, kind, selection }` 的 `selection` 为 `followDefault` / `none` / `specific`。账号某类型的有效模板：自己的设置，否则（回复全部）与该账号的回复相同，否则全局默认；核心 `TemplatesState::effective_template_id` 与前端 `effectiveTemplateId` 规则一致。
+- `CreateDraftRequest` 与 `CreateDraftFromRequest` 增加可选 `template: DraftTemplateSelection`（`default` / `none` / `specific`）。`default` 在请求自带正文（MCP 或 AI 给了 `bodyHtml`）时不套用；`specific` 放在自带正文之上。模板放在最前面，签名和引用原文在它下面；新邮件的主题为空时取模板主题，回复和转发保留生成的主题。模板图片按草稿复制并换成草稿自己的 Content-ID。
+- `ApplyDraftTemplateRequest { draftId, expectedRevision, templateId | null }` 把签名块与引用（回复的引用开头、转发分隔行）以上的内容换成模板，`null` 换成一个空行，同一事务更新正文、主题、模板图片与 revision，`conflict` / `draftLocked` 与签名切换相同。新邮件的主题为空，或仍是上一个模板给的主题且草稿未改动时，跟随新模板。
+- `SaveTemplateFromDraftRequest { draftId, name }` 保存签名与引用以上的内容和其中的图片；新邮件同时保存主题。调用前前端先保存正文。
+- `Draft` 增加 `templateId` 与 `untouchedFingerprint`。应用生成内容（无自带正文的创建、套用模板）时核心写入指纹，普通保存不改它。草稿与指纹一致即“未改动”：无收件人、无普通附件的未改动草稿算空白（不进草稿列表，关闭时直接删除，启动时清理），写信区切换模板也无需确认。前端 `untouchedFingerprint`（`draft-html.ts`）与核心 `untouched_fingerprint` 用同一规则和共享测试向量。
+- 错误字段：`template.name`、`template.subject`、`template.bodyHtml`、`templates.limit`（最多 100 个模板）。
+
 `composer://files-dropped` 在系统文件拖到 main 或写信窗口上时发给该窗口，载荷 `FileDragEvent { dropId, phase, position, files, folders, images }`：`phase` 为 `enter` / `over` / `drop` / `leave`；`position` 是窗口内的 CSS 像素坐标（`leave` 时为 `null`）；`files` 是可添加的普通文件数，`folders` 是被略过的文件夹等条目数，`images` 表示全部文件按扩展名看都是正文可显示的图片。载荷不含路径。同一次拖动从进入到松手沿用一个 `dropId`，新的拖动替换窗口里未认领的上一次。
 
 ### 文件夹与同步状态

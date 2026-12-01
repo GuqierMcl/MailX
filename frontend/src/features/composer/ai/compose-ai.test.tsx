@@ -22,7 +22,7 @@ const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
 function draft(bodyHtml: string, kind: DraftKind = 'new'): Draft {
   return {
     id: 'd', accountId: 'a', kind, origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '',
-    ...mockDraftBody(bodyHtml), inReplyTo: null, references: null,
+    ...mockDraftBody(bodyHtml), inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null,
     createdAt: 't', updatedAt: 't', revision: 1, attachments: [],
   }
 }
