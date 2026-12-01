@@ -48,6 +48,7 @@ const READ_TOOLS: &[&str] = &[
     "draft_list",
     "draft_read",
     "signatures_list",
+    "templates_list",
     "outbox_read",
     "mail_help",
 ];

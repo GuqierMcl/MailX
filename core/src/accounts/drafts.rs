@@ -55,6 +55,12 @@ fn content_json(content: &DraftContent) -> serde_json::Value {
     })
 }
 
+/// Whether the caller supplied body text or images of its own.
+fn has_written_body(content: &DraftContent) -> bool {
+    !content.body_text.trim().is_empty()
+        || !crate::drafts::body::referenced_cids(&content.body_html).is_empty()
+}
+
 impl AccountService {
     pub(crate) fn check_account(&self, account_id: &str) -> Result<(), AppError> {
         validate_uuid(account_id, "accountId")?;
@@ -128,38 +134,63 @@ impl AccountService {
         })?;
         let canonical = canonical(serde_json::json!({
             "op": "create", "accountId": request.account_id, "content": content_json(&base_content),
-            "signature": request.signature,
+            "signature": request.signature, "template": request.template,
         }))?;
         if let Some(draft) = self.replay(&request.client_mutation_id, &canonical)? {
             return Ok(draft);
         }
         let account_id = self.resolve_account(request.account_id.as_deref(), default_account_id)?;
-        let (content, sig_images) =
+        let has_body = has_written_body(&base_content);
+        // A subject from the caller (a mailto link, an agent) is content too.
+        let app_made = !has_body && base_content.subject.trim().is_empty();
+        let template = self.prepare_template_for_draft(
+            &account_id,
+            DraftKind::New,
+            request.template.as_ref(),
+            has_body,
+        )?;
+        let mut content = base_content;
+        if let Some(template) = &template {
+            content.body_html = if has_body {
+                format!("{}{}", template.body_html, content.body_html)
+            } else {
+                template.body_html.clone()
+            };
+            if content.subject.trim().is_empty() {
+                content.subject = template.subject.clone();
+            }
+        }
+        let sig_images =
             match self.prepare_signature_for_draft(&account_id, request.signature.as_ref())? {
                 Some((block, images)) if !block.is_empty() => {
-                    let mut content = base_content;
                     content.body_html = crate::drafts::body::apply_signature_to_html(
                         &content.body_html,
                         Some(&block),
                         DraftKind::New,
                     );
-                    (validate::normalize(content)?, images)
+                    images
                 }
-                _ => (base_content, Vec::new()),
+                _ => Vec::new(),
             };
+        let content = validate::normalize(content)?;
+        // Content the app made on its own: until it changes, nothing is written.
+        let fingerprint = app_made.then(|| {
+            crate::drafts::body::untouched_fingerprint(&content.subject, &content.body_html)
+        });
         let id = new_id();
         let now = now();
-        let attachments: Vec<NewAttachment<'_>> = sig_images
-            .iter()
-            .map(|img| NewAttachment {
-                id: &img.id,
-                content_id: Some(&img.content_id),
-                file_name: &img.file_name,
-                media_type: &img.media_type,
-                blob: &img.blob,
-                origin: AttachmentOrigin::User,
-            })
-            .collect();
+        let mut attachments: Vec<NewAttachment<'_>> = template
+            .as_ref()
+            .map(|template| template.attachments())
+            .unwrap_or_default();
+        attachments.extend(sig_images.iter().map(|img| NewAttachment {
+            id: &img.id,
+            content_id: Some(&img.content_id),
+            file_name: &img.file_name,
+            media_type: &img.media_type,
+            blob: &img.blob,
+            origin: AttachmentOrigin::User,
+        }));
         self.storage.insert_draft_with(
             &NewDraft {
                 id: &id,
@@ -173,6 +204,8 @@ impl AccountService {
                 now: &now,
                 client_mutation_id: &request.client_mutation_id,
                 canonical: &canonical,
+                template_id: template.as_ref().map(|template| template.id.as_str()),
+                untouched_fingerprint: fingerprint.as_deref(),
             },
             &attachments,
         )
@@ -181,7 +214,7 @@ impl AccountService {
     fn from_canonical(request: &CreateDraftFromRequest) -> Result<String, AppError> {
         canonical(serde_json::json!({
             "op": "createFrom", "emailId": request.email_id, "kind": request.kind.as_str(),
-            "signature": request.signature,
+            "signature": request.signature, "template": request.template,
         }))
     }
 
@@ -295,8 +328,19 @@ impl AccountService {
         // The caller's own text goes above the quoted original, as in the
         // composer. The whole body is sanitized together below.
         let mut content = content;
+        let has_intro = intro_html.is_some_and(|intro| !intro.trim().is_empty());
         if let Some(intro) = intro_html {
             content.body_html = format!("{intro}{}", content.body_html);
+        }
+        // A template goes first, above any supplied text and the quote.
+        let template = self.prepare_template_for_draft(
+            &detail.summary.account_id,
+            request.kind,
+            request.template.as_ref(),
+            has_intro,
+        )?;
+        if let Some(template) = &template {
+            content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
         let sig_images = match self
             .prepare_signature_for_draft(&detail.summary.account_id, request.signature.as_ref())?
@@ -312,6 +356,9 @@ impl AccountService {
             _ => Vec::new(),
         };
         let content = validate::normalize(content)?;
+        let fingerprint = (!has_intro).then(|| {
+            crate::drafts::body::untouched_fingerprint(&content.subject, &content.body_html)
+        });
         let canonical = Self::from_canonical(request)?;
         // The lock was released while the raw MIME was read: an identical
         // request may have created the draft meanwhile.
@@ -335,6 +382,9 @@ impl AccountService {
                 origin: AttachmentOrigin::Forwarded,
             })
             .collect();
+        if let Some(template) = &template {
+            attachments.extend(template.attachments());
+        }
         attachments.extend(sig_images.iter().map(|img| NewAttachment {
             id: &img.id,
             content_id: Some(&img.content_id),
@@ -358,6 +408,8 @@ impl AccountService {
                 now: &now,
                 client_mutation_id: &request.client_mutation_id,
                 canonical: &canonical,
+                template_id: template.as_ref().map(|template| template.id.as_str()),
+                untouched_fingerprint: fingerprint.as_deref(),
             },
             &attachments,
         )?;

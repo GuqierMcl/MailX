@@ -52,7 +52,7 @@ impl StagedSignaturePreviews {
         }
     }
 
-    fn get(&self, id: &str) -> Option<Vec<u8>> {
+    pub(crate) fn get(&self, id: &str) -> Option<Vec<u8>> {
         self.inner
             .lock()
             .ok()

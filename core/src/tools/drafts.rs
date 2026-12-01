@@ -7,7 +7,7 @@ use super::mail::Address;
 use super::spec::{Annotations, AudiencePolicy, ToolCall, ToolSpec, Tools};
 use crate::{
     CreateDraftFromRequest, CreateDraftRequest, Draft, DraftKind, DraftOrigin,
-    DraftSignatureSelection, ErrorCode, MailAddress, UpdateDraftRequest,
+    DraftSignatureSelection, DraftTemplateSelection, ErrorCode, MailAddress, UpdateDraftRequest,
 };
 
 pub const MAX_RECIPIENTS_PER_LIST: usize = 50;
@@ -45,6 +45,12 @@ pub struct CreateDraftInput {
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,
+    /// Template id from templates_list; its content goes above bodyHtml.
+    /// Without it, the account's default template is used only when bodyHtml
+    /// is empty.
+    pub template_id: Option<String>,
+    /// Set to false to start without any template.
+    pub include_template: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -92,6 +98,12 @@ pub struct CreateReplyDraftInput {
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,
+    /// Template id from templates_list; its content goes above bodyHtml.
+    /// Without it, the account's default template for this mode is used only
+    /// when bodyHtml is omitted or empty.
+    pub template_id: Option<String>,
+    /// Set to false to start without any template.
+    pub include_template: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -135,6 +147,47 @@ pub struct AccountDefaultSignatureItem {
 pub struct ListSignaturesOutput {
     pub signatures: Vec<SignatureListItem>,
     pub account_defaults: Vec<AccountDefaultSignatureItem>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListTemplatesInput {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateListItem {
+    pub id: String,
+    pub name: String,
+    /// Subject for new mail; empty when the template sets none.
+    pub subject: String,
+    /// Single-line plain-text preview of the body.
+    pub preview: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateKindOut {
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDefaultTemplateItem {
+    pub account_id: String,
+    pub kind: TemplateKindOut,
+    pub template_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListTemplatesOutput {
+    pub templates: Vec<TemplateListItem>,
+    /// The template each permitted account starts each kind of draft with;
+    /// kinds without one are omitted.
+    pub account_defaults: Vec<AccountDefaultTemplateItem>,
 }
 
 pub(super) fn register(tools: &mut Tools) {
@@ -236,6 +289,92 @@ pub(super) fn register(tools: &mut Tools) {
     .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(list_sigs, signatures_list);
+
+    let list_templates = ToolSpec::new::<ListTemplatesInput, ListTemplatesOutput>(
+        "templates_list",
+        "List email templates",
+        "List the user's saved email templates and which template each permitted account starts new mail, \
+         replies, reply-alls and forwards with. Pass a templateId or includeTemplate: false to draft_create / \
+         draft_reply to override the default. Template text is the user's own wording; fill it in rather than \
+         rewriting it.",
+        Annotations::READ_ONLY,
+    )
+    .requires(&[Action::MailRead])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(list_templates, templates_list);
+}
+
+fn template_selection(
+    include_template: Option<bool>,
+    template_id: Option<String>,
+) -> Result<Option<DraftTemplateSelection>, ToolError> {
+    if include_template == Some(false) {
+        if template_id.is_some() {
+            return Err(ToolError::invalid(
+                "templateId",
+                "cannot set templateId when includeTemplate is false",
+            ));
+        }
+        return Ok(Some(DraftTemplateSelection::None));
+    }
+    if let Some(id) = template_id {
+        if id.is_empty() || id.chars().count() > 64 {
+            return Err(ToolError::invalid("templateId", "invalid"));
+        }
+        return Ok(Some(DraftTemplateSelection::Specific { template_id: id }));
+    }
+    Ok(None)
+}
+
+fn one_line_preview(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn templates_list(
+    call: &ToolCall<'_>,
+    _input: ListTemplatesInput,
+) -> Result<ListTemplatesOutput, ToolError> {
+    let state = call.core.templates_state()?;
+    let mut account_defaults = Vec::new();
+    for account in call.core.accounts()?.list()? {
+        if call.require_account(&account.id).is_err() {
+            continue;
+        }
+        for (kind, out) in [
+            (DraftKind::New, TemplateKindOut::New),
+            (DraftKind::Reply, TemplateKindOut::Reply),
+            (DraftKind::ReplyAll, TemplateKindOut::ReplyAll),
+            (DraftKind::Forward, TemplateKindOut::Forward),
+        ] {
+            if let Some(template_id) = state.effective_template_id(&account.id, kind) {
+                account_defaults.push(AccountDefaultTemplateItem {
+                    account_id: account.id.clone(),
+                    kind: out,
+                    template_id: template_id.to_owned(),
+                });
+            }
+        }
+    }
+    let templates = state
+        .templates
+        .into_iter()
+        .map(|template| TemplateListItem {
+            preview: one_line_preview(&template.body_text),
+            id: template.id,
+            name: template.name,
+            subject: template.subject,
+        })
+        .collect();
+    Ok(ListTemplatesOutput {
+        templates,
+        account_defaults,
+    })
 }
 
 fn origin_of(principal: &Principal) -> DraftOrigin {
@@ -336,14 +475,7 @@ fn signatures_list(
         .signatures
         .into_iter()
         .map(|sig| {
-            let preview: String = sig
-                .body_text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(120)
-                .collect();
+            let preview = one_line_preview(&sig.body_text);
             SignatureListItem {
                 id: sig.id,
                 name: sig.name,
@@ -401,6 +533,7 @@ fn draft_create(
         return Err(ToolError::invalid("clientMutationId", "invalid"));
     }
     let signature = signature_selection(input.include_signature, input.signature_id)?;
+    let template = template_selection(input.include_template, input.template_id)?;
     let to = addresses("to", Some(input.to))?;
     let cc = addresses("cc", input.cc)?;
     let bcc = addresses("bcc", input.bcc)?;
@@ -421,6 +554,7 @@ fn draft_create(
                 .client_mutation_id
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             signature,
+            template,
         },
         &default,
         origin_of(&call.ctx.principal),
@@ -459,6 +593,7 @@ fn draft_reply(
         return Err(ToolError::invalid("clientMutationId", "invalid"));
     }
     let signature = signature_selection(input.include_signature, input.signature_id)?;
+    let template = template_selection(input.include_template, input.template_id)?;
     // Scope first: a missing and an out-of-scope message answer identically,
     // and nothing is written before the check. The reply is sent from the
     // original's own account, which this check has just put in scope.
@@ -473,6 +608,7 @@ fn draft_reply(
                 .client_mutation_id
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             signature,
+            template,
         },
         call.locale(),
         origin_of(&call.ctx.principal),

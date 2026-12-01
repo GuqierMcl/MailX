@@ -2,6 +2,7 @@
 use super::attachments::DraftAttachmentSummary;
 use super::body::{body_text_without_signature, referenced_cids_outside_signature};
 use super::signatures::DraftSignatureSelection;
+use super::templates::DraftTemplateSelection;
 use crate::mail::MailAddress;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -98,27 +99,46 @@ pub struct Draft {
     pub revision: u32,
     pub attachments: Vec<DraftAttachmentSummary>,
     pub origin: DraftOrigin,
+    /// The template last applied to this draft, if it still exists.
+    pub template_id: Option<String>,
+    /// Fingerprint of the content the app produced (at creation or when a
+    /// template was applied). While the draft still matches it, the user has
+    /// not written anything: a new draft counts as blank, and switching
+    /// templates needs no confirmation. `null` once nothing app-made is left
+    /// to compare with, e.g. drafts created with text by MCP.
+    pub untouched_fingerprint: Option<String>,
 }
 
 impl Draft {
-    /// No recipients, no subject, no non-signature body text, and no user
-    /// attachments (inline images referenced only inside a signature block do
-    /// not make an untouched draft non-blank).
+    /// Whether the draft still holds only what the app put there.
+    pub fn is_untouched(&self) -> bool {
+        self.untouched_fingerprint.as_deref().is_some_and(|saved| {
+            saved == super::body::untouched_fingerprint(&self.subject, &self.body_html)
+        })
+    }
+
+    /// No recipients, no user attachments, and either no subject and no
+    /// non-signature body text (inline images referenced only inside a
+    /// signature block do not count), or content still exactly as the app
+    /// made it, such as an untouched template.
     pub fn is_blank(&self) -> bool {
-        if !self.to.is_empty()
-            || !self.cc.is_empty()
-            || !self.bcc.is_empty()
-            || !self.subject.trim().is_empty()
-        {
+        if !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty() {
+            return false;
+        }
+        if self.attachments.iter().any(|item| !item.inline) {
+            return false;
+        }
+        // Only new mail: a reply or forward keeps its quote even when untouched.
+        if self.kind == DraftKind::New && self.is_untouched() {
+            return true;
+        }
+        if !self.subject.trim().is_empty() {
             return false;
         }
         if !body_text_without_signature(&self.body_html)
             .trim()
             .is_empty()
         {
-            return false;
-        }
-        if self.attachments.iter().any(|item| !item.inline) {
             return false;
         }
         referenced_cids_outside_signature(&self.body_html).is_empty()
@@ -160,6 +180,11 @@ pub struct CreateDraftRequest {
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<DraftSignatureSelection>,
+    /// Optional template override; omitted uses the sending account's default
+    /// for this kind of draft.
+    #[serde(default)]
+    #[ts(optional)]
+    pub template: Option<DraftTemplateSelection>,
 }
 
 /// Creates a reply, reply-all or forward draft from a cached message. The
@@ -175,6 +200,11 @@ pub struct CreateDraftFromRequest {
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<DraftSignatureSelection>,
+    /// Optional template override; omitted uses the sending account's default
+    /// for this kind of draft.
+    #[serde(default)]
+    #[ts(optional)]
+    pub template: Option<DraftTemplateSelection>,
 }
 
 /// Replaces the draft's content. Fails with `conflict` unless

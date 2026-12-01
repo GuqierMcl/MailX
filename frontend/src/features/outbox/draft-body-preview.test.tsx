@@ -17,7 +17,7 @@ function exampleDraft(overrides: Partial<Draft> = {}): Draft {
     id: 'draft-one', accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null,
     to: [{ name: 'Lin', address: 'lin@example.com' }], cc: [], bcc: [], subject: 'Saved draft',
     bodyHtml: '<p><strong>Rich draft content</strong></p>', bodyText: 'Rich draft content',
-    inReplyTo: null, references: null, createdAt: '2026-11-07T00:00:00Z', updatedAt: '2026-11-07T00:00:00Z',
+    inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-11-07T00:00:00Z', updatedAt: '2026-11-07T00:00:00Z',
     revision: 2, attachments: [], ...overrides,
   }
 }

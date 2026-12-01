@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::SupportedLocale;
 use crate::drafts::signatures::MAX_SIGNATURE_HTML_BYTES;
+use crate::drafts::templates::MAX_TEMPLATE_HTML_BYTES;
 use crate::drafts::types::DraftKind;
 use crate::error::AppError;
 use uuid::Uuid;
@@ -278,6 +279,149 @@ fn is_forward_divider(node: ego_tree::NodeRef<'_, Node>) -> bool {
         || trimmed == "---------- Forwarded message ----------"
 }
 
+/// Index of the first top-level node of the quoted original: the reply intro
+/// before the last top-level `<blockquote>`, or the forward divider. New mail
+/// and drafts without a quote end at `nodes.len()`.
+fn quote_start(nodes: &[ego_tree::NodeRef<'_, Node>], kind: DraftKind) -> usize {
+    match kind {
+        DraftKind::New => nodes.len(),
+        DraftKind::Reply | DraftKind::ReplyAll => {
+            // Find the last top-level <blockquote> and the non-empty intro paragraph before it.
+            let last_quote = nodes.iter().rposition(|n| {
+                ElementRef::wrap(*n).is_some_and(|el| el.value().name() == "blockquote")
+            });
+            match last_quote {
+                Some(q_idx) => {
+                    if q_idx > 0
+                        && ElementRef::wrap(nodes[q_idx - 1])
+                            .is_some_and(|el| el.value().name() == "p")
+                        && !is_empty_paragraph(nodes[q_idx - 1])
+                    {
+                        q_idx - 1
+                    } else {
+                        q_idx
+                    }
+                }
+                None => nodes.len(),
+            }
+        }
+        DraftKind::Forward => nodes
+            .iter()
+            .position(|n| is_forward_divider(*n))
+            .unwrap_or(nodes.len()),
+    }
+}
+
+/// End of the part of a draft the user writes: the first signature block,
+/// else the start of the quoted original.
+fn user_region_end(nodes: &[ego_tree::NodeRef<'_, Node>], kind: DraftKind) -> usize {
+    nodes
+        .iter()
+        .position(|n| ElementRef::wrap(*n).is_some_and(is_signature_div))
+        .unwrap_or_else(|| quote_start(nodes, kind))
+}
+
+/// What the user wrote: the top-level nodes above the signature and quote,
+/// without trailing empty paragraphs.
+pub(crate) fn user_region_html(body_html: &str, kind: DraftKind) -> String {
+    let document = Html::parse_fragment(body_html);
+    let nodes = top_level_nodes(&document);
+    let mut end = user_region_end(&nodes, kind);
+    while end > 0 && is_empty_paragraph(nodes[end - 1]) {
+        end -= 1;
+    }
+    nodes[..end].iter().map(|n| serialize_subtree(*n)).collect()
+}
+
+/// Replaces what the user wrote with `template_html` (normalized, CIDs
+/// already the draft's own), or with an empty typing line when `None`. The
+/// signature, quote and anything after them stay as they are.
+pub(crate) fn replace_user_region(
+    body_html: &str,
+    template_html: Option<&str>,
+    kind: DraftKind,
+) -> String {
+    let document = Html::parse_fragment(body_html);
+    let nodes = top_level_nodes(&document);
+    let end = user_region_end(&nodes, kind);
+    let template = template_html.map(str::trim).filter(|html| !html.is_empty());
+    let mut out = String::new();
+    match template {
+        Some(html) => {
+            out.push_str(html);
+            if end < nodes.len() {
+                out.push_str("<p></p>");
+            }
+        }
+        None => {
+            out.push_str("<p></p>");
+            if nodes
+                .get(end)
+                .and_then(|n| ElementRef::wrap(*n))
+                .is_some_and(is_signature_div)
+            {
+                out.push_str("<p></p>");
+            }
+        }
+    }
+    for node in &nodes[end..] {
+        out.push_str(&serialize_subtree(*node));
+    }
+    out
+}
+
+/// Characters the untouched fingerprint ignores: whitespace by Unicode and by
+/// JavaScript's `\s`, plus zero-width characters editors leave behind.
+fn fingerprint_ignored(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{feff}' | '\u{200b}' | '\u{85}')
+}
+
+/// A short fingerprint of what the user can change in a draft: the subject,
+/// the body text outside signature blocks, and how many `cid:` images sit
+/// outside them. Whitespace is ignored so an editor round trip keeps it. The
+/// frontend computes the same value (`draft-html.ts`); keep them in step.
+pub(crate) fn untouched_fingerprint(subject: &str, body_html: &str) -> String {
+    let document = Html::parse_fragment(body_html);
+    let mut canonical: String = subject
+        .chars()
+        .filter(|c| !fingerprint_ignored(*c))
+        .collect();
+    canonical.push('\u{1f}');
+    let mut images = 0usize;
+    for node in document.tree.nodes() {
+        match node.value() {
+            Node::Text(text) => {
+                let outside = node
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .is_none_or(|parent| !is_signature_div(parent) && !inside_signature(parent));
+                if outside {
+                    canonical.extend(text.text.chars().filter(|c| !fingerprint_ignored(*c)));
+                }
+            }
+            Node::Element(element)
+                if element.name() == "img"
+                    && element
+                        .attr("src")
+                        .is_some_and(|src| src.starts_with("cid:"))
+                    && ElementRef::wrap(node).is_some_and(|el| !inside_signature(el)) =>
+            {
+                images += 1;
+            }
+            _ => {}
+        }
+    }
+    canonical.push('\u{1f}');
+    canonical.push_str(&images.to_string());
+    // FNV-1a, 64 bit: cheap, stable and easy to mirror in the frontend.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in canonical.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Replaces or removes any existing signature block in `body_html`, or inserts
 /// `signature_block` at the default location for `kind` (end of new mail;
 /// above the quoted original / forward header for replies and forwards).
@@ -323,34 +467,8 @@ pub(crate) fn apply_signature_to_html(
         return body_html.to_owned();
     };
 
-    // No existing signature block: find the insertion index based on draft kind.
-    let insert_at = match kind {
-        DraftKind::New => nodes.len(),
-        DraftKind::Reply | DraftKind::ReplyAll => {
-            // Find the last top-level <blockquote> and the non-empty intro paragraph before it.
-            let last_quote = nodes.iter().rposition(|n| {
-                ElementRef::wrap(*n).is_some_and(|el| el.value().name() == "blockquote")
-            });
-            match last_quote {
-                Some(q_idx) => {
-                    if q_idx > 0
-                        && ElementRef::wrap(nodes[q_idx - 1])
-                            .is_some_and(|el| el.value().name() == "p")
-                        && !is_empty_paragraph(nodes[q_idx - 1])
-                    {
-                        q_idx - 1
-                    } else {
-                        q_idx
-                    }
-                }
-                None => nodes.len(),
-            }
-        }
-        DraftKind::Forward => nodes
-            .iter()
-            .position(|n| is_forward_divider(*n))
-            .unwrap_or(nodes.len()),
-    };
+    // No existing signature block: insert above the quoted original.
+    let insert_at = quote_start(&nodes, kind);
 
     let before_all_empty = nodes[..insert_at].iter().all(|n| is_empty_paragraph(*n));
     let mut out = String::new();
@@ -473,14 +591,27 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
 
 /// Normalizes a standalone signature's HTML body (no nested signature blocks).
 pub(crate) fn normalize_signature(html: &str) -> Result<NormalizedBody, AppError> {
-    if html.len() > MAX_SIGNATURE_HTML_BYTES || html.contains('\0') {
-        return Err(AppError::validation("signature.bodyHtml"));
+    normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml")
+}
+
+/// A template body: the composer whitelist without signature blocks.
+pub(crate) fn normalize_template(html: &str) -> Result<NormalizedBody, AppError> {
+    normalize_fragment(html, MAX_TEMPLATE_HTML_BYTES, "template.bodyHtml")
+}
+
+fn normalize_fragment(
+    html: &str,
+    max_bytes: usize,
+    field: &'static str,
+) -> Result<NormalizedBody, AppError> {
+    if html.len() > max_bytes || html.contains('\0') {
+        return Err(AppError::validation(field));
     }
     let clean = sanitize_with_signature(html, false);
     let document = Html::parse_fragment(&clean);
     let html = serialize(&document, Mode::Draft, None, usize::MAX, None, None);
-    if html.len() > MAX_SIGNATURE_HTML_BYTES {
-        return Err(AppError::validation("signature.bodyHtml"));
+    if html.len() > max_bytes {
+        return Err(AppError::validation(field));
     }
     let text = plain_text(&document, &|_| None)?;
     Ok(NormalizedBody { html, text })

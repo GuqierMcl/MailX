@@ -149,6 +149,12 @@ frontend/src/features/startup/
 
 `0044_ews_trusted_certificate.sql` 为 `ews_connections` 新增可空的 `trusted_certificate`（64 位小写十六进制，仅 `https` 地址可填）。已有行为空。`http` 地址不需要迁移，`url` 列本身没有协议约束。旧版本读不了使用信任证书或 `http` 地址的 Exchange 账号。
 
+### 发信模板
+
+`0045_templates.sql` 新建四张表，不改已有数据：`templates`（名称、仅新邮件使用的主题、正文 HTML 与纯文本、排序）；`template_files`（模板的文件，`inline = 1` 时为带 `content_id` 的内嵌图片，`inline = 0` 留给以后的模板附件，CHECK 保证两者成对；`blob_hash` 纳入启动时的 blob GC 集合）；`template_defaults`（`new` / `reply` / `forward` 各至多一个全局默认，回复全部没有自己的行，跟随回复）；`account_templates`（主键 `(account_id, kind)`，`mode` 为 `none` / `specific`，未记录即跟随默认）。外键引用 `templates(id)` 与 `accounts(id)` 级联删除。
+
+同一迁移给 `drafts` 增加可空的 `template_id`（引用 `templates(id)`，删除模板时置空）与 `untouched_fingerprint`。后者是应用生成草稿内容（创建或套用模板）时，主题、签名块以外的正文文字与 `cid:` 图片数的 64 位 FNV-1a 指纹，忽略空白；草稿仍与它一致时视为用户还没写任何内容。已有草稿两列为空，行为不变。旧版本忽略新列，可以正常读取草稿。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式
