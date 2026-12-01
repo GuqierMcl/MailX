@@ -4,21 +4,26 @@ import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
+import { Radio } from '@base-ui/react/radio'
+import { RadioGroup } from '@base-ui/react/radio-group'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field'
 
 /**
  * Shared building blocks so every settings page has the same rhythm:
- * a padded page, titled groups divided by a rule, and label/control rows.
+ * a soft tinted canvas, titled rounded group cards, and comfortable label/control rows.
  */
+
+export const SETTINGS_CARD_CLASS =
+  'rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none'
 
 /** Scrollable body of one settings page; `footer` sticks to the bottom edge. */
 export function SettingsPage({ children, footer, footerNotice }: { children: ReactNode; footer?: ReactNode; footerNotice?: ReactNode }) {
   return (
-    <div className="flex min-h-full flex-col">
-      <div className="flex flex-col gap-6 px-6 pt-1 pb-6">{children}</div>
+    <div className="flex min-h-full flex-col bg-(--settings-canvas)">
+      <div className="flex flex-col gap-6 px-6 pt-1 pb-7">{children}</div>
       {footer && (
-        <footer className="sticky bottom-0 mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t bg-background px-6 py-3">
+        <footer className="sticky bottom-0 mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-(--settings-divider) bg-(--settings-canvas)/95 px-6 py-3.5 backdrop-blur-xs">
           {footerNotice && <div className="w-full min-w-0">{footerNotice}</div>}
           {footer}
         </footer>
@@ -46,7 +51,7 @@ export function SettingsSaveError<T extends object>({ update, fields, message }:
   return <ErrorNotice message={message ?? t('saveFailedTitle')} detail={errorDetail(update.error)} />
 }
 
-/** A titled group of related settings; consecutive groups are separated by a rule. */
+/** A titled group of related settings presented as an elevated card on the settings canvas. */
 export function SettingsGroup({ title, badge, description, children }: {
   title: ReactNode
   badge?: ReactNode
@@ -54,12 +59,13 @@ export function SettingsGroup({ title, badge, description, children }: {
   children: ReactNode
 }) {
   return (
-    // The rule lives on a wrapper: a fieldset border would run through its legend.
-    <section className="border-t pt-6 first-of-type:border-t-0 first-of-type:pt-0">
-      <FieldSet>
-        <FieldLegend className="flex items-center gap-2">{title}{badge}</FieldLegend>
-        {description && <FieldDescription className="-mt-2">{description}</FieldDescription>}
-        <FieldGroup>{children}</FieldGroup>
+    <section>
+      <FieldSet className="gap-0">
+        <FieldLegend className="mb-2 flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">{title}{badge}</FieldLegend>
+        {description && <FieldDescription className="-mt-1 mb-2.5 px-1 text-xs leading-relaxed text-muted-foreground">{description}</FieldDescription>}
+        <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+          <FieldGroup className="settings-group-body gap-0">{children}</FieldGroup>
+        </div>
       </FieldSet>
     </section>
   )
@@ -67,7 +73,7 @@ export function SettingsGroup({ title, badge, description, children }: {
 
 /**
  * A group that starts folded, for settings most people never need. The header
- * looks like a group title and is the toggle; `summary` stays visible beside it
+ * looks like a card row and is the toggle; `summary` stays visible beside it
  * while folded. The state is not remembered: the group is folded on every visit.
  * A caller that must open it on its own (to show a problem) controls it with
  * `open` and `onOpenChange`.
@@ -82,18 +88,20 @@ export function SettingsDisclosure({ title, summary, open: controlled, onOpenCha
   const [own, setOwn] = useState(false)
   const open = controlled ?? own
   return (
-    <section className="border-t pt-6">
+    <section>
       <Collapsible open={open} onOpenChange={(next) => {
         setOwn(next)
         onOpenChange?.(next)
-      }}>
-        <CollapsibleTrigger className="group/disclosure flex w-full items-center gap-2 rounded-md text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/30">
-          {title}
+      }} className={SETTINGS_CARD_CLASS}>
+        <CollapsibleTrigger className="group/disclosure flex w-full items-center gap-2 rounded-xl px-4 py-3.5 text-left text-sm font-medium outline-none transition-colors hover:bg-foreground/[0.025] focus-visible:ring-2 focus-visible:ring-ring/30">
+          <span>{title}</span>
           {!open && summary && <span className="min-w-0 truncate text-xs font-normal text-muted-foreground">{summary}</span>}
           <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
             className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]/disclosure:rotate-90" />
         </CollapsibleTrigger>
-        <CollapsibleContent className="pt-6"><FieldGroup>{children}</FieldGroup></CollapsibleContent>
+        <CollapsibleContent className="border-t border-(--settings-divider) px-4">
+          <FieldGroup className="settings-group-body gap-0">{children}</FieldGroup>
+        </CollapsibleContent>
       </Collapsible>
     </section>
   )
@@ -112,12 +120,49 @@ export function SettingsRow({ label, description, htmlFor, children }: {
   children?: ReactNode
 }) {
   return (
-    <Field orientation="responsive">
-      <FieldContent>
-        {htmlFor ? <FieldLabel htmlFor={htmlFor}>{label}</FieldLabel> : <FieldTitle>{label}</FieldTitle>}
-        {description && <FieldDescription>{description}</FieldDescription>}
+    <Field data-settings-row="" orientation="responsive" className="gap-x-6 gap-y-2.5 @md/field-group:has-[>[data-slot=field-content]]:items-center">
+      <FieldContent className="gap-1">
+        {htmlFor
+          ? <FieldLabel htmlFor={htmlFor} className="text-sm leading-snug font-medium">{label}</FieldLabel>
+          : <FieldTitle className="text-sm leading-snug font-medium">{label}</FieldTitle>}
+        {description && <FieldDescription className="text-xs leading-relaxed">{description}</FieldDescription>}
       </FieldContent>
       {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
     </Field>
+  )
+}
+
+/** Compact segmented control for 2-4 mutually exclusive settings options. */
+export function SettingsSegmentedControl<T extends string>({
+  ariaLabel,
+  value,
+  options,
+  disabled = false,
+  onChange,
+}: {
+  ariaLabel: string
+  value: T
+  options: readonly { value: T; label: string }[]
+  disabled?: boolean
+  onChange: (value: T) => void
+}) {
+  return (
+    <RadioGroup
+      aria-label={ariaLabel}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next as T)}
+      className="inline-flex rounded-lg bg-muted p-0.5 data-disabled:opacity-50"
+    >
+      {options.map((option) => (
+        <Radio.Root
+          key={option.value}
+          value={option.value}
+          className="inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-xs"
+        >
+          {option.label}
+        </Radio.Root>
+      ))}
+    </RadioGroup>
   )
 }

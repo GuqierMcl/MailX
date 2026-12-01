@@ -103,13 +103,8 @@ function SortableAccountRow({ account, index, active, problem, disabled, reorder
     plugins: controlledSorting,
   })
   return (
-    <SidebarMenuItem ref={ref} className="flex shrink-0 items-center gap-0.5 rounded-md bg-sidebar data-[dragging=true]:z-10 data-[dragging=true]:shadow-md" data-dragging={isDragging}>
-      <button ref={handleRef} type="button" disabled={disabled} aria-disabled={reorderDisabled} aria-describedby={instructionsId}
-        aria-label={t('accounts:reorderAccount', { name: account.displayName })} aria-roledescription={t('accounts:reorderRoleDescription')}
-        className="flex h-8 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-30 disabled:cursor-default disabled:opacity-30">
-        <HugeiconsIcon icon={DragDropVerticalIcon} className="size-4" aria-hidden />
-      </button>
-      <SidebarMenuButton type="button" size="lg" disabled={disabled} isActive={active} title={`${account.emailAddress} · ${providerOf(account.providerId).name}`} onClick={() => onSelect(account.id)}>
+    <SidebarMenuItem ref={ref} className="group/account flex shrink-0 items-center gap-0.5 rounded-lg bg-sidebar data-[dragging=true]:z-10 data-[dragging=true]:shadow-md" data-dragging={isDragging}>
+      <SidebarMenuButton type="button" size="lg" disabled={disabled} isActive={active} title={`${account.emailAddress} · ${providerOf(account.providerId).name}`} onClick={() => onSelect(account.id)} className="rounded-lg">
         <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-5 text-[10px]" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
           <span className="truncate">{account.displayName}</span>
@@ -120,6 +115,11 @@ function SortableAccountRow({ account, index, active, problem, disabled, reorder
         {problem && <span role="img" aria-label={t(problem === 'stopped' ? 'accounts:syncStopped' : 'accounts:syncRetryingShort')}
           className={cn('flex min-w-5 shrink-0 items-center justify-center text-xs font-medium tabular-nums select-none', problem === 'stopped' ? 'text-destructive' : 'text-amber-600 dark:text-amber-400', 'group-data-active/menu-button:text-current')}>!</span>}
       </SidebarMenuButton>
+      <button ref={handleRef} type="button" disabled={disabled} aria-disabled={reorderDisabled} aria-describedby={instructionsId}
+        aria-label={t('accounts:reorderAccount', { name: account.displayName })} aria-roledescription={t('accounts:reorderRoleDescription')}
+        className="flex h-8 w-5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-opacity group-hover/account:opacity-100 group-data-[dragging=true]/account:opacity-100 hover:bg-sidebar-accent focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-sidebar-ring active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-0 disabled:cursor-default disabled:opacity-0">
+        <HugeiconsIcon icon={DragDropVerticalIcon} className="size-3.5" aria-hidden />
+      </button>
     </SidebarMenuItem>
   )
 }

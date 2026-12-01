@@ -55,6 +55,11 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+  /* Settings & account dialog surfaces: soft tinted canvas with crisp elevated group cards,
+     echoing the main window's canvas-and-island hierarchy. */
+  --settings-canvas: oklch(0.974 0 0);
+  --settings-card: oklch(1 0 0);
+  --settings-divider: oklch(0 0 0 / 6%);
   /* AI identity (ai-chat-ui.md 4.6): cyan-blue, blue-violet, magenta. Not tied to the accent colour.
      Light is calmer so it does not go grey on white; dark can be brighter. Decoration and icons only, never text. */
   --ai-1: oklch(0.7 0.13 215);
@@ -94,15 +99,15 @@ body { margin: 0; min-width: 320px; }
   --sidebar-accent: oklch(0.22 0 0);
   --sidebar-border: oklch(1 0 0 / 8%);
 }
-/* Settings dialog navigation: match the main canvas sidebar's calm contrast and crisp active tint. */
+/* Settings & account dialog navigation: distinct calm tone beside the tinted settings canvas. */
 .settings-sidebar {
-  --sidebar: oklch(0.955 0 0);
-  --sidebar-accent: oklch(0.905 0 0);
+  --sidebar: oklch(0.948 0 0);
+  --sidebar-accent: oklch(0.898 0 0);
   --sidebar-border: oklch(0.88 0 0);
 }
 .dark .settings-sidebar {
-  --sidebar: oklch(0.165 0 0);
-  --sidebar-accent: oklch(0.25 0 0);
+  --sidebar: oklch(0.155 0 0);
+  --sidebar-accent: oklch(0.24 0 0);
   --sidebar-border: oklch(1 0 0 / 8%);
 }
 /* With a window material behind the webview the canvas lets it show through; islands stay opaque. */
@@ -211,6 +216,35 @@ html[data-translucent].dark .app-canvas {
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
+  --settings-canvas: oklch(0.13 0 0);
+  --settings-card: oklch(0.185 0 0);
+  --settings-divider: oklch(1 0 0 / 7%);
+}
+
+/* Grouped settings card rhythm: balanced row padding, subtle hairlines between
+   SettingsRow items, and tucked inline notices without stray borders. */
+.settings-group-body > [data-settings-row] {
+  padding-block: 0.875rem;
+}
+.settings-group-body > [data-settings-row]:not(:first-child) {
+  border-top: 1px solid var(--settings-divider);
+}
+.settings-group-body > :not([data-settings-row]) {
+  padding-block: 0.875rem;
+}
+.settings-group-body > :not([data-settings-row]) + :not([data-settings-row]) {
+  padding-top: 0.25rem;
+}
+.settings-group-body > [role="alert"],
+.settings-group-body > [role="status"],
+.settings-group-body > [data-settings-notice] {
+  padding-top: 0;
+  padding-bottom: 0.75rem;
+}
+.settings-group-body > [role="alert"]:first-child,
+.settings-group-body > [role="status"]:first-child,
+.settings-group-body > [data-settings-notice]:first-child {
+  padding-top: 0.875rem;
 }
 
 /* The opened row stays distinct from hover, including while focus is in the

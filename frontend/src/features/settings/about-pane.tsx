@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, UpdateStatusRow } from '@/features/updater/about-updates'
 import type { MailxClient } from '@/lib/mailx-client'
-import { SettingsPage } from './settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 
 const PROJECT_LINKS = [
   { key: 'github', url: 'https://github.com/GuqierMcl/MailX', icon: GithubIcon },
@@ -21,25 +21,29 @@ export function AboutPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
-      <div className="flex items-center gap-4">
+      <div className={`${SETTINGS_CARD_CLASS} flex items-center gap-4 p-4`}>
         <img src={`${import.meta.env.BASE_URL}logo.svg`} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
         <div className="min-w-0">
           <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
           <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
         </div>
       </div>
-      <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-4">
-        <h3 id={`${id}-updates`} className="text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
-        <FieldGroup>
-          <UpdateStatusRow />
-          <AutoUpdateRow client={client} />
-        </FieldGroup>
+      <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
+        <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
+        <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+          <FieldGroup className="settings-group-body gap-0">
+            <UpdateStatusRow />
+            <AutoUpdateRow client={client} />
+          </FieldGroup>
+        </div>
       </section>
       <section aria-labelledby={`${id}-project`} className="flex flex-col gap-2">
-        <h3 id={`${id}-project`} className="text-xs font-medium text-muted-foreground">{t('aboutPage.project')}</h3>
-        <ul className="-mx-2">
-          {PROJECT_LINKS.map((link) => <ProjectLink key={link.key} client={client} link={link} externalId={`${id}-external`} />)}
-        </ul>
+        <h3 id={`${id}-project`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.project')}</h3>
+        <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
+          <ul className="divide-y divide-(--settings-divider)">
+            {PROJECT_LINKS.map((link) => <ProjectLink key={link.key} client={client} link={link} externalId={`${id}-external`} />)}
+          </ul>
+        </div>
         <span id={`${id}-external`} className="sr-only">{t('aboutPage.external')}</span>
       </section>
     </SettingsPage>

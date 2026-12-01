@@ -90,8 +90,8 @@ export function SignInAgain({ client, account, disabled = false, required = fals
   }
 
   return waiting
-    ? <Button variant="outline" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
-    : <Button variant={needed ? 'default' : 'outline'} disabled={disabled || !client.available} onClick={() => void start()}>
+    ? <Button variant="outline" size="sm" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
+    : <Button variant={needed ? 'default' : 'outline'} size="sm" disabled={disabled || !client.available} onClick={() => void start()}>
       {t('accounts:signInAgain')}
     </Button>
 }

@@ -25,13 +25,13 @@ function pushableClient(initial: McpStatus = { state: 'off' }) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('settings dialog navigation', () => {
-  it('groups pages under headings, with 关于 in the application group', () => {
+  it('groups pages under headings, with 关于 at the foot of the navigation', () => {
     const { dialog } = renderMcp(testClient(), { section: 'general' })
     const nav = within(dialog).getByRole('navigation', { name: '设置' })
     const groups = within(nav).getAllByTestId(/^settings-nav-group-/)
     expect(groups.map((group) => group.getAttribute('data-testid'))).toEqual(['settings-nav-group-app', 'settings-nav-group-mail', 'settings-nav-group-integrations'])
     const names = (group: HTMLElement) => within(group).getAllByRole('button').map((button) => button.textContent)
-    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知', '关于'], ['发信', '签名', '联系人', '增强', '安全性', '翻译'], ['AI', 'MCP']])
+    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['发信', '联系人', '增强', '隐私与安全', '翻译'], ['AI', 'MCP']])
     expect(groups.map((group) => group.firstElementChild?.textContent)).toEqual(['应用', '邮件', '集成'])
   })
 

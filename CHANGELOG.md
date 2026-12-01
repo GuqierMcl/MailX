@@ -18,6 +18,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - When the system can't verify a mail server's certificate, you can view it and trust it for that account only; you'll be asked again if it changes. / 邮件服务器的证书无法验证时，可以查看证书并只为这个账号信任它；证书变化后会再次询问。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
 - Incoming and outgoing servers can be set to no encryption after confirming, for servers that don't support it. / 收发服务器可以在确认后设为不加密，用于不支持加密的服务器。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
 
+### ✨ Optimization
+
+- Settings and account windows have a cleaner card layout with visual previews; About opens from the version at the bottom of the sidebar, Signatures moved into Sending, and Security is now Privacy & Security. / 设置与账号窗口改为更清爽的卡片式布局并加入可视化预览；“关于”改从侧栏底部的版本号进入，“签名”并入“发信”，“安全性”改名为“隐私与安全”。 ([#248](https://github.com/GuqierMcl/MailX/pull/248))
+
 ## [0.5.5] - 2026-12-01
 
 ### 🚀 Feature

@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from '@/components/ui/toast'
 import { MailxClientError } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { exampleAccount, testClient } from './test-fixtures'
 import { AddAccountDialog } from './add-account-dialog'
 import { GMAIL_PROVIDER, ICLOUD_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, type MailProvider } from './providers'
+
+vi.mock('@/components/ui/toast', () => ({ toast: { info: vi.fn(), success: vi.fn(), error: vi.fn(), close: vi.fn() } }))
 
 function renderDialog(client = testClient(), accounts = [exampleAccount({ color: '#2563eb' })]) {
   const onClose = vi.fn()
@@ -71,6 +74,7 @@ async function backToProviders(dialog: HTMLElement) {
 }
 
 describe('add account wizard', () => {
+  beforeEach(() => vi.clearAllMocks())
   it('starts with the searchable provider list and shows no connection fields yet', () => {
     const { dialog } = renderDialog()
     expect(within(dialog).getByText('第 1 步，共 3 步')).toBeInTheDocument()
@@ -151,7 +155,7 @@ describe('add account wizard', () => {
   ])('tests and saves %s with the iCloud endpoints and an unchanged app password', async (emailAddress) => {
     const { client, dialog, onCreated } = renderDialog()
     await chooseProvider(dialog, ICLOUD_PROVIDER)
-    expect(within(dialog).getAllByText('应用专用密码')).toHaveLength(2)
+    expect(within(dialog).getAllByText('应用专用密码')).toHaveLength(1)
     expect(within(dialog).getByLabelText('应用专用密码')).toHaveAttribute('placeholder', '输入应用专用密码')
     expect(within(dialog).queryByLabelText('授权码')).not.toBeInTheDocument()
     expect(within(dialog).getByText(ICLOUD_PROVIDER.setup!.description)).toHaveTextContent('双重认证')
@@ -161,7 +165,7 @@ describe('add account wizard', () => {
     fireEvent.change(within(dialog).getByLabelText('邮箱地址'), { target: { value: emailAddress } })
     fireEvent.change(within(dialog).getByLabelText('应用专用密码'), { target: { value: 'abcd-efgh-ijkl-mnop' } })
     await userEvent.click(within(dialog).getByRole('button', { name: '测试登录' }))
-    expect(await within(dialog).findByText('登录验证通过，尚未测试实际投递。')).toBeInTheDocument()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: '登录验证通过，尚未测试实际投递。' }))
     const expected = {
       emailAddress, providerId: 'icloud',
       imap: { host: 'imap.mail.me.com', port: 993, tls: 'implicit', username: emailAddress },
@@ -192,7 +196,7 @@ describe('add account wizard', () => {
     fireEvent.change(within(dialog).getByLabelText('邮箱地址'), { target: { value: emailAddress } })
     fireEvent.change(within(dialog).getByLabelText('应用专用密码'), { target: { value: 'abcdefghijklmnop' } })
     await userEvent.click(within(dialog).getByRole('button', { name: '测试登录' }))
-    expect(await within(dialog).findByText('登录验证通过，尚未测试实际投递。')).toBeInTheDocument()
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('收发均已通过', { description: '登录验证通过，尚未测试实际投递。' }))
     const expected = {
       emailAddress, providerId: 'gmail',
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: emailAddress },
@@ -251,7 +255,7 @@ describe('add account wizard', () => {
     try {
       await act(async () => { await i18n.changeLanguage('en') })
       expect(within(dialog).getByText('Connect iCloud Mail')).toBeInTheDocument()
-      expect(within(dialog).getAllByText('App-specific password')).toHaveLength(2)
+      expect(within(dialog).getAllByText('App-specific password')).toHaveLength(1)
       expect(within(dialog).getByLabelText('App-specific password')).toHaveAttribute('placeholder', 'Enter your app-specific password')
       expect(within(dialog).getByRole('button', { name: 'How to generate an app-specific password' })).toBeInTheDocument()
       expect(dialog).toHaveTextContent('two-factor authentication')
