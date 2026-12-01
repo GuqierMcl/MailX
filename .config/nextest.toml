@@ -13,3 +13,14 @@ fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 10 }
 # Print the slowest tests at the end so regressions are easy to spot.
 final-status-level = "slow"
+
+[profile.ci-platform]
+# The tests a pull request runs on Windows when it touches nothing
+# platform-specific: every crate but the core, the core's integration tests,
+# and the core modules that branch on the platform. Keep in step with
+# `PLATFORM` in scripts/lib/change-scope.mjs, which sends changes to these
+# paths through the full suite on every platform.
+default-filter = "not package(mailx-core) or kind(test) or test(/^(settings|storage|tools::attachments)::/)"
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 10 }
+final-status-level = "slow"
