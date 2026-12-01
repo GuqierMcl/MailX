@@ -1,0 +1,9 @@
+# Build settings shared by every cargo command in this repository. They live
+# here rather than in Cargo.toml so that CI can key its Rust cache on this file
+# alone: a version bump changes Cargo.toml but not how anything is compiled.
+
+# Dependencies are built optimized even in dev and test builds: tests that push
+# megabytes through HTML, MIME and SQLite run several times faster, and the
+# workspace's own crates stay unoptimized for quick rebuilds and debugging.
+[profile.dev.package."*"]
+opt-level = 2

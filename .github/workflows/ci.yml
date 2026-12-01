@@ -205,9 +205,10 @@ jobs:
         with:
           # Keep native artifacts from different Ubuntu releases separate. The
           # action's own key hashes only the dependencies, so a change to the
-          # build profiles in Cargo.toml would restore artifacts built with the
-          # old settings and never save new ones.
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
+          # build profiles in .cargo/config.toml would restore artifacts built
+          # with the old settings and never save new ones. Cargo.toml is left
+          # out: every version bump changes it.
+          key: ${{ matrix.os }}-${{ hashFiles('.cargo/config.toml') }}
           # Pull requests restore main's cache but never save their own, so
           # short-lived branches do not push main's entries out of the quota.
           save-if: ${{ github.ref == 'refs/heads/main' }}
