@@ -203,6 +203,15 @@ jobs:
         with:
           # Keep native artifacts from different Ubuntu releases separate.
           key: ${{ matrix.os }}
+          # Pull requests restore main's cache but never save their own, so
+          # short-lived branches do not push main's entries out of the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # mold links the large test binaries several times faster than the default linker.
+      - uses: rui314/setup-mold@v1
+        if: runner.os == 'Linux'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
@@ -220,7 +229,9 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run types:check
       - run: bun run rust:clippy
-      - run: bun run rust:test
+      # nextest runs every test in its own process across all test binaries and
+      # prints the slowest ones; the workspace has no doctests to run separately.
+      - run: bun run rust:test:ci
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three

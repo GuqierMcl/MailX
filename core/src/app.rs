@@ -138,6 +138,22 @@ struct Closing {
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
+    /// Where the background tasks run.
+    runtime: Handle,
+}
+
+impl Closing {
+    /// Whether the background tasks can make progress while this thread
+    /// waits. On a current-thread runtime they only run when its thread
+    /// yields, and the last clone is normally dropped on that thread (an
+    /// async test), so waiting would only use up the whole deadline. The app
+    /// itself runs on a multi-thread runtime.
+    fn can_wait(&self) -> bool {
+        let current_thread = |handle: &Handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        };
+        !(current_thread(&self.runtime) && Handle::try_current().is_ok_and(|h| current_thread(&h)))
+    }
 }
 
 impl Drop for Closing {
@@ -149,6 +165,9 @@ impl Drop for Closing {
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
+        if !self.can_wait() {
+            return;
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
         while !stopped.iter().all(|task| task.is_finished()) && std::time::Instant::now() < deadline
@@ -253,6 +272,7 @@ impl MailxCore {
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
+                runtime: runtime.clone(),
             }),
             service,
             sync,

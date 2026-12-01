@@ -1,0 +1,15 @@
+# cargo-nextest settings. `cargo test` keeps working; CI runs nextest for
+# per-test timings and better parallelism across test binaries.
+# See docs/development/validation.md.
+
+[profile.default]
+# Flag a test as slow after 30 seconds instead of the default 60.
+slow-timeout = { period = "30s" }
+
+[profile.ci]
+# Report every failure in one run.
+fail-fast = false
+# A hung test fails after 5 minutes instead of holding the job until its timeout.
+slow-timeout = { period = "30s", terminate-after = 10 }
+# Print the slowest tests at the end so regressions are easy to spot.
+final-status-level = "slow"
