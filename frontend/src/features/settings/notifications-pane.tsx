@@ -41,6 +41,9 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
   const lifecycle = useLifecycle()
   // The desktop host says whether it can show a badge; a browser preview without one shows the group.
   const badgeAvailable = lifecycle ? lifecycle.snapshot?.badgeAvailable === true : true
+  // Both read the host; a browser preview without one shows the Windows set, so the flash switch and the badge hint agree.
+  const trayFlashAvailable = lifecycle ? lifecycle.snapshot?.trayFlashAvailable === true : true
+  const windows = lifecycle ? lifecycle.snapshot?.platform === 'windows' : true
   // The mail tree already holds the accounts and refreshes when they change.
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
   if (settings.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
@@ -71,6 +74,12 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
+      {trayFlashAvailable && (
+        <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
+          <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
+            onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
+        </SettingsRow>
+      )}
       <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
         {OWN_SOUNDS.includes(notifications.sound) && (
           <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
@@ -92,7 +101,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
       <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
         <TestNotification client={client} disabled={off} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'trayFlash', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>
@@ -107,7 +116,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <SettingsSaveError update={update} fields={['mutedAccounts']} />
       </SettingsGroup>
     )}
-    {badgeAvailable && <BadgeSettingsGroups client={client} accounts={orderedAccounts} />}
+    {badgeAvailable && <BadgeSettingsGroups client={client} accounts={orderedAccounts} windows={windows} />}
   </SettingsPage>
 }
 
@@ -118,8 +127,8 @@ function AccountLabel({ account }: { account: Account }) {
   </span>
 }
 
-/** The unread number on the app icon, and which accounts it counts. */
-function BadgeSettingsGroups({ client, accounts }: { client: MailxClient; accounts: Account[] }) {
+/** The unread number on the app icon, and which accounts it counts. Windows shows it on the taskbar button and as a tray dot. */
+function BadgeSettingsGroups({ client, accounts, windows }: { client: MailxClient; accounts: Account[]; windows: boolean }) {
   useTranslation()
   const settings = useSettings(client)
   const update = useUpdateBadge(client)
@@ -134,7 +143,7 @@ function BadgeSettingsGroups({ client, accounts }: { client: MailxClient; accoun
   }
   return <>
     <SettingsGroup title={t('settings:appBadge')}>
-      <SettingsRow label={t('settings:appBadgeShow')} description={t('settings:appBadgeHint')} htmlFor="badge.enabled">
+      <SettingsRow label={t('settings:appBadgeShow')} description={windows ? t('settings:appBadgeHintWindows') : t('settings:appBadgeHint')} htmlFor="badge.enabled">
         <Switch id="badge.enabled" checked={badge.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
       </SettingsRow>
       <SettingsSaveError update={update} fields={['enabled']} />

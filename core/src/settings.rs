@@ -224,6 +224,10 @@ pub struct NotificationSettings {
     pub sound: NotificationSound,
     /// Accounts whose new mail never notifies.
     pub muted_accounts: Vec<String>,
+    /// Flash the tray icon when new mail arrives while the MailX window is
+    /// not in front, until the window is opened. Only hosts with a tray that
+    /// can flash use it (Windows).
+    pub tray_flash: bool,
 }
 
 impl Default for NotificationSettings {
@@ -234,6 +238,7 @@ impl Default for NotificationSettings {
             when_focused: false,
             sound: NotificationSound::default(),
             muted_accounts: Vec::new(),
+            tray_flash: false,
         }
     }
 }

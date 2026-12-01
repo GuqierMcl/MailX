@@ -10,16 +10,16 @@ import { SettingsDialog } from './settings-dialog'
 const work = exampleAccount()
 const home = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人', emailAddress: 'lin@x.io' })
 
-function renderPane(client = testClient([work, home]), badgeAvailable?: boolean) {
+function renderPane(client = testClient([work, home]), host?: Partial<LifecycleSnapshot>) {
   client.listFolders.mockResolvedValue([])
   const dialog = <SettingsDialog client={client} target={{ section: 'notifications' }} onClose={() => undefined} />
-  if (badgeAvailable === undefined) render(dialog)
+  if (host === undefined) render(dialog)
   else {
     const lifecycle: LifecycleClient = {
       getSnapshot: vi.fn(), onSnapshot: vi.fn(), resolveClose: vi.fn(), quit: vi.fn(), cancelQuit: vi.fn(),
       confirmQuit: vi.fn(), confirmBackgroundRelease: vi.fn(), cancelBackgroundRelease: vi.fn(), onDesktopAction: vi.fn(), setDesktopReady: vi.fn(),
     }
-    const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false }
+    const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable: true, trayFlashAvailable: true, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false, ...host }
     render(<LifecycleContext.Provider value={{ client: lifecycle, snapshot }}>{dialog}</LifecycleContext.Provider>)
   }
   return { client, dialog: screen.getByRole('dialog', { name: '设置' }) }
@@ -95,14 +95,14 @@ describe('notification settings', () => {
   })
 
   it('hides the app icon badge where the host cannot show one', async () => {
-    const { dialog } = renderPane(testClient([work, home]), false)
+    const { dialog } = renderPane(testClient([work, home]), { badgeAvailable: false })
     await within(dialog).findByRole('switch', { name: '收到新邮件时提醒我' })
     expect(within(dialog).queryByRole('switch', { name: '显示角标' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('group', { name: '计入的账号' })).not.toBeInTheDocument()
   })
 
   it('turns the app icon badge off and on and saves which accounts it counts', async () => {
-    const { client, dialog } = renderPane(testClient([work, home]), true)
+    const { client, dialog } = renderPane(testClient([work, home]), {})
     const show = await within(dialog).findByRole('switch', { name: '显示角标' })
     expect(show).toBeChecked()
     const group = await within(dialog).findByRole('group', { name: '计入的账号' })
@@ -122,6 +122,31 @@ describe('notification settings', () => {
     await userEvent.click(show)
     expect(lastBadge(client)).toEqual({ enabled: false, excludedAccounts: [work.id] })
     await waitFor(() => expect(personal).toHaveAttribute('aria-disabled', 'true'))
+  })
+
+  it('offers a tray flash on Windows: off at first, saved with the section, disabled with notifications', async () => {
+    const { client, dialog } = renderPane(testClient([work, home]), {})
+    const flash = await within(dialog).findByRole('switch', { name: '托盘图标闪烁' })
+    expect(flash).not.toBeChecked()
+    expect(within(dialog).getByText('在任务栏图标上显示未读邮件数，托盘图标显示蓝点。')).toBeInTheDocument()
+    await userEvent.click(flash)
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, trayFlash: true })
+    await waitFor(() => expect(flash).toBeChecked())
+    await userEvent.click(within(dialog).getByRole('switch', { name: '收到新邮件时提醒我' }))
+    await waitFor(() => expect(flash).toHaveAttribute('aria-disabled', 'true'))
+  })
+
+  it('shows the Windows set together in a browser preview without a host', async () => {
+    const { dialog } = renderPane()
+    expect(await within(dialog).findByRole('switch', { name: '托盘图标闪烁' })).toBeInTheDocument()
+    expect(within(dialog).getByText('在任务栏图标上显示未读邮件数，托盘图标显示蓝点。')).toBeInTheDocument()
+  })
+
+  it('hides the tray flash where the tray cannot flash', async () => {
+    const { dialog } = renderPane(testClient([work, home]), { platform: 'macos', trayFlashAvailable: false })
+    await within(dialog).findByRole('switch', { name: '显示角标' })
+    expect(within(dialog).queryByRole('switch', { name: '托盘图标闪烁' })).not.toBeInTheDocument()
+    expect(within(dialog).getByText('在应用图标上显示未读邮件数。')).toBeInTheDocument()
   })
 
   it('sends a test notification and says whether it went out', async () => {

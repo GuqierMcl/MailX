@@ -433,7 +433,7 @@ v9 为旧草稿增加可空 `body_html`；读取旧草稿时由核心把纯文�
 | --- | --- | --- |
 | `Sync(AccountSyncState)` | 账号同步状态变化 | `mailx://sync-state`，前端据修订号重新读取 |
 | `FlagWriteBack(FlagWriteBack)` | 一轮已读 / 星标写回结束 | `mailx://flags` |
-| `NewMail(NewMail)` | 收件箱有新的未读邮件 | 系统通知（见文末“新邮件通知”） |
+| `NewMail(NewMail)` | 收件箱有新的未读邮件 | 系统通知（见文末“新邮件通知”）；Windows 可选托盘闪烁（见“托盘图标闪烁”） |
 | `Previews(EmailPreviews)` | 一批列表预览抓取完成 | `mailx://email-previews`，仅 main 窗口 |
 | `Outbox(OutboxChanged)` | 发送队列项状态变化 | `mailx://outbox`；进入 `accepted` / `failed` / `unknown` 且主窗口不在前台时发系统通知 |
 | `DraftChanged(DraftChanged)` | 草稿创建 / 保存 / 删除，或被队列锁定 / 释放 | `mailx://drafts` |
@@ -981,7 +981,7 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 **判定在核心。** 头部同步每轮对每个文件夹记下此前见过的最大 UID；本轮新存入、UID 高于它的邮件才算“新到达”，再筛掉不在收件箱（`role = inbox`）、已读（例如已在手机上读过）、或收到时间早于 24 小时前（离线多日后补齐的）的邮件。以下情况一律不算新邮件：首次同步一个文件夹；UIDVALIDITY 变化导致整夹重建；补齐 30 天窗口内的旧邮件。首轮为空的收件箱完成之后，下一封到达的邮件可以通知。新邮件按“账号 × 同步轮次 × 文件夹”合并成一个 `NewMail { accountId, accountName, count, messages }`，`messages` 保留本轮全部到达邮件（发件人、主题、时间、邮件 id），供宿主从完整候选中识别验证码；普通摘要仍只列最新的 3 封发件人。已经入库的新邮件即使这一轮后面失败也会通知：游标已越过它们，以后不会再出现。
 
-**设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，发出的内容里就不含发件人和主题，任何宿主（包括以后的 webhook）都不会泄露。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
+**设置也在核心，所有宿主一致。** `notifications` 设置节：`enabled`（默认开）、`showPreview`（默认开）、`whenFocused`（默认关）、`sound`（`system | chime | ding | droplet | bubble | marimba | sparkle | knock | chord | none`，默认 `system`）、`mutedAccounts`（账号 id 列表）、`trayFlash`（默认关，见下文“托盘图标闪烁”）。核心的 `NewMail::for_delivery(&settings)` 统一套用前三项中与内容相关的规则：总开关关闭或账号被静音时什么都不发；关闭预览时把 `messages` 清空，发出的内容里就不含发件人和主题，任何宿主（包括以后的 webhook）都不会泄露。桌面以当前 `effectiveLocale` 调用 `NewMail::summary_localized(locale)` 生成标题和正文：一封时保留发件人与主题，多封时生成当前语言的账号摘要；空主题、计数和摘要模板来自共享资源。`summary()` 保留默认中文的兼容入口。`mutedAccounts` 保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `notifications.mutedAccounts`）；手工编辑出的非法列表加载时整体清空。
 
 **桌面宿主。** Linux 使用 `tauri-plugin-notification`；macOS 与 Windows 上没有按钮的通知（新邮件、发送结果、示例通知，以及验证码相关的提示）走宿主自己的原生路径，因为插件在这两个平台上回报不了点击：macOS 上没有按钮的通知插件不等待点击，Windows 上通知进入操作中心后插件收不到点击。原生路径失败时退回插件。窗口可见、未最小化且处于焦点时，除非开启 `whenFocused`，否则不弹通知（未读数照常更新）。提示音：`system` 由系统通知自带的默认提示音播放；`chime / ding / droplet / bubble / marimba / sparkle / knock / chord` 是 MailX 自带的短音效，在本机合成（几个正弦音加包络，没有音频文件），通知本身静音，由应用经默认输出设备播放，两者不会同时响；`none` 静音。点击通知时窗口被带到前台，并向页面发 `mailx://notification-open`（`{ accountId, emailId | null }`）：只有一封邮件时在阅读区打开它（不改动列表所在的邮箱；当前页面没有阅读区时，例如“此刻”、草稿和发件箱，先切到统一收件箱），多封时切到该账号的收件箱。关闭预览时通知不指向具体邮件。
 
@@ -993,13 +993,17 @@ type ConversationsChanged = { conversationId: string | null; change: "saved" | "
 
 **普通通知的平台差异（来自系统实现，尚未在 Windows / Linux 实机确认）。** macOS：直接用 `mac-notification-sys` 发送并等待点击；开发模式（`tauri dev`）下通知以“终端”的名义发出，真实效果以打包版本为准；每条等待点击的通知占一个线程，直到它被点击、清除或离开通知中心；同时等待的超过 32 条时，之后的通知不再回报点击。Windows：与验证码通知共用按用户注册的协议激活，通知的启动参数只带一个本次运行内有效的随机标识（最多记住 256 条），在屏幕上或操作中心里点击都由正在运行的实例打开对应内容；标识已失效时只把窗口带到前台；MailX 没在运行时点击会正常启动它。Linux：取决于通知服务器，部分服务器不支持声音提示或点击回报；自带音效走 ALSA。
 
+### 托盘图标闪烁
+
+`notifications.trayFlash`（默认关，旧文件缺少该字段时为关）只在 Windows 生效。`NewMail` 到达时，若该开关开、`NewMail::for_delivery` 认为这批邮件会被通知（总开关开、账号未静音），且主窗口不在前台，宿主让托盘图标在当前图标与透明图之间每 500 ms 交替闪烁；已在闪烁时不重复开始，开始前在主线程上再确认一次主窗口不在前台，托盘图标不存在或图形无法生成时不开始。闪烁不受 `whenFocused` 影响，也与是否实际弹出通知无关。以下任一情况停止并恢复静态图标：主窗口获得焦点、被显示或重建后显示（从托盘、通知或菜单打开，即使没有焦点变化事件）、每次切换时发现主窗口已在前台或托盘图标已不存在、未读角标的数字变为 0、设置保存后 `trayFlash` 或通知总开关为关。所有图标变更在主线程依次执行，避免闪烁与停止交错。`app_get_lifecycle` 的 `trayFlashAvailable`（仅 Windows 为 true）决定设置页“新邮件通知”分组是否显示“托盘图标闪烁”开关；浏览器预览没有桌面宿主时显示，带 `?platform=` 的预览按所选平台取值。实现见 `desktop/src/tray.rs`。
+
 ### 应用图标未读角标
 
-**数字与设置在核心，所有宿主一致。** `badge` 设置节：`enabled`（默认开）、`excludedAccounts`（不计入的账号 id 列表，默认空）。旧文件缺少该节时补默认值；`excludedAccounts` 与 `notifications.mutedAccounts` 规则相同：保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `badge.excludedAccounts`），手工编辑出的非法列表加载时整体清空，类型错误的字段单独回到默认值。账号删除后列表中残留的 id 不再匹配任何账号，不影响计数。设置在所有平台保存，包括暂不显示角标的 Windows。
+**数字与设置在核心，所有宿主一致。** `badge` 设置节：`enabled`（默认开）、`excludedAccounts`（不计入的账号 id 列表，默认空）。旧文件缺少该节时补默认值；`excludedAccounts` 与 `notifications.mutedAccounts` 规则相同：保存时去空白、排序、去重，含空项或控制字符返回 `validation`（`field` 为 `badge.excludedAccounts`），手工编辑出的非法列表加载时整体清空，类型错误的字段单独回到默认值。账号删除后列表中残留的 id 不再匹配任何账号，不影响计数。设置在所有平台保存。
 
 `MailxCore::badge_count(&BadgeSettings) -> u32` 只读本地数据：各账号可选择的收件箱（`role = inbox`）`unreadCount` 之和，即侧边栏统一收件箱显示的同一个数，已扣除本机归档与等待删除的未读邮件；`countsKnown = false` 的收件箱不计入，避免用猜测显示偏小的数；`excludedAccounts` 中的账号不计入；`enabled = false` 时为 0。
 
-**桌面宿主。** `desktop/src/badge.rs` 在后台按需重算，不依赖前端，主窗口隐藏时照常更新。触发：核心就绪、设置保存（`emit_settings_changed`）、`Sync`、`FlagWriteBack`、`MailStateChanged`（本机与 MCP 的已读、归档、取消归档及其撤销）、`Deletions`、`NewMail`、`AccountRemoved`，以及没有核心事件的本机删除、撤销删除和验证码复制后的清理与撤销。多次触发合并为一次：触发后等待约 300 ms 再在阻塞线程池读取，数字未变时不调用系统接口；核心未就绪或设置读取失败时保持图标原样。计数为 0 时调用 `set_badge_count(None)` 清除，否则传入实际数字，由系统绘制。只在 macOS（Dock）和 Linux 编译系统调用；其他平台模块不做任何事。`app_get_lifecycle` 的 `badgeAvailable` 告诉前端本平台能否显示角标（macOS、Linux 为 true，其余为 false），设置页据此决定是否显示“应用图标角标”分组；浏览器预览没有桌面宿主时显示该分组，带 `?platform=` 的预览按所选平台取值。
+**桌面宿主。** `desktop/src/badge.rs` 在后台按需重算，不依赖前端，主窗口隐藏时照常更新。触发：核心就绪、设置保存（`emit_settings_changed`）、`Sync`、`FlagWriteBack`、`MailStateChanged`（本机与 MCP 的已读、归档、取消归档及其撤销）、`Deletions`、`NewMail`、`AccountRemoved`，以及没有核心事件的本机删除、撤销删除和验证码复制后的清理与撤销。多次触发合并为一次：触发后等待约 300 ms 再在阻塞线程池读取，数字未变时不调用系统接口；核心未就绪或设置读取失败时保持图标原样。macOS 与 Linux 上计数为 0 时调用 `set_badge_count(None)` 清除，否则传入实际数字，由系统绘制。Windows 没有系统角标：宿主把数字画成 32×32 的红底白字图标（1–9，超过 9 显示“9+”），用任务栏叠加图标（`set_overlay_icon`）放在主窗口按钮上，为 0 时清除；叠加图标跟随任务栏按钮，窗口隐藏或释放后按钮消失，因此宿主记住最后的数字，主窗口每次显示或获得焦点时重新设置；主窗口不存在时本次应用视为未成功，下次重算时重试。同一个数字还驱动 Windows 托盘图标：大于 0 时图标右上角加蓝点，提示文字为“MailX · N 封未读”（随界面语言），为 0 时恢复原图标与“MailX”。图形在 `desktop/src/unread_icons.rs` 中由代码绘制，不另存美术资源；托盘图标按系统小图标尺寸（`SM_CXSMICON`，启动时读取）从 256px 应用图标按面积平均缩小后再加蓝点，不交给系统缩放，避免 Logo 笔画糊掉。`app_get_lifecycle` 的 `badgeAvailable` 告诉前端本平台能否显示角标（macOS、Linux、Windows 均为 true），设置页据此决定是否显示“应用图标角标”分组；浏览器预览没有桌面宿主时显示该分组，带 `?platform=` 的预览按所选平台取值。
 
 Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 `libunity`，且桌面报告 Unity 启动器接口在运行；Tauri 按 `<productName>.desktop`（即 `MailX.desktop`）定位启动器条目。它与安装包生成的 desktop 文件名是否一致、哪些桌面环境实际显示，尚未实机确认，见[验证指引](../development/validation.md)。
 
@@ -1165,7 +1169,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 | 命令 | 参数 | 返回数据 |
 | --- | --- | --- |
-| `app_get_lifecycle` | 空对象 | `{ platform, backgroundAvailable, badgeAvailable, closeRequestId, quitting, quitRequestId, quitTimedOut, revision }` |
+| `app_get_lifecycle` | 空对象 | `{ platform, backgroundAvailable, badgeAvailable, trayFlashAvailable, closeRequestId, quitting, quitRequestId, quitTimedOut, revision }` |
 | `app_resolve_close` | `{ requestId, action: "background" \| "quit" \| "cancel", remember: boolean }` | `null` |
 | `app_quit` | 空对象 | `null`；发起真正退出，不询问关窗偏好 |
 | `app_cancel_quit` | `{ generation?: number \| null }` | `null`；指定代际时仅取消该轮，否则取消当前尚未提交的退出 |

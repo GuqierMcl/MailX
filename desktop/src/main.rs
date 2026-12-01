@@ -30,6 +30,9 @@ mod templates;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
+// Only Windows draws its own unread pictures; tests run everywhere.
+#[cfg(any(target_os = "windows", test))]
+mod unread_icons;
 mod updater;
 mod verification_codes;
 mod window_access;
@@ -251,6 +254,7 @@ fn main() {
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
                         auto_copy::new_mail(&handle, mail);
+                        tray::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
                             mail.clone(),
