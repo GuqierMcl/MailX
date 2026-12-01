@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, FontSize, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
 import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
@@ -26,6 +26,11 @@ const FONT_PREVIEW = '敏捷的棕色狐狸跳过了懒狗 · The quick brown fo
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
   const [fontsOpen, setFontsOpen] = useState(false)
+  const LIST_DENSITY_OPTIONS: { value: ListDensity; label: string }[] = [
+    { value: 'compact', label: t('settings:listDensityCompact') },
+    { value: 'default', label: t('settings:listDensityDefault') },
+    { value: 'comfortable', label: t('settings:listDensityComfortable') },
+  ]
   const PREVIEW_LINE_OPTIONS: { value: PreviewLines; label: string }[] = [
     { value: 'none', label: t('settings:previewNone') },
     { value: 'one', label: t('settings:previewOne') },
@@ -100,6 +105,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         <ReadingModeChoice value={layout.readingMode} onChange={(readingMode) => updateLayout.mutate({ readingMode })} />
         <MailListPreview
           groupByDate={appearance.groupByDate}
+          listDensity={appearance.listDensity}
           previewLines={appearance.previewLines}
           mailboxLabel={appearance.mailboxLabel}
           fontSize={appearance.fontSize}
@@ -117,6 +123,14 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             </SelectContent>
           </Select>
         </SettingsRow>
+        <SettingsRow label={t('settings:listDensity')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:listDensity')}
+            value={appearance.listDensity}
+            options={LIST_DENSITY_OPTIONS}
+            onChange={(listDensity) => change({ listDensity })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:previewLines')}>
           <SettingsSegmentedControl
             ariaLabel={t('settings:previewLines')}
@@ -133,7 +147,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailboxLabel) => change({ mailboxLabel })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
@@ -363,14 +377,22 @@ const PREVIEW_LINE_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   three: 'line-clamp-3',
 }
 
+const PREVIEW_DENSITY: Record<ListDensity, { listGap: string; row: string; avatar: string; contentGap: string }> = {
+  compact: { listGap: 'gap-0.5', row: 'py-1', avatar: 'size-6 text-[10px]', contentGap: 'gap-0' },
+  default: { listGap: 'gap-1', row: 'py-2', avatar: 'size-7 text-[11px]', contentGap: 'gap-0.5' },
+  comfortable: { listGap: 'gap-2', row: 'py-2.5', avatar: 'size-7 text-[11px]', contentGap: 'gap-1' },
+}
+
 /** Live decorative preview reflecting list density, date grouping, mailbox badge, and font size. */
-function MailListPreview({ groupByDate, previewLines, mailboxLabel, fontSize }: {
+function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel, fontSize }: {
   groupByDate: boolean
+  listDensity: ListDensity
   previewLines: PreviewLines
   mailboxLabel: MailboxLabel
   fontSize: FontSize
 }) {
   useTranslation()
+  const density = PREVIEW_DENSITY[listDensity]
   const scale = fontSize === 'small' ? 'text-[11px]' : fontSize === 'large' ? 'text-[13px]' : 'text-xs'
   const rows = [
     {
@@ -402,19 +424,20 @@ function MailListPreview({ groupByDate, previewLines, mailboxLabel, fontSize }: 
         {groupByDate && (
           <p className="mb-1.5 pl-4 text-[11px] font-medium text-muted-foreground">{t('settings:previewGroupToday')}</p>
         )}
-        <div className="flex flex-col gap-1">
+        <div className={cn('flex flex-col', density.listGap)}>
           {rows.map((row, index) => (
             <div
               key={index}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg px-2 py-2',
+                'flex items-center gap-2.5 rounded-lg px-2',
+                density.row,
                 index === 0 && 'bg-(--settings-card) shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-foreground/[0.05] dark:shadow-none',
               )}
             >
               <span className="flex w-2 shrink-0 justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
               </span>
-              <span className="relative flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-medium text-white" style={{ backgroundColor: row.avatarBg }}>
+              <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}
                 {mailboxLabel === 'icon' && (
                   <span
@@ -425,7 +448,7 @@ function MailListPreview({ groupByDate, previewLines, mailboxLabel, fontSize }: 
                   </span>
                 )}
               </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className={cn('flex min-w-0 flex-1 flex-col', density.contentGap)}>
                 <div className="flex items-baseline gap-1.5">
                   <span className="truncate font-medium text-foreground">{row.sender}</span>
                   {mailboxLabel === 'name' && (
