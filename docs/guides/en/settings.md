@@ -10,7 +10,7 @@ Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** fr
 Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
-- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, and choose whether multi-account views show a mailbox name or a small account icon.
+- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable) and **Message preview lines**, and choose whether multi-account views show a mailbox name or a small account icon.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
 
 ## Notifications and unread badge

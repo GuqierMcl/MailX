@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, MailboxLabel, PreviewLines, SnippetSegment } from '@/generated/accounts'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -26,6 +26,40 @@ const PREVIEW_HEIGHT: Record<Exclude<PreviewLines, 'none'>, string> = {
   three: 'h-12',
 }
 
+const ROW_DENSITY: Record<ListDensity, {
+  row: string
+  content: string
+  header: string
+  avatar: string | undefined
+  actions: string
+  groupArrow: string
+}> = {
+  compact: {
+    row: 'py-1.5',
+    content: 'gap-0.5',
+    header: 'gap-0.5',
+    avatar: 'size-7 [&_[data-slot=avatar-fallback]]:text-xs',
+    actions: 'top-0.5',
+    groupArrow: 'bottom-1.5',
+  },
+  default: {
+    row: 'py-2',
+    content: 'gap-1',
+    header: 'gap-0.5',
+    avatar: undefined,
+    actions: 'top-1',
+    groupArrow: 'bottom-2',
+  },
+  comfortable: {
+    row: 'py-3',
+    content: 'gap-2',
+    header: 'gap-1',
+    avatar: undefined,
+    actions: 'top-2',
+    groupArrow: 'bottom-3',
+  },
+}
+
 const ACTION_FADE_MS = 150
 /** Buttons of a freshly shown toolbar ignore the pointer this long, so a click aimed at the row is not caught by them. */
 const ACTION_ARM_MS = 200
@@ -36,6 +70,7 @@ type EmailCardProps = {
   sentView: boolean
   account: Account | null
   selected: boolean
+  listDensity?: ListDensity
   previewLines: PreviewLines
   /** How a multi-account view names the owning mailbox on each row. */
   mailboxLabel?: MailboxLabel
@@ -66,8 +101,9 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, sentView, account, selected: opened, previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, onSelect }: EmailCardProps) {
+export function EmailCard({ email, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, onSelect }: EmailCardProps) {
   useTranslation()
+  const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
   // the same person, so it never shows the account owner on every row.
   const counterpart = sentView ? email.to.addresses[0] ?? email.from : email.from
@@ -235,8 +271,10 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
       data-picked={selectionMode && !group && picked ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
+      data-density={listDensity}
       className={cn(
-        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1 rounded-lg py-3 pr-3 pl-1 text-left text-sm transition-colors focus-within:bg-foreground/5',
+        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1 rounded-lg pr-3 pl-1 text-left text-sm transition-colors focus-within:bg-foreground/5',
+        density.row,
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',
@@ -260,7 +298,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
         className="order-2 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
       >
         <span className="relative shrink-0">
-          <SenderAvatar sender={counterpart} accountId={email.accountId} />
+          <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
           {mailboxBadge && account && (
             <span
               role="img"
@@ -272,8 +310,8 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
             </span>
           )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
-          <div className="flex w-full flex-col gap-1">
+        <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
+          <div className={cn('flex w-full flex-col', density.header)}>
             <div className="flex items-center gap-2 pr-16">
               {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
                   muted, and gives way to the sender before the time ever does. */}
@@ -321,7 +359,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
           <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
         )}
       </div>
-      <div className="order-3 absolute top-2 right-3 flex h-7 items-center justify-end">
+      <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
         <time
           dateTime={email.receivedAt}
           aria-hidden={hideTime || undefined}
@@ -384,7 +422,7 @@ export function EmailCard({ email, sentView, account, selected: opened, previewL
       </div>
       {group && (
         // Out of the flow, so the row keeps the height of any other row.
-        <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className="pointer-events-none absolute right-2 bottom-3 size-4 text-muted-foreground" />
+        <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className={cn('pointer-events-none absolute right-2 size-4 text-muted-foreground', density.groupArrow)} />
       )}
     </div>
   )

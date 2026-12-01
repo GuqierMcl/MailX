@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from '@/test/render'
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { EmailSummary, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import type { EmailSummary, ListDensity, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { testViewport } from '@/test/viewport'
 import { EmailList } from './email-list'
 
@@ -21,6 +21,7 @@ type Options = {
   loadingMore?: boolean
   loadMoreError?: string | null
   selectedId?: string | null
+  listDensity?: ListDensity
   previewLines?: PreviewLines
   groupByDate?: boolean
   weekStartsOn?: WeekStartsOn
@@ -30,12 +31,12 @@ function renderList(emails: EmailSummary[], options: Options = {}) {
   const onLoadMore = vi.fn()
   const onFilterChange = vi.fn()
   const onSelect = vi.fn()
-  const list = (items: EmailSummary[], { hasMore = false, loadingMore = false, loadMoreError = null, selectedId = null, previewLines = 'one', groupByDate, weekStartsOn }: Options) => (
+  const list = (items: EmailSummary[], { hasMore = false, loadingMore = false, loadMoreError = null, selectedId = null, listDensity = 'default', previewLines = 'one', groupByDate, weekStartsOn }: Options) => (
     <EmailList
       title="全部收件箱" emails={items} accounts={null} loading={false}
       syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={false} stale={false} loadMoreError={loadMoreError} error={null}
-      filter="all" search="" selectedId={selectedId} previewLines={previewLines}
+      filter="all" search="" selectedId={selectedId} listDensity={listDensity} previewLines={previewLines}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFilterChange={onFilterChange} onSelect={onSelect} onLoadMore={onLoadMore}
     />
@@ -115,6 +116,26 @@ describe('virtualized mail list', () => {
   it('reserves no preview slot when previews are off', () => {
     renderList([email(0, { preview: '这是预览' })], { previewLines: 'none' })
     expect(rows()[0].querySelector('p')).toBeNull()
+  })
+
+  it('adjusts row padding, avatar size and total list height across density modes', () => {
+    const items = [email(0), email(1), email(2)]
+    const { rerenderList } = renderList(items, { listDensity: 'comfortable', groupByDate: false })
+    const listHeight = () => parseFloat((screen.getByRole('list', { name: '邮件列表' }) as HTMLElement).style.height)
+    const comfortableHeight = listHeight()
+    expect(rows()[0]).toHaveClass('py-3')
+    expect(rows()[0].querySelector('[data-slot="avatar"]')).not.toHaveClass('size-7')
+
+    rerenderList(items, { listDensity: 'default', groupByDate: false })
+    const defaultHeight = listHeight()
+    expect(rows()[0]).toHaveClass('py-2')
+    expect(defaultHeight).toBeLessThan(comfortableHeight)
+
+    rerenderList(items, { listDensity: 'compact', groupByDate: false })
+    const compactHeight = listHeight()
+    expect(rows()[0]).toHaveClass('py-1.5')
+    expect(rows()[0].querySelector('[data-slot="avatar"]')).toHaveClass('size-7')
+    expect(compactHeight).toBeLessThan(defaultHeight)
   })
 })
 

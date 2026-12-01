@@ -1,3 +1,4 @@
+import type { DraftSummary, OutboxItem } from '@/generated/accounts'
 import { render, screen } from '@/test/render'
 import { describe, expect, it } from 'vitest'
 import { DraftPlaceholder, OutboxPlaceholder } from './compose-details'
@@ -34,5 +35,64 @@ describe('empty states fill their pane', () => {
     render(<><DraftPlaceholder /><OutboxPlaceholder /></>)
     fillsPane(screen.getByText('未选择草稿'))
     fillsPane(screen.getByText('未选择邮件'))
+  })
+})
+
+describe('compose lists follow list density', () => {
+  const draft: DraftSummary = {
+    id: 'draft-1',
+    accountId: 'acc-1',
+    kind: 'new',
+    sourceEmailId: null,
+    to: [{ name: 'Alice', address: 'alice@example.com' }],
+    subject: '草稿主题',
+    preview: '正文摘要',
+    revision: 1,
+    origin: 'user',
+    updatedAt: '2026-12-01T08:00:00Z',
+  }
+  const outboxItem: OutboxItem = {
+    id: 'outbox-1',
+    draftId: 'draft-1',
+    accountId: 'acc-1',
+    senderEmailAddress: 'me@example.com',
+    messageId: '<msg-1@example.com>',
+    subject: '待发主题',
+    recipients: ['bob@example.com'],
+    recipientCount: 1,
+    state: 'queued',
+    notBefore: '2026-12-01T08:00:00Z',
+    dataStartedAt: null,
+    attempts: 0,
+    nextAttemptAt: null,
+    firstQueuedAt: '2026-12-01T08:00:00Z',
+    error: null,
+    acceptedAt: null,
+    serverReply: null,
+    serverCopyMessageId: null,
+    resolution: null,
+    supersededBy: null,
+    createdAt: '2026-12-01T08:00:00Z',
+    updatedAt: '2026-12-01T08:00:00Z',
+  }
+
+  it.each([
+    ['compact', 'gap-0.5', 'py-1.5'],
+    ['default', 'gap-1', 'py-2'],
+    ['comfortable', 'gap-2', 'py-3'],
+  ] as const)('applies %s spacing to DraftList and OutboxList', (listDensity, listGap, rowPadding) => {
+    const { rerender } = render(
+      <DraftList drafts={[draft]} loading={false} error={null} accounts={null} selectedId={null} listDensity={listDensity} onSelect={() => undefined} />,
+    )
+    expect(screen.getByRole('list', { name: '草稿列表' })).toHaveClass(listGap)
+    expect(screen.getByRole('listitem')).toHaveAttribute('data-density', listDensity)
+    expect(screen.getByRole('listitem')).toHaveClass(rowPadding)
+
+    rerender(
+      <OutboxList items={[outboxItem]} loading={false} error={null} accounts={null} selectedId={null} listDensity={listDensity} onSelect={() => undefined} />,
+    )
+    expect(screen.getByRole('list', { name: '发件箱列表' })).toHaveClass(listGap)
+    expect(screen.getByRole('listitem')).toHaveAttribute('data-density', listDensity)
+    expect(screen.getByRole('listitem')).toHaveClass(rowPadding)
   })
 })
