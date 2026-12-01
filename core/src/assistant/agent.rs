@@ -43,7 +43,7 @@ use crate::{
 pub(crate) const MAX_TURNS: usize = 20;
 /// Tool calls run per model turn; more get an error result.
 pub(crate) const MAX_TOOL_CALLS_PER_TURN: usize = 8;
-/// Assumed context window when the catalog does not know the model.
+/// Assumed context window when the selected model has no known limit.
 pub(crate) const DEFAULT_CONTEXT_TOKENS: u32 = 32_000;
 /// A conversation stops growing at this share of the window.
 const CONTEXT_SHARE_PERCENT: u64 = 80;

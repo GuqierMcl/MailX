@@ -486,6 +486,33 @@ async fn model_lists_are_labelled_from_the_catalog() {
 }
 
 #[tokio::test]
+async fn selecting_a_listed_model_uses_the_providers_window_for_chat() {
+    let f = fixture();
+    write_catalog(&f, now()); // gpt-a has a 400,000-token catalog window.
+    let server = mock_http(|_| {
+        MockReply::json(200, r#"{"data":[{"id":"gpt-a","context_length":1048576}]}"#)
+    })
+    .await;
+    for provider in ["custom", "openai"] {
+        let mut connection = request(&server.url(), None, true);
+        connection.provider_id = provider.into();
+        let saved = f.service.save_connection(connection).await.unwrap();
+        let model = saved.models.unwrap().pop().unwrap();
+        let selected = AiModelRef {
+            connection_id: saved.connection_id,
+            model_id: model.id,
+            name: model.name,
+            context_length: model.context_length,
+            output_length: model.output_length,
+            tool_call: model.tool_call,
+        };
+        f.service.set_default_model(Some(selected)).await.unwrap();
+        let target = f.service.assistant_target().await.unwrap();
+        assert_eq!(target.context_length, Some(1_048_576));
+    }
+}
+
+#[tokio::test]
 async fn unsupported_empty_and_failed_lists_do_not_replace_presets() {
     let f = fixture();
     write_catalog(&f, now());

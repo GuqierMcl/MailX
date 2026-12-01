@@ -45,8 +45,8 @@ fn known<'a>(catalog: Option<&'a CatalogProvider>, id: &str) -> Option<&'a Catal
 }
 
 /// The provider's list, with the catalog's names and limits filled in. Models
-/// the catalog says do not output text are dropped. The provider's own name
-/// wins when it gives one.
+/// the catalog says do not output text are dropped. The provider's name and
+/// context window take precedence when supplied.
 pub(crate) fn enrich(
     listed: Vec<ProviderModel>,
     catalog: Option<&CatalogProvider>,
@@ -63,7 +63,9 @@ pub(crate) fn enrich(
                     .name
                     .or_else(|| extra.map(|extra| extra.name.clone()))
                     .unwrap_or_else(|| model.id.clone()),
-                context_length: extra.and_then(|extra| extra.context),
+                context_length: model
+                    .context_length
+                    .or_else(|| extra.and_then(|m| m.context)),
                 output_length: extra.and_then(|extra| extra.output),
                 tool_call: extra.and_then(|extra| extra.tool_call),
                 owned_by: model.owned_by,
