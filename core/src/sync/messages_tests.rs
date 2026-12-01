@@ -558,27 +558,55 @@ async fn search_without_enumeration_completes_for_an_explicitly_empty_folder() {
 }
 
 #[tokio::test]
-async fn search_without_enumeration_preserves_cache_without_a_confirmed_empty_folder() {
+async fn search_without_enumeration_reads_as_no_matches_in_a_folder_with_mail() {
+    // iCloud: a folder with mail answers a search with no matches by a bare
+    // tagged OK, both for the window and for FLAGGED.
+    let fixture = fixture();
+    let mut first = commands(21, &[2]);
+    first.last_mut().unwrap().1 = "{tag} OK SEARCH completed\r\n".into();
+    add_headers(&mut first, &[(2, "Kept")]);
+    run(&fixture, first, true).await.unwrap();
+
+    let mut script = commands(21, &[2]);
+    script.last_mut().unwrap().1 = "{tag} OK SEARCH completed\r\n".into();
+    script.push((
+        "UID FETCH 2 (UID FLAGS)".into(),
+        "* 1 FETCH (UID 2 FLAGS ())\r\n{tag} OK\r\n".into(),
+    ));
+    run(&fixture, script, true).await.unwrap();
+    let page = fixture
+        .service
+        .lock()
+        .unwrap()
+        .list_emails(&EmailListQuery::default())
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].subject, "Kept");
+
+    // No window matches either: the folder still finishes its round.
+    let mut script = commands(21, &[]);
+    script[3].1 = "* 17 EXISTS\r\n* OK [UIDVALIDITY 21] generation\r\n* OK [UIDNEXT 100] next\r\n{tag} OK [READ-ONLY] examined\r\n".into();
+    script.last_mut().unwrap().1 = "{tag} OK SEARCH completed\r\n".into();
+    script.push((
+        "UID SEARCH FLAGGED".into(),
+        "{tag} OK SEARCH completed\r\n".into(),
+    ));
+    run(&fixture, script, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn search_without_enumeration_preserves_cache_when_the_folder_was_replaced() {
     let fixture = fixture();
     let mut first = commands(21, &[2]);
     add_headers(&mut first, &[(2, "Preserved")]);
     run(&fixture, first, true).await.unwrap();
 
-    for (examine_count, search_response) in [
-        ("", "{tag} OK searched\r\n"),
-        ("* 1 EXISTS\r\n", "{tag} OK searched\r\n"),
-        ("* 0 EXISTS\r\n", "* 1 EXISTS\r\n{tag} OK searched\r\n"),
-        (
-            "* 0 EXISTS\r\n",
-            "* OK [UIDVALIDITY 22] generation\r\n{tag} OK searched\r\n",
-        ),
-        ("* 0 EXISTS\r\n", "{tag} OK [UIDVALIDITY 22] searched\r\n"),
+    for search_response in [
+        "* OK [UIDVALIDITY 22] generation\r\n{tag} OK searched\r\n",
+        "{tag} OK [UIDVALIDITY 22] searched\r\n",
     ] {
-        // A STATUS count of zero is insufficient without the current selection.
         let mut script = commands(21, &[]);
-        script[3].1 = format!(
-            "{examine_count}* OK [UIDVALIDITY 21] generation\r\n* OK [UIDNEXT 100] next\r\n{{tag}} OK [READ-ONLY] examined\r\n"
-        );
+        script[3].1 = "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] generation\r\n* OK [UIDNEXT 100] next\r\n{tag} OK [READ-ONLY] examined\r\n".into();
         script.last_mut().unwrap().1 = search_response.into();
         assert!(run(&fixture, script, false).await.is_err());
 
@@ -764,7 +792,6 @@ async fn unresolved_flags_keep_last_known_state_and_the_folder_still_completes()
 async fn unsuccessful_targeted_search_preserves_cached_messages_and_flags() {
     for response in [
         "{tag} NO search unavailable\r\n",
-        "{tag} OK no enumeration\r\n",
         "* SEARCH 5\r\n{tag} OK searched\r\n",
     ] {
         let fixture = fixture();
