@@ -632,6 +632,23 @@ async fn failed_item(fx: &Fx) -> (Draft, OutboxItem) {
     let draft = attached(fx, &fx.draft(&account), "a.bin", b"bytes");
     let item = fx.queue(&draft, 0);
     let failed = fx.reaches(&item.id, OutboxState::Failed).await;
+    // The worker commits `Failed` before it announces it and then unlocks the
+    // draft, so wait for the unlock: a test that counts events from here on
+    // must not see the failure's own events.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let unlocked = || {
+        fx.events.lock().unwrap().iter().any(|event| {
+            matches!(
+                event,
+                CoreEvent::DraftChanged(changed)
+                    if changed.draft_id == draft.id && changed.change == DraftChange::Unlocked
+            )
+        })
+    };
+    while !unlocked() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(unlocked(), "the failure unlocks the draft");
     (draft, failed)
 }
 
