@@ -2,24 +2,32 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
-import type { Account, DraftSummary, OutboxItem } from '@/generated/accounts'
+import type { Account, DraftSummary, ListDensity, OutboxItem } from '@/generated/accounts'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { formatListTime } from '@/features/mail/format'
 import { recipientsPreview, STATE_LABELS } from './outbox-text'
 
-type RowProps = { selected: boolean; onSelect: () => void; children: React.ReactNode }
+const LIST_DENSITY_STYLES: Record<ListDensity, { listGap: string; row: string }> = {
+  compact: { listGap: 'gap-0.5', row: 'gap-0.5 py-1.5' },
+  default: { listGap: 'gap-1', row: 'gap-0.5 py-2' },
+  comfortable: { listGap: 'gap-2', row: 'gap-1 py-3' },
+}
 
-function Row({ selected, onSelect, children }: RowProps) {
+type RowProps = { selected: boolean; listDensity: ListDensity; onSelect: () => void; children: React.ReactNode }
+
+function Row({ selected, listDensity, onSelect, children }: RowProps) {
   return (
     <button
       type="button"
       role="listitem"
+      data-density={listDensity}
       aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
       className={cn(
-        'flex w-full flex-col items-start gap-1 rounded-lg px-3 py-3 text-left text-sm transition-colors hover:bg-foreground/5',
+        'flex w-full flex-col items-start rounded-lg px-3 text-left text-sm transition-colors hover:bg-foreground/5',
+        LIST_DENSITY_STYLES[listDensity].row,
         selected && 'mail-selected',
       )}
     >
@@ -46,12 +54,12 @@ function EmptyShell({ title, children }: { title: string; children: React.ReactN
   )
 }
 
-function ListShell({ title, label, children }: { title: string; label: string; children: React.ReactNode }) {
+function ListShell({ title, label, listDensity, children }: { title: string; label: string; listDensity: ListDensity; children: React.ReactNode }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <ListHeader title={title} />
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block">
-        <div role="list" aria-label={label} className="flex animate-in flex-col gap-2 px-3 py-3 duration-150 fade-in-0">{children}</div>
+        <div role="list" aria-label={label} className={cn('flex animate-in flex-col px-3 py-3 duration-150 fade-in-0', LIST_DENSITY_STYLES[listDensity].listGap)}>{children}</div>
       </ScrollArea>
     </div>
   )
@@ -65,10 +73,11 @@ type DraftListProps = {
   error: string | null
   accounts: Account[] | null
   selectedId: string | null
+  listDensity?: ListDensity
   onSelect: (id: string) => void
 }
 
-export function DraftList({ drafts, loading, error, accounts, selectedId, onSelect }: DraftListProps) {
+export function DraftList({ drafts, loading, error, accounts, selectedId, listDensity = 'default', onSelect }: DraftListProps) {
   useTranslation('composer')
   if (error) return <EmptyShell title={t('composer:list.drafts')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
@@ -86,12 +95,12 @@ export function DraftList({ drafts, loading, error, accounts, selectedId, onSele
     )
   }
   return (
-    <ListShell title={t('composer:list.drafts')} label={t('composer:list.draftsLabel')}>
+    <ListShell title={t('composer:list.drafts')} label={t('composer:list.draftsLabel')} listDensity={listDensity}>
       {drafts.map((draft) => {
         const to = draft.to.map((item) => item.name || item.address).join('、')
         const account = accountName(accounts, draft.accountId)
         return (
-          <Row key={draft.id} selected={draft.id === selectedId} onSelect={() => onSelect(draft.id)}>
+          <Row key={draft.id} selected={draft.id === selectedId} listDensity={listDensity} onSelect={() => onSelect(draft.id)}>
             <div className="flex w-full items-center gap-2">
               <span className={cn('min-w-0 truncate', to ? 'font-semibold' : 'font-normal text-muted-foreground')}>{to || t('composer:list.noRecipients')}</span>
               {account && <span className="min-w-0 shrink truncate text-xs text-muted-foreground">| {account}</span>}
@@ -114,6 +123,7 @@ type OutboxListProps = {
   error: string | null
   accounts: Account[] | null
   selectedId: string | null
+  listDensity?: ListDensity
   onSelect: (id: string) => void
 }
 
@@ -122,7 +132,7 @@ const STATE_TONE: Record<string, string> = {
   unknown: 'text-amber-600 dark:text-amber-400',
 }
 
-export function OutboxList({ items, loading, error, accounts, selectedId, onSelect }: OutboxListProps) {
+export function OutboxList({ items, loading, error, accounts, selectedId, listDensity = 'default', onSelect }: OutboxListProps) {
   useTranslation('composer')
   if (error) return <EmptyShell title={t('composer:list.outbox')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
@@ -140,11 +150,11 @@ export function OutboxList({ items, loading, error, accounts, selectedId, onSele
     )
   }
   return (
-    <ListShell title={t('composer:list.outbox')} label={t('composer:list.outboxLabel')}>
+    <ListShell title={t('composer:list.outbox')} label={t('composer:list.outboxLabel')} listDensity={listDensity}>
       {items.map((item) => {
         const account = accountName(accounts, item.accountId)
         return (
-          <Row key={item.id} selected={item.id === selectedId} onSelect={() => onSelect(item.id)}>
+          <Row key={item.id} selected={item.id === selectedId} listDensity={listDensity} onSelect={() => onSelect(item.id)}>
             <div className="flex w-full items-center gap-2">
               <span className="min-w-0 truncate font-semibold">{recipientsPreview(item) || t('composer:list.noRecipients')}</span>
               {account && <span className="min-w-0 shrink truncate text-xs text-muted-foreground">| {account}</span>}

@@ -199,6 +199,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const senderAvatars = settingsQuery.data?.settings.security.senderAvatars ?? false
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
+  const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
@@ -1288,6 +1289,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 error={drafts.isError ? errorText(drafts.error) : null}
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedDraft}
+                listDensity={listDensity}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
               />
             ) : activeMailbox.kind === 'outbox' ? (
@@ -1297,6 +1299,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 error={outbox.isError ? errorText(outbox.error) : null}
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedOutbox?.id ?? null}
+                listDensity={listDensity}
                 onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
               />
             ) : (
@@ -1336,6 +1339,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               selectedId={highlighted}
+              listDensity={listDensity}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
               groupByDate={groupByDate}

@@ -205,6 +205,18 @@ describe('settings dialog', () => {
     }))
   })
 
+  it('offers list density options, default by default', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+    const group = await screen.findByRole('radiogroup', { name: '列表密度' })
+    expect(within(group).getByRole('radio', { name: '标准' })).toBeChecked()
+    for (const name of ['紧凑', '宽松']) expect(within(group).getByRole('radio', { name })).toBeInTheDocument()
+    await userEvent.click(within(group).getByRole('radio', { name: '紧凑' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, listDensity: 'compact' },
+    }))
+  })
+
   it('offers list preview lines, one by default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })

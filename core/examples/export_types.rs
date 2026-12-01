@@ -130,6 +130,7 @@ fn main() {
         ReadingMode,
         LayoutSettings,
         LayoutSettingsPatch,
+        ListDensity,
         PreviewLines,
         MailboxLabel,
         NotificationSound,

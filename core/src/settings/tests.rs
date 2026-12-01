@@ -327,8 +327,66 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.interface_font, "Noto Sans SC, serif");
     assert_eq!(appearance.font_size, FontSize::Default);
     // Settings saved before the option existed get the one-line default.
+    assert_eq!(appearance.list_density, ListDensity::Default);
     assert_eq!(appearance.preview_lines, PreviewLines::One);
     assert_eq!(appearance.mailbox_label, MailboxLabel::Name);
+}
+
+#[test]
+fn list_density_persists_and_a_document_without_it_loads_as_default() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                list_density: ListDensity::Compact,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"listDensity\": \"compact\""));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.list_density,
+        ListDensity::Compact
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        legacy.settings.appearance.list_density,
+        ListDensity::Default
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","listDensity":"invalid"}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert_eq!(repaired.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        repaired.settings.appearance.list_density,
+        ListDensity::Default
+    );
 }
 
 #[test]
@@ -431,6 +489,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mailFont": "",
                     "mailTheme": "follow",
                     "fontSize": "default",
+                    "listDensity": "default",
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "groupByDate": true,
