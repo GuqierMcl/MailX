@@ -238,6 +238,12 @@ jobs:
       # nextest runs every test in its own process across all test binaries and
       # prints the slowest ones; the workspace has no doctests to run separately.
       - run: bun run rust:test:ci
+        env:
+          # Tests create many SQLite databases in the temporary directory. On
+          # Windows it sits on the system disk, which syncs writes far slower
+          # than the disk holding the workspace and runner.temp.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three
