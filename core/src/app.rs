@@ -859,6 +859,60 @@ impl MailxCore {
         Ok(draft)
     }
 
+    pub fn templates_state(&self) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.templates_state()
+    }
+
+    pub fn save_template(
+        &self,
+        request: crate::SaveTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template(request)
+    }
+
+    pub fn save_template_from_draft(
+        &self,
+        request: crate::SaveTemplateFromDraftRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template_from_draft(request)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.delete_template(id)
+    }
+
+    pub fn set_default_template(
+        &self,
+        request: crate::SetDefaultTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_default_template(request)
+    }
+
+    pub fn set_account_default_template(
+        &self,
+        request: crate::SetAccountTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_account_default_template(request)
+    }
+
+    pub fn template_image_preview(
+        &self,
+        template_id: &str,
+        image_id: &str,
+    ) -> Result<(String, Vec<u8>), AppError> {
+        self.accounts()?
+            .template_image_preview(template_id, image_id)
+    }
+
+    pub fn draft_apply_template(
+        &self,
+        request: crate::ApplyDraftTemplateRequest,
+    ) -> Result<Draft, AppError> {
+        let draft = self.accounts()?.draft_apply_template(request)?;
+        self.announce_draft(&draft, DraftChange::Updated);
+        Ok(draft)
+    }
+
     /// Attaches `bytes` (read by the host) to a draft as `request.file_name`.
     pub fn add_attachment(
         &self,
@@ -1343,6 +1397,7 @@ mod tests {
                     body_html: "<p>text</p>".into(),
                     client_mutation_id: Uuid::new_v4().to_string(),
                     signature: None,
+                    template: None,
                 },
                 "",
             )

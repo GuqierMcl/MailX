@@ -26,6 +26,7 @@ mod secret_vault;
 mod signatures;
 mod state;
 mod storage_location;
+mod templates;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
@@ -494,6 +495,14 @@ fn main() {
             signatures::signatures_add_image_bytes,
             signatures::signatures_image_preview,
             signatures::drafts_apply_signature,
+            templates::templates_list,
+            templates::templates_save,
+            templates::templates_save_from_draft,
+            templates::templates_delete,
+            templates::templates_set_default,
+            templates::templates_set_account_default,
+            templates::templates_image_preview,
+            templates::drafts_apply_template,
             compose::drafts_delete,
             compose::outbox_queue_send,
             compose::outbox_list,

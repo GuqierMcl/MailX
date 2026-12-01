@@ -65,6 +65,12 @@ import type {
   SetDefaultSignatureRequest,
   SetAccountSignatureRequest,
   ApplyDraftSignatureRequest,
+  TemplatesState,
+  SaveTemplateRequest,
+  SaveTemplateFromDraftRequest,
+  SetDefaultTemplateRequest,
+  SetAccountTemplateRequest,
+  ApplyDraftTemplateRequest,
   OutboxChanged,
   SentCopiesChanged,
   OutboxItem,
@@ -441,6 +447,24 @@ export interface MailxClient {
   onSignaturesChanged(listener: (state: SignaturesState) => void): () => void
   /** Both windows (draft-scoped). Replaces or removes a draft's signature block and updates inline images. */
   applyDraftSignature(request: ApplyDraftSignatureRequest): Promise<Draft>
+  /** Both windows. Lists all saved templates, the default per kind and each account's overrides. */
+  listTemplates(): Promise<TemplatesState>
+  /** Main window. Creates or updates a template; images come from `addSignatureImages` / `addSignatureImageBytes`. */
+  saveTemplate(request: SaveTemplateRequest): Promise<TemplatesState>
+  /** Both windows (draft-scoped). Saves what the user wrote in a draft as a new template. */
+  saveTemplateFromDraft(request: SaveTemplateFromDraftRequest): Promise<TemplatesState>
+  /** Main window. Deletes a template and the defaults that pointed to it. */
+  deleteTemplate(id: string): Promise<TemplatesState>
+  /** Main window. Sets or clears the global default template for new mail, replies or forwards. */
+  setDefaultTemplate(request: SetDefaultTemplateRequest): Promise<TemplatesState>
+  /** Main window. Sets an account's template for one kind of draft. */
+  setAccountDefaultTemplate(request: SetAccountTemplateRequest): Promise<TemplatesState>
+  /** Main window. Validated preview bytes for a saved template image, or a staged one (`templateId` `null`). */
+  templateImagePreview(templateId: string | null, imageId: string): Promise<ArrayBuffer>
+  /** Both windows. Fires whenever templates or their defaults change. */
+  onTemplatesChanged(listener: (state: TemplatesState) => void): () => void
+  /** Both windows (draft-scoped). Replaces what the user wrote with a template, or clears it. */
+  applyDraftTemplate(request: ApplyDraftTemplateRequest): Promise<Draft>
   /** Composer window, own draft only. `draftLocked` once the draft is queued. */
   removeAttachment(request: RemoveAttachmentRequest): Promise<Draft>
   /** Limits for drafts of this account; `serverLimitMb` is only a hint, the core stays authoritative. */
@@ -606,6 +630,7 @@ export const HOST_EVENTS = {
   filesDropped: 'composer://files-dropped',
   settingsChanged: 'mailx://settings-changed',
   signaturesChanged: 'mailx://signatures-changed',
+  templatesChanged: 'mailx://templates-changed',
   updater: 'mailx://updater-state',
   mcp: 'mailx://mcp-status-changed',
   assistant: 'mailx://assistant',
@@ -933,6 +958,22 @@ export function createDesktopClient(): MailxClient {
     },
     onSignaturesChanged: (listener) => subscribe<SignaturesState>(HOST_EVENTS.signaturesChanged, listener),
     applyDraftSignature: (request) => call<Draft>('drafts_apply_signature', { request }),
+    listTemplates: () => call<TemplatesState>('templates_list'),
+    saveTemplate: (request) => call<TemplatesState>('templates_save', { request }),
+    saveTemplateFromDraft: (request) => call<TemplatesState>('templates_save_from_draft', { request }),
+    deleteTemplate: (id) => call<TemplatesState>('templates_delete', { id }),
+    setDefaultTemplate: (request) => call<TemplatesState>('templates_set_default', { request }),
+    setAccountDefaultTemplate: (request) => call<TemplatesState>('templates_set_account_default', { request }),
+    async templateImagePreview(templateId, imageId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('templates_image_preview', { templateId, imageId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    onTemplatesChanged: (listener) => subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
+    applyDraftTemplate: (request) => call<Draft>('drafts_apply_template', { request }),
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),

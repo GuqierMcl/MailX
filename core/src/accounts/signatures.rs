@@ -38,7 +38,7 @@ pub(crate) struct PreparedSignatureImage {
     pub blob: StoredBlob,
 }
 
-fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
+pub(super) fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
     let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {

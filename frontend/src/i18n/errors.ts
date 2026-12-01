@@ -27,6 +27,9 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
       if (/Password$|^sharedPassword$/.test(field)) return t('accounts:passwordRequired')
       if (field === 'text') return t('mail:searchTextInvalid')
       if (field === 'displayName') return t('accounts:accountNameRequired')
+      if (field === 'template.name') return t('settings:templatesNameInvalid')
+      if (field === 'template.subject') return t('settings:templatesSubjectInvalid')
+      if (field === 'templates.limit') return t('settings:templatesLimit')
     }
     if (context === 'account' && code === 'notFound') return t('errors:accountNotFound')
     // Only controlled catalog entries can be shown, never raw IPC/OS error text.

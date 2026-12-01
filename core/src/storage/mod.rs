@@ -35,6 +35,7 @@ mod removal;
 pub(crate) mod search_index;
 pub(crate) mod signatures;
 pub(crate) mod summaries;
+pub(crate) mod templates;
 pub(crate) mod translations;
 
 pub(crate) struct Storage {
