@@ -94,6 +94,8 @@ function App() {
       <LifecycleProvider client={lifecycle}>
         <ApplicationMenuActions client={client} />
         <TitleBarSlotsProvider>
+          {/* One provider for the whole window: after the first tooltip, neighbours open without the delay. */}
+          <TooltipProvider>
           <div className="app-canvas flex h-svh flex-col overflow-hidden bg-sidebar text-foreground">
             <TitleBar host={windowHost} />
             {/* Encloses the gate too: Settings → About reads the update state. */}
@@ -116,6 +118,7 @@ function App() {
               </div>
             </UpdaterProvider>
           </div>
+          </TooltipProvider>
         </TitleBarSlotsProvider>
       </LifecycleProvider>
     </QueryClientProvider>

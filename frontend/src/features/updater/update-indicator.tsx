@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { CircleArrowUp01Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { downloadPercent, type UpdateSnapshot } from './types'
 import { indicatorLabel } from './details'
@@ -21,25 +21,23 @@ export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot
   const percent = downloadPercent(snapshot)
   return (
     <TitleBarActions side="trailing" order={-1}>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={onOpen} />}
-          >
-            {phase === 'downloading'
-              ? <ProgressRing percent={percent ?? 0} />
-              : (
-                <span className="relative flex">
-                  <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={phase === 'ready' ? 'text-primary' : phase === 'failed' ? 'text-destructive' : undefined} />
-                  {phase === 'available' && (
-                    <span aria-hidden className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background" />
-                  )}
-                </span>
-              )}
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{label}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={onOpen} />}
+        >
+          {phase === 'downloading'
+            ? <ProgressRing percent={percent ?? 0} />
+            : (
+              <span className="relative flex">
+                <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={phase === 'ready' ? 'text-primary' : phase === 'failed' ? 'text-destructive' : undefined} />
+                {phase === 'available' && (
+                  <span aria-hidden className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background" />
+                )}
+              </span>
+            )}
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
     </TitleBarActions>
   )
 }
