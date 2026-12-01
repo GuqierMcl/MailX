@@ -306,6 +306,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0045_templates.sql"),
     },
+    Migration {
+        version: 46,
+        description: "MailHub snapshot cursors and remote message mappings",
+        required_tables: &["mailhub_sync_state", "mailhub_messages"],
+        sql: include_str!("migrations/0046_mailhub_sync.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

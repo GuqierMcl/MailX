@@ -270,6 +270,35 @@ impl Storage {
             return Ok(None);
         }
         let timestamp = now();
+        Self::store_message_headers(&tx, target, records, &timestamp)?;
+        let is_sent: bool = tx.query_row(
+            "SELECT role = 'sent' FROM folders WHERE id = ?1",
+            [&target.folder_id],
+            |row| row.get(0),
+        )?;
+        if is_sent {
+            super::outbox::reconcile_sent_copies(
+                &tx,
+                &target.account_id,
+                Some(&target.folder_id),
+                &timestamp,
+            )?;
+        }
+        tx.execute("UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3", params![highest_uid, timestamp, target.folder_id])?;
+        tx.commit()?;
+        let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
+        self.thread_stored(&target.folder_id, target.uid_validity, &uids);
+        // Sync only fetches UIDs that are not cached as present, so each record
+        // is a new or revived message.
+        Ok(Some(records.len()))
+    }
+
+    pub(super) fn store_message_headers(
+        tx: &rusqlite::Transaction<'_>,
+        target: &SyncTarget,
+        records: &[MessageRecord],
+        timestamp: &str,
+    ) -> Result<(), AppError> {
         let mut statement = tx.prepare(
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
@@ -321,32 +350,13 @@ impl Storage {
         drop(statement);
         for record in records {
             super::search_index::refresh_by_uid(
-                &tx,
+                tx,
                 &target.folder_id,
                 target.uid_validity,
                 record.uid,
             )?;
         }
-        let is_sent: bool = tx.query_row(
-            "SELECT role = 'sent' FROM folders WHERE id = ?1",
-            [&target.folder_id],
-            |row| row.get(0),
-        )?;
-        if is_sent {
-            super::outbox::reconcile_sent_copies(
-                &tx,
-                &target.account_id,
-                Some(&target.folder_id),
-                &timestamp,
-            )?;
-        }
-        tx.execute("UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3", params![highest_uid, timestamp, target.folder_id])?;
-        tx.commit()?;
-        let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
-        self.thread_stored(&target.folder_id, target.uid_validity, &uids);
-        // Sync only fetches UIDs that are not cached as present, so each record
-        // is a new or revived message.
-        Ok(Some(records.len()))
+        Ok(())
     }
 
     /// Of the given just-stored UIDs, the ones worth a new-mail notice: still

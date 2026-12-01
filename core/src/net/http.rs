@@ -75,7 +75,24 @@ fn net_error(error: NetError) -> HttpError {
 
 pub(crate) async fn send(request: HttpRequest<'_>) -> Result<HttpReply, HttpError> {
     let timeout = request.timeout;
-    tokio::time::timeout(timeout, send_inner(request))
+    tokio::time::timeout(
+        timeout,
+        send_inner(
+            request,
+            #[cfg(test)]
+            None,
+        ),
+    )
+    .await
+    .map_err(|_| HttpError::Timeout)?
+}
+
+#[cfg(test)]
+pub(crate) async fn send_with_test_tls(
+    request: HttpRequest<'_>,
+    tls: std::sync::Arc<rustls::ClientConfig>,
+) -> Result<HttpReply, HttpError> {
+    tokio::time::timeout(request.timeout, send_inner(request, Some(tls)))
         .await
         .map_err(|_| HttpError::Timeout)?
 }
@@ -89,7 +106,11 @@ struct Opened {
 
 /// Connects over the route (a failed proxy is an error, never a direct
 /// connection), upgrades to TLS for `https`, and builds the request.
-async fn open(request: HttpRequest<'_>, accept: &'static str) -> Result<Opened, HttpError> {
+async fn open(
+    request: HttpRequest<'_>,
+    accept: &'static str,
+    #[cfg(test)] test_tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Result<Opened, HttpError> {
     let HttpRequest {
         method,
         url,
@@ -125,7 +146,14 @@ async fn open(request: HttpRequest<'_>, accept: &'static str) -> Result<Opened, 
         .await
         .map_err(net_error)?;
     if tls {
-        stream = super::upgrade_tls(stream, &host).await.map_err(net_error)?;
+        #[cfg(test)]
+        let upgraded = match test_tls {
+            Some(config) => super::upgrade_tls_with(stream, &host, config).await,
+            None => super::upgrade_tls(stream, &host).await,
+        };
+        #[cfg(not(test))]
+        let upgraded = super::upgrade_tls(stream, &host).await;
+        stream = upgraded.map_err(net_error)?;
     }
     let (sender, connection) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(64 * 1024)
@@ -158,13 +186,22 @@ async fn open(request: HttpRequest<'_>, accept: &'static str) -> Result<Opened, 
     })
 }
 
-async fn send_inner(request: HttpRequest<'_>) -> Result<HttpReply, HttpError> {
+async fn send_inner(
+    request: HttpRequest<'_>,
+    #[cfg(test)] test_tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+) -> Result<HttpReply, HttpError> {
     let max_response_bytes = request.max_response_bytes;
     let Opened {
         mut sender,
         connection: _connection,
         request,
-    } = open(request, "application/json").await?;
+    } = open(
+        request,
+        "application/json",
+        #[cfg(test)]
+        test_tls,
+    )
+    .await?;
     let response = sender
         .send_request(request)
         .await
@@ -258,7 +295,13 @@ pub(crate) async fn send_streaming(
             mut sender,
             connection,
             request,
-        } = open(request, "text/event-stream").await?;
+        } = open(
+            request,
+            "text/event-stream",
+            #[cfg(test)]
+            None,
+        )
+        .await?;
         let response = sender
             .send_request(request)
             .await

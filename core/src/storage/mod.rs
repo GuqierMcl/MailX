@@ -26,6 +26,9 @@ pub(crate) mod image_cache;
 pub(crate) use flag_changes::{
     Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
+// Desktop account and worker integration will consume this internal adapter.
+#[allow(dead_code)]
+mod mailhub;
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;

@@ -20,6 +20,9 @@ mod ews;
 mod imap;
 pub mod localization;
 pub mod mail;
+// Desktop account and worker integration will consume this internal adapter.
+#[allow(dead_code)]
+mod mailhub;
 mod net;
 mod providers;
 pub mod secrets;
