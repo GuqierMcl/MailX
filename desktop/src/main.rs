@@ -30,6 +30,8 @@ mod templates;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
+// Only Windows draws its own unread pictures; tests run everywhere.
+#[cfg(any(target_os = "windows", test))]
 mod unread_icons;
 mod updater;
 mod verification_codes;
