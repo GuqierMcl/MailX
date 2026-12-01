@@ -29,6 +29,7 @@ mod storage_location;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
+mod unread_icons;
 mod updater;
 mod verification_codes;
 mod window_access;
@@ -250,6 +251,7 @@ fn main() {
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
                         auto_copy::new_mail(&handle, mail);
+                        tray::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
                             mail.clone(),

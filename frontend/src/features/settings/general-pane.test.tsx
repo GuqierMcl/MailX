@@ -14,7 +14,7 @@ function show(patch: Partial<LifecycleSnapshot> = {}) {
     confirmBackgroundRelease: vi.fn(), cancelBackgroundRelease: vi.fn(),
     onDesktopAction: vi.fn(), setDesktopReady: vi.fn(),
   }
-  const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable: true, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false, ...patch }
+  const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable: true, trayFlashAvailable: true, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false, ...patch }
   render(<LifecycleContext.Provider value={{ client: lifecycle, snapshot }}><GeneralPane client={client} /></LifecycleContext.Provider>)
   return { client, lifecycle }
 }

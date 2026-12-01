@@ -52,7 +52,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 winapi-util = "0.1.11"
 keyring = { version = "3.6.3", features = ["windows-native"] }

@@ -768,7 +768,13 @@ whenFocused: boolean, sound: NotificationSound,
 /**
  * Accounts whose new mail never notifies.
  */
-mutedAccounts: Array<string>, };
+mutedAccounts: Array<string>,
+/**
+ * Flash the tray icon when new mail arrives while the MailX window is
+ * not in front, until the window is opened. Only hosts with a tray that
+ * can flash use it (Windows).
+ */
+trayFlash: boolean, };
 
 export type BadgeSettings = { enabled: boolean,
 /**

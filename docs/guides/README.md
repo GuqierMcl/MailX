@@ -294,9 +294,11 @@ This option never permanently deletes an email. If the message is already in Tra
 
 ## App icon badge
 
-On macOS and Linux, MailX shows the unread count of the unified inbox on its app icon: in the Dock on macOS, in the launcher or dock on Linux. It is the same number the sidebar shows for the unified inbox, and it keeps updating while MailX runs in the background. Accounts whose unread count is not known yet are left out until it is. Turn it off, or choose which accounts are counted, under **Settings → Notifications → App icon badge**.
+MailX shows the unread count of the unified inbox on its app icon: in the Dock on macOS, in the launcher or dock on Linux, and on the taskbar button on Windows ("9+" past nine), where the tray icon also gets a blue dot. It is the same number the sidebar shows for the unified inbox, and it keeps updating while MailX runs in the background. Accounts whose unread count is not known yet are left out until it is. Turn it off, or choose which accounts are counted, under **Settings → Notifications → App icon badge**.
 
-On Linux the badge appears only where the desktop shows launcher counts, for example KDE Plasma, or GNOME with Dash to Dock or Ubuntu Dock. Windows does not show the badge yet.
+On Linux the badge appears only where the desktop shows launcher counts, for example KDE Plasma, or GNOME with Dash to Dock or Ubuntu Dock. On Windows the taskbar number shows while the main window has a taskbar button; when MailX runs in the background, the blue dot on the tray icon remains, and hovering over it shows the count.
+
+On Windows you can also turn on **Flash the tray icon** under **Settings → Notifications**. It is off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. It follows the same rules as notifications: nothing flashes while notifications are off or for muted accounts. Windows 11 hides tray icons by default; turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons** to see it at a glance.
 
 ## Background operation, launch at login and updates
 

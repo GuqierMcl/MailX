@@ -18,7 +18,8 @@ Under **Settings → Appearance**:
 Under **Settings → Notifications**:
 
 - **Show notification contents**: shows senders, subjects and quick-copy verification code buttons in system notifications. Turn this off if you prefer private notifications on lock screens or during screen sharing.
-- **App icon badge**: shows the unified inbox unread count on the macOS Dock and supported Linux launchers. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge** (not yet available on Windows).
+- **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
+- **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
 
 ## Running in the background and launch at login
 

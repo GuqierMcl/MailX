@@ -502,7 +502,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showPreview": true,
                     "whenFocused": false,
                     "sound": "system",
-                    "mutedAccounts": []
+                    "mutedAccounts": [],
+                    "trayFlash": false
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -700,6 +701,8 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let loaded = store.get().unwrap().settings.notifications;
     assert!(loaded.enabled && loaded.show_preview && !loaded.when_focused);
+    // Older files have no tray flash: it stays off until asked for.
+    assert!(!loaded.tray_flash);
     assert_eq!(loaded.sound, NotificationSound::Chime);
     // A hand-edited list with a blank entry is unusable as a whole: nothing muted.
     assert!(loaded.muted_accounts.is_empty());
@@ -709,6 +712,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
             notifications: Some(NotificationSettings {
                 muted_accounts: vec!["b".into(), " a ".into(), "b".into()],
                 when_focused: true,
+                tray_flash: true,
                 ..NotificationSettings::default()
             }),
             ..SettingsPatch::default()
@@ -716,6 +720,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
         .unwrap();
     assert_eq!(saved.settings.notifications.muted_accounts, ["a", "b"]);
     assert!(saved.settings.notifications.when_focused);
+    assert!(saved.settings.notifications.tray_flash);
 
     let error = store
         .patch(SettingsPatch {

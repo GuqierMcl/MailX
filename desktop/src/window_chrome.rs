@@ -406,6 +406,12 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         if let Some(state) = app.try_state::<crate::state::DesktopState>() {
             state.set_activity(app_activity(&app, &label, focused));
         }
+        // The main window in front: a tray flash has been seen, and on
+        // Windows a taskbar button that came back needs its overlay again.
+        if label == MAIN_WINDOW && focused == Some(true) {
+            crate::tray::stop_flashing(&app);
+            crate::badge::reapply(&app);
+        }
         let state = read_state(&window, focused);
         let Ok(mut last) = last.lock() else {
             return;

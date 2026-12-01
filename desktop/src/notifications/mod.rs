@@ -373,7 +373,7 @@ fn open(app: &AppHandle, target: Option<OpenRequest>) {
     }
 }
 
-fn window_in_front<R: Runtime>(app: &AppHandle<R>) -> bool {
+pub(crate) fn window_in_front<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.get_webview_window(MAIN_WINDOW).is_some_and(|window| {
         window.is_focused().unwrap_or(false)
             && window.is_visible().unwrap_or(false)
