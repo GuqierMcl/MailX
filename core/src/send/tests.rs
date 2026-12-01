@@ -501,7 +501,7 @@ async fn definite_failures_are_recorded_and_never_retried() {
             |s| {
                 s.replies.insert(Stage::Mail, "550 5.7.1 denied");
             },
-            "server",
+            "senderRejected",
             Some(550),
         ),
         (
@@ -1110,6 +1110,7 @@ async fn draft_operations_emit_events_and_blank_drafts_are_hidden() {
     assert!(blank.is_blank());
 
     let update = |draft: &Draft, subject: &str| crate::UpdateDraftRequest {
+        sender_address: None,
         id: draft.id.clone(),
         expected_revision: draft.revision,
         account_id: None,
@@ -1266,6 +1267,7 @@ fn inline_attached(fx: &Fx, draft: &Draft, name: &str) -> (Draft, String) {
 fn with_body(fx: &Fx, draft: &Draft, body_html: String) -> Draft {
     fx.core
         .draft_update(crate::UpdateDraftRequest {
+            sender_address: None,
             id: draft.id.clone(),
             expected_revision: draft.revision,
             account_id: None,
@@ -1501,4 +1503,128 @@ async fn authorized_tool_callers_send_and_replay_after_the_draft_is_consumed() {
             ErrorCode::NotFound
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
+    let fx = fixture();
+    let (port, seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    fx.core
+        .identity_save(
+            serde_json::from_value(json!({
+                "accountId": account.id, "address": "Sales@Example.net",
+                "senderName": "Lin Sales", "replyTo": "team@example.net",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let draft = fx
+        .core
+        .draft_create(
+            serde_json::from_value(json!({
+                "accountId": account.id, "senderAddress": "sales@example.net",
+                "to": [{"name": null, "address": "li@example.org"}],
+                "cc": [], "bcc": [], "subject": "hi", "bodyHtml": "hello",
+                "clientMutationId": id(),
+            }))
+            .unwrap(),
+            "",
+        )
+        .unwrap();
+    assert_eq!(draft.sender_address.as_deref(), Some("Sales@Example.net"));
+    let item = fx.queue(&draft, 0);
+    let done = fx.reaches(&item.id, OutboxState::Accepted).await;
+    assert!(
+        done.message_id.ends_with("@Example.net>"),
+        "{}",
+        done.message_id
+    );
+    let log = seen.lock().unwrap().log.clone();
+    assert!(
+        log.iter()
+            .any(|entry| entry.starts_with("MAIL FROM:<Sales@Example.net>")),
+        "{log:?}"
+    );
+    let mime = fx.core.outbox_mime_for_tests(&item.id);
+    let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
+    let from = parsed.from().unwrap().first().unwrap();
+    assert_eq!(from.address(), Some("Sales@Example.net"));
+    assert_eq!(from.name(), Some("Lin Sales"));
+    let reply_to = parsed.reply_to().unwrap().first().unwrap();
+    assert_eq!(reply_to.address(), Some("team@example.net"));
+
+    // A draft from the primary address has no Reply-To.
+    let primary = fx.draft(&account);
+    assert_eq!(primary.sender_address, None);
+    let item = fx.queue(&primary, 0);
+    fx.reaches(&item.id, OutboxState::Accepted).await;
+    let mime = fx.core.outbox_mime_for_tests(&item.id);
+    let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
+    assert!(parsed.reply_to().is_none());
+    assert_eq!(
+        parsed.from().unwrap().first().unwrap().address(),
+        Some("lin@example.com")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_alias_is_not_sent_from() {
+    let fx = fixture();
+    let (port, seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let save = |address: &str| {
+        fx.core
+            .identity_save(
+                serde_json::from_value(json!({"accountId": account.id, "address": address}))
+                    .unwrap(),
+            )
+            .unwrap()
+    };
+    let with_alias = |address: &str| {
+        fx.core
+            .draft_create(
+                serde_json::from_value(json!({
+                    "accountId": account.id, "senderAddress": address,
+                    "to": [{"name": null, "address": "li@example.org"}],
+                    "cc": [], "bcc": [], "subject": "hi", "bodyHtml": "hello",
+                    "clientMutationId": id(),
+                }))
+                .unwrap(),
+                "",
+            )
+            .unwrap()
+    };
+    let alias_id = |list: &[crate::SenderIdentity], address: &str| {
+        list.iter()
+            .find(|identity| identity.address == address)
+            .unwrap()
+            .id
+            .clone()
+            .unwrap()
+    };
+
+    // Removed before queueing: the queue refuses; nothing falls back to the primary.
+    let list = save("a@example.com");
+    let draft = with_alias("a@example.com");
+    fx.core
+        .identity_delete(&alias_id(&list, "a@example.com"))
+        .unwrap();
+    let error = fx
+        .core
+        .queue_send(Caller::Composer, Fx::request(&draft), 0)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::SenderUnavailable);
+
+    // Removed while queued: the item fails like an address change.
+    let list = save("b@example.com");
+    let draft = with_alias("b@example.com");
+    let item = fx.queue(&draft, 30);
+    fx.core
+        .identity_delete(&alias_id(&list, "b@example.com"))
+        .unwrap();
+    fx.clock.advance(Duration::from_secs(60));
+    let failed = fx.reaches(&item.id, OutboxState::Failed).await;
+    assert_eq!(failed.error.unwrap().reason, "accountChanged");
+    assert_eq!(connections(&seen), 0);
 }

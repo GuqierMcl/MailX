@@ -137,6 +137,9 @@ pub(crate) enum FailureReason {
     /// grant stays valid.
     ProviderPolicy,
     MessageTooLarge,
+    /// A 5xx reply to `MAIL FROM` that names no size limit: the server does
+    /// not accept the sending address (identities.md section 4).
+    SenderRejected,
     CredentialUntrusted,
     CredentialMissing,
     SecretStore,
@@ -164,6 +167,7 @@ impl fmt::Display for FailureReason {
             Self::SignInRequired => "signInRequired",
             Self::ProviderPolicy => "providerPolicy",
             Self::MessageTooLarge => "messageTooLarge",
+            Self::SenderRejected => "senderRejected",
             Self::CredentialUntrusted => "credentialUntrusted",
             Self::CredentialMissing => "credentialMissing",
             Self::SecretStore => "secretStore",
@@ -476,6 +480,23 @@ fn refusal(reply: &Reply, secret: &SecretValue, size_verdict: bool) -> SmtpOutco
             reason: FailureReason::Protocol,
             ..failure
         }),
+    }
+}
+
+/// A permanent `server` refusal of `MAIL FROM` is the sending address being
+/// refused. Size verdicts are kept, and so is a bare `552`, which more often
+/// means the mailbox is out of storage.
+fn sender_refusal(outcome: SmtpOutcome) -> SmtpOutcome {
+    match outcome {
+        SmtpOutcome::Permanent(failure)
+            if failure.reason == FailureReason::Server && failure.code != Some(552) =>
+        {
+            SmtpOutcome::Permanent(PreDataFailure {
+                reason: FailureReason::SenderRejected,
+                ..failure
+            })
+        }
+        other => other,
     }
 }
 
@@ -944,7 +965,7 @@ async fn run_transaction(
         .await
         .map_err(io_outcome)?;
     if reply.code / 100 != 2 {
-        return Err(refusal(&reply, secret, true));
+        return Err(sender_refusal(refusal(&reply, secret, true)));
     }
 
     let mut rejected = Vec::new();

@@ -107,6 +107,7 @@ Older versions of MailX can't read an account that uses no encryption or a trust
 Open **Accounts** in the sidebar to adjust any mailbox:
 
 - **Name and look**: change the display name, sender name, icon and color tag (handy for telling mailboxes apart in the unified inbox). Changes save automatically.
+- **Sending addresses**: add aliases to a mailbox to send from them; replies also use the address a message was sent to. You can make an alias the default for new mail, or keep it out of the sender list. Set the alias up with your email provider first; see [Writing and sending](writing.md).
 - **Check or update sign-in**: use **Verify connection** and **Edit connection** (or **Sign in again** for browser sign-in accounts) at the bottom of the page. Updating an expired password keeps all your mail and settings intact.
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.

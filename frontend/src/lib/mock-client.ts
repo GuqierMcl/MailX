@@ -16,6 +16,8 @@ import type {
   DraftChanged,
   DraftSummary,
   AccountSignatureMode,
+  IdentitySignature,
+  SenderIdentity,
   Signature,
   SignaturesState,
   StagedSignatureImage,
@@ -159,6 +161,33 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const sendStepMs = options.sendStepMs ?? 600
   const outbox = createMockOutbox(sendStepMs)
   const drafts = new Map<string, Draft>()
+  // Aliases (identities.md); the primary address is each account's own.
+  const aliases: SenderIdentity[] = []
+  const identityListeners = new Set<(list: SenderIdentity[]) => void>()
+  const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
+    {
+      id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
+      signature: { mode: 'followAccount' } as IdentitySignature, hidden: false, isPrimary: true,
+      isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
+    },
+    ...aliases.filter((alias) => alias.accountId === account.id).map(clone),
+  ])
+  const emitIdentities = () => {
+    const list = currentIdentities()
+    for (const listener of identityListeners) listener(clone(list))
+    return list
+  }
+  const sameAddress = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const senderUnavailable = () => new MailxClientError({ code: 'senderUnavailable', message: '这个发件地址已不可用，请重新选择发件人。', field: null })
+  /** The draft value for `requested` on `accountId`: `null` is the primary address. */
+  const draftSender = (accountId: string, requested: string | null | undefined): string | null => {
+    const own = currentIdentities().filter((identity) => identity.accountId === accountId)
+    const identity = requested == null
+      ? own.find((row) => row.isDefault) ?? own[0]
+      : own.find((row) => sameAddress(row.address, requested))
+    if (!identity) throw senderUnavailable()
+    return identity.isPrimary ? null : identity.address
+  }
   const signatures = new Map<string, Signature>()
   const accountSignatures = new Map<string, AccountSignatureMode>()
   const signatureImageBytes = new Map<string, Uint8Array>()
@@ -434,7 +463,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const found = options.resolveDraft(id)
     const draft: Draft = found ?? {
       id, accountId: accounts[0]?.id ?? '', kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyHtml: '<p></p>', bodyText: '',
-      inReplyTo: null, references: null, createdAt: now, updatedAt: now, revision: 1, attachments: [], templateId: null, untouchedFingerprint: null,
+      inReplyTo: null, references: null, createdAt: now, updatedAt: now, revision: 1, attachments: [], templateId: null, untouchedFingerprint: null, senderAddress: null,
     }
     if (!accounts.some((row) => row.id === draft.accountId)) draft.accountId = accounts[0]?.id ?? ''
     drafts.set(id, draft)
@@ -453,15 +482,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     })
     return replyDraft
   }
-  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint'>>) {
+  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint' | 'senderAddress'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint' | 'senderAddress'>>) {
     const now = new Date().toISOString()
-    const created: Draft = { templateId: null, untouchedFingerprint: null, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
+    const created: Draft = { templateId: null, untouchedFingerprint: null, senderAddress: null, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
     drafts.set(created.id, created)
     announceDraft({ draftId: created.id, accountId: created.accountId, change: 'created' })
     return created
   }
   const summary = (draft: Draft): DraftSummary => ({
-    id: draft.id, accountId: draft.accountId, kind: draft.kind, origin: draft.origin, sourceEmailId: draft.sourceEmailId, to: draft.to,
+    id: draft.id, accountId: draft.accountId, senderAddress: draft.senderAddress, kind: draft.kind, origin: draft.origin, sourceEmailId: draft.sourceEmailId, to: draft.to,
     subject: draft.subject, preview: draft.bodyText.replace(/\s+/g, ' ').slice(0, 120), updatedAt: draft.updatedAt, revision: draft.revision,
   })
 
@@ -1288,8 +1317,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const template = startingTemplate(accountId, 'new', request.template, hasBody)
       const body = template ? mockDraftBody(`${template.bodyHtml}${hasBody ? given.bodyHtml : ''}`) : given
       const subject = request.subject.trim() || !template ? request.subject : template.subject
+      const senderAddress = draftSender(accountId, request.senderAddress)
       const draft = newDraft({
-        accountId, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
+        accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null, untouchedFingerprint: hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml),
       })
       draftsByMutation.set(request.clientMutationId, draft.id)
@@ -1309,8 +1339,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const template = startingTemplate(email.summary.accountId, request.kind, request.template, false)
       const subject = `${reply ? '回复' : '转发'}：${base}`
       const body = mockDraftBody(template ? `${template.bodyHtml}${quoted}` : quoted)
+      // The address the message came from or reached, else the account default.
+      const own = currentIdentities().filter((identity) => identity.accountId === email.summary.accountId)
+      const reached = [email.summary.from, ...email.to, ...email.cc]
+        .map((address) => own.find((identity) => sameAddress(identity.address, address.address)))
+        .find(Boolean)
+      const senderAddress = draftSender(email.summary.accountId, request.senderAddress ?? reached?.address)
       const draft = newDraft({
-        accountId: email.summary.accountId, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
+        accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
         to: reply ? [email.summary.from] : [], cc: request.kind === 'replyAll' ? email.cc : [], bcc: [],
         subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null, untouchedFingerprint: untouchedFingerprint(subject, body.bodyHtml),
@@ -1329,9 +1365,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (request.accountId && !accounts.some((account) => account.id === request.accountId)) throw notFound()
       if (lockedDrafts.has(draft.id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       if (draft.revision !== request.expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
-      const { id: _id, expectedRevision: _revision, accountId, ...content } = request
+      const { id: _id, expectedRevision: _revision, accountId, senderAddress: requested, ...content } = request
       void _id; void _revision
-      Object.assign(draft, content, mockDraftBody(request.bodyHtml), { accountId: accountId ?? draft.accountId, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      const nextAccount = accountId ?? draft.accountId
+      // `null` is the primary address; omitted keeps it, or takes the new account's default.
+      const senderAddress = requested === null
+        ? null
+        : requested !== undefined || nextAccount !== draft.accountId
+          ? draftSender(nextAccount, requested)
+          : draft.senderAddress
+      Object.assign(draft, content, mockDraftBody(request.bodyHtml), { accountId: nextAccount, senderAddress, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
     },
@@ -1363,6 +1406,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const bytes = inlineBytes.get(attachmentId)
       if (!bytes) throw notFound()
       return bytes.slice().buffer
+    },
+    async listIdentities() { return currentIdentities() },
+    async saveIdentity(request) {
+      const account = accounts.find((row) => row.id === request.accountId)
+      if (!account) throw notFound()
+      const address = request.address.trim()
+      const invalid = (field: string) => new MailxClientError({ code: 'validation', message: '配置参数无效，请检查标记的字段。', field })
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || sameAddress(address, account.emailAddress)
+        || aliases.some((alias) => alias.accountId === account.id && alias.id !== request.id && sameAddress(alias.address, address))) {
+        throw invalid('address')
+      }
+      const replyTo = request.replyTo?.trim() || null
+      if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) throw invalid('replyTo')
+      const fields = {
+        address, senderName: request.senderName?.trim() || null, replyTo,
+        signature: request.signature ?? { mode: 'followAccount' as const }, hidden: request.hidden ?? false,
+      }
+      if (request.id) {
+        const existing = aliases.find((alias) => alias.id === request.id && alias.accountId === account.id)
+        if (!existing) throw notFound()
+        Object.assign(existing, fields)
+      } else {
+        aliases.push({ id: crypto.randomUUID(), accountId: account.id, isPrimary: false, isDefault: false, ...fields })
+      }
+      return emitIdentities()
+    },
+    async deleteIdentity(id) {
+      const index = aliases.findIndex((alias) => alias.id === id)
+      if (index < 0) throw notFound()
+      aliases.splice(index, 1)
+      return emitIdentities()
+    },
+    async setDefaultIdentity({ accountId, identityId }) {
+      if (!accounts.some((row) => row.id === accountId)) throw notFound()
+      if (identityId && !aliases.some((alias) => alias.id === identityId && alias.accountId === accountId)) throw notFound()
+      for (const alias of aliases) if (alias.accountId === accountId) alias.isDefault = alias.id === identityId
+      return emitIdentities()
+    },
+    onIdentitiesChanged(listener) {
+      identityListeners.add(listener)
+      return () => { identityListeners.delete(listener) }
     },
     async listSignatures() { return currentSignaturesState() },
     async saveSignature(request) {

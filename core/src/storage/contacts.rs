@@ -137,11 +137,7 @@ impl Storage {
         &self,
         account_ids: Option<&[String]>,
     ) -> Result<Vec<String>, AppError> {
-        let mut statement = self.db.prepare("SELECT DISTINCT lower(email_address) FROM accounts WHERE (?1 IS NULL OR id IN (SELECT value FROM json_each(?1)))")?;
-        let rows = statement
-            .query_map([account_ids.map(keys).transpose()?], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.own_addresses(account_ids)
     }
 
     /// Adds or removes the rule for a normalized address; idempotent.

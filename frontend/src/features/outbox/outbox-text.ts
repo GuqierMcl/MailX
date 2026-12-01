@@ -28,6 +28,7 @@ const REASONS: Record<string, string> = {
   get signInRequired() { return t('composer:reason.signInRequired') },
   get providerPolicy() { return t('composer:reason.providerPolicy') },
   get messageTooLarge() { return t('composer:reason.messageTooLarge') },
+  get senderRejected() { return t('composer:reason.senderRejected') },
   get snapshotMissing() { return t('composer:reason.snapshotMissing') },
   get credentialUntrusted() { return t('composer:reason.credentialUntrusted') },
   get credentialMissing() { return t('composer:reason.credentialMissing') },

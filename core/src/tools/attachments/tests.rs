@@ -39,6 +39,7 @@ fn fixture() -> Fixture {
     let draft = core
         .draft_create(
             CreateDraftRequest {
+                sender_address: None,
                 account_id: Some(account),
                 to: vec![MailAddress {
                     name: None,

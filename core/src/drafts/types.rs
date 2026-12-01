@@ -76,6 +76,9 @@ impl DraftOrigin {
 pub struct Draft {
     pub id: String,
     pub account_id: String,
+    /// The address it is sent from; `null` is the account's primary address
+    /// (identities.md section 3).
+    pub sender_address: Option<String>,
     pub kind: DraftKind,
     /// The message this draft answers or forwards. Cleared if that message
     /// disappears; the quoted text and headers were copied at creation.
@@ -151,6 +154,8 @@ impl Draft {
 pub struct DraftSummary {
     pub id: String,
     pub account_id: String,
+    /// `null` is the account's primary address.
+    pub sender_address: Option<String>,
     pub kind: DraftKind,
     pub source_email_id: Option<String>,
     pub to: Vec<MailAddress>,
@@ -170,6 +175,12 @@ pub struct DraftSummary {
 pub struct CreateDraftRequest {
     /// `null` picks the default sender account, else the first account.
     pub account_id: Option<String>,
+    /// One of the account's sending addresses; omitted picks the account's
+    /// default address. With `accountId` null, the account that
+    /// has this address sends it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
     pub bcc: Vec<MailAddress>,
@@ -196,6 +207,12 @@ pub struct CreateDraftFromRequest {
     /// `reply`, `replyAll` or `forward`.
     pub kind: DraftKind,
     pub client_mutation_id: String,
+    /// One of the account's sending addresses; omitted picks the account's
+    /// default address, or the one the message was sent to
+    /// (identities.md section 5).
+    #[serde(default)]
+    #[ts(optional)]
+    pub sender_address: Option<String>,
     /// Optional signature override; omitted uses the sending account's default.
     #[serde(default)]
     #[ts(optional)]
@@ -217,9 +234,22 @@ pub struct UpdateDraftRequest {
     pub expected_revision: u32,
     /// `null` keeps the current sender account.
     pub account_id: Option<String>,
+    /// One of the account's sending addresses; `null` is its primary
+    /// address. Omitted keeps the current one, or uses the new account's
+    /// default address when `accountId` changes the account.
+    #[serde(default, deserialize_with = "present")]
+    #[ts(optional)]
+    pub sender_address: Option<Option<String>>,
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
     pub bcc: Vec<MailAddress>,
     pub subject: String,
     pub body_html: String,
+}
+
+/// Tells an explicit `null` (`Some(None)`) from a missing field (`None`).
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }

@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null, };
 
@@ -1013,7 +1013,12 @@ export type DraftKind = "new" | "reply" | "replyAll" | "forward";
 
 export type DraftOrigin = "user" | "mcp" | "ai";
 
-export type Draft = { id: string, accountId: string, kind: DraftKind,
+export type Draft = { id: string, accountId: string,
+/**
+ * The address it is sent from; `null` is the account's primary address
+ * (identities.md section 3).
+ */
+senderAddress: string | null, kind: DraftKind,
 /**
  * The message this draft answers or forwards. Cleared if that message
  * disappears; the quoted text and headers were copied at creation.
@@ -1052,7 +1057,11 @@ templateId: string | null,
  */
 untouchedFingerprint: string | null, };
 
-export type DraftSummary = { id: string, accountId: string, kind: DraftKind, sourceEmailId: string | null, to: Array<MailAddress>, subject: string,
+export type DraftSummary = { id: string, accountId: string,
+/**
+ * `null` is the account's primary address.
+ */
+senderAddress: string | null, kind: DraftKind, sourceEmailId: string | null, to: Array<MailAddress>, subject: string,
 /**
  * Start of the body on one line.
  */
@@ -1062,7 +1071,13 @@ export type CreateDraftRequest = {
 /**
  * `null` picks the default sender account, else the first account.
  */
-accountId: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, clientMutationId: string,
+accountId: string | null,
+/**
+ * One of the account's sending addresses; omitted picks the account's
+ * default address. With `accountId` null, the account that
+ * has this address sends it.
+ */
+senderAddress?: string, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, clientMutationId: string,
 /**
  * Optional signature override; omitted uses the sending account's default.
  */
@@ -1079,6 +1094,12 @@ export type CreateDraftFromRequest = { emailId: string,
  */
 kind: DraftKind, clientMutationId: string,
 /**
+ * One of the account's sending addresses; omitted picks the account's
+ * default address, or the one the message was sent to
+ * (identities.md section 5).
+ */
+senderAddress?: string,
+/**
  * Optional signature override; omitted uses the sending account's default.
  */
 signature?: DraftSignatureSelection,
@@ -1092,7 +1113,13 @@ export type UpdateDraftRequest = { id: string, expectedRevision: number,
 /**
  * `null` keeps the current sender account.
  */
-accountId: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, };
+accountId: string | null,
+/**
+ * One of the account's sending addresses; `null` is its primary
+ * address. Omitted keeps the current one, or uses the new account's
+ * default address when `accountId` changes the account.
+ */
+senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, };
 
 export type AddAttachmentRequest = { draftId: string, expectedRevision: number,
 /**
@@ -1156,6 +1183,39 @@ export type ApplyDraftSignatureRequest = { draftId: string, expectedRevision: nu
 signatureId: string | null, };
 
 export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type IdentitySignature = { "mode": "followAccount" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type SenderIdentity = {
+/**
+ * `null` for the account's primary address, which has no row of its own.
+ */
+id: string | null, accountId: string, address: string,
+/**
+ * The name recipients see. `null` on an alias uses the account's sender
+ * name; on the primary address it is the account's sender name itself.
+ */
+senderName: string | null,
+/**
+ * Written as `Reply-To` when set. Always `null` on the primary address.
+ */
+replyTo: string | null,
+/**
+ * Always `followAccount` on the primary address.
+ */
+signature: IdentitySignature,
+/**
+ * Left out of the composer's list (still used for replies).
+ */
+hidden: boolean, isPrimary: boolean,
+/**
+ * The address new mail from this account starts with.
+ */
+isDefault: boolean, };
+
+export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, signature?: IdentitySignature, hidden?: boolean, };
+
+export type SetDefaultIdentityRequest = { accountId: string, identityId: string | null, };
 
 export type TemplateImage = { id: string, fileName: string, mediaType: string, size: number, contentId: string, };
 

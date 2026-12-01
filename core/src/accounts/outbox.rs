@@ -32,6 +32,9 @@ pub(crate) enum Next {
     Job {
         job: Box<ClaimedJob>,
         plan: Box<Result<SubmitPlan, PlanError>>,
+        /// The account's sending addresses (lowercased) when the plan was
+        /// made; the snapshot's envelope sender must still be one of them.
+        own_addresses: Vec<String>,
     },
 }
 
@@ -84,6 +87,7 @@ pub(crate) struct SendBuild {
     draft: Draft,
     address: String,
     name: Option<String>,
+    reply_to: Option<String>,
     message_id: String,
     canonical: String,
     files: Vec<AttachmentFile>,
@@ -144,6 +148,7 @@ impl SendBuild {
         let built = build(&OutgoingMessage {
             sender_address: &self.address,
             sender_name: self.name.as_deref(),
+            reply_to: self.reply_to.as_deref(),
             draft: &draft,
             message_id: &self.message_id,
             date: local_now(),
@@ -243,7 +248,9 @@ impl AccountService {
         if self.storage.draft_locked(&draft.id)? {
             return Err(AppError::new(ErrorCode::DraftLocked));
         }
-        let (address, name) = self.storage.account_sender(&draft.account_id)?;
+        // The draft's sending address must still be one of the account's.
+        let sender = self.resolve_sender(&draft.account_id, draft.sender_address.as_deref())?;
+        let (address, name, reply_to) = (sender.address, sender.name, sender.reply_to);
         // Only what will be sent counts: regular attachments and the inline
         // images the body references. A reference without a row is dropped
         // from the sent body in `freeze`.
@@ -275,6 +282,7 @@ impl AccountService {
             draft,
             address,
             name,
+            reply_to,
             message_id,
             canonical,
             files,
@@ -568,8 +576,8 @@ impl AccountService {
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<Step, AppError> {
-        let address = match self.storage.account_sender(account_id) {
-            Ok((address, _)) => address,
+        match self.storage.account_sender(account_id) {
+            Ok(_) => {}
             Err(error) if error.code == ErrorCode::NotFound => {
                 return Ok(Step {
                     changed: Vec::new(),
@@ -577,10 +585,11 @@ impl AccountService {
                 });
             }
             Err(error) => return Err(error),
-        };
+        }
+        let own_addresses = self.storage.own_addresses(Some(&[account_id.to_owned()]))?;
         let mut changed = self
             .storage
-            .fail_changed_sender(account_id, &address, now)?;
+            .fail_changed_sender(account_id, &own_addresses, now)?;
         let (claim, claimed) = self.storage.claim_next(account_id, now)?;
         changed.extend(claimed);
         let next = match claim {
@@ -590,6 +599,7 @@ impl AccountService {
                 Next::Job {
                     job,
                     plan: Box::new(plan),
+                    own_addresses,
                 }
             }
         };

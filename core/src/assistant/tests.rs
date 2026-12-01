@@ -973,6 +973,7 @@ async fn a_draft_changed_after_the_question_makes_the_approved_send_fail() {
     let asked = pending(&fx.assistant, &started.run_id).await;
     fx.core
         .draft_update(crate::UpdateDraftRequest {
+            sender_address: None,
             id: draft.id.clone(),
             expected_revision: draft.revision,
             account_id: None,
@@ -2063,6 +2064,7 @@ async fn a_reply_draft_is_written_from_the_original_without_tools_and_events_nam
     let reply = fx
         .core
         .create_draft_from(crate::CreateDraftFromRequest {
+            sender_address: None,
             email_id: fx.emails[0].clone(),
             kind: crate::DraftKind::Reply,
             client_mutation_id: uuid::Uuid::new_v4().to_string(),

@@ -1,6 +1,6 @@
 # 邮箱别名（发件地址）
 
-状态：**第一期实施中**（[#263](https://github.com/GuqierMcl/MailX/issues/263)）。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264)、第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 为规划。代码位于 `core/src/identities/`、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs` 与 `frontend/src/features/accounts/`、`frontend/src/features/composer/`。
+状态：**第一期已实现（仅自动测试）**（[#263](https://github.com/GuqierMcl/MailX/issues/263)），真实服务商发信待验，见[验证指引](../development/validation.md#发件地址)。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264)、第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 为规划。代码位于 `core/src/identities/`（类型与回复匹配）、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs`、`desktop/src/identities.rs`、`frontend/src/features/accounts/sender-addresses.tsx` 与 `frontend/src/features/composer/sender-picker.tsx`。
 
 同一个邮箱往往有多个可以收发的地址：服务商提供的别名（iCloud、Outlook.com、QQ 英文 / Foxmail 地址）、自有域名的其他地址、Gmail 已验证的“用此地址发信”。MailX 把它们称为账号的**发件地址**：主地址就是账号的邮箱地址，其余是用户添加的别名。
 
@@ -39,9 +39,9 @@
 ## 4. 发信
 
 - 入队时按草稿的 `sender_address` 在本账号的发件地址中查找（不分大小写）。找不到（别名已删除或改了地址）返回 `senderUnavailable`，草稿不变，界面请用户重新选择；不会悄悄改用主地址。
-- `From` 用所选地址和它的有效名称；别名设了回复地址时写 `Reply-To`。SMTP `MAIL FROM` 与 `From` 相同，与 Thunderbird、Apple Mail 一致：退信回到别名，域名对齐更好。`Message-ID` 与内嵌图片的 Content-ID 域名随之取自所选地址。快照冻结后不再受别名修改影响。
+- `From` 用所选地址和它的有效名称；别名设了回复地址时写 `Reply-To`。SMTP `MAIL FROM` 与 `From` 相同，与 Thunderbird、Apple Mail 一致：退信回到别名，域名对齐更好。`Message-ID` 的域名随之取自所选地址。快照冻结后不再受别名的名称、回复地址修改影响；但排队中的项在发送前若发件地址已不属于账号（别名被删除或主地址改变），与原有的账号地址变化一样按 `accountChanged` 失败，草稿回到可编辑。
 - 自建 Exchange 账号上传同一份 MIME，`From` 是否生效取决于服务器授予的发送权限。
-- 服务器在 `MAIL FROM` 阶段以 5xx 拒绝（且不是大小限制）时，失败原因记为 `senderRejected`，界面提示“服务器不接受这个发件地址”，并建议到服务商确认已开通。这类拒绝常见于要求发件地址等于登录名的服务商。服务商把未验证地址改写为主地址时 SMTP 没有信号，只在用户指南中说明。
+- 服务器在 `MAIL FROM` 阶段以 5xx 拒绝（不是大小限制，也不是可能表示邮箱已满的裸 `552`）时，失败原因记为 `senderRejected`，界面提示“服务器不接受这个发件地址”，并建议到服务商确认已开通。这类拒绝常见于要求发件地址等于登录名的服务商。服务商把未验证地址改写为主地址时 SMTP 没有信号，只在用户指南中说明。
 
 ## 5. 写信时的默认地址
 
@@ -62,7 +62,7 @@
 ## 7. 界面
 
 - **账号管理 → 发件地址**：第一行是主地址（显示发件人名称，不能删除），下面是别名。每个别名可编辑名称、回复地址、签名、是否在写信时隐藏，可设为默认、删除。添加时说明“需要先在邮箱服务商那里开通这个地址”；别名域名与账号不同时淡色提示服务商可能拒发。
-- **写信发件人**：选择框按账号分组，每组是账号名称加其下各地址（`名称 <地址>`），隐藏的地址不列出（当前选中的除外）。只有一个账号、一个地址时与原来一样不可展开。触发按钮显示账号名称与当前地址。
+- **写信发件人**：选择框按账号分组。没有别名的账号与原来一样是一项（账号名称加 `名称 <地址>`）；有别名的账号以账号名称为组标题，下面每个地址一项。隐藏的地址不列出（当前选中的除外）。只有一个地址可选时不可展开。触发按钮显示账号名称与当前地址。身份列表尚未读到或读取失败时，每个账号只提供主地址，写信不受影响。
 
 ## 8. 接口
 
@@ -70,9 +70,9 @@
 
 - `identities_list` → 全部账号的发件地址（`SenderIdentity[]`，主地址 `id` 为 `null`、`isPrimary = true`）。
 - `identity_save`：新增（不带 `id`）或修改别名；`identity_delete`；`identity_set_default`（`identityId = null` 设回主地址）。均返回最新列表。
-- 草稿：`Draft.senderAddress`（`null` 为主地址）；`CreateDraftRequest` / `CreateDraftFromRequest` 可选 `senderAddress`，省略时按第 5 节选择；`UpdateDraftRequest.senderAddress` 省略时保持（更换账号时改用新账号默认地址），传主地址等同 `null`。
+- 草稿：`Draft.senderAddress`（`null` 为主地址）；`CreateDraftRequest` / `CreateDraftFromRequest` 可选 `senderAddress`，省略时按第 5 节选择；`UpdateDraftRequest.senderAddress` 省略时保持（更换账号时改用新账号默认地址），`null` 或传主地址本身都表示主地址。
 
-MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses`；`draft_create`、`draft_reply`、`draft_update` 可带 `senderAddress`，必须属于授权范围内账号的发件地址。不提供新增或修改别名的工具：任意设置发件地址等于可冒充任何地址发信，只能由用户在界面上操作。
+MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `defaultSenderAddress`；`draft_create`、`draft_reply`、`draft_update` 可带 `senderAddress`，必须属于授权范围内账号的发件地址。不提供新增或修改别名的工具：任意设置发件地址等于可冒充任何地址发信，只能由用户在界面上操作。
 
 ## 9. 验证
 

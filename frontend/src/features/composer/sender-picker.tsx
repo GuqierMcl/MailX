@@ -1,64 +1,100 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import type { Account } from '@/generated/accounts'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import type { Account, SenderIdentity } from '@/generated/accounts'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 
+/** The sending address a draft uses: `senderAddress` `null` is the account's primary address. */
+export type SenderChoice = { accountId: string; senderAddress: string | null }
+
+/** One address in the list, with what recipients will see. */
+type Option = { key: string; account: Account; address: string; name: string | null; primary: boolean }
+
+/** `accountId` and address joined by a character neither can contain. */
+const keyOf = (accountId: string, address: string) => `${accountId}\n${address.toLowerCase()}`
+
 /** What recipients see as the sender: `名称 <地址>`, or the address alone. */
-function senderLine(account: Account) {
-  return account.senderName ? `${account.senderName} <${account.emailAddress}>` : account.emailAddress
+function senderLine(option: Option) {
+  return option.name ? `${option.name} <${option.address}>` : option.address
+}
+
+/**
+ * Every account's addresses in account order, the primary first (identities.md section 7). Hidden aliases are left
+ * out unless they are the current choice. Without the identity list yet, each account offers its primary address.
+ */
+function senderOptions(accounts: Account[], identities: SenderIdentity[] | undefined, value: SenderChoice | null): Option[] {
+  return accounts.flatMap((account) => {
+    const own = (identities ?? []).filter((identity) => identity.accountId === account.id && !identity.isPrimary)
+    const primary: Option = { key: keyOf(account.id, account.emailAddress), account, address: account.emailAddress, name: account.senderName, primary: true }
+    const aliases = own
+      .filter((identity) => !identity.hidden || (value?.accountId === account.id && value.senderAddress?.toLowerCase() === identity.address.toLowerCase()))
+      .map((identity): Option => ({
+        key: keyOf(account.id, identity.address), account, address: identity.address, name: identity.senderName ?? account.senderName, primary: false,
+      }))
+    return [primary, ...aliases]
+  })
 }
 
 function Avatar({ account }: { account: Account }) {
   return <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-5 text-[10px]" />
 }
 
-/** Avatar, account name, then the address in small muted text; the address gives way first. */
-function AccountLine({ account }: { account: Account }) {
+/** Avatar, account name, then the sending address in small muted text; the address gives way first. */
+function AccountLine({ account, address }: { account: Account; address: string }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       <Avatar account={account} />
       {/* The name never shrinks while the address can: the address truncates and then disappears first.
           The cap (row minus the avatar) lets the name itself truncate once it is all that is left. */}
       <span className="max-w-[calc(100%-1.75rem)] shrink-0 truncate text-sm">{account.displayName}</span>
-      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{account.emailAddress}</span>
+      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{address}</span>
     </span>
   )
 }
 
 type SenderPickerProps = {
   accounts: Account[]
-  value: string
+  identities: SenderIdentity[] | undefined
+  value: SenderChoice
   disabled?: boolean
   labelId: string
-  onChange: (accountId: string) => void
+  onChange: (next: SenderChoice) => void
   onFocus?: () => void
 }
 
 /**
- * The From row's control (sending.md section 17.1). Accounts are named by their
- * account name; the list adds what recipients will see. With one account there
- * is nothing to choose, so it is plain text in the same layout.
+ * The From row's control (sending.md section 17.1, identities.md section 7). Accounts are named by their account
+ * name; the list shows each address as recipients will see it. With a single address there is nothing to choose,
+ * so it is plain text in the same layout.
  */
-export function SenderPicker({ accounts, value, disabled, labelId, onChange, onFocus }: SenderPickerProps) {
+export function SenderPicker({ accounts, identities, value, disabled, labelId, onChange, onFocus }: SenderPickerProps) {
   useTranslation('composer')
-  const account = accounts.find((row) => row.id === value) ?? null
+  const options = senderOptions(accounts, identities, value)
+  const account = accounts.find((row) => row.id === value.accountId) ?? null
+  const address = value.senderAddress ?? account?.emailAddress ?? ''
+  const selected = options.find((option) => option.key === keyOf(value.accountId, address)) ?? null
 
-  if (account && accounts.length === 1) {
+  if (account && selected && options.length === 1) {
     return (
-      <div role="group" aria-label={t('composer:field.fromAccount', { name: account.displayName })} title={senderLine(account)}
+      <div role="group" aria-label={t('composer:field.fromAccount', { name: account.displayName })} title={senderLine(selected)}
         data-slot="composer-sender" className="flex h-6 min-w-0 items-center px-2">
-        <AccountLine account={account} />
+        <AccountLine account={account} address={selected.address} />
       </div>
     )
   }
 
+  const groups = accounts
+    .map((row) => ({ account: row, options: options.filter((option) => option.account.id === row.id) }))
+    .filter((group) => group.options.length > 0)
   return (
     <Select
-      value={value}
-      items={Object.fromEntries(accounts.map((row) => [row.id, row.displayName]))}
-      disabled={disabled || accounts.length === 0}
-      onValueChange={(next: string | null) => next && onChange(next)}
+      value={selected?.key ?? null}
+      items={Object.fromEntries(options.map((option) => [option.key, `${option.account.displayName} ${option.address}`]))}
+      disabled={disabled || options.length === 0}
+      onValueChange={(next: string | null) => {
+        const option = options.find((row) => row.key === next)
+        if (option) onChange({ accountId: option.account.id, senderAddress: option.primary ? null : option.address })
+      }}
     >
       <SelectTrigger
         size="sm"
@@ -66,20 +102,35 @@ export function SenderPicker({ accounts, value, disabled, labelId, onChange, onF
         onFocus={onFocus}
         className="min-w-0 max-w-full border-transparent bg-transparent px-2 shadow-none hover:bg-muted/50 dark:bg-transparent dark:hover:bg-muted/50"
       >
-        <SelectValue className="min-w-0">{() => (account ? <AccountLine account={account} /> : t('composer:field.chooseSender'))}</SelectValue>
+        <SelectValue className="min-w-0">{() => (account ? <AccountLine account={account} address={address} /> : t('composer:field.chooseSender'))}</SelectValue>
       </SelectTrigger>
       <SelectContent alignItemWithTrigger={false} align="start" className="w-auto min-w-(--anchor-width) max-w-[min(24rem,var(--available-width))]">
-        {accounts.map((row) => (
-          <SelectItem key={row.id} value={row.id} className="py-1.5 pr-8">
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="flex min-w-0 items-center gap-2">
-                <Avatar account={row} />
-                <span className="truncate text-sm">{row.displayName}</span>
+        {groups.map((group) => group.options.length === 1
+          ? (
+            <SelectItem key={group.options[0].key} value={group.options[0].key} className="py-1.5 pr-8">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Avatar account={group.account} />
+                  <span className="truncate text-sm">{group.account.displayName}</span>
+                </span>
+                <span className="truncate pl-7 text-xs text-muted-foreground">{senderLine(group.options[0])}</span>
               </span>
-              <span className="truncate pl-7 text-xs text-muted-foreground">{senderLine(row)}</span>
-            </span>
-          </SelectItem>
-        ))}
+            </SelectItem>
+          )
+          : (
+            // An account with aliases: its name heads the group and each address is a row of its own.
+            <SelectGroup key={group.account.id}>
+              <SelectLabel className="flex min-w-0 items-center gap-2 text-sm text-foreground">
+                <Avatar account={group.account} />
+                <span className="truncate">{group.account.displayName}</span>
+              </SelectLabel>
+              {group.options.map((option) => (
+                <SelectItem key={option.key} value={option.key} className="py-1.5 pr-8 pl-9">
+                  <span className="truncate text-xs">{senderLine(option)}</span>
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          ))}
       </SelectContent>
     </Select>
   )

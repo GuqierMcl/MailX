@@ -10,6 +10,9 @@ pub enum ErrorCode {
     IdempotencyConflict,
     /// The draft belongs to a live send queue item and cannot be changed.
     DraftLocked,
+    /// The draft's sending address is no longer one of its account's
+    /// addresses (the alias was removed or changed).
+    SenderUnavailable,
     /// The caller is not allowed to perform this action.
     Forbidden,
     /// Sending already started; it can no longer be canceled.
@@ -124,6 +127,7 @@ impl AppError {
             ErrorCode::Conflict => "配置已被修改，请重新加载后重试。",
             ErrorCode::IdempotencyConflict => "请求标识已用于其他内容，请重新提交。",
             ErrorCode::DraftLocked => "这封邮件已在发送队列中，不能修改。",
+            ErrorCode::SenderUnavailable => "这个发件地址已不可用，请重新选择发件人。",
             ErrorCode::Forbidden => "当前调用方无权执行此操作。",
             ErrorCode::AlreadySending => "已开始发送，无法撤销。",
             ErrorCode::ConfirmationRequired => "永久删除前需要确认。",
