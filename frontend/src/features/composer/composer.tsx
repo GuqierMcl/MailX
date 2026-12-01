@@ -279,7 +279,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   const openManageSignatures = useCallback(() => {
     if (currentMenuWindow() === 'main') {
-      requestSettings({ section: 'signatures' })
+      requestSettings({ section: 'compose' })
     } else {
       void forwardMenuCommand('signatures')
     }

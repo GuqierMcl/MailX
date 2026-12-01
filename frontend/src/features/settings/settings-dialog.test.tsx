@@ -8,6 +8,7 @@ import { SettingsDialog, type SettingsTarget } from './settings-dialog'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
+import { UpdaterProvider } from '@/features/updater/updater-provider'
 
 function renderDialog(client = testClient(), target: SettingsTarget = { section: 'appearance' }) {
   const onClose = vi.fn()
@@ -66,7 +67,47 @@ describe('settings dialog', () => {
   it('shows a visible title and keeps navigation on narrow windows', () => {
     const { dialog } = renderDialog()
     expect(within(dialog).getByRole('heading', { name: '设置' })).toBeVisible()
-    for (const name of ['外观', '发信', '联系人', '增强', '安全性', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['外观', '发信', '联系人', '增强', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    // Signatures live on the Compose page, and About is the entry at the foot of the navigation.
+    expect(within(dialog).queryByRole('button', { name: '签名' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: '安全性' })).not.toBeInTheDocument()
+    const nav = within(dialog).getByRole('navigation', { name: '设置' })
+    expect(within(nav).queryByRole('button', { name: '关于' })).not.toBeInTheDocument()
+  })
+
+  it('opens About from the MailX name and version at the foot of the navigation', async () => {
+    const client = testClient()
+    render(<UpdaterProvider client={client}><SettingsDialog client={client} target={{ section: 'general' }} onClose={() => undefined} /></UpdaterProvider>)
+    const dialog = screen.getByRole('dialog', { name: '设置' })
+    const about = within(dialog).getByRole('button', { name: '关于' })
+    expect(about).toHaveTextContent('MailX')
+    expect(about).not.toHaveAttribute('aria-current')
+    await userEvent.click(about)
+    expect(within(dialog).getByRole('heading', { name: '关于' })).toBeInTheDocument()
+    expect(about).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('shows the signatures below the sending settings on the 发信 page', async () => {
+    const { dialog } = renderDialog(testClient(), { section: 'compose' })
+    expect(await within(dialog).findByText('我的签名')).toBeInTheDocument()
+    expect(within(dialog).getByRole('radiogroup', { name: '写信打开方式' })).toBeInTheDocument()
+  })
+
+  it('starts on the page chosen under 启动时打开 with a segmented control', async () => {
+    const { client } = renderDialog(testClient(), { section: 'general' })
+    const group = await screen.findByRole('radiogroup', { name: '启动时打开' })
+    await waitFor(() => expect(within(group).getByRole('radio', { name: '收件箱' })).toBeChecked())
+    await waitFor(() => expect(within(group).getByRole('radio', { name: '此刻' })).not.toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(within(group).getByRole('radio', { name: '此刻' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: expect.objectContaining({ startupView: 'now' }) }))
+  })
+
+  it('saves the compose window choice with a segmented control', async () => {
+    const { client } = renderDialog(testClient(), { section: 'compose' })
+    const group = await screen.findByRole('radiogroup', { name: '写信打开方式' })
+    expect(within(group).getByRole('radio', { name: '新窗口' })).toBeChecked()
+    await userEvent.click(within(group).getByRole('radio', { name: '主窗口内' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline' } }))
   })
 
   it('places verification-code cleanup on the mail enhancements page in the mail group', async () => {

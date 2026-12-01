@@ -8,7 +8,7 @@ import type { CloseBehavior, LanguagePreference, StartupView } from '@/generated
 import type { MailxClient } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
-import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
+import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateGeneral } from './settings-queries'
 import { AutostartSettings } from './autostart-settings'
 
@@ -43,13 +43,14 @@ export function GeneralPane({ client }: { client: MailxClient }) {
           <SelectContent>{Object.entries(items).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsRow label={t('startupView')} description={t('startupViewHint')} htmlFor="general.startupView">
-        <Select value={settings.data?.settings.general.startupView ?? 'now'} items={startupItems}
+      <SettingsRow label={t('startupView')} description={t('startupViewHint')}>
+        <SettingsSegmentedControl
+          ariaLabel={t('startupView')}
+          value={settings.data?.settings.general.startupView ?? 'now'}
+          options={(Object.keys(startupItems) as StartupView[]).map((value) => ({ value, label: startupItems[value] }))}
           disabled={!settings.data || update.isPending}
-          onValueChange={(startupView: StartupView | null) => { if (startupView) update.mutate({ startupView }) }}>
-          <SelectTrigger id="general.startupView" className="w-40"><SelectValue /></SelectTrigger>
-          <SelectContent>{Object.entries(startupItems).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-        </Select>
+          onChange={(startupView) => update.mutate({ startupView })}
+        />
       </SettingsRow>
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
