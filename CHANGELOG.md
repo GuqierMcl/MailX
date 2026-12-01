@@ -14,8 +14,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
-- On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#239](https://github.com/GuqierMcl/MailX/issues/239))
-- On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#239](https://github.com/GuqierMcl/MailX/issues/239))
+- On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
+- On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - Adjust message, draft, and outbox list spacing with Compact, Default, and Comfortable density modes under Settings → Appearance → Message list. / 在「设置 → 外观 → 邮件列表」新增「列表密度」（紧凑 / 标准 / 宽松），可调节邮件、草稿与发件箱列表的行间距与留白。
 - Self-hosted Exchange can trust a server certificate the system refuses, and can use an http:// address after confirming. / 自建 Exchange 可以信任系统无法验证的服务器证书，也可以在确认后使用 http:// 地址。 ([#244](https://github.com/GuqierMcl/MailX/pull/244))
 - When the system can't verify a mail server's certificate, you can view it and trust it for that account only; you'll be asked again if it changes. / 邮件服务器的证书无法验证时，可以查看证书并只为这个账号信任它；证书变化后会再次询问。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
