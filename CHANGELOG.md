@@ -25,6 +25,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - Settings and account windows have a cleaner card layout with visual previews; About opens from the version at the bottom of the sidebar, Signatures moved into Sending, and Security is now Privacy & Security. / 设置与账号窗口改为更清爽的卡片式布局并加入可视化预览；“关于”改从侧栏底部的版本号进入，“签名”并入“发信”，“安全性”改名为“隐私与安全”。 ([#248](https://github.com/GuqierMcl/MailX/pull/248))
 - Button hints now appear only after you rest the pointer on a button for a moment, and then show right away as you move along nearby buttons. / 按钮提示改为鼠标停留片刻后才出现，之后移到相邻按钮会立即显示。 ([#252](https://github.com/GuqierMcl/MailX/pull/252))
 
+### 🩹 Fixed
+
+- The assistant now uses the context window reported by the selected model, so it can continue longer conversations on providers with larger windows. / 助手现在会使用所选模型报告的上下文长度，支持大窗口的服务商可以继续处理较长的对话。
+
 ## [0.5.5] - 2026-12-01
 
 ### 🚀 Feature

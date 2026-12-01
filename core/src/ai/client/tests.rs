@@ -61,6 +61,20 @@ async fn openai_compatible_lists_models_with_a_bearer_key() {
 }
 
 #[test]
+fn model_context_window_accepts_positive_u32_limits() {
+    let body = json!({"data": [
+        {"id": "a", "context_length": 65536, "context_window": 32768},
+        {"id": "b", "context_window": 1048576},
+        {"id": "c", "context_length": 0, "context_window": 8192},
+        {"id": "d", "context_length": 4294967296_u64, "context_window": -1},
+        {"id": "e", "context_length": "unknown", "context_window": 12.5},
+    ]});
+    let models = parse_models(&serde_json::to_vec(&body).unwrap()).unwrap();
+    let limits: Vec<_> = models.iter().map(|m| m.context_length).collect();
+    assert_eq!(limits, [Some(65536), Some(1048576), Some(8192), None, None]);
+}
+
+#[test]
 fn model_attribution_is_optional_and_bounded() {
     let body = json!({"data": [
         {"id": "a", "owned_by": " Team "},

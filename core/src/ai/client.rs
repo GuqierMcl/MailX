@@ -58,6 +58,7 @@ pub(crate) struct ProviderModel {
     pub id: String,
     pub name: Option<String>,
     pub owned_by: Option<String>,
+    pub context_length: Option<u32>,
 }
 
 pub(crate) fn http_error(error: HttpError) -> ErrorCode {
@@ -158,8 +159,7 @@ fn text_field(value: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Reads ids, optional names and `owned_by`. Sorted by id, one entry per id;
-/// entries without a usable id are skipped.
+/// Sorted by id, one entry per id; entries without a usable id are skipped.
 fn parse_models(body: &[u8]) -> Result<Vec<ProviderModel>, ErrorCode> {
     let value: Value = serde_json::from_slice(body).map_err(|_| ErrorCode::AiInvalidResponse)?;
     let data = value
@@ -181,7 +181,16 @@ fn parse_models(body: &[u8]) -> Result<Vec<ProviderModel>, ErrorCode> {
             .get("owned_by")
             .and_then(Value::as_str)
             .and_then(clean_model_name);
-        models.push(ProviderModel { id, name, owned_by });
+        let context_length = ["context_length", "context_window"].iter().find_map(|key| {
+            let tokens = entry.get(*key)?.as_u64()?;
+            u32::try_from(tokens).ok().filter(|&n| n > 0)
+        });
+        models.push(ProviderModel {
+            id,
+            name,
+            owned_by,
+            context_length,
+        });
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|later, first| later.id == first.id);
