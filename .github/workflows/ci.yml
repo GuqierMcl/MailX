@@ -190,7 +190,9 @@ jobs:
         # windows-11-arm is a Windows 11 client on ARM64, ahead of ARM64 installers.
         os: [ubuntu-24.04, macos-26, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # A cold Rust cache (new dependencies or build settings) takes about 35
+    # minutes on Windows; a warm one a fraction of that.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux desktop dependencies
@@ -201,11 +203,13 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          # Keep native artifacts from different Ubuntu releases separate.
-          key: ${{ matrix.os }}
-          # Pull requests restore main's cache but never save their own, so
-          # short-lived branches do not push main's entries out of the quota.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Keep native artifacts from different Ubuntu releases separate. The
+          # action's own key hashes only the dependencies, so a change to the
+          # build profiles in Cargo.toml would restore artifacts built with the
+          # old settings and never save new ones.
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
+          # TEMPORARY: measure a warm cache on this PR; restore `main` only before merging.
+          save-if: true
       # mold links the large test binaries several times faster than the default linker.
       - uses: rui314/setup-mold@v1
         if: runner.os == 'Linux'
