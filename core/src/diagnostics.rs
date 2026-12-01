@@ -49,6 +49,9 @@ pub enum ImapDiagnosticOutcome {
     Complete,
     Incomplete,
     EmptyFromSelection,
+    /// SEARCH completed with only a tagged OK in a folder not known to be
+    /// empty; read as no matches.
+    EmptyWithoutData,
     MissingEnumeration,
     InvalidEnumeration,
     UnrequestedUids,

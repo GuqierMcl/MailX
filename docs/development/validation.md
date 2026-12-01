@@ -164,7 +164,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
 - 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
-- 空目录搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。同一只读 EXAMINE 明确报告 `0 EXISTS` 后，合法的显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都允许完成空目录同步，计数回退应提交已知的零计数。覆盖遗漏 EXISTS、非零 EXISTS、搜索中出现非零 EXISTS 或 UIDVALIDITY 变化、tag 不匹配及命令拒绝，确认缺省 SEARCH 在这些场景不会被当作空结果或触发缓存删除。显式返回匹配 UID 的常规搜索仍能继续同步。
+- 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
 - FLAGS 响应不完整：用脚本化 IMAP 服务让 `UID FETCH` 返回 tagged OK 并漏回部分请求的 UID。分别模拟重新搜索确认消失、仍存在且较小批次重试成功、仍存在且重试后仍缺少 FLAGS。确认只移除完整搜索确认消失的邮件，成功重试后应用新状态，始终缺失时保留旧缓存、继续同步其他邮件并报告可重试的 `flagsIncomplete`。目录和账号的成功时间不因未完成的标志同步推进，后续轮次能继续重试。定向搜索被拒绝、中断或只返回 tagged OK 时保留漏回邮件的本地记录。
 - `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算。
 - `core/src/imap/body/`：EXAMINE 与 BODY.PEEK，只接受完整匹配完成响应；超限 literal 在预分配前拒绝，累计 payload 与控制数据预算，截断 / 重复 / 错误 UID / 超时拒绝。
@@ -190,7 +190,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 ### 本地诊断日志
 
 - 在打包版本中用临时 `MAILX_DATA_DIR` 启动，分别触发受控的邮件核心启动失败与同步失败，再恢复服务。检查该目录下 `logs/diagnostics.jsonl` 的启动事件、错误码、同步重试和恢复顺序，确认重启后仍可读取之前的日志。
-- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据以及 FETCH 漏回标志。检查日志只记录命令类别、协议状态和有限计数，能区分空结果、缺失数据与重试结果。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
+- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据以及 FETCH 漏回标志。检查日志只记录命令类别、协议状态和有限计数，能区分已确认的空目录（`empty_from_selection`）、省略 SEARCH 数据的无匹配（`empty_without_data`）、缺失数据与重试结果。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
 - 持锁 panic 后仍可使用：自动测试 `accounts::lock_tests` 覆盖持有服务锁时 panic 且事务未结束的情况，之后的调用应正常返回、事务已回滚。新增对服务锁的访问须经 `lock_service`，不直接调用 `lock()`。
 - 附加功能出错不影响阅读：在开发构建中让日期与待办识别、引用折叠或日历邀请解析抛出 panic，打开邮件后正文、信头和附件照常显示，只少了对应功能；让摘要、日程与待办条或验证码条在渲染时抛错，或让翻译、摘要、验证码的数据钩子抛错，确认只有该部分消失，邮件列表和正文不受影响。检查日志里分别有 `panic`（只有源码位置，不含消息和邮件文字）和 `ui_failure`（只有区域名）事件。
 - 用临时目录触发轮转，检查当前文件和最多四个历史文件各不超过 1 MiB，最旧文件按顺序淘汰。模拟目录或文件不可写，确认邮件功能仍可使用。

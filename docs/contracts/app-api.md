@@ -283,7 +283,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - `folderRevision`：成功提交目录列表后的版本；`folders` 为当前可选目录的状态快照。
 - 每个 `FolderSyncState` 包含 `folderId`、`phase`（waiting / syncing / idle / failed）、`lastSyncedAt`、`failure` 和 `dataRevision`。只有可见数据实际变化（新增、恢复、删除或标志变化的邮件，目录计数，代际切换与覆盖状态）时才递增版本，未变化的轮次不递增；某步失败前已提交的变化同样会递增版本。前端仅刷新相关查询及目录计数，并把短时间内多个目录的变化合并为一次目录树重载；统一收件箱只响应 inbox，消息内容仍从本地缓存查询。
 - 目录状态与数据 coverage 各有职责：同步失败保留已有缓存；`windowCapped` 说明窗口超限；尚未获得有效服务器计数时用 `countsKnown=false` 表示。计数优先来自 STATUS；STATUS 完整成功但目录名无法匹配或计数缺失时，核心可用原始目录名的只读 EXAMINE + 完整 UID SEARCH UNSEEN 取得计数，成功后同样标为已知，失败保留上次计数。
-- IMAP 的窗口搜索或未读搜索在缺少显式 SEARCH 响应时，只有匹配的 tagged OK、同一目录的只读 EXAMINE 明确报告 `0 EXISTS`，并且搜索期间的 EXISTS 和 UIDVALIDITY 信息与该选择一致，才视为空结果。在未读计数路径中，该结果可令 `countsKnown=true` 并提交零计数。其他缺失结果保留既有同步失败语义，不能作为删除本地记录或覆盖计数的依据。
+- IMAP 搜索以匹配的 tagged OK 完成却省略 SEARCH 响应时视为无匹配，与显式空 SEARCH 相同；在未读计数路径中可令 `countsKnown=true` 并提交零计数。只有搜索期间出现与当前选择不同的 UIDVALIDITY 时仍按同步失败处理，不能作为删除本地记录或覆盖计数的依据。
 - IMAP 的 FLAGS 抓取成功却漏回部分邮件时，核心在同一目录重新核对漏回的 UID，确认已消失才将它从本地目录移除。这项定向核对要求显式的 SEARCH 结果。仍存在的 UID 在较小批次内有限重试。若仍有邮件缺少 FLAGS，保留这些邮件上次已知的状态并继续同步其他邮件；该目录照常视为同步完成，下一轮再核对，同时在 `failure` 中带可重试的 `failure.code = "flagsIncomplete"` 与“部分邮件状态暂未更新”，不因此整轮失败或重连（2925 对只含 UID 与 FLAGS 的 `UID FETCH` 可能整条不回）。
 - 账号 `lastSyncedAt` 仅在整轮全部成功时推进；局部目录失败不得宣称账号整轮成功。目录状态为运行态，重启后重建；窗口、邮件和最后已知计数仍持久化。
 
