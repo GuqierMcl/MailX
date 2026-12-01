@@ -18,6 +18,38 @@ pub(crate) struct Cursors {
 }
 
 impl Storage {
+    pub(crate) fn mailhub_inbox(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<Option<SyncTarget>, AppError> {
+        Ok(self.db.query_row(
+            "SELECT id, uid_validity FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'inbox'",
+            params![account_id, source],
+            |row| Ok(SyncTarget {
+                account_id: account_id.to_owned(),
+                mailbox_source_id: source.to_owned(),
+                folder_id: row.get(0)?,
+                uid_validity: row.get(1)?,
+            }),
+        ).optional()?)
+    }
+
+    pub(crate) fn replace_mailhub_directory(
+        &mut self,
+        account_id: &str,
+        directory: Vec<crate::mailhub::Address>,
+    ) -> Result<(), AppError> {
+        let snapshot =
+            serde_json::to_string(&directory).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        self.db.execute(
+            "INSERT INTO mailhub_directory (account_id, addresses_json) VALUES (?1, ?2)
+             ON CONFLICT(account_id) DO UPDATE SET addresses_json = excluded.addresses_json",
+            params![account_id, snapshot],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn mailhub_cursors(
         &self,
         target: &SyncTarget,
@@ -35,7 +67,7 @@ impl Storage {
         }).transpose()
     }
 
-    /// Returns only newly inserted UIDs; non-delta pages never report arrivals.
+    /// Returns newly inserted UIDs for folder invalidation and delta arrival selection.
     pub(crate) fn apply_mailhub_page(
         &mut self,
         target: &SyncTarget,
@@ -172,11 +204,7 @@ impl Storage {
         tx.commit()?;
         let uids: Vec<_> = records.into_iter().map(|record| record.uid).collect();
         self.thread_stored(&target.folder_id, target.uid_validity, &uids);
-        Ok(if matches!(mode, Mode::Delta(_)) {
-            uids
-        } else {
-            vec![]
-        })
+        Ok(uids)
     }
 
     pub(crate) fn mailhub_remote_id(

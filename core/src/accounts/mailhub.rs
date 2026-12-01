@@ -6,18 +6,23 @@ use crate::{
     MailxCore,
     mailhub::{self, Client},
     net::NetRoute,
+    storage::{bodies::BodyIdentity, messages::SyncTarget},
 };
 
 struct Setup {
     origin: String,
     token: SecretValue,
     route: NetRoute,
+    #[cfg(test)]
+    test_tls: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl Setup {
     async fn verify(&self) -> Result<MailHubConnectionConfig, AppError> {
         let client = Client::new(&self.origin, self.token.expose_secret(), &self.route)
             .map_err(connection_error)?;
+        #[cfg(test)]
+        let client = client.with_test_tls(self.test_tls.clone());
         self.verify_client(client).await
     }
 
@@ -52,16 +57,16 @@ fn route_error(error: PlanError) -> AppError {
     }
 }
 
-#[allow(dead_code)] // Consumed by the next body/sync milestone.
 pub(crate) struct MailHubPlan {
     pub revision: u32,
     pub mailbox_source_id: String,
     pub connection: MailHubConnectionConfig,
     token: SecretValue,
     route: NetRoute,
+    #[cfg(test)]
+    test_tls: Option<Arc<rustls::ClientConfig>>,
 }
 
-#[allow(dead_code)]
 impl MailHubPlan {
     pub(crate) fn check_identity(&self, identity: &mailhub::Identity) -> Result<(), AppError> {
         if identity.instance_id != self.connection.instance_id
@@ -73,11 +78,14 @@ impl MailHubPlan {
     }
 
     pub(crate) fn client(&self) -> Result<Client<'_>, mailhub::Error> {
-        Client::new(
+        let client = Client::new(
             &self.connection.origin,
             self.token.expose_secret(),
             &self.route,
-        )
+        )?;
+        #[cfg(test)]
+        let client = client.with_test_tls(self.test_tls.clone());
+        Ok(client)
     }
 }
 
@@ -105,7 +113,7 @@ impl MailxCore {
         let id = new_id();
         let (setup, route, writes) = self.accounts()?.prepare_mailhub(connection, &id)?;
         let identity = setup.verify().await?;
-        self.accounts()?.create_verified_mailhub(
+        let account = self.accounts()?.create_verified_mailhub(
             id,
             request_id,
             profile,
@@ -113,7 +121,9 @@ impl MailxCore {
             setup.token,
             route,
             writes,
-        )
+        )?;
+        self.sync.restart(&account.id);
+        Ok(account)
     }
 
     pub async fn rotate_mailhub_credential(
@@ -129,12 +139,20 @@ impl MailxCore {
             self.accounts()?
                 .prepare_mailhub_rotation(&account_id, expected_revision, token)?;
         let identity = setup.verify().await?;
-        self.accounts()?.rotate_verified_mailhub(
-            &account_id,
-            expected_revision,
-            identity,
-            setup.token,
-        )
+        let (account, body_restart) = {
+            let mut service = self.accounts()?;
+            let account = service.rotate_verified_mailhub(
+                &account_id,
+                expected_revision,
+                identity,
+                setup.token,
+            )?;
+            let body_restart = self.bodies.restart(&account.id, &mut service);
+            (account, body_restart)
+        };
+        self.sync.restart(&account.id);
+        body_restart?;
+        Ok(account)
     }
 }
 
@@ -172,6 +190,8 @@ impl AccountService {
             origin,
             token,
             route,
+            #[cfg(test)]
+            test_tls: self.mailhub_test_tls.clone(),
         };
         setup.route.image_proxy_dns = false;
         Ok((setup, built, writes))
@@ -295,6 +315,8 @@ impl AccountService {
             origin,
             token,
             route,
+            #[cfg(test)]
+            test_tls: self.mailhub_test_tls.clone(),
         })
     }
 
@@ -356,7 +378,6 @@ impl AccountService {
 
     // Background/body owners take this under the service lock, then release it
     // before I/O. Recheck revision/source before applying results.
-    #[allow(dead_code)]
     pub(crate) fn mailhub_plan(&self, id: &str) -> Result<MailHubPlan, AppError> {
         validate_uuid(id, "accountId")?;
         let snapshot = self.storage.load(id)?;
@@ -382,7 +403,96 @@ impl AccountService {
                 .get(&profile.secret_ref)?
                 .ok_or_else(|| AppError::new(ErrorCode::SecretMissing))?,
             route: self.mailhub_route(&snapshot)?,
+            #[cfg(test)]
+            test_tls: self.mailhub_test_tls.clone(),
         })
+    }
+
+    pub(crate) fn mailhub_body_plan(
+        &self,
+        body: &BodyIdentity,
+    ) -> Result<Option<(MailHubPlan, String)>, AppError> {
+        if !self.storage.is_mailhub(&body.account_id)? {
+            return Ok(None);
+        }
+        let plan = self.mailhub_plan(&body.account_id)?;
+        if plan.revision != body.account_revision
+            || plan.mailbox_source_id != body.mailbox_source_id
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let target = SyncTarget {
+            account_id: body.account_id.clone(),
+            mailbox_source_id: body.mailbox_source_id.clone(),
+            folder_id: body.folder_id.clone(),
+            uid_validity: body.uid_validity,
+        };
+        let id = self
+            .storage
+            .mailhub_remote_id(&target, body.uid)?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        Ok(Some((plan, id)))
+    }
+
+    pub(crate) fn mailhub_inbox(
+        &mut self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<SyncTarget, AppError> {
+        if let Some(inbox) = self.storage.mailhub_inbox(account_id, source)? {
+            return Ok(inbox);
+        }
+        self.store_folders(
+            account_id,
+            source,
+            &[crate::sync::folders::FolderRecord {
+                remote_name: "INBOX".into(),
+                parent_remote_name: None,
+                name: "Inbox".into(),
+                delimiter: None,
+                role: crate::FolderRole::Inbox,
+                selectable: true,
+                attributes: vec![],
+                status: Some(crate::imap::FolderStatus {
+                    messages: 0,
+                    unseen: 0,
+                    uid_next: None,
+                    uid_validity: Some(1),
+                }),
+            }],
+        )?;
+        self.storage
+            .mailhub_inbox(account_id, source)?
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
+    }
+
+    pub(crate) fn mailhub_cursors(
+        &self,
+        target: &SyncTarget,
+        identity: &mailhub::Identity,
+    ) -> Result<Option<crate::storage::mailhub::Cursors>, AppError> {
+        self.storage.mailhub_cursors(target, identity)
+    }
+
+    pub(crate) fn apply_mailhub_page(
+        &mut self,
+        target: &SyncTarget,
+        revision: u32,
+        identity: &mailhub::Identity,
+        mode: mailhub::Mode<'_>,
+        page: mailhub::Page,
+    ) -> Result<Vec<u32>, AppError> {
+        self.storage
+            .apply_mailhub_page(target, revision, identity, mode, page)
+    }
+
+    pub(crate) fn replace_mailhub_directory(
+        &mut self,
+        account_id: &str,
+        directory: Vec<mailhub::Address>,
+    ) -> Result<(), AppError> {
+        self.storage
+            .replace_mailhub_directory(account_id, directory)
     }
 }
 

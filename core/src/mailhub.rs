@@ -45,7 +45,7 @@ pub(crate) fn origin(value: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Identity {
     api_version: u32,
@@ -55,7 +55,7 @@ pub(crate) struct Identity {
     capabilities: Capabilities,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Capabilities {
     read: bool,
 }
@@ -67,13 +67,13 @@ pub(crate) struct DirectoryPage {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub(crate) struct Address {
     pub email: String,
     pub projects: Vec<Project>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub(crate) struct Project {
     pub id: String,
     pub name: String,
@@ -129,6 +129,15 @@ impl<'a> Client<'a> {
             authorization: http::sensitive_header(&format!("Bearer {bearer}"))
                 .ok_or(Error::InvalidToken)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_tls(
+        mut self,
+        config: Option<std::sync::Arc<rustls::ClientConfig>>,
+    ) -> Self {
+        self.test_tls = config;
+        self
     }
 
     fn endpoint(&self, path: &str) -> Url {

@@ -1155,7 +1155,11 @@ type EwsSettingsDiscovery = {
 
 轮换核对账号版本，使用原来源和路由验证新密钥；`instanceId`、`mailEpoch` 必须仍相同。成功只替换凭据、推进凭据代数与账号版本，并按服务更新实例名称；保留 `mailboxSourceId`、本机邮件和游标。不匹配或失败不替换旧连接。删除沿用账号移除命令，只删除本机数据及密钥，不请求远端。
 
-后续接线：在服务锁内调用 `AccountService::mailhub_plan(account_id) -> Result<MailHubPlan, AppError>` 得到已绑定来源、实例、世代、本机 source 和 revision 的路由计划，释放锁后用 `MailHubPlan::client()` 执行 HTTP。在读游标、拉取或下载前用 `Client::connection()` 和 `MailHubPlan::check_identity(&Identity)` 核对远端世代；失败保留本机缓存，不重用旧游标。同步落盘使用 `Storage::mailhub_cursors(&SyncTarget, &Identity)` 和 `Storage::apply_mailhub_page(&SyncTarget, revision, &Identity, Mode, Page)`；按需正文从 `Storage::mailhub_remote_id(&SyncTarget, uid: u32) -> Result<Option<String>, AppError>` 解析投递 ID，再用 `Client::raw(&str) -> Result<Vec<u8>, mailhub::Error>` 下载，复用现有 MIME/正文缓存，并在提交时重新核对 revision 与 `mailboxSourceId`。本轮未接通轮询、远端正文、目录过滤或系统通知；旧同步/发件工作器不处理 MailHub。
+MailHub 新建、轮换与桌面启动时使用同一个账号同步管理器，每实例一个轮询任务，不启动 IDLE、远程写回或发件任务。已有手动刷新、前后台切换和休眠恢复入口仍适用。先取得最近 30 天历史快照的首批信头，再分页补历史；到期的增量优先。每页信头和游标同事务提交，失败后从已提交位置继续。目录在启动、手动刷新和每 5 分钟更新，整轮分页成功才替换本机目录；失败保留旧目录。轮询使用网络退避，手动刷新和唤醒也不能跳过 `Retry-After`。只有首次入库且符合现有新信条件的增量触发 `CoreEvent::NewMail`，由桌面原生通知链按用户设置处理。
+
+内部接线：`AccountService::mailhub_plan(account_id)` 提供路由及实例、世代、本机 source 和 revision。HTTP 在服务锁外执行；轮询和正文下载均先核对 `Client::connection()` 的实例与世代。提交前重新核对账号版本和 `mailboxSourceId`，旧任务不能写入。`fetch_body`、隔离阅读与附件保存沿用现有接口；未缓存正文按远端投递 ID 获取 MIME 原件，附件从已下载的原件读取。失去远端授权不擦除已下载内容。
+
+目录和类别筛选暂未对外接线。后续从 `mailhub_directory` 读取完整目录快照，从 `mailhub_messages` 读取信封地址和单封邮件归属；目录失败或尚未刷新时也要保留从来信发现的地址。现有邮件列表和搜索仍使用本机收件箱，不新增 IPC 或事件 DTO。
 
 ### 移除本机账号
 

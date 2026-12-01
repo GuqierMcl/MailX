@@ -108,9 +108,9 @@ pub struct MailxCore {
     // Declared first so it runs before the other fields are dropped.
     _closing: Arc<Closing>,
     service: Arc<Mutex<AccountService>>,
-    sync: Arc<SyncManager>,
+    pub(crate) sync: Arc<SyncManager>,
     outbox: Arc<OutboxManager>,
-    bodies: Arc<BodyManager>,
+    pub(crate) bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
     avatars: Arc<avatars::AvatarCache>,
     images: Arc<crate::storage::image_cache::ImageCache>,

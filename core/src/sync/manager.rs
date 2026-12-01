@@ -442,12 +442,20 @@ impl SyncWake {
         self.notify.notified()
     }
 
-    pub(super) fn take_reconcile(&self) -> Reconcile {
-        self.pending_hot_wake.store(false, Ordering::Release);
-        Reconcile {
-            all: self.reconcile_all.swap(false, Ordering::AcqRel),
-            inbox: self.reconcile_inbox.swap(false, Ordering::AcqRel),
-        }
+    fn take_pending(&self) -> (Reconcile, bool) {
+        let hot = self.pending_hot_wake.swap(false, Ordering::AcqRel);
+        (
+            Reconcile {
+                all: self.reconcile_all.swap(false, Ordering::AcqRel),
+                inbox: self.reconcile_inbox.swap(false, Ordering::AcqRel),
+            },
+            hot,
+        )
+    }
+
+    #[cfg(test)]
+    fn take_reconcile(&self) -> Reconcile {
+        self.take_pending().0
     }
 }
 
@@ -812,9 +820,7 @@ impl SyncManager {
         let Ok(account) = service.sync_identity(account_id) else {
             return;
         };
-        if account.is_mailhub {
-            return;
-        }
+        let is_mailhub = account.is_mailhub;
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
                 return;
@@ -865,9 +871,13 @@ impl SyncManager {
                 wake,
                 self.activity.subscribe(),
                 health_receiver,
+                is_mailhub,
             )),
         );
         drop(workers);
+        if is_mailhub {
+            return;
+        }
         self.start_writer(account_id, writer_token);
         if !is_ews {
             self.start_watcher(account_id, watcher_token, watcher_wake, health);
@@ -1014,6 +1024,7 @@ pub(super) enum Outcome {
     Partial(SyncFailure),
     /// Retry after backoff.
     Transient(SyncFailure),
+    RateLimited(SyncFailure, Duration),
     /// Wait for the account to change; retrying cannot help and may lock the account.
     Blocked(SyncFailure),
     /// The account no longer exists.
@@ -1024,6 +1035,10 @@ pub(super) enum Outcome {
 /// failure after its own backoff.
 enum Pause {
     Cadence,
+    MailHub {
+        last_delta: Instant,
+        directory_due: Option<Instant>,
+    },
     Backoff(Duration),
 }
 
@@ -1056,13 +1071,18 @@ pub(super) fn record_round(
     cadence.record(revision_total(shared, token) != before);
 }
 
+#[path = "mailhub_poll.rs"]
+mod mailhub_poll;
+
 async fn run(
     shared: Arc<Shared>,
     token: WorkerToken,
     wake: Arc<SyncWake>,
     mut activity: tokio::sync::watch::Receiver<Activity>,
     mut idle_health: tokio::sync::watch::Receiver<IdleHealth>,
+    is_mailhub: bool,
 ) {
+    let mut hub = mailhub_poll::Poll::default();
     let mut failures = 0u32;
     let mut last_folder_refresh = None;
     let mut memory = messages::FolderMemory::new();
@@ -1073,11 +1093,26 @@ async fn run(
         if shared.policy_blocked(&token) {
             return;
         }
-        let reconcile = wake.take_reconcile();
+        if is_mailhub {
+            // Consume a notification left queued while polling or backing off.
+            tokio::select! {
+                biased;
+                () = wake.notified() => {}
+                () = std::future::ready(()) => {}
+            }
+        }
+        let (reconcile, hot) = wake.take_pending();
         if reconcile.all {
             memory.clear();
         }
-        shared.begin_round(&token);
+        if is_mailhub {
+            shared.update(&token, |state| {
+                state.phase = SyncPhase::Syncing;
+                state.failure = None;
+            });
+        } else {
+            shared.begin_round(&token);
+        }
         let before = revision_total(&shared, &token);
         let diagnostics = sink
             .as_ref()
@@ -1085,20 +1120,38 @@ async fn run(
         if let (Some(log), Some(previous)) = (&diagnostics, failed_at) {
             log.retry(previous.elapsed());
         }
-        let outcome = sync_once(
-            &shared,
-            &token,
-            &mut last_folder_refresh,
-            &mut memory,
-            reconcile,
-            diagnostics.as_ref(),
-        )
-        .await;
+        let round_activity = *activity.borrow();
+        let delta_before = hub.last_delta;
+        let outcome = if is_mailhub {
+            if reconcile.all {
+                cadence.reset();
+            }
+            hub.run(
+                &shared,
+                &token,
+                &wake,
+                cadence.wait_with(round_activity, false),
+                reconcile.all,
+                hot || reconcile.all,
+            )
+            .await
+        } else {
+            sync_once(
+                &shared,
+                &token,
+                &mut last_folder_refresh,
+                &mut memory,
+                reconcile,
+                diagnostics.as_ref(),
+            )
+            .await
+        };
         if let Some(log) = &diagnostics {
             match &outcome {
                 Outcome::Synced if failed_at.take().is_some() => log.recovered(),
                 Outcome::Partial(failure)
                 | Outcome::Transient(failure)
+                | Outcome::RateLimited(failure, _)
                 | Outcome::Blocked(failure) => {
                     log.failure(failure);
                     failed_at = Some(Instant::now());
@@ -1116,8 +1169,16 @@ async fn run(
                     state.failure = None;
                     state.failure_since = None;
                 });
-                record_round(&mut cadence, &shared, &token, before);
-                Pause::Cadence
+                if !is_mailhub || delta_before != hub.last_delta {
+                    record_round(&mut cadence, &shared, &token, before);
+                }
+                match hub.last_delta {
+                    Some(last_delta) => Pause::MailHub {
+                        last_delta,
+                        directory_due: hub.directory_due(),
+                    },
+                    None => Pause::Cadence,
+                }
             }
             Outcome::Partial(failure) => {
                 failures = 0;
@@ -1132,8 +1193,13 @@ async fn run(
                 cadence.record(true);
                 Pause::Cadence
             }
-            Outcome::Transient(failure) => {
-                let wait = backoff(failures);
+            Outcome::Transient(_) | Outcome::RateLimited(_, _) => {
+                let (failure, retry_after) = match outcome {
+                    Outcome::Transient(failure) => (failure, Duration::ZERO),
+                    Outcome::RateLimited(failure, delay) => (failure, delay),
+                    _ => unreachable!(),
+                };
+                let wait = backoff(failures).max(retry_after);
                 failures = failures.saturating_add(1);
                 shared.update(&token, |state| {
                     state.phase = SyncPhase::Failed;
@@ -1142,6 +1208,16 @@ async fn run(
                     // failures to last long enough to be worth showing.
                     state.failure_since.get_or_insert_with(now_rfc3339);
                 });
+                if is_mailhub {
+                    // Manual, foreground, and wake requests coalesce without bypassing backoff.
+                    let deadline = Instant::now().checked_add(wait);
+                    if let Some(deadline) = deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                    continue;
+                }
                 Pause::Backoff(wait)
             }
             Outcome::Blocked(failure) => {
@@ -1163,7 +1239,22 @@ async fn run(
                 return;
             }
         };
-        if matches!(pause, Pause::Cadence) && !wake.has_pending_hot_wake() {
+        if is_mailhub
+            && round_activity != Activity::Active
+            && *activity.borrow() == Activity::Active
+        {
+            cadence.reset();
+            wake.notify();
+            continue;
+        }
+        if is_mailhub && hub.continue_soon {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(200)) => {}
+                () = wake.notified() => {}
+            }
+            continue;
+        }
+        if !is_mailhub && matches!(pause, Pause::Cadence) && !wake.has_pending_hot_wake() {
             match backfill::run_budgeted(&shared, &token, &wake).await {
                 BackfillTurn::Done => {}
                 BackfillTurn::Interrupted => {
@@ -1203,13 +1294,19 @@ async fn wait_for_next_round(
     loop {
         let current = *activity.borrow_and_update();
         let idle_live = *idle_health.borrow_and_update() == IdleHealth::Live;
-        // A failed round retries on its own backoff whatever the app is doing.
-        let wait = match pause {
-            Pause::Backoff(wait) => *wait,
-            Pause::Cadence => cadence.wait_with(current, idle_live),
+        let deadline = match pause {
+            Pause::Backoff(wait) => ended + *wait,
+            Pause::Cadence => ended + cadence.wait_with(current, idle_live),
+            Pause::MailHub {
+                last_delta,
+                directory_due,
+            } => {
+                let delta_due = *last_delta + cadence.wait_with(current, false);
+                directory_due.map_or(delta_due, |due| due.min(delta_due))
+            }
         };
         tokio::select! {
-            () = tokio::time::sleep_until(ended + wait) => return true,
+            () = tokio::time::sleep_until(deadline) => return true,
             () = wake.notified() => {
                 cadence.reset();
                 return true;
@@ -1225,6 +1322,10 @@ async fn wait_for_next_round(
                 }
                 if current != Activity::Active && *activity.borrow() == Activity::Active {
                     cadence.reset();
+                    if matches!(pause, Pause::MailHub { .. }) {
+                        wake.notify();
+                        return true;
+                    }
                     // Right away, but not within seconds of the last round; a manual
                     // refresh during that short hold still goes through at once.
                     tokio::select! {
@@ -1772,6 +1873,7 @@ mod tests {
             wake,
             manager.activity.subscribe(),
             IdleHealth::watch_closed(),
+            false,
         )
         .await;
         assert!(manager.shared.policy_blocked(&old));
@@ -1966,6 +2068,40 @@ mod tests {
         let mut waiting = Waiting::start(Pause::Cadence, Cadence::default(), Activity::Active);
         let waited = waiting.finished_within(Duration::from_secs(60)).await;
         assert_eq!(waited, Some(Duration::from_secs(20)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mailhub_directory_runs_before_the_quiet_delta_and_foreground_forces_delta() {
+        let now = Instant::now();
+        let mut waiting = Waiting::start(
+            Pause::MailHub {
+                last_delta: now,
+                directory_due: Some(now + Duration::from_secs(300)),
+            },
+            quiet_cadence(10),
+            Activity::Background,
+        );
+        assert_eq!(
+            waiting.finished_within(Duration::from_secs(400)).await,
+            Some(Duration::from_secs(300))
+        );
+        assert!(!waiting.wake.has_pending_hot_wake());
+
+        let mut waiting = Waiting::start(
+            Pause::MailHub {
+                last_delta: Instant::now(),
+                directory_due: None,
+            },
+            quiet_cadence(10),
+            Activity::Background,
+        );
+        assert_eq!(waiting.finished_within(Duration::from_secs(1)).await, None);
+        waiting.activity.send(Activity::Active).unwrap();
+        assert_eq!(
+            waiting.finished_within(Duration::from_secs(1)).await,
+            Some(Duration::from_secs(1))
+        );
+        assert!(waiting.wake.has_pending_hot_wake());
     }
 
     #[tokio::test(start_paused = true)]

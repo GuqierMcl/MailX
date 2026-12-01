@@ -139,6 +139,7 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
 | Mail connections & updates | Your mail servers; GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); auto-download can be disabled |
+| MailHub, when configured | Your MailHub instance over HTTPS | A read-only key lets MailX receive mail for the instance; it cannot send or change mail on the server |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |

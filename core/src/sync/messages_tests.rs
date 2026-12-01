@@ -1398,6 +1398,7 @@ async fn new_round_connection_and_credential_failures_do_not_keep_previous_idle_
             Default::default(),
             activity,
             crate::sync::idle::IdleHealth::watch_closed(),
+            false,
         ));
         let failed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -1792,6 +1793,7 @@ async fn a_refresh_wakes_a_worker_waiting_out_its_backoff() {
         wake.clone(),
         activity,
         crate::sync::idle::IdleHealth::watch_closed(),
+        false,
     ));
     let sequence =
         |fixture: &Fixture| fixture.shared.states.lock().unwrap()[&fixture.account_id].clone();

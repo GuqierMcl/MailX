@@ -28,7 +28,7 @@ pub(crate) use flag_changes::{
 };
 // Desktop account and worker integration will consume this internal adapter.
 #[allow(dead_code)]
-mod mailhub;
+pub(crate) mod mailhub;
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;

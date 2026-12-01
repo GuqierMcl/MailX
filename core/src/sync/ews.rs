@@ -150,7 +150,7 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
                         return Ok(Outcome::Blocked(failure));
                     }
                     Outcome::Gone => return Err(SyncError::Stale),
-                    Outcome::Synced => unreachable!(),
+                    Outcome::Synced | Outcome::RateLimited(_, _) => unreachable!(),
                 };
                 shared.folder_update(token, &folder_id, |folder| {
                     folder.phase = manager::FolderSyncPhase::Failed;

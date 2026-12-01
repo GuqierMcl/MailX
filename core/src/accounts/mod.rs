@@ -59,6 +59,8 @@ pub(crate) fn lock_service(service: &Mutex<AccountService>) -> MutexGuard<'_, Ac
 /// Opening owns the data-directory lock until this service is dropped.
 pub struct AccountService {
     storage: Storage,
+    #[cfg(test)]
+    mailhub_test_tls: Option<Arc<rustls::ClientConfig>>,
     secrets: Arc<dyn SecretStore>,
     oauth_managers:
         std::sync::Mutex<std::collections::HashMap<String, Arc<crate::auth::TokenManager>>>,
@@ -73,6 +75,8 @@ impl AccountService {
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
         let mut service = Self {
             storage: Storage::open(path)?,
+            #[cfg(test)]
+            mailhub_test_tls: None,
             secrets,
             oauth_managers: std::sync::Mutex::new(std::collections::HashMap::new()),
             oauth_registrations: std::collections::HashMap::new(),

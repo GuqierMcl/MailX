@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "poll_tests.rs"]
+mod poll_tests;
 use crate::{
     FolderRole,
     imap::FolderStatus,

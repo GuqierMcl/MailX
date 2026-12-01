@@ -142,7 +142,7 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
     let mut storage = Storage::open(temp.path()).unwrap();
     let bootstrap = client.messages(Mode::Bootstrap).await.unwrap();
     assert!(bootstrap.has_more);
-    assert!(
+    assert_eq!(
         storage
             .apply_mailhub_page(
                 &target,
@@ -152,7 +152,8 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
                 bootstrap
             )
             .unwrap()
-            .is_empty()
+            .len(),
+        1
     );
 
     let failure = "CREATE TEMP TRIGGER test_failure BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT,'test'); END;";
@@ -190,7 +191,7 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
         .unwrap();
     assert_eq!(new.len(), 1, "a repeated remote ID is not an arrival");
     let mode = Mode::History(saved.history.as_deref().unwrap());
-    assert!(
+    assert_eq!(
         storage
             .apply_mailhub_page(
                 &target,
@@ -200,7 +201,8 @@ async fn https_pages_commit_with_cursors_and_feed_existing_inbox_search_and_mime
                 client.messages(mode).await.unwrap()
             )
             .unwrap()
-            .is_empty()
+            .len(),
+        1
     );
     let mode = Mode::Delta("d1");
     assert!(

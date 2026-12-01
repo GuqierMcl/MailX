@@ -24,7 +24,7 @@ const FLAGS_BATCH_SIZE: usize = 500;
 const FLAGS_RETRY_BATCH_SIZE: usize = 25;
 /// Mail received longer ago than this (e.g. found after days offline) is old
 /// news and never notified.
-const NEW_MAIL_MAX_AGE_HOURS: i64 = 24;
+pub(super) const NEW_MAIL_MAX_AGE_HOURS: i64 = 24;
 /// How long a folder whose STATUS is unchanged may skip the full round. The
 /// periodic full round also catches changes STATUS cannot show, such as
 /// `\Flagged` being set or a message being replaced by another.

@@ -161,6 +161,8 @@ frontend/src/features/startup/
 
 `0047_mailhub_accounts.sql` 新建 `mailhub_connections`，用规范化 HTTPS 来源和远端实例标识做唯一约束，并保存远端数据世代。该表存在对应行即表示 MailHub 后端，已有 IMAP/EWS 的 `accounts.mail_backend` 约束不变。凭据仅用现有认证档案和恢复日志管理。同实例同世代轮换不触及游标；移除账号通过本机外键删除连接、缓存及游标。
 
+`0048_mailhub_directory.sql` 新建 `mailhub_directory`，每个 MailHub 账号保存最近一次完整目录快照。轮换密钥保留快照，移除账号时删除；迁移不回填已有目录。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

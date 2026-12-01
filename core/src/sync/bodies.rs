@@ -425,39 +425,22 @@ async fn run(
     {
         return fail(&shared, &token, BodyFailureCode::TooLarge).await;
     }
-    let ews = store(&shared, &token, |service, identity| {
-        Ok(service.ews_read_plan(identity))
+    let hub = store(&shared, &token, |service, identity| {
+        Ok(service.mailhub_body_plan(identity))
     })
     .await?;
-    let fetched = match ews {
-        Ok(Some((plan, item))) => super::ews::fetch_mime(&plan, &item, MAX_MESSAGE_BYTES).await,
-        Err(error) => return fail(&shared, &token, plan_failure(error)).await,
-        Ok(None) => {
-            let plan = store(&shared, &token, |service, identity| {
-                Ok(service.sync_plan(&identity.account_id))
-            })
-            .await?;
-            let plan = match plan {
-                Ok(plan) => plan,
-                Err(error) => return fail(&shared, &token, plan_failure(error)).await,
-            };
-            async {
-                let mut session = connect(&shared, &plan).await?;
-                let mailbox = session.examine(&token.identity.remote_name).await?;
-                if mailbox.uid_validity != token.identity.uid_validity {
-                    return Ok(None);
-                }
-                session
-                    .fetch_message(token.identity.uid, token.identity.size)
-                    .await
-            }
-            .await
-        }
+    let fetched = match hub {
+        Ok(Some((plan, id))) => fetch_mailhub(&plan, &id).await,
+        Ok(None) => fetch_existing(&shared, &token).await?,
+        Err(error) => Err(match error.code {
+            ErrorCode::NotFound => BodyFailureCode::Stale,
+            ErrorCode::SecretMissing => BodyFailureCode::Authentication,
+            _ => BodyFailureCode::Storage,
+        }),
     };
     let raw = match fetched {
-        Ok(Some(raw)) => raw,
-        Ok(None) => return fail(&shared, &token, BodyFailureCode::Stale).await,
-        Err(error) => return fail(&shared, &token, imap_failure(error)).await,
+        Ok(raw) => raw,
+        Err(code) => return fail(&shared, &token, code).await,
     };
     let message_id = token.identity.message_id.clone();
     let prepared = tokio::task::spawn_blocking(move || {
@@ -483,6 +466,67 @@ async fn run(
         }
         Err(code) => fail(&shared, &token, code).await,
     }
+}
+
+async fn fetch_mailhub(
+    plan: &crate::accounts::mailhub::MailHubPlan,
+    id: &str,
+) -> Result<Vec<u8>, BodyFailureCode> {
+    use crate::mailhub::Error;
+    let map_error = |error| match error {
+        Error::TooLarge => BodyFailureCode::TooLarge,
+        Error::Unauthorized => BodyFailureCode::Authentication,
+        Error::NotFound | Error::CursorRejected => BodyFailureCode::Stale,
+        Error::Network | Error::Proxy | Error::Timeout | Error::Unavailable(_) => {
+            BodyFailureCode::Network
+        }
+        _ => BodyFailureCode::Protocol,
+    };
+    let client = plan.client().map_err(map_error)?;
+    let identity = client.connection().await.map_err(map_error)?;
+    plan.check_identity(&identity)
+        .map_err(|_| BodyFailureCode::Stale)?;
+    client.raw(id).await.map_err(map_error)
+}
+
+async fn fetch_existing(
+    shared: &Arc<Shared>,
+    token: &Token,
+) -> Result<Result<Vec<u8>, BodyFailureCode>, AppError> {
+    let ews = store(shared, token, |service, identity| {
+        Ok(service.ews_read_plan(identity))
+    })
+    .await?;
+    let fetched = match ews {
+        Ok(Some((plan, item))) => super::ews::fetch_mime(&plan, &item, MAX_MESSAGE_BYTES).await,
+        Err(error) => return Ok(Err(plan_failure(error))),
+        Ok(None) => {
+            let plan = store(shared, token, |service, identity| {
+                Ok(service.sync_plan(&identity.account_id))
+            })
+            .await?;
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(error) => return Ok(Err(plan_failure(error))),
+            };
+            async {
+                let mut session = connect(shared, &plan).await?;
+                let mailbox = session.examine(&token.identity.remote_name).await?;
+                if mailbox.uid_validity != token.identity.uid_validity {
+                    return Ok(None);
+                }
+                session
+                    .fetch_message(token.identity.uid, token.identity.size)
+                    .await
+            }
+            .await
+        }
+    };
+    Ok(match fetched {
+        Ok(Some(raw)) => Ok(raw),
+        Ok(None) => Err(BodyFailureCode::Stale),
+        Err(error) => Err(imap_failure(error)),
+    })
 }
 
 async fn connect(

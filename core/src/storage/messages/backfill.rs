@@ -116,6 +116,10 @@ impl Storage {
         window: SyncWindow,
         today: NaiveDate,
     ) -> Result<bool, AppError> {
+        // MailHub history is owned by its fixed remote snapshot, not a local window.
+        if self.is_mailhub(account_id)? {
+            return Ok(false);
+        }
         let tx = self.db.transaction()?;
         let source: Option<String> = tx
             .query_row(
