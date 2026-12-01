@@ -1139,6 +1139,24 @@ type EwsSettingsDiscovery = {
 
 发件箱 `serverReply.code` 对 SMTP 保持数字，对 EWS 为 `null`，不伪造 SMTP 返回码。旧持久化数字记录仍可读取，accepted/failed/unknown 状态语义不变。
 
+### MailHub 只读实例账号（内部接线）
+
+以下命令只允许可信主窗口，参数均为 `{ request }`；写信窗口、正文和 MCP 无权调用。DTO 来自 `core/src/accounts/types.rs`。当前没有 MailHub 设置入口。
+
+| IPC | 请求 DTO | 返回 |
+| --- | --- | --- |
+| `accounts_mailhub_verify` | `VerifyMailHubConnection { origin, token, route }` | `MailHubConnectionConfig`，不落盘 |
+| `accounts_mailhub_create` | `CreateMailHubAccountRequest { requestId, connection, profile }`，`connection` 同验证请求 | `Account` |
+| `accounts_mailhub_rotate_credential` | `RotateMailHubCredentialRequest { accountId, expectedRevision, token }` | `Account` |
+
+只接受 HTTPS 来源，无路径、用户信息、查询或片段。通过账号路由调用 `GET /v1/mailbox-client/connection`，不跟随重定向、不在代理失败时直连。新建再次验证服务，不信任 UI 回传的实例信息；同一规范化 `origin` 与 `instanceId` 只允许一个本机账号。新建重试仍验证远端，再按 `requestId`、配置、密钥及初始版本判定重放。拒绝的密钥、实例冲突或不匹配分别报告 `forbidden`、`conflict`，服务、代理与响应失败分别有 `mailHubUnavailable`、`mailHubProxy` 和 `mailHubInvalidResponse`。
+
+`Account` 使用 `backend: "mailHub"` 和 `mailHub: { origin, instanceId, mailEpoch, name }`；`authentication` 为 `{ kind: "mailHub", credential: ProtocolAuthenticationSummary }`，只含凭据状态，不含密钥。实例不是单一邮箱，`emailAddress` 为空；后续筛选从目录和收件记录获取实际邮箱。后端不允许对该账号发信、选择为默认发件人或安排远程删除、移动和标记写回；已读和星标保存在本机，归档沿用本机能力。通用 IMAP/SMTP/EWS 创建与连接编辑不接受 MailHub，实例地址和路由不能通过轮换命令变更。
+
+轮换核对账号版本，使用原来源和路由验证新密钥；`instanceId`、`mailEpoch` 必须仍相同。成功只替换凭据、推进凭据代数与账号版本，并按服务更新实例名称；保留 `mailboxSourceId`、本机邮件和游标。不匹配或失败不替换旧连接。删除沿用账号移除命令，只删除本机数据及密钥，不请求远端。
+
+后续接线：在服务锁内调用 `AccountService::mailhub_plan(account_id) -> Result<MailHubPlan, AppError>` 得到已绑定来源、实例、世代、本机 source 和 revision 的路由计划，释放锁后用 `MailHubPlan::client()` 执行 HTTP。在读游标、拉取或下载前用 `Client::connection()` 和 `MailHubPlan::check_identity(&Identity)` 核对远端世代；失败保留本机缓存，不重用旧游标。同步落盘使用 `Storage::mailhub_cursors(&SyncTarget, &Identity)` 和 `Storage::apply_mailhub_page(&SyncTarget, revision, &Identity, Mode, Page)`；按需正文从 `Storage::mailhub_remote_id(&SyncTarget, uid: u32) -> Result<Option<String>, AppError>` 解析投递 ID，再用 `Client::raw(&str) -> Result<Vec<u8>, mailhub::Error>` 下载，复用现有 MIME/正文缓存，并在提交时重新核对 revision 与 `mailboxSourceId`。本轮未接通轮询、远端正文、目录过滤或系统通知；旧同步/发件工作器不处理 MailHub。
+
 ### 移除本机账号
 
 `MailxClient.removeAccount(request)` 调用主窗口专用 `accounts_remove`，参数为 `{ request: { accountId, expectedRevision } }`。UUID 和版本由 core 校验，未知字段被拒绝，启动必须 Ready；写信窗口、邮件正文、HTTP 和 MCP 没有此操作权限。

@@ -1,11 +1,12 @@
 use mailx_core::{
     Account, AccountBackfillTask, AccountConnectionVerification, AccountRemoval, AccountSyncState,
     ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
-    CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
-    DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, MailOverview, MailOverviewQuery, RemoveAccountRequest,
-    SettingsPatch, SettingsSnapshot, UpdateConnectionRequest, UpdateProfileRequest,
-    VerifyAccountConnection, VerifyDraftConnection,
+    CancelDraftVerification, ConversationPage, CreateAccountRequest, CreateMailHubAccountRequest,
+    DiscoverEwsSettings, DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage,
+    ErrorCode, EwsSettingsDiscovery, Folder, MailHubConnectionConfig, MailOverview,
+    MailOverviewQuery, RemoveAccountRequest, RotateMailHubCredentialRequest, SettingsPatch,
+    SettingsSnapshot, UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection,
+    VerifyDraftConnection, VerifyMailHubConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
@@ -157,6 +158,69 @@ pub(crate) async fn accounts_create(
         Ok(args) => {
             state
                 .run(move |core| core.create_account(args.request))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn accounts_mailhub_verify(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<MailHubConnectionConfig>, ()> {
+    let args = authorize(&window, "accounts_mailhub_verify")
+        .and_then(|_| parse::<WriteArgs<VerifyMailHubConnection>>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    tokio::runtime::Handle::current()
+                        .block_on(core.verify_mailhub_connection(args.request))
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn accounts_mailhub_create(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Account>, ()> {
+    let args = authorize(&window, "accounts_mailhub_create")
+        .and_then(|_| parse::<WriteArgs<CreateMailHubAccountRequest>>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    tokio::runtime::Handle::current()
+                        .block_on(core.create_mailhub_account(args.request))
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn accounts_mailhub_rotate_credential(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Account>, ()> {
+    let args = authorize(&window, "accounts_mailhub_rotate_credential")
+        .and_then(|_| parse::<WriteArgs<RotateMailHubCredentialRequest>>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    tokio::runtime::Handle::current()
+                        .block_on(core.rotate_mailhub_credential(args.request))
+                })
                 .await
         }
         Err(error) => Err(error),

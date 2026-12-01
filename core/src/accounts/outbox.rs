@@ -237,6 +237,7 @@ impl AccountService {
         let canonical = canonical(request)?;
         let draft = self.storage.get_draft(&request.draft_id)?;
         require_account(allowed_accounts, &draft.account_id)?;
+        self.require_sending_account(&draft.account_id)?;
         if draft.revision != request.expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
@@ -317,6 +318,7 @@ impl AccountService {
             attachment_count,
         } = frozen;
         let draft = &build.draft;
+        self.require_sending_account(&draft.account_id)?;
         let recipients_preview: Vec<String> =
             built.envelope.recipients.iter().take(3).cloned().collect();
         let id = new_id();

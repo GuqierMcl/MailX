@@ -812,6 +812,9 @@ impl SyncManager {
         let Ok(account) = service.sync_identity(account_id) else {
             return;
         };
+        if account.is_mailhub {
+            return;
+        }
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
                 return;

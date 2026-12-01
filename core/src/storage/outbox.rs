@@ -287,6 +287,7 @@ impl Storage {
     pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
         let mut statement = self.db.prepare(
             "SELECT account_id FROM outbox WHERE state <> 'canceled'
+             AND NOT EXISTS(SELECT 1 FROM mailhub_connections h WHERE h.account_id = outbox.account_id)
              GROUP BY account_id ORDER BY MAX(created_at) DESC, MAX(rowid) DESC",
         )?;
         Ok(statement

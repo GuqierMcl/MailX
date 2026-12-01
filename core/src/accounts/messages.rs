@@ -372,6 +372,9 @@ impl AccountService {
         today: chrono::NaiveDate,
     ) -> Result<bool, AppError> {
         validate_uuid(account_id, "accountId")?;
+        if self.storage.is_mailhub(account_id)? {
+            return Ok(false);
+        }
         self.storage
             .schedule_account_backfill(account_id, window, today)
     }

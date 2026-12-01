@@ -84,7 +84,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 | 工具 | 输入 | 输出 | 权限 |
 | --- | --- | --- | --- |
-| `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, isDefault, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
+| `mailx_accounts_list` | `{}` | `accounts[]`：`id, displayName, emailAddress, isDefault, canSend, syncStatus, lastSyncedAt?`，范围内账号（首版为全部账号）。`isDefault` 标记省略新草稿账号时的实际选择。`syncStatus` 取自同步状态：`ok`（最近一轮同步成功）、`syncing`、`authError`（认证、凭据缺失 / 不可信、服务商策略；需用户在 MailX 中处理）、`connectionError`（网络、代理、TLS、超时、协议或本地存储等其他失败）、`unknown`（本次启动尚无同步结果，不表示异常）；不含服务器原文。`lastSyncedAt` 为 RFC 3339，本次启动后尚无成功同步时省略 | `accounts:read` |
 | `mailx_mail_search` | `query?, fromAddress?, accountIds?, folderRole?, folderId?, receivedAfter?, receivedBefore?, unread?, starred?, archive?, hasAttachment?, limit?, cursor?` | `emails[]`：`id, accountId, folderId, subject, from{name?,address}, to{addresses[],total}, receivedAt, preview, matchSnippet?, isRead, isStarred, archived, pendingChanges, localOnly, hasAttachment, bodyCached`；`coverage, nextCursor` | `mail:read` |
 | `mailx_mail_read` | `emailId, offset?, maxChars?, download?` | `id, accountId, folderId, isRead, isStarred, archived, pendingChanges, localOnly, subject, from, to[], cc[], receivedAt, attachments[]{id,name,mimeType,size,isInline}, text, nextOffset（末尾省略）, totalChars, bodyTruncated, remoteImagesBlocked, textSource（plain / html）, html?`；`attachments` 含正文里引用的内嵌图片（`isInline: true`），`text` 只有纯文本；`textSource` 表示 `text` 来自邮件自带纯文本（`plain`）还是由 HTML 展平（`html`，会丢失表格与图片）；`html` 仅对内置 Agent 且设置 `assistant.readHtml` 开启时返回，MCP 不返回 | `mail:read` |
 | `mailx_mail_folders` | `accountId?` | `folders[]`：`id, accountId, name, role, unreadCount?, totalCount?`（计数服务器尚未报告时省略） | `mail:read` |
@@ -115,7 +115,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mail_save_attachment` 仅对 MCP 可见。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
 
-账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。草稿结果直接返回当前 `senderEmailAddress`；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
+账号识别：`canSend: false` 表示只读账号，不参与默认发件账号选择。MailHub 是实例级账号，没有单一 `emailAddress`，不能创建发件草稿、入队发送或远程移动 / 删除；已读与星标是本机操作。指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。草稿结果直接返回当前 `senderEmailAddress`；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
 
 已发送副本与桌面共用核心对账规则，见[服务商兼容层](../architecture/provider-compatibility.md)。原生 `Message-ID` 或经校验的服务商原始标识对上后，搜索只显示服务器副本，不再返回对应的 `localOnly` 副本；旧缓存补抓头部和两侧入库顺序的恢复不新增 MCP 参数或发送动作。副本尚未匹配不表示邮件未发出，不能据此自动再次调用发送工具。
 

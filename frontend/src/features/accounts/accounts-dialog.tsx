@@ -295,7 +295,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
             </span>
           }
         >
-          {issues.oauth ? (
+          {'mailHub' in account ? null : issues.oauth ? (
             <SignInAgain
               client={client}
               account={account}
@@ -312,12 +312,12 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
             </Button>
           )}
         </SettingsRow>
-        <SettingsRow
+        {!('mailHub' in account) && <SettingsRow
           label={t('accounts:connectionCheck')}
           description={t(passed ? ('ews' in account ? 'accounts:ewsVerificationSucceeded' : 'accounts:verificationSucceeded') : 'accounts:verificationHint')}
         >
           <ConnectionVerificationActions verification={verification} client={client} isEws={'ews' in account} onStart={() => setDetailsOpen(null)} />
-        </SettingsRow>
+        </SettingsRow>}
         <VerificationNotice state={verification.state} />
       </SettingsGroup>
       <ConnectionDetails account={account} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}

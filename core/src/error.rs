@@ -29,6 +29,9 @@ pub enum ErrorCode {
     TooManyAttachments,
     UnsupportedImage,
     Unsupported,
+    MailHubUnavailable,
+    MailHubProxy,
+    MailHubInvalidResponse,
     #[serde(rename = "oauthNetwork")]
     OAuthNetwork,
     #[serde(rename = "oauthProxy")]
@@ -184,6 +187,9 @@ impl AppError {
             ErrorCode::AssistantDisabled => "助手已关闭，可以在设置里重新打开。",
             ErrorCode::AssistantBusy => "助手正忙，请等当前任务结束后再试。",
             ErrorCode::AssistantContextFull => "这段对话太长了，请新开一个对话。",
+            ErrorCode::MailHubUnavailable => "暂时连不上 MailHub，请稍后重试。",
+            ErrorCode::MailHubProxy => "无法通过设置的代理连接 MailHub。",
+            ErrorCode::MailHubInvalidResponse => "此服务未返回有效的 MailHub 连接信息。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
             ErrorCode::StorageIncompatible => "数据库版本或迁移校验不兼容，原有数据已保留。",
             ErrorCode::AlreadyOpen => "此数据目录已由另一个 MailX 实例打开。",

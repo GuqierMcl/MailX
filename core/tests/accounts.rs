@@ -137,7 +137,7 @@ fn persists_config_across_restart_without_disclosing_secrets() {
     );
     assert_eq!(
         account.authentication.receive().id,
-        account.authentication.submit().id
+        account.authentication.submit().unwrap().id
     );
     assert_eq!(account.connection.imap().unwrap().username, "alice-imap");
     assert_eq!(account.connection.smtp().unwrap().username, "alice-smtp");
@@ -220,7 +220,7 @@ fn mail_usernames_default_independently_and_preserve_explicit_case() {
             CredentialTrust::Trusted
         );
         assert_eq!(
-            account.authentication.submit().trust,
+            account.authentication.submit().unwrap().trust,
             CredentialTrust::Trusted
         );
         assert_eq!(service.get(&account.id).unwrap(), account);
@@ -294,7 +294,7 @@ fn default_mail_usernames_keep_trust_until_the_effective_identity_changes() {
         CredentialTrust::NeedsConfirmation
     );
     assert_eq!(
-        changed.authentication.submit().trust,
+        changed.authentication.submit().unwrap().trust,
         CredentialTrust::NeedsConfirmation
     );
     assert_eq!(secrets.len(), 1);
@@ -309,7 +309,7 @@ fn default_mail_usernames_keep_trust_until_the_effective_identity_changes() {
         CredentialTrust::Trusted
     );
     assert_eq!(
-        confirmed.authentication.submit().trust,
+        confirmed.authentication.submit().unwrap().trust,
         CredentialTrust::Trusted
     );
 }
@@ -385,11 +385,11 @@ fn shared_and_separate_authentication_preserve_ownership_and_versions() {
         .unwrap();
     assert_ne!(
         split.authentication.receive().id,
-        split.authentication.submit().id
+        split.authentication.submit().unwrap().id
     );
     assert_eq!(split.authentication.receive().generation, 1);
     assert_eq!(
-        split.authentication.submit().trust,
+        split.authentication.submit().unwrap().trust,
         CredentialTrust::Trusted
     );
     assert_eq!(secrets.len(), 2);
@@ -398,7 +398,7 @@ fn shared_and_separate_authentication_preserve_ownership_and_versions() {
     let rotated = service
         .update_connection(update_request(&split, separate))
         .unwrap();
-    assert_eq!(rotated.authentication.submit().generation, 2);
+    assert_eq!(rotated.authentication.submit().unwrap().generation, 2);
     assert_eq!(rotated.authentication.receive().generation, 1);
     assert_eq!(rotated.mailbox_source_id, original.mailbox_source_id);
     assert_eq!(secrets.len(), 2);
@@ -407,7 +407,7 @@ fn shared_and_separate_authentication_preserve_ownership_and_versions() {
         .unwrap();
     assert_eq!(
         merged.authentication.receive().id,
-        merged.authentication.submit().id
+        merged.authentication.submit().unwrap().id
     );
     assert_eq!(secrets.len(), 1);
     assert_eq!(count(&db(directory.path()), "auth_profiles"), 1);
@@ -429,7 +429,7 @@ fn new_target_requires_credential_confirmation_and_new_mailbox_source() {
         CredentialTrust::NeedsConfirmation
     );
     assert_eq!(
-        pending.authentication.submit().trust,
+        pending.authentication.submit().unwrap().trust,
         CredentialTrust::Trusted
     );
     moved["authentication"]["password"] =
@@ -1020,12 +1020,12 @@ fn same_process_split_recovery_preserves_pending_trust_and_rejects_old_revision(
         CredentialTrust::Trusted
     );
     assert_eq!(
-        recovered.authentication.submit().trust,
+        recovered.authentication.submit().unwrap().trust,
         CredentialTrust::NeedsConfirmation
     );
     assert_ne!(
         recovered.authentication.receive().id,
-        recovered.authentication.submit().id
+        recovered.authentication.submit().unwrap().id
     );
     assert_eq!(secrets.len(), 2);
     assert_eq!(count(&db(directory.path()), "credential_journal"), 0);
@@ -1047,7 +1047,7 @@ fn separate_merge_split_does_not_transfer_the_other_passwords_trust() {
         CredentialTrust::Trusted
     );
     assert_eq!(
-        merged.authentication.submit().trust,
+        merged.authentication.submit().unwrap().trust,
         CredentialTrust::NeedsConfirmation
     );
     assert_eq!(secrets.len(), 1);
@@ -1061,7 +1061,7 @@ fn separate_merge_split_does_not_transfer_the_other_passwords_trust() {
         CredentialTrust::Trusted
     );
     assert_eq!(
-        split.authentication.submit().trust,
+        split.authentication.submit().unwrap().trust,
         CredentialTrust::NeedsConfirmation
     );
     assert_eq!(secrets.len(), 2);

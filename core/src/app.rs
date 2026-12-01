@@ -242,7 +242,9 @@ impl MailxCore {
         // Blank drafts nobody can be editing any more are crash leftovers.
         crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
-            outbox.start(&account.id);
+            if account.connection.can_write_remote() {
+                outbox.start(&account.id);
+            }
         }
         Ok(Self {
             _closing: Arc::new(Closing {

@@ -379,14 +379,18 @@ impl MailxCore {
             let plans = tokio::task::spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
                 check_active(&prepare_control, deadline)?;
-                if service.sync_identity(&account_id)?.revision != revision {
+                let identity = service.sync_identity(&account_id)?;
+                if identity.revision != revision {
                     return Err(AppError::new(ErrorCode::Conflict));
+                }
+                if identity.is_mailhub {
+                    return Err(AppError::new(ErrorCode::Unsupported));
                 }
                 // Secrets are resolved under the store lock, and sockets only
                 // open after it is released. Do not resolve another secret after
                 // an earlier blocking operation outlived cancellation/deadline.
                 check_active(&prepare_control, deadline)?;
-                if service.sync_identity(&account_id)?.is_ews {
+                if identity.is_ews {
                     return Ok::<_, AppError>(SavedPlans::Ews(service.ews_plan(&account_id)));
                 }
                 let imap = service.sync_plan(&account_id);

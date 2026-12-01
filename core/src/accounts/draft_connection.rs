@@ -66,6 +66,7 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
     };
     let route = route_from_input(input.route)?;
     Ok(match input.connection {
+        super::MailConnection::MailHub { .. } => return Err(AppError::new(ErrorCode::Unsupported)),
         super::MailConnection::ImapSmtp { imap, smtp } => DraftConnectionPlan::ImapSmtp {
             route,
             imap: ImapLogin {

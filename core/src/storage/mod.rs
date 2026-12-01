@@ -112,7 +112,7 @@ impl Storage {
 
     pub(crate) fn account_identities(&self) -> Result<Vec<AccountIdentity>, AppError> {
         let mut statement = self.db.prepare(
-            "SELECT id, display_name, email_address FROM accounts ORDER BY created_at, id",
+            "SELECT a.id, a.display_name, a.email_address, h.account_id IS NULL FROM accounts a LEFT JOIN mailhub_connections h ON h.account_id = a.id ORDER BY a.created_at, a.id",
         )?;
         Ok(statement
             .query_map([], |row| {
@@ -120,6 +120,7 @@ impl Storage {
                     id: row.get(0)?,
                     display_name: row.get(1)?,
                     email_address: row.get(2)?,
+                    can_send: row.get(3)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?)
@@ -132,6 +133,25 @@ impl Storage {
             })
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+    }
+
+    pub(crate) fn is_mailhub(&self, id: &str) -> Result<bool, AppError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailhub_connections WHERE account_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub(crate) fn duplicate_mailhub(
+        &self,
+        config: &MailHubConnectionConfig,
+    ) -> Result<bool, AppError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mailhub_connections WHERE origin=?1 AND instance_id=?2)",
+            params![config.origin, config.instance_id],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn load(&self, id: &str) -> Result<Snapshot, AppError> {
@@ -183,7 +203,29 @@ impl Storage {
                 auth,
             ))
         };
-        let (mail_connection, authentication, imap_id, smtp_id) = if basic.10 == "ews" {
+        let mailhub = self.db.query_row(
+            "SELECT origin,instance_id,mail_epoch,name,auth_profile_id FROM mailhub_connections WHERE account_id=?1", [id], |r| Ok((MailHubConnectionConfig { origin: r.get(0)?, instance_id: r.get(1)?, mail_epoch: r.get(2)?, name: r.get(3)? }, r.get::<_, String>(4)?)),
+        ).optional()?;
+        let (mail_connection, authentication, imap_id, smtp_id) = if let Some((config, auth_id)) =
+            mailhub
+        {
+            let profile = profiles
+                .iter()
+                .find(|p| p.id == auth_id && p.oauth.is_none())
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let credential = profile.summary(&TrustEndpoint::mailhub(&config.origin));
+            (
+                MailConnection::MailHub {
+                    backend: MailHubBackend::MailHub,
+                    mail_hub: config,
+                },
+                AccountAuthenticationSummary::MailHub(MailHubAuthenticationSummary {
+                    credential: (&credential).into(),
+                }),
+                auth_id.clone(),
+                auth_id,
+            )
+        } else if basic.10 == "ews" {
             let (url, username, auth_id, trusted_certificate): (String, String, String, Option<String>) = self.db.query_row(
                 "SELECT url,username,auth_profile_id,trusted_certificate FROM ews_connections WHERE account_id=?1",
                 [id],
@@ -439,6 +481,10 @@ impl Storage {
             ],
         )?;
         tx.execute(
+            "DELETE FROM mailhub_connections WHERE account_id=?1",
+            [&account.id],
+        )?;
+        tx.execute(
             "DELETE FROM auth_profiles WHERE account_id=?1",
             [&account.id],
         )?;
@@ -449,10 +495,21 @@ impl Storage {
             MailConnection::ImapSmtp { imap, smtp } => {
                 for (protocol, config, auth_id) in [
                     ("imap", imap, account.authentication.receive().id),
-                    ("smtp", smtp, account.authentication.submit().id),
+                    (
+                        "smtp",
+                        smtp,
+                        account
+                            .authentication
+                            .submit()
+                            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                            .id,
+                    ),
                 ] {
                     tx.execute("INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![account.id,protocol,config.host,config.port,enum_name(&config.tls)?,config.username,auth_id,config.trusted_certificate])?;
                 }
+            }
+            MailConnection::MailHub { mail_hub, .. } => {
+                tx.execute("INSERT INTO mailhub_connections(account_id,origin,instance_id,mail_epoch,name,auth_profile_id) VALUES (?1,?2,?3,?4,?5,?6)",params![account.id,mail_hub.origin,mail_hub.instance_id,mail_hub.mail_epoch,mail_hub.name,account.authentication.receive().id])?;
             }
             MailConnection::Ews { ews, .. } => {
                 tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;

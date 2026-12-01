@@ -407,8 +407,11 @@ impl AccountService {
         let imap = snapshot
             .profile(&old.account.authentication.receive().id)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-        let smtp = snapshot
-            .profile(&old.account.authentication.submit().id)
+        let smtp = old
+            .account
+            .authentication
+            .submit()
+            .and_then(|auth| snapshot.profile(&auth.id))
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         snapshot.account.authentication = summary(&binding, imap, smtp, &snapshot.account)?;
         let retained = snapshot.refs();

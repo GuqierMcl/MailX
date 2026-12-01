@@ -25,6 +25,7 @@ pub(crate) struct SyncIdentity {
     pub mailbox_source_id: String,
     pub revision: u32,
     pub is_ews: bool,
+    pub is_mailhub: bool,
 }
 
 #[derive(Debug)]
@@ -85,6 +86,7 @@ impl AccountService {
             mailbox_source_id: account.mailbox_source_id,
             revision: account.revision,
             is_ews: account.connection.is_ews(),
+            is_mailhub: !account.connection.can_write_remote(),
         })
     }
 
@@ -176,10 +178,10 @@ impl AccountService {
 
         let smtp = account.connection.smtp()?;
         let endpoint = TrustEndpoint::mail("smtp", smtp);
-        let profile = snapshot
-            .profiles
-            .iter()
-            .find(|profile| profile.id == account.authentication.submit().id)
+        let profile = account
+            .authentication
+            .submit()
+            .and_then(|auth| snapshot.profile(&auth.id))
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         if profile.trust(&endpoint) != CredentialTrust::Trusted {
             return Err(PlanError::CredentialUntrusted);
@@ -205,8 +207,20 @@ impl AccountService {
     /// Resolves only proxy credentials; image requests never read mail credentials.
     pub(crate) fn image_route(&self, account_id: &str) -> Result<NetRoute, PlanError> {
         let snapshot = self.storage.load(account_id)?;
-        let account = &snapshot.account;
-        let route = match &account.route {
+        self.resolve_route(
+            &snapshot.account.route,
+            snapshot.proxy_secret.as_ref(),
+            |key| self.secrets.get(key).map_err(Into::into),
+        )
+    }
+
+    pub(super) fn resolve_route(
+        &self,
+        config: &RouteConfig,
+        proxy_secret: Option<&super::model::ProxySecret>,
+        get_secret: impl FnOnce(&str) -> Result<Option<crate::secrets::SecretValue>, AppError>,
+    ) -> Result<NetRoute, PlanError> {
+        let route = match config {
             // The application default route is direct until a default proxy setting exists.
             RouteConfig::Direct | RouteConfig::Inherit => NetRoute::default(),
             RouteConfig::Custom {
@@ -220,19 +234,14 @@ impl AccountService {
                 let auth = match authentication {
                     None => None,
                     Some(summary) => {
-                        let secret = snapshot
-                            .proxy_secret
-                            .as_ref()
-                            .ok_or(PlanError::CredentialMissing)?;
+                        let secret = proxy_secret.ok_or(PlanError::CredentialMissing)?;
                         if secret.trusted_endpoint
                             != proxy_endpoint(*proxy_kind, host, *port, &summary.username)
                         {
                             return Err(PlanError::CredentialUntrusted);
                         }
-                        let password = self
-                            .secrets
-                            .get(&secret.secret_ref)?
-                            .ok_or(PlanError::CredentialMissing)?;
+                        let password =
+                            get_secret(&secret.secret_ref)?.ok_or(PlanError::CredentialMissing)?;
                         Some((summary.username.clone(), password))
                     }
                 };

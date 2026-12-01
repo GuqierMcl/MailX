@@ -63,11 +63,58 @@ pub enum EwsBackend {
     Ews,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum MailHubBackend {
+    #[serde(rename = "mailHub")]
+    MailHub,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailHubConnectionConfig {
+    pub origin: String,
+    pub instance_id: String,
+    pub mail_epoch: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyMailHubConnection {
+    pub origin: String,
+    #[ts(type = "string")]
+    pub token: SecretValue,
+    pub route: RouteInput,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateMailHubAccountRequest {
+    pub request_id: String,
+    pub connection: VerifyMailHubConnection,
+    pub profile: AccountProfileInput,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RotateMailHubCredentialRequest {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u32,
+    #[ts(type = "string")]
+    pub token: SecretValue,
+}
+
 /// The legacy IMAP/SMTP wire shape stays unchanged, including in recovery
 /// journals. Exchange has an explicit discriminator and no synthetic mail ports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MailConnection {
+    MailHub {
+        backend: MailHubBackend,
+        #[serde(rename = "mailHub")]
+        mail_hub: MailHubConnectionConfig,
+    },
     Ews {
         backend: EwsBackend,
         ews: EwsConnectionConfig,
@@ -94,22 +141,33 @@ impl MailConnection {
     pub fn imap_smtp_mut(&mut self) -> Option<(&mut ConnectionConfig, &mut ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } => None,
+            _ => None,
         }
     }
 
     pub fn imap_smtp(&self) -> Option<(&ConnectionConfig, &ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } => None,
+            _ => None,
         }
     }
 
     pub fn ews(&self) -> Option<&EwsConnectionConfig> {
         match self {
             Self::Ews { ews, .. } => Some(ews),
-            Self::ImapSmtp { .. } => None,
+            _ => None,
         }
+    }
+
+    pub fn mail_hub(&self) -> Option<&MailHubConnectionConfig> {
+        match self {
+            Self::MailHub { mail_hub, .. } => Some(mail_hub),
+            _ => None,
+        }
+    }
+
+    pub fn can_write_remote(&self) -> bool {
+        self.mail_hub().is_none()
     }
 
     pub fn is_ews(&self) -> bool {
@@ -414,6 +472,12 @@ pub enum AccountAuthenticationSummary {
     OAuth2(OAuthAuthenticationSummary),
     #[serde(rename = "ewsNtlm")]
     EwsNtlm(EwsAuthenticationSummary),
+    MailHub(MailHubAuthenticationSummary),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MailHubAuthenticationSummary {
+    pub credential: ProtocolAuthenticationSummary,
 }
 
 impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
@@ -426,6 +490,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             OAuth2(OAuthAuthenticationSummary),
             #[serde(rename = "ewsNtlm")]
             EwsNtlm(EwsAuthenticationSummary),
+            MailHub(MailHubAuthenticationSummary),
         }
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -439,6 +504,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             }
             Compatible::Tagged(Tagged::OAuth2(value)) => Ok(Self::OAuth2(value)),
             Compatible::Tagged(Tagged::EwsNtlm(value)) => Ok(Self::EwsNtlm(value)),
+            Compatible::Tagged(Tagged::MailHub(value)) => Ok(Self::MailHub(value)),
         }
     }
 }
@@ -450,22 +516,24 @@ impl AccountAuthenticationSummary {
     pub fn password(&self) -> Option<&PasswordAuthenticationSummary> {
         match self {
             Self::Password(value) => Some(value),
-            Self::OAuth2(_) | Self::EwsNtlm(_) => None,
+            Self::OAuth2(_) | Self::EwsNtlm(_) | Self::MailHub(_) => None,
         }
     }
     pub fn receive(&self) -> ProtocolAuthenticationSummary {
         match self {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.imap),
             Self::OAuth2(value) => value.imap.clone(),
+            Self::MailHub(value) => value.credential.clone(),
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
         }
     }
-    pub fn submit(&self) -> ProtocolAuthenticationSummary {
-        match self {
+    pub fn submit(&self) -> Option<ProtocolAuthenticationSummary> {
+        Some(match self {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.smtp),
             Self::OAuth2(value) => value.smtp.clone(),
+            Self::MailHub(_) => return None,
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
-        }
+        })
     }
 }
 impl From<&AuthenticationSummary> for ProtocolAuthenticationSummary {
@@ -516,6 +584,7 @@ pub enum ConnectionStatus {
 
 /// Local account labels without connection or credential information.
 pub(crate) struct AccountIdentity {
+    pub can_send: bool,
     pub id: String,
     pub display_name: String,
     pub email_address: String,

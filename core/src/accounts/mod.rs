@@ -9,6 +9,7 @@ mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+pub(crate) mod mailhub;
 mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
@@ -132,6 +133,15 @@ impl AccountService {
                 auth.credential.password_configured =
                     self.secrets.get(&profile.secret_ref)?.is_some();
             }
+            AccountAuthenticationSummary::MailHub(auth) => {
+                let profile = snapshot
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == auth.credential.id)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                auth.credential.credential_configured =
+                    self.secrets.get(&profile.secret_ref)?.is_some();
+            }
             AccountAuthenticationSummary::OAuth2(auth) => {
                 for summary in [&mut auth.imap, &mut auth.smtp] {
                     let profile = snapshot
@@ -229,6 +239,9 @@ impl AccountService {
         validate_connection(&mut request.connection)?;
         self.recover()?;
         let old = self.storage.load(&request.account_id)?;
+        if !old.account.connection.can_write_remote() {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
         if old.account.revision != request.expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
@@ -360,6 +373,7 @@ impl AccountService {
             return Err(AppError::validation("backend"));
         }
         let (imap_endpoint, smtp_endpoint) = match &config.connection {
+            MailConnection::MailHub { .. } => return Err(AppError::new(ErrorCode::Unsupported)),
             MailConnection::ImapSmtp { imap, smtp } => (
                 TrustEndpoint::mail("imap", imap),
                 TrustEndpoint::mail("smtp", smtp),
@@ -370,7 +384,12 @@ impl AccountService {
             }
         };
         let old_imap = old.and_then(|s| s.profile(&s.account.authentication.receive().id));
-        let old_smtp = old.and_then(|s| s.profile(&s.account.authentication.submit().id));
+        let old_smtp = old.and_then(|s| {
+            s.account
+                .authentication
+                .submit()
+                .and_then(|auth| s.profile(&auth.id))
+        });
         let mut writes = vec![];
         let AuthenticationInput::Password { credentials } = config.authentication else {
             return Err(AppError::new(ErrorCode::Unsupported));
@@ -634,7 +653,10 @@ impl AccountService {
             .profile(&snapshot.account.authentication.receive().id)
             .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
         let smtp = snapshot
-            .profile(&snapshot.account.authentication.submit().id)
+            .account
+            .authentication
+            .submit()
+            .and_then(|auth| snapshot.profile(&auth.id))
             .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
         match credentials {
             PasswordAuthenticationInput::Shared { password } => {
@@ -839,6 +861,9 @@ pub(crate) fn normalize_email_address(email: &str) -> Result<String, AppError> {
 }
 
 fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
+    if !config.connection.can_write_remote() {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    }
     config.email_address = config.email_address.trim().to_owned();
     if !valid_text(&config.email_address, 320)
         || config.email_address.chars().any(char::is_whitespace)

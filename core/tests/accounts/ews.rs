@@ -26,7 +26,7 @@ fn ews_accounts_store_only_real_endpoints_and_one_secret() {
     assert!(account.connection.is_ews());
     assert_eq!(
         account.authentication.receive().id,
-        account.authentication.submit().id
+        account.authentication.submit().unwrap().id
     );
     let database = db(directory.path());
     assert_eq!(count(&database, "mail_connections"), 0);

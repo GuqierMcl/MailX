@@ -155,9 +155,11 @@ frontend/src/features/startup/
 
 同一迁移给 `drafts` 增加可空的 `template_id`（引用 `templates(id)`，删除模板时置空）与 `untouched_fingerprint`。后者是应用生成草稿内容（创建或套用模板）时，主题、签名块以外的正文文字与 `cid:` 图片数的 64 位 FNV-1a 指纹，忽略空白；草稿仍与它一致时视为用户还没写任何内容。已有草稿两列为空，行为不变。旧版本忽略新列，可以正常读取草稿。
 
-### MailHub 只读同步存储
+### MailHub 只读账号及同步存储
 
 `0046_mailhub_sync.sql` 新建 MailHub 快照游标和远端收件标识映射，不改写已有数据。历史与增量游标彼此独立；写入信头、搜索索引和推进对应游标共用一个事务。映射保存信封收件地址和项目归属，按远端收件标识去重，不使用 RFC `Message-ID` 去重。两张表随本地收件箱级联删除，不存访问密钥。此迁移只提供内部存储，不启用桌面连接。
+
+`0047_mailhub_accounts.sql` 新建 `mailhub_connections`，用规范化 HTTPS 来源和远端实例标识做唯一约束，并保存远端数据世代。该表存在对应行即表示 MailHub 后端，已有 IMAP/EWS 的 `accounts.mail_backend` 约束不变。凭据仅用现有认证档案和恢复日志管理。同实例同世代轮换不触及游标；移除账号通过本机外键删除连接、缓存及游标。
 
 ## 4. 版本与执行规则
 

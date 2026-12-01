@@ -371,11 +371,13 @@ async fn list_accounts_reports_only_scoped_accounts_without_secrets() {
         let accounts = out["accounts"].as_array().unwrap();
         assert_eq!(accounts.len(), 2);
         let first = accounts[0].as_object().unwrap();
+        assert_eq!(first["canSend"], true);
         let mut keys: Vec<_> = first.keys().cloned().collect();
         keys.sort();
         assert_eq!(
             keys,
             [
+                "canSend",
                 "displayName",
                 "emailAddress",
                 "id",

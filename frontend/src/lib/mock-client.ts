@@ -636,6 +636,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
+      if (account.authentication.kind === 'mailHub') throw new MailxClientError({ code: 'unsupported', message: 'MailHub', field: null })
       const check = (configured: boolean, trust: string): import('@/generated/accounts').ProtocolVerification => !configured
         ? { status: 'failed', stage: 'configuration', code: 'credentialMissing' }
         : trust !== 'trusted' ? { status: 'failed', stage: 'configuration', code: 'credentialUntrusted' }
@@ -1862,6 +1863,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
 }
 
 function accountFromConfig(id: string, revision: number, config: AccountConfigInput): Account {
+  if ('mailHub' in config) throw new MailxClientError({ code: 'unsupported', message: 'MailHub', field: null })
   const now = new Date().toISOString()
   const route: RouteConfig =
     config.route.kind === 'custom'

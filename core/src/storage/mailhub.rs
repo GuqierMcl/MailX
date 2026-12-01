@@ -49,13 +49,17 @@ impl Storage {
             "SELECT EXISTS(SELECT 1 FROM accounts a JOIN folders f ON f.account_id = a.id
                AND f.mailbox_source_id = a.mailbox_source_id
              WHERE a.id = ?1 AND a.mailbox_source_id = ?2 AND a.revision = ?3
-               AND f.id = ?4 AND f.uid_validity = ?5 AND f.role = 'inbox')",
+               AND f.id = ?4 AND f.uid_validity = ?5 AND f.role = 'inbox'
+               AND NOT EXISTS(SELECT 1 FROM mailhub_connections h WHERE h.account_id = a.id
+                              AND (h.instance_id <> ?6 OR h.mail_epoch <> ?7)))",
             params![
                 target.account_id,
                 target.mailbox_source_id,
                 revision,
                 target.folder_id,
-                target.uid_validity
+                target.uid_validity,
+                identity.instance_id,
+                identity.mail_epoch,
             ],
             |row| row.get(0),
         )?;

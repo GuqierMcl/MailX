@@ -95,10 +95,10 @@ impl Storage {
         let tx = self.db.transaction()?;
         // A message the user can no longer see (deleted, or from a replaced
         // server generation) is refused rather than silently edited.
-        let row: Option<(bool, Option<bool>)> = tx
+        let row: Option<(bool, Option<bool>, bool)> = tx
             .query_row(
                 &format!(
-                    "SELECT m.{column}, f.can_flag
+                    "SELECT m.{column}, f.can_flag, EXISTS(SELECT 1 FROM mailhub_connections h WHERE h.account_id = m.account_id)
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -108,10 +108,10 @@ impl Storage {
                     column = flag.column()
                 ),
                 [message_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((current, folder_can_flag)) = row else {
+        let Some((current, folder_can_flag, read_only)) = row else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         if current == wanted {
@@ -140,7 +140,7 @@ impl Storage {
             )?;
         }
         // The starred flag on a folder known not to keep it is final right away.
-        let local_only = flag == Flag::Flagged && folder_can_flag == Some(false);
+        let local_only = read_only || (flag == Flag::Flagged && folder_can_flag == Some(false));
         tx.execute(
             "INSERT INTO flag_changes (message_id, flag, wanted, state, attempts, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)

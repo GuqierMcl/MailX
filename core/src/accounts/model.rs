@@ -24,6 +24,17 @@ impl TrustEndpoint {
         }
     }
 
+    pub fn mailhub(origin: &str) -> Self {
+        Self {
+            protocol: "mailHub".into(),
+            host: origin.into(),
+            port: 0,
+            tls: Some(TlsMode::Implicit),
+            username: String::new(),
+            path: None,
+        }
+    }
+
     pub fn ews(config: &EwsConnectionConfig) -> Result<Self, crate::AppError> {
         let url =
             url::Url::parse(&config.url).map_err(|_| crate::AppError::validation("ews.url"))?;

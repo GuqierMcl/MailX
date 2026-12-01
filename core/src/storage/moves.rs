@@ -159,7 +159,9 @@ impl Storage {
         let tx = self.db.transaction()?;
         let target: Option<(String, String, String, bool, String)> = tx
             .query_row(
-                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable, a.mail_backend
+                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable,
+                        CASE WHEN EXISTS(SELECT 1 FROM mailhub_connections h WHERE h.account_id = f.account_id)
+                             THEN 'mailHub' ELSE a.mail_backend END
                  FROM folders f JOIN accounts a ON a.id = f.account_id
                       AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.id = ?1",
@@ -178,6 +180,9 @@ impl Storage {
         let Some((account_id, source_id, target_role, selectable, backend)) = target else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
+        if backend == "mailHub" {
+            return Err(AppError::new(ErrorCode::Forbidden));
+        }
         if backend == "ews" {
             return Err(AppError::new(ErrorCode::Unsupported));
         }

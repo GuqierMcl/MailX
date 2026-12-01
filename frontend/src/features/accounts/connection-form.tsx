@@ -294,7 +294,7 @@ export function ConnectionForm({
   const oauth = account?.authentication.kind === 'oauth2'
   const sameMode = password?.mode === draft.mode
   const oldProxyAuth = account?.route.kind === 'custom' ? account.route.authentication : null
-  const needsTrust = account && account.authentication.kind !== 'ewsNtlm' && (account.authentication.imap.trust === 'needsConfirmation'
+  const needsTrust = account && (account.authentication.kind === 'password' || account.authentication.kind === 'oauth2') && (account.authentication.imap.trust === 'needsConfirmation'
     || account.authentication.smtp.trust === 'needsConfirmation'
     || oldProxyAuth?.trust === 'needsConfirmation')
 

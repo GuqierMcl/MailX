@@ -104,9 +104,10 @@ impl Storage {
             // Only a message the user can see, from the server generation the
             // cursor still trusts, can be deleted; one already waiting for
             // deletion is hidden and so reads as missing too.
-            let row: Option<(String, String, String, String, u32, u32)> = tx
+            let row: Option<(String, String, String, String, u32, u32, bool)> = tx
                 .query_row(
-                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid
+                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid,
+                            EXISTS(SELECT 1 FROM mailhub_connections h WHERE h.account_id = m.account_id)
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -124,17 +125,26 @@ impl Storage {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((account_id, source_id, folder_id, role, uid_validity, uid)) = row else {
+            let Some((account_id, source_id, folder_id, role, uid_validity, uid, read_only)) = row
+            else {
                 if partial {
                     skipped_ids.push(id.to_owned());
                     continue;
                 }
                 return Err(AppError::new(ErrorCode::NotFound));
             };
+            if read_only {
+                if partial {
+                    skipped_ids.push(id.to_owned());
+                    continue;
+                }
+                return Err(AppError::new(ErrorCode::Forbidden));
+            }
             let trash: Option<String> = if role == "trash" {
                 None
             } else {

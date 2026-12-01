@@ -37,7 +37,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const compose = settings.data.settings.compose
-  const list = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
+  const list = sortAccountsForDisplay((accounts.data ?? []).filter((account) => !('mailHub' in account)), settings.data.settings.layout.accountOrder)
   // An account that was deleted since reads as automatic, which is also what the core does with it.
   const accountValue = list.some((account) => account.id === compose.defaultAccountId) ? compose.defaultAccountId : AUTOMATIC
   const accountItems: Record<string, string> = { [AUTOMATIC]: t('settings:automaticSender'), ...Object.fromEntries(list.map((account) => [account.id, `${account.displayName}（${account.emailAddress}）`])) }

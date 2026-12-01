@@ -81,11 +81,13 @@ impl AccountService {
     ) -> Result<String, AppError> {
         if let Some(id) = requested {
             self.check_account(id)?;
+            self.require_sending_account(id)?;
             return Ok(id.to_owned());
         }
         let default_account_id = default_account_id.trim();
         if Uuid::parse_str(default_account_id).is_ok()
             && self.storage.account_exists(default_account_id)?
+            && !self.storage.is_mailhub(default_account_id)?
         {
             return Ok(default_account_id.to_owned());
         }
@@ -93,9 +95,10 @@ impl AccountService {
             return Ok(id);
         }
         self.storage
-            .account_ids()?
+            .account_identities()?
             .into_iter()
-            .next()
+            .find(|account| account.can_send)
+            .map(|account| account.id)
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))
     }
 
@@ -108,6 +111,13 @@ impl AccountService {
             Some((draft, saved)) if saved == canonical => Ok(Some(draft)),
             Some(_) => Err(AppError::new(ErrorCode::IdempotencyConflict)),
         }
+    }
+
+    pub(crate) fn require_sending_account(&self, id: &str) -> Result<(), AppError> {
+        if self.storage.is_mailhub(id)? {
+            return Err(AppError::new(ErrorCode::Forbidden));
+        }
+        Ok(())
     }
 
     /// Accounts that have sent (not undone), the most recent first.
@@ -236,6 +246,7 @@ impl AccountService {
         }
         // Visible messages only: a deleted, stale or unselectable one is NotFound.
         let detail = self.storage.get_email(&request.email_id)?;
+        self.require_sending_account(&detail.summary.account_id)?;
         if detail.summary.body_state != BodyState::Ready || detail.body.is_none() {
             return Err(AppError::new(ErrorCode::BodyNotCached));
         }
@@ -459,6 +470,7 @@ impl AccountService {
         };
         if let Some(account_id) = &request.account_id {
             self.check_account(account_id)?;
+            self.require_sending_account(account_id)?;
         }
         // A draft held by the send queue is the snapshot's source; editing it
         // now would suggest the queued mail changes.

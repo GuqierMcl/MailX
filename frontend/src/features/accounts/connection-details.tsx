@@ -21,7 +21,7 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
   return (
     <SettingsDisclosure title={t('accounts:connectionDetails')} open={open} onOpenChange={onOpenChange}>
       <div className="flex flex-col gap-2.5">
-        {'ews' in account ? <DetailRow label={t('accounts:ewsConnection')}
+        {'mailHub' in account ? <DetailRow label="MailHub" value={account.mailHub.origin} /> : 'ews' in account ? <DetailRow label={t('accounts:ewsConnection')}
           value={`${account.ews.url}${account.ews.trustedCertificate ? ` (${t('accounts:trustedCertificateDetail')})` : ''} · ${account.ews.username}`}>
           {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
@@ -71,6 +71,7 @@ function server(protocol: string, connection: import('@/generated/accounts').Con
 function credentials(account: Account, trustNeeded: boolean) {
   if (account.authentication.kind === 'oauth2') return `${t('accounts:signedInThroughBrowser')} · ${t(account.authentication.state === 'connected' ? 'accounts:oauthConnected' : 'accounts:oauthNeedsReauthorization')}`
   if (account.authentication.kind === 'ewsNtlm') return `${t('accounts:ewsPasswordLabel')} · ${trustNeeded ? t('accounts:needsConfirmation') : account.authentication.credential.passwordConfigured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
+  if (account.authentication.kind === 'mailHub') return t(account.authentication.credential.credentialConfigured ? 'accounts:storedInCredentialStore' : 'accounts:credentialsNeedConfirmationShort')
   const mode = account.authentication.mode === 'shared' ? t('accounts:sharedPassword') : t('accounts:separatePasswords')
   const configured = account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured
   return `${mode} · ${trustNeeded ? t('accounts:needsConfirmation') : configured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`

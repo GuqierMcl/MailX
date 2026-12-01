@@ -507,8 +507,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   // A view across accounts with no fixed sender: write from the open message's account.
   // With no message open, `null` lets the core pick the account last sent from.
   const fixedSender = settingsQuery.data?.settings.compose.defaultAccountId
-  const automaticSender = settingsQuery.isSuccess && !accounts.some((account) => account.id === fixedSender)
-  const composeAccountId = selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
+  const sendingAccounts = accounts.filter((account) => !('mailHub' in account))
+  const automaticSender = settingsQuery.isSuccess && !sendingAccounts.some((account) => account.id === fixedSender)
+  const composeCandidate = selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
+  const composeAccountId = sendingAccounts.some((account) => account.id === composeCandidate) ? composeCandidate : null
   const compose = useComposeActions(client, accounts, composeAccountId, { mode: openMode, inline })
   useEffect(() => { composeActions.current = compose })
   const listHidden = singlePane && Boolean(opened || inlineShown)

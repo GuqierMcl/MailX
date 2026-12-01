@@ -392,7 +392,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       return null
     }
     const sender = accounts.find((row) => row.id === latest.accountId)
-    if (!sender) {
+    if (!sender || sender.authentication.kind === 'mailHub') {
       setError({ key: 'composer:validation.senderUnavailable' })
       return null
     }
@@ -510,7 +510,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 <div className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                   <div className="-ml-2 flex min-w-0 flex-1 items-center">
-                    <SenderPicker accounts={accounts} value={fields.accountId} disabled={readOnly} labelId="composer-from-label"
+                    <SenderPicker accounts={accounts.filter((account) => !('mailHub' in account))} value={fields.accountId} disabled={readOnly} labelId="composer-from-label"
                       onChange={handleAccountChange} onFocus={leaveBody} />
                   </div>
                   {origin && <span className="shrink-0 truncate text-xs text-muted-foreground">{origin}</span>}
