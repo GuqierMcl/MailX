@@ -350,9 +350,45 @@ const SEA_WAVES = SEA_WAVE_YS.map((y, index) => ({
   opacity: 0.92 - (index / (SEA_WAVE_YS.length - 1)) * 0.32,
 }))
 
+// 9 crepuscular sky rays radiating upward from the horizon sun/moon (855, 480).
+const SEA_RAY_SPECS: { deg: number; start: number; end: number; dashed: boolean; weight: number; opacity: number }[] = [
+  { deg: -158, start: 146, end: 590, dashed: false, weight: 0.72, opacity: 0.58 },
+  { deg: -144, start: 142, end: 520, dashed: true, weight: 0.68, opacity: 0.48 },
+  { deg: -130, start: 138, end: 560, dashed: false, weight: 0.8, opacity: 0.72 },
+  { deg: -116, start: 138, end: 470, dashed: true, weight: 0.7, opacity: 0.52 },
+  { deg: -102, start: 136, end: 510, dashed: false, weight: 0.85, opacity: 0.78 },
+  { deg: -88, start: 136, end: 445, dashed: false, weight: 0.76, opacity: 0.66 },
+  { deg: -72, start: 138, end: 465, dashed: true, weight: 0.7, opacity: 0.52 },
+  { deg: -54, start: 140, end: 430, dashed: false, weight: 0.78, opacity: 0.64 },
+  { deg: -34, start: 146, end: 360, dashed: true, weight: 0.68, opacity: 0.46 },
+]
+const SEA_RAYS = SEA_RAY_SPECS.map((ray) => {
+  const rad = (ray.deg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  return {
+    ...ray,
+    x1: Number((855 + cos * ray.start).toFixed(1)),
+    y1: Number((480 + sin * ray.start).toFixed(1)),
+    x2: Number((855 + cos * ray.end).toFixed(1)),
+    y2: Number((480 + sin * ray.end).toFixed(1)),
+  }
+})
+
+const SEA_NIGHT_STARS: { cx: number; cy: number; r: number; hollow: boolean; delay: string }[] = [
+  { cx: 145, cy: 96, r: 1.5, hollow: false, delay: '0s' },
+  { cx: 268, cy: 142, r: 2.2, hollow: true, delay: '-1.4s' },
+  { cx: 412, cy: 82, r: 1.3, hollow: false, delay: '-2.8s' },
+  { cx: 590, cy: 118, r: 1.6, hollow: false, delay: '-0.7s' },
+  { cx: 748, cy: 76, r: 2.0, hollow: true, delay: '-2.1s' },
+  { cx: 992, cy: 124, r: 1.5, hollow: false, delay: '-3.0s' },
+  { cx: 1098, cy: 186, r: 1.3, hollow: false, delay: '-1.1s' },
+]
+
 /**
  * 2. Sea & Horizon: 16 perspective wave streamlines (dense near horizon, wide in foreground)
- * with luminous central specular glint, slender horizon line and open celestial arcs.
+ * with luminous central specular glint, slender horizon line, open celestial arcs, upward
+ * crepuscular sky rays, stratified high cirrus bands and daytime gulls / nighttime stars.
  */
 function SeaScene({ uid, palette, night, animate, boost, preview }: InnerProps) {
   const sw = preview ? 1.6 : 1
@@ -360,7 +396,7 @@ function SeaScene({ uid, palette, night, animate, boost, preview }: InnerProps) 
     <svg
       data-slot="now-ambient-svg"
       data-scene="sea"
-      viewBox={preview ? '-30 170 1260 515' : '0 0 1200 720'}
+      viewBox={preview ? '-30 105 1260 580' : '0 0 1200 720'}
       preserveAspectRatio={preview ? 'xMidYMid slice' : 'xMidYMax slice'}
       className={cn('absolute inset-0 size-full', palette.varsClass)}
     >
@@ -369,6 +405,11 @@ function SeaScene({ uid, palette, night, animate, boost, preview }: InnerProps) 
           <stop offset="0%" stopColor="var(--line-glow)" stopOpacity={alpha(0.12, boost)} />
           <stop offset="55%" stopColor="var(--line-glow)" stopOpacity={alpha(0.04, boost)} />
           <stop offset="100%" stopColor="var(--line-glow)" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}-ray-fade`} gradientUnits="userSpaceOnUse" cx="855" cy="480" r="560">
+          <stop offset="22%" stopColor="var(--line-hi)" stopOpacity={alpha(0.36, boost)} />
+          <stop offset="58%" stopColor="var(--line-a)" stopOpacity={alpha(0.18, boost)} />
+          <stop offset="100%" stopColor="var(--line-b)" stopOpacity="0" />
         </radialGradient>
         <linearGradient id={`${uid}-horizon-line`} gradientUnits="userSpaceOnUse" x1="-140" y1="505" x2="1340" y2="505">
           <stop offset="0%" stopColor="var(--line-b)" stopOpacity="0" />
@@ -395,14 +436,52 @@ function SeaScene({ uid, palette, night, animate, boost, preview }: InnerProps) 
         </linearGradient>
         <linearGradient id={`${uid}-filament`} x1="0" y1="0.5" x2="1" y2="0.5">
           <stop offset="0%" stopColor="var(--line-b)" stopOpacity="0" />
-          <stop offset="35%" stopColor="var(--line-a)" stopOpacity={alpha(0.22, boost)} />
-          <stop offset="75%" stopColor="var(--line-hi)" stopOpacity={alpha(0.24, boost)} />
+          <stop offset="30%" stopColor="var(--line-a)" stopOpacity={alpha(0.24, boost)} />
+          <stop offset="72%" stopColor="var(--line-hi)" stopOpacity={alpha(0.28, boost)} />
+          <stop offset="100%" stopColor="var(--line-b)" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={`${uid}-vault`} gradientUnits="userSpaceOnUse" x1="80" y1="80" x2="1120" y2="80">
+          <stop offset="0%" stopColor="var(--line-b)" stopOpacity="0" />
+          <stop offset="30%" stopColor="var(--line-a)" stopOpacity={alpha(0.16, boost)} />
+          <stop offset="70%" stopColor="var(--line-hi)" stopOpacity={alpha(0.22, boost)} />
           <stop offset="100%" stopColor="var(--line-b)" stopOpacity="0" />
         </linearGradient>
       </defs>
 
       {/* Single soft horizon sun/moon air bloom */}
       <circle cx="855" cy="482" r="280" fill={`url(#${uid}-sun-air)`} />
+
+      {/* Subtle high sky vault arc balancing the sea horizon below */}
+      <path
+        d="M80,126 Q600,46 1120,118"
+        fill="none"
+        stroke={`url(#${uid}-vault)`}
+        strokeWidth={0.75 * sw}
+        strokeDasharray="4 10"
+        strokeLinecap="round"
+      />
+
+      {/* Crepuscular sky rays fanning upward from the horizon light */}
+      <g
+        fill="none"
+        strokeLinecap="round"
+        className={cn(animate && 'now-ambient-breathe')}
+        style={{ transformOrigin: '855px 480px' }}
+      >
+        {SEA_RAYS.map((ray, index) => (
+          <line
+            key={index}
+            x1={ray.x1}
+            y1={ray.y1}
+            x2={ray.x2}
+            y2={ray.y2}
+            stroke={`url(#${uid}-ray-fade)`}
+            strokeWidth={ray.weight * sw}
+            strokeOpacity={ray.opacity}
+            strokeDasharray={ray.dashed ? '4 8' : undefined}
+          />
+        ))}
+      </g>
 
       {/* Open celestial concentric arcs resting cleanly on the sea horizon y=505 */}
       <g
@@ -436,11 +515,52 @@ function SeaScene({ uid, palette, night, animate, boost, preview }: InnerProps) 
         )}
       </g>
 
-      {/* Fine sky cirrus filaments & distant headland contours */}
-      <g fill="none" strokeLinecap="round" className={cn(animate && 'now-ambient-drift-slow')}>
-        <path d="M135,256 C260,246 395,248 525,255" stroke={`url(#${uid}-filament)`} strokeWidth={0.85 * sw} />
-        <path d="M620,316 C745,307 885,308 1010,316" stroke={`url(#${uid}-filament)`} strokeWidth={0.85 * sw} />
+      {/* Stratified high cirrus ribbons (two gentle counter-drifting bands) */}
+      <g fill="none" strokeLinecap="round" className={cn(animate && 'now-ambient-drift')}>
+        {/* Upper-left high cirrus cluster */}
+        <path d="M72,118 C178,107 294,109 418,119" stroke={`url(#${uid}-filament)`} strokeWidth={0.9 * sw} />
+        <path d="M116,134 C228,125 342,127 462,135" stroke={`url(#${uid}-filament)`} strokeWidth={0.75 * sw} strokeOpacity={0.78} />
+        <path d="M168,149 C252,143 336,144 410,150" stroke={`url(#${uid}-filament)`} strokeWidth={0.68 * sw} strokeOpacity={0.58} />
+        {/* Upper-right high cirrus cluster */}
+        <path d="M768,146 C878,136 998,138 1130,148" stroke={`url(#${uid}-filament)`} strokeWidth={0.88 * sw} />
+        <path d="M824,162 C924,154 1032,156 1148,164" stroke={`url(#${uid}-filament)`} strokeWidth={0.72 * sw} strokeOpacity={0.74} />
       </g>
+      <g fill="none" strokeLinecap="round" className={cn(animate && 'now-ambient-drift-slow')}>
+        {/* Mid-sky cirrus filaments */}
+        <path d="M118,248 C252,237 398,240 536,248" stroke={`url(#${uid}-filament)`} strokeWidth={0.85 * sw} />
+        <path d="M174,264 C286,256 402,258 504,265" stroke={`url(#${uid}-filament)`} strokeWidth={0.7 * sw} strokeOpacity={0.65} />
+        <path d="M645,294 C775,284 912,286 1042,295" stroke={`url(#${uid}-filament)`} strokeWidth={0.85 * sw} />
+      </g>
+
+      {/* Daytime soaring sea gulls vs. nighttime twinkling stars in the upper sky */}
+      {night ? (
+        <g>
+          {SEA_NIGHT_STARS.map((star, index) => (
+            <circle
+              key={index}
+              cx={star.cx}
+              cy={star.cy}
+              r={star.r * (preview ? 1.25 : 1)}
+              fill={star.hollow ? 'none' : 'var(--line-hi)'}
+              fillOpacity={star.hollow ? undefined : alpha(0.58, boost)}
+              stroke={star.hollow ? 'var(--line-hi)' : undefined}
+              strokeOpacity={star.hollow ? alpha(0.45, boost) : undefined}
+              strokeWidth={star.hollow ? 0.8 * sw : undefined}
+              style={{ animationDelay: star.delay }}
+              className={cn(animate && 'now-ambient-twinkle')}
+            />
+          ))}
+        </g>
+      ) : (
+        <g fill="none" strokeLinecap="round" className={cn(palette.inkStroke, animate && 'now-ambient-drift')}>
+          <path d="M248,196 Q256,188 264,195 Q272,188 280,196" strokeOpacity={alpha(0.32, boost)} strokeWidth={0.95 * sw} />
+          <path d="M294,176 Q300,170 306,175 Q312,170 318,176" strokeOpacity={alpha(0.26, boost)} strokeWidth={0.85 * sw} />
+          <path d="M342,208 Q347,203 352,207 Q357,203 362,208" strokeOpacity={alpha(0.22, boost)} strokeWidth={0.8 * sw} />
+          <path d="M892,194 Q898,188 904,193 Q910,188 916,194" strokeOpacity={alpha(0.25, boost)} strokeWidth={0.85 * sw} />
+        </g>
+      )}
+
+      {/* Distant headland contours */}
       <g fill="none" strokeLinecap="round" strokeWidth={0.9 * sw}>
         <path d="M-120,486 C15,480 140,488 310,505" stroke={`url(#${uid}-filament)`} strokeOpacity={0.85} />
         <path d="M1010,505 C1110,492 1210,485 1340,491" stroke={`url(#${uid}-filament)`} strokeOpacity={0.85} />
