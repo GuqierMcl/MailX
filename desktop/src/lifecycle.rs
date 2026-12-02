@@ -1,7 +1,6 @@
 //! Main-window close policy. Window visibility never owns the Rust mail workers.
 
 use std::sync::Mutex;
-use std::time::Duration;
 
 use mailx_core::{
     ApiResult, AppError, CloseBehavior, ErrorCode, SettingsSnapshot, SupportedLocale,
@@ -16,9 +15,6 @@ use crate::window_chrome::{self, MAIN_WINDOW, Platform};
 
 const EVENT: &str = "mailx://lifecycle";
 const DESKTOP_ACTION_EVENT: &str = "mailx://desktop-action";
-/// Upper bound on waiting for the main window to flush inline drafts before
-/// releasing the WebView, so a stalled page never leaves the window unclosable.
-const RELEASE_WAIT_LIMIT: Duration = Duration::from_secs(15);
 
 pub(crate) struct LifecycleState(Mutex<Inner>);
 
@@ -40,6 +36,8 @@ struct Inner {
     /// True while the main window has been intentionally destroyed (or skipped
     /// on a silent login start) so only the Rust core stays resident.
     main_released: bool,
+    /// An open arrived after destroy was queued but before its Destroyed event.
+    reopen_after_destroy: bool,
     /// True during a login launch while startup preferences are still loading
     /// before deciding whether to create the main window.
     login_deferred: bool,
@@ -75,6 +73,7 @@ impl Default for LifecycleState {
             resolving: false,
             releasing: None,
             main_released: false,
+            reopen_after_destroy: false,
             login_deferred: false,
             expect_empty_exit: false,
             pending_desktop_action: None,
@@ -215,53 +214,6 @@ fn ask_again(app: &AppHandle) {
 
 fn enter_background(app: &AppHandle) -> Result<(), AppError> {
     let state = app.state::<LifecycleState>();
-    let (background_available, release_ui, main_ready) = {
-        let inner = state.lock();
-        (
-            inner.background_available,
-            inner.release_ui_in_background,
-            inner.main_ready,
-        )
-    };
-    if !background_available {
-        return Err(AppError::validation("backgroundUnavailable"));
-    }
-    if !release_ui {
-        return hide_main(app);
-    }
-    if !main_ready {
-        return destroy_main_for_background(app);
-    }
-    let generation = {
-        let mut inner = state.lock();
-        inner.generation += 1;
-        inner.releasing = Some(inner.generation);
-        inner.generation
-    };
-    publish(app);
-    let timeout_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(RELEASE_WAIT_LIMIT).await;
-        let timed_out = timeout_app
-            .try_state::<LifecycleState>()
-            .is_some_and(|state| {
-                let mut inner = state.lock();
-                if inner.releasing == Some(generation) {
-                    inner.releasing = None;
-                    true
-                } else {
-                    false
-                }
-            });
-        if timed_out {
-            publish(&timeout_app);
-        }
-    });
-    Ok(())
-}
-
-fn hide_main(app: &AppHandle) -> Result<(), AppError> {
-    let state = app.state::<LifecycleState>();
     if !state.lock().background_available {
         return Err(AppError::validation("backgroundUnavailable"));
     }
@@ -271,6 +223,19 @@ fn hide_main(app: &AppHandle) -> Result<(), AppError> {
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    // Keep the hidden page alive until it acknowledges its saves. A page still
+    // starting up will pick up the same generation in app_get_lifecycle.
+    let release = {
+        let mut inner = state.lock();
+        if inner.release_ui_in_background {
+            inner.generation += 1;
+            inner.releasing = Some(inner.generation);
+        }
+        inner.release_ui_in_background
+    };
+    if release {
+        publish(app);
+    }
     window_chrome::refresh_activity(app);
     Ok(())
 }
@@ -284,12 +249,6 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
         return Err(AppError::validation("backgroundUnavailable"));
     }
     let _ = app.save_window_state(window_chrome::WINDOW_STATE_FLAGS);
-    if let Some(protocol) = app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>() {
-        protocol.revoke_all();
-    }
-    if let Some(inline) = app.try_state::<crate::compose::InlineComposerDraft>() {
-        inline.clear();
-    }
     let window = app.get_webview_window(MAIN_WINDOW);
     let (prev_main_ready, prev_desktop_ready) = {
         let mut inner = state.lock();
@@ -310,6 +269,12 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
         inner.desktop_ready = prev_desktop_ready;
         inner.main_released = false;
         return Err(AppError::new(ErrorCode::Internal));
+    }
+    if let Some(protocol) = app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>() {
+        protocol.revoke_all();
+    }
+    if let Some(inline) = app.try_state::<crate::compose::InlineComposerDraft>() {
+        inline.clear();
     }
     window_chrome::refresh_activity(app);
     crate::tray::refresh(app);
@@ -390,6 +355,28 @@ pub(crate) fn cancel_releasing(app: &AppHandle) {
     }
 }
 
+/// Called on the UI thread before showing an existing main window.
+pub(crate) fn reopen_after_queued_destroy(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<LifecycleState>() else {
+        return false;
+    };
+    let main_exists = app.get_webview_window(MAIN_WINDOW).is_some();
+    let mut inner = state.lock();
+    if inner.main_released && main_exists {
+        inner.reopen_after_destroy = true;
+        return true;
+    }
+    false
+}
+
+pub(crate) fn finish_main_destroy(app: &AppHandle) {
+    let state = app.state::<LifecycleState>();
+    let reopen = std::mem::take(&mut state.lock().reopen_after_destroy);
+    if reopen {
+        window_chrome::focus_main_window(app);
+    }
+}
+
 pub(crate) fn expect_window_empty_exit(app: &AppHandle) {
     if let Some(state) = app.try_state::<LifecycleState>() {
         state.lock().expect_empty_exit = true;
@@ -450,6 +437,7 @@ pub(crate) fn set_background_available(app: &AppHandle, available: bool, checked
         let changed = inner.background_available != available;
         if inner.background_available && !available {
             inner.recovery_pending = true;
+            inner.releasing = None;
         }
         if available {
             inner.recovery_pending = false;
@@ -626,7 +614,22 @@ pub(crate) async fn app_resolve_close(
                 return Ok(());
             }
             if args.action == CloseChoice::Background {
-                enter_background(app)?;
+                // Order the hide and its release generation with native reopens.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let handle = app.clone();
+                app.run_on_main_thread(move || {
+                    let current = handle.state::<LifecycleState>().lock().pending;
+                    let result = if current == Some(args.request_id)
+                        && !crate::compose::is_quitting(&handle)
+                    {
+                        enter_background(&handle)
+                    } else {
+                        Ok(())
+                    };
+                    let _ = tx.send(result);
+                })
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                rx.await.map_err(|_| AppError::new(ErrorCode::Internal))??;
             }
             {
                 let mut inner = state.lock();
@@ -723,6 +726,14 @@ pub(crate) fn app_confirm_background_release(
                 if inner.releasing != Some(args.generation) || crate::compose::is_quitting(app) {
                     return Err(AppError::new(ErrorCode::Conflict));
                 }
+            }
+            // Also protect a window restored directly by the native platform.
+            if window
+                .is_visible()
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            {
+                cancel_releasing(app);
+                return Ok(());
             }
             destroy_main_for_background(app)
         });

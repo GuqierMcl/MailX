@@ -92,6 +92,12 @@ fn focus(app: &AppHandle, label: &str) -> tauri::Result<()> {
         .get_webview_window(label)
         .filter(trusted)
         .ok_or(tauri::Error::WindowNotFound)?;
+    if label == crate::window_chrome::MAIN_WINDOW {
+        if crate::lifecycle::reopen_after_queued_destroy(app) {
+            return Ok(());
+        }
+        crate::lifecycle::cancel_releasing(app);
+    }
     #[cfg(target_os = "macos")]
     app.show()?;
     window.unminimize()?;

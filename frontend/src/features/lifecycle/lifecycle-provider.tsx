@@ -60,7 +60,7 @@ export function LifecycleProvider({ client, children }: { client: LifecycleClien
     const current = () => !controller.signal.aborted && !latest.current?.quitting && latest.current?.releaseRequestId === releaseGeneration
     void (async () => {
       try {
-        await prepareMainWindowQuit(queryClient, controller.signal)
+        await prepareMainWindowQuit(queryClient, controller.signal, 'background')
         if (current()) await client.confirmBackgroundRelease(releaseGeneration)
       } catch (cause) {
         if (!current()) return

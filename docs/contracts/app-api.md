@@ -1174,11 +1174,13 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 | 命令 | 参数 | 返回数据 |
 | --- | --- | --- |
-| `app_get_lifecycle` | 空对象 | `{ platform, backgroundAvailable, badgeAvailable, trayFlashAvailable, closeRequestId, quitting, quitRequestId, quitTimedOut, revision }` |
+| `app_get_lifecycle` | 空对象 | `{ platform, backgroundAvailable, badgeAvailable, trayFlashAvailable, closeRequestId, releaseRequestId, quitting, quitRequestId, quitTimedOut, revision }` |
 | `app_resolve_close` | `{ requestId, action: "background" \| "quit" \| "cancel", remember: boolean }` | `null` |
 | `app_quit` | 空对象 | `null`；发起真正退出，不询问关窗偏好 |
 | `app_cancel_quit` | `{ generation?: number \| null }` | `null`；指定代际时仅取消该轮，否则取消当前尚未提交的退出 |
 | `app_confirm_quit` | `{ generation: number }` | `null`；主窗口确认该轮设置写入完成，不销毁主窗口 |
+| `app_confirm_background_release` | `{ generation: number }` | `null`。隐藏的主窗口确认保存及待处理任务已完成。重开窗口会撤销本轮编号，迟到的确认不能释放窗口。 |
+| `app_cancel_background_release` | `{ generation?: number \| null }` | `null`。保存失败时撤销本轮释放，保留原窗口和编辑内容。 |
 | `app_desktop_ready` | `{ ready: boolean }` | `null`；工作台已注册托盘动作监听 |
 
 `mailx://lifecycle` 向 main 推送同形快照；先订阅再读快照，按 revision 丢弃旧结果。closeRequestId 为 null 或当前待处理请求的编号，重复关窗不建立第二个弹窗。过期或重复提交返回 conflict。后台不可用时不能选择 background；能力在保存期间消失也保留窗口。取消不写偏好；勾选记住后选择后台或退出才原子更新 `general.closeBehavior`，并发送既有 settings-changed 事件。保存失败保留弹窗，不隐藏也不退出。
