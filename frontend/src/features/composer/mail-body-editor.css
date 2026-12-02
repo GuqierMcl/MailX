@@ -149,8 +149,10 @@
   .mail-menu-tertiary { display: flex; }
 }
 
-/* Stored names are fixed; only their editing appearance follows the theme. */
-.mail-body-editor {
+/* Stored names are fixed; only their editing appearance follows the theme.
+   Defined at the root so every editor using this schema (composer, signatures,
+   templates) and their portaled color pickers resolve the same values. */
+:root {
   --mail-gray: #6b7280;
   --mail-red: #dc2626;
   --mail-orange: #c2410c;
@@ -165,7 +167,7 @@
   --mail-highlight-green: #bbf7d0;
   --mail-highlight-blue: #bfdbfe;
 }
-.dark .mail-body-editor {
+.dark {
   --mail-gray: #cbd5e1;
   --mail-red: #fca5a5;
   --mail-orange: #fdba74;
@@ -180,27 +182,27 @@
   --mail-highlight-green: #14532d;
   --mail-highlight-blue: #1e3a8a;
 }
-.mail-body-editor [data-color="gray"] { color: var(--mail-gray); }
-.mail-body-editor [data-swatch-color="gray"] { background: var(--mail-gray); }
-.mail-body-editor [data-color="red"] { color: var(--mail-red); }
-.mail-body-editor [data-swatch-color="red"] { background: var(--mail-red); }
-.mail-body-editor [data-color="orange"] { color: var(--mail-orange); }
-.mail-body-editor [data-swatch-color="orange"] { background: var(--mail-orange); }
-.mail-body-editor [data-color="yellow"] { color: var(--mail-yellow); }
-.mail-body-editor [data-swatch-color="yellow"] { background: var(--mail-yellow); }
-.mail-body-editor [data-color="green"] { color: var(--mail-green); }
-.mail-body-editor [data-swatch-color="green"] { background: var(--mail-green); }
-.mail-body-editor [data-color="blue"] { color: var(--mail-blue); }
-.mail-body-editor [data-swatch-color="blue"] { background: var(--mail-blue); }
-.mail-body-editor [data-color="purple"] { color: var(--mail-purple); }
-.mail-body-editor [data-swatch-color="purple"] { background: var(--mail-purple); }
-.mail-body-editor [data-color="pink"] { color: var(--mail-pink); }
-.mail-body-editor [data-swatch-color="pink"] { background: var(--mail-pink); }
-.mail-body-editor [data-highlight="gray"], .mail-body-editor [data-swatch-highlight="gray"] { background: var(--mail-highlight-gray); }
-.mail-body-editor [data-highlight="red"], .mail-body-editor [data-swatch-highlight="red"] { background: var(--mail-highlight-red); }
-.mail-body-editor [data-highlight="yellow"], .mail-body-editor [data-swatch-highlight="yellow"] { background: var(--mail-highlight-yellow); }
-.mail-body-editor [data-highlight="green"], .mail-body-editor [data-swatch-highlight="green"] { background: var(--mail-highlight-green); }
-.mail-body-editor [data-highlight="blue"], .mail-body-editor [data-swatch-highlight="blue"] { background: var(--mail-highlight-blue); }
+.mail-body-content [data-color="gray"] { color: var(--mail-gray); }
+.mail-color-swatch[data-swatch-color="gray"] { background: var(--mail-gray); }
+.mail-body-content [data-color="red"] { color: var(--mail-red); }
+.mail-color-swatch[data-swatch-color="red"] { background: var(--mail-red); }
+.mail-body-content [data-color="orange"] { color: var(--mail-orange); }
+.mail-color-swatch[data-swatch-color="orange"] { background: var(--mail-orange); }
+.mail-body-content [data-color="yellow"] { color: var(--mail-yellow); }
+.mail-color-swatch[data-swatch-color="yellow"] { background: var(--mail-yellow); }
+.mail-body-content [data-color="green"] { color: var(--mail-green); }
+.mail-color-swatch[data-swatch-color="green"] { background: var(--mail-green); }
+.mail-body-content [data-color="blue"] { color: var(--mail-blue); }
+.mail-color-swatch[data-swatch-color="blue"] { background: var(--mail-blue); }
+.mail-body-content [data-color="purple"] { color: var(--mail-purple); }
+.mail-color-swatch[data-swatch-color="purple"] { background: var(--mail-purple); }
+.mail-body-content [data-color="pink"] { color: var(--mail-pink); }
+.mail-color-swatch[data-swatch-color="pink"] { background: var(--mail-pink); }
+.mail-body-content [data-highlight="gray"], .mail-color-swatch[data-swatch-highlight="gray"] { background: var(--mail-highlight-gray); }
+.mail-body-content [data-highlight="red"], .mail-color-swatch[data-swatch-highlight="red"] { background: var(--mail-highlight-red); }
+.mail-body-content [data-highlight="yellow"], .mail-color-swatch[data-swatch-highlight="yellow"] { background: var(--mail-highlight-yellow); }
+.mail-body-content [data-highlight="green"], .mail-color-swatch[data-swatch-highlight="green"] { background: var(--mail-highlight-green); }
+.mail-body-content [data-highlight="blue"], .mail-color-swatch[data-swatch-highlight="blue"] { background: var(--mail-highlight-blue); }
 
 .mail-body-editor .mail-inline-image img {
   max-width: 100%;

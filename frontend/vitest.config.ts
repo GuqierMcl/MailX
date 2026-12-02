@@ -10,7 +10,9 @@ export default mergeConfig(viteConfig, defineConfig({
     // Whole-workbench tests take 2–4 s alone and run many at once; 5 s (the default)
     // made them fail on busy machines and CI runners without anything being wrong.
     testTimeout: 15_000,
-    // Vitest blanks CSS by default, ?raw included; dnd-kit.test.tsx reads this one.
-    css: { include: [/styles\/dnd-kit\.css/] },
+    // Vitest blanks CSS by default, ?raw included; dnd-kit.test.tsx and
+    // signature-dialog.test.tsx read these (the editor one only as ?raw, so the
+    // components that import it stay unstyled in jsdom).
+    css: { include: [/styles\/dnd-kit\.css/, /composer\/mail-body-editor\.css\?raw$/] },
   },
 }))
