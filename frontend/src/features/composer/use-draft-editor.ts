@@ -129,6 +129,10 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     setAttachments(list)
   }, [])
   const mutating = useRef<Promise<unknown> | null>(null)
+  const untouched = useCallback(
+    () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint, templateFileCount.current) : false),
+    [],
+  )
   const notice = useRef(onNotice)
   useEffect(() => { notice.current = onNotice })
 
@@ -404,19 +408,27 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
    * Runs one command that rewrites the saved body (a signature or template switch) after flushing pending edits,
    * then takes the body, subject, attachments and template stamp from the answer.
    */
-  const rewriteBody = useCallback(async (operation: 'signature' | 'template', command: (expectedRevision: number) => Promise<Draft>): Promise<Draft | null> => {
+  const rewriteBody = useCallback(async (
+    operation: 'signature' | 'template',
+    command: (expectedRevision: number) => Promise<Draft>,
+    { onlyIfUntouched = false }: { onlyIfUntouched?: boolean } = {},
+  ): Promise<Draft | null> => {
     if (detached.current || !alive.current || lockedRef.current || mutating.current) return null
     setAttaching(true)
     const run = (async (): Promise<Draft | null> => {
       const { ok } = await flush()
       if (!ok) throw new DraftUnsavedError()
+      if (onlyIfUntouched && !untouched()) return null
       try {
         const savedHtml = dirty.current ? undefined : latest.current?.bodyHtml
+        const before = latest.current
         const draft = await command(revision.current)
         if (!alive.current || detached.current) return null
         revision.current = draft.revision
         applyAttachments(draft.attachments)
         applyStamp(draft)
+        // Typed while an automatic switch was on its way: what was typed wins and goes out with the next save.
+        if (onlyIfUntouched && latest.current !== before) return draft
         const current = latest.current ?? fieldsOf(draft)
         const next = operation === 'signature'
           ? { ...current, bodyHtml: current.bodyHtml === savedHtml ? draft.bodyHtml : mergeDraftSignature(current.bodyHtml, draft.bodyHtml, draft.kind) }
@@ -440,7 +452,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       mutating.current = null
       if (alive.current) setAttaching(false)
     }
-  }, [applyAttachments, applyStamp, flush, reload, setLocked])
+  }, [applyAttachments, applyStamp, flush, reload, setLocked, untouched])
 
   /** Replaces or removes the draft's signature block after flushing pending edits. */
   const applySignature = useCallback(
@@ -453,6 +465,21 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     (templateId: string | null) => rewriteBody('template', (expectedRevision) => client.applyDraftTemplate({ draftId, expectedRevision, templateId })),
     [client, draftId, rewriteBody],
   )
+
+  /**
+   * Applies a template on the app's own initiative (sending.md section 17.10): only while nothing is written, checked
+   * again once pending edits are saved. `busy` means another body or attachment command is running; try again after `idle`.
+   */
+  const followTemplate = useCallback(async (templateId: string | null): Promise<'applied' | 'skipped' | 'busy'> => {
+    if (mutating.current) return 'busy'
+    const draft = await rewriteBody('template', (expectedRevision) => client.applyDraftTemplate({ draftId, expectedRevision, templateId }), { onlyIfUntouched: true })
+    return draft ? 'applied' : 'skipped'
+  }, [client, draftId, rewriteBody])
+
+  /** Resolves once no body or attachment command is running. */
+  const idle = useCallback(async () => {
+    while (mutating.current) await mutating.current.catch(() => undefined)
+  }, [])
 
   /** Retries a failed save now. */
   const retry = useCallback(() => {
@@ -526,8 +553,10 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     applySignature,
     applyTemplate,
     templateStamp,
+    followTemplate,
+    idle,
     /** Whether the draft still holds only what the app made, so a template switch needs no confirmation. */
-    isUntouched: () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint, templateFileCount.current) : false),
+    isUntouched: untouched,
     changeToken,
     update,
     flush,
