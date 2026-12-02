@@ -4,6 +4,7 @@
   "conflict": "配置已被修改，请重新加载后重试。",
   "idempotencyConflict": "请求标识已用于其他内容，请重新提交。",
   "draftLocked": "这封邮件已在发送队列中，不能修改。",
+  "senderUnavailable": "这个发件地址已不可用，请重新选择发件人。",
   "forbidden": "当前调用方无权执行此操作。",
   "alreadySending": "已开始发送，无法撤销。",
   "bodyNotCached": "邮件正文尚未下载，请先打开这封邮件。",

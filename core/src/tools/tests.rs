@@ -376,10 +376,12 @@ async fn list_accounts_reports_only_scoped_accounts_without_secrets() {
         assert_eq!(
             keys,
             [
+                "defaultSenderAddress",
                 "displayName",
                 "emailAddress",
                 "id",
                 "isDefault",
+                "senderAddresses",
                 "syncStatus"
             ]
         );
@@ -1600,6 +1602,7 @@ async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_qu
         .core
         .create_draft_from_localized(
             CreateDraftFromRequest {
+                sender_address: None,
                 email_id: f.emails[0].clone(),
                 kind: crate::DraftKind::Reply,
                 client_mutation_id: Uuid::new_v4().to_string(),
@@ -1841,6 +1844,7 @@ fn user_draft(f: &Fx, account: &str, subject: &str) -> Draft {
     f.core
         .draft_create(
             CreateDraftRequest {
+                sender_address: None,
                 account_id: Some(account.to_string()),
                 to: vec![MailAddress {
                     name: None,
@@ -2571,3 +2575,77 @@ async fn refresh_sync_is_scoped_and_reports_an_idle_worker_without_claiming_comp
 
 #[path = "enhancement_tests.rs"]
 mod enhancements;
+
+#[tokio::test]
+async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
+    let f = fx();
+    let other = f.add_account();
+    for (account, address) in [
+        (&f.account, "sales@example.invalid"),
+        (&other, "other-alias@example.com"),
+    ] {
+        f.core
+            .identity_save(
+                serde_json::from_value(json!({"accountId": account, "address": address})).unwrap(),
+            )
+            .unwrap();
+    }
+    for ctx in both() {
+        let mut scoped = ctx.clone();
+        scoped.grant.accounts = AccountScope::Only(vec![f.account.clone()]);
+        let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+        let account = &listed["accounts"][0];
+        assert_eq!(
+            account["senderAddresses"],
+            json!(["fixture@example.invalid", "sales@example.invalid"])
+        );
+        assert_eq!(account["defaultSenderAddress"], "fixture@example.invalid");
+
+        // The address alone picks its account.
+        let draft = f
+            .call(
+                &scoped,
+                "draft_create",
+                draft_input(json!({"senderAddress": "SALES@example.invalid"})),
+            )
+            .unwrap();
+        assert_eq!(draft["accountId"], json!(f.account));
+        assert_eq!(draft["senderEmailAddress"], "sales@example.invalid");
+        let read = f
+            .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "sales@example.invalid");
+
+        // An alias of an account outside the grant looks like no alias at all.
+        for patch in [
+            json!({"senderAddress": "other-alias@example.com"}),
+            json!({"senderAddress": "other-alias@example.com", "accountId": f.account}),
+        ] {
+            let error = f
+                .call(&scoped, "draft_create", draft_input(patch))
+                .unwrap_err();
+            assert_eq!(error.code, ToolErrorCode::InvalidInput);
+            assert!(error.message.contains("senderAddress"), "{}", error.message);
+        }
+
+        // Switching back to the primary address through draft_update.
+        let updated = f
+            .call(
+                &scoped,
+                "draft_update",
+                json!({
+                    "draftId": draft["draftId"], "expectedRevision": draft["revision"],
+                    "senderAddress": "fixture@example.invalid",
+                }),
+            )
+            .unwrap();
+        let read = f
+            .call(
+                &scoped,
+                "draft_read",
+                json!({"draftId": updated["draftId"]}),
+            )
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "fixture@example.invalid");
+    }
+}

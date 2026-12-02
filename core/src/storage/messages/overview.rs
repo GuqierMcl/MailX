@@ -498,14 +498,8 @@ impl Storage {
         Ok(known)
     }
 
-    /// Every account's own address, lowercased.
+    /// Every account's own addresses (primary and aliases), lowercased.
     pub(crate) fn overview_own_addresses(&self) -> Result<Vec<String>, AppError> {
-        let mut statement = self
-            .db
-            .prepare("SELECT DISTINCT lower(email_address) FROM accounts")?;
-        let rows = statement
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.own_addresses(None)
     }
 }

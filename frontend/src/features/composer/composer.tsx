@@ -51,7 +51,8 @@ import { TemplateMenu } from './template-menu'
 import { pendingVariableCount } from './template-variables'
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
-import { SenderPicker } from './sender-picker'
+import { SenderPicker, type SenderChoice } from './sender-picker'
+import { useIdentities } from '@/features/accounts/identity-queries'
 import { FileDropOverlay } from './file-drop-overlay'
 import { useFileDrop, type FileDrop } from './use-file-drop'
 
@@ -257,20 +258,30 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     })
   }, [applySignature, runAttachment])
 
-  const handleAccountChange = useCallback((nextAccountId: string) => {
+  const identities = useIdentities(client).data
+  const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
-    editor.update({ accountId: nextAccountId })
+    editor.update({ accountId: nextAccountId, senderAddress })
     if (!current || manualSignatureRef.current || !signaturesState) return
     const currentBlock = extractSignatureBlock(current.bodyHtml)
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
+    // An alias's own signature setting comes first, then the account's (identities.md section 5).
+    const alias = senderAddress
+      ? identities?.find((row) => row.accountId === nextAccountId && row.address.toLowerCase() === senderAddress.toLowerCase())
+      : undefined
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
     const globalDefaultId = signaturesState.signatures.find((item) => item.isDefault)?.id ?? null
-    const nextDefaultId = !override || override.mode === 'followDefault'
+    const accountDefaultId = !override || override.mode === 'followDefault'
       ? globalDefaultId
       : override.mode === 'none'
         ? null
         : override.signatureId
+    const nextDefaultId = !alias || alias.signature.mode === 'followAccount'
+      ? accountDefaultId
+      : alias.signature.mode === 'none'
+        ? null
+        : alias.signature.signatureId
     const currentSigId = currentBlock?.signatureId || null
     if (nextDefaultId === currentSigId) return
     void runAttachment(async () => {
@@ -279,7 +290,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         expectedSignatureRef.current = extractSignatureBlock(updated.bodyHtml)?.innerHtml ?? null
       }
     })
-  }, [applySignature, editor, runAttachment, signaturesState])
+  }, [applySignature, editor, identities, runAttachment, signaturesState])
 
   // Signatures and templates share the Compose page of the settings.
   const openManageSignatures = useCallback(() => {
@@ -522,8 +533,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 <div className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                   <div className="-ml-2 flex min-w-0 flex-1 items-center">
-                    <SenderPicker accounts={accounts} value={fields.accountId} disabled={readOnly} labelId="composer-from-label"
-                      onChange={handleAccountChange} onFocus={leaveBody} />
+                    <SenderPicker accounts={accounts} identities={identities} value={{ accountId: fields.accountId, senderAddress: fields.senderAddress }}
+                      disabled={readOnly} labelId="composer-from-label" onChange={handleSenderChange} onFocus={leaveBody} />
                   </div>
                   {origin && <span className="shrink-0 truncate text-xs text-muted-foreground">{origin}</span>}
                 </div>

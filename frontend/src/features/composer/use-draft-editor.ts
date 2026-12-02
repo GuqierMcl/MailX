@@ -11,6 +11,8 @@ export const FLUSH_LIMIT_MS = 2000
 
 export type EditorFields = {
   accountId: string
+  /** The sending address; `null` is the account's primary address. */
+  senderAddress: string | null
   to: Recipient[]
   cc: Recipient[]
   bcc: Recipient[]
@@ -32,6 +34,7 @@ export type EditorProblem = ClientFailure
 function fieldsOf(draft: Draft): EditorFields {
   return {
     accountId: draft.accountId,
+    senderAddress: draft.senderAddress,
     to: recipientsFromAddresses(draft.to),
     cc: recipientsFromAddresses(draft.cc),
     bcc: recipientsFromAddresses(draft.bcc),
@@ -61,7 +64,7 @@ export function fieldsAreBlank(fields: EditorFields, stamp: TemplateStamp, kind:
 /** Content identity for "changed since the window opened" (recipient chips compare by address). */
 function contentKey(fields: EditorFields) {
   return JSON.stringify([
-    fields.accountId, toMailAddresses(fields.to), toMailAddresses(fields.cc), toMailAddresses(fields.bcc),
+    fields.accountId, fields.senderAddress, toMailAddresses(fields.to), toMailAddresses(fields.cc), toMailAddresses(fields.bcc),
     fields.subject, fields.bodyHtml,
   ])
 }
@@ -225,6 +228,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
               id: draftId,
               expectedRevision: revision.current,
               accountId: snapshot.accountId,
+              senderAddress: snapshot.senderAddress,
               to: toMailAddresses(snapshot.to),
               cc: toMailAddresses(snapshot.cc),
               bcc: toMailAddresses(snapshot.bcc),
@@ -489,6 +493,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       id: draftId,
       expectedRevision: revision.current,
       accountId: before.accountId,
+      senderAddress: before.senderAddress,
       to: toMailAddresses(before.to),
       cc: toMailAddresses(before.cc),
       bcc: toMailAddresses(before.bcc),

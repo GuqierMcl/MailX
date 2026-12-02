@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft } from '@/generated/accounts'
+import type { Account, Draft, SenderIdentity } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -31,13 +31,14 @@ const account = exampleAccount({ senderName: '林薇' })
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   return {
-    id: DRAFT_ID, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: overrides.bodyHtml?.replace(/<[^>]+>/g, '') ?? '', bodyHtml: '',
+    id: DRAFT_ID, accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: overrides.bodyHtml?.replace(/<[^>]+>/g, '') ?? '', bodyHtml: '',
     inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 1, attachments: [], ...overrides,
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], extra: { headerActions?: React.ReactNode; dropAnywhere?: boolean } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[] } = {}) {
   const client = testClient(accounts)
+  if (identities) client.listIdentities.mockResolvedValue(identities)
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -599,6 +600,50 @@ describe('sender picker', () => {
     await body()
     expect(within(headerRows()).getByRole('group', { name: '发件人：工作邮箱' })).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: '发件人' })).not.toBeInTheDocument()
+  })
+
+  const alias = (address: string, extra: Partial<SenderIdentity> = {}): SenderIdentity => ({
+    id: `id-${address}`, accountId: account.id, address, senderName: null, replyTo: null,
+    signature: { mode: 'followAccount' }, hidden: false, isPrimary: false, isDefault: false, ...extra,
+  })
+  const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
+
+  it('lists an account\'s aliases under its name and saves the chosen address', async () => {
+    const { client } = setup(draft(), [account], {
+      identities: [primary, alias('sales@example.com', { senderName: '销售部' }), alias('secret@example.com', { hidden: true })],
+    })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await userEvent.click(picker)
+    const options = await screen.findAllByRole('option')
+    // The hidden alias is not offered; the others show what recipients will see.
+    expect(options.map((option) => option.textContent)).toEqual(['林薇 <work@example.com>', '销售部 <sales@example.com>'])
+    await userEvent.click(options[1])
+    expect(picker).toHaveTextContent('工作邮箱sales@example.com')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accountId: account.id, senderAddress: 'sales@example.com' })), { timeout: 3000 })
+
+    await userEvent.click(picker)
+    await userEvent.click((await screen.findAllByRole('option'))[0])
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(
+      expect.objectContaining({ senderAddress: null })), { timeout: 3000 })
+  })
+
+  it('keeps showing a hidden alias the draft already uses', async () => {
+    setup(draft({ senderAddress: 'secret@example.com' }), [account], { identities: [primary, alias('secret@example.com', { hidden: true })] })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    expect(picker).toHaveTextContent('工作邮箱secret@example.com')
+    await userEvent.click(picker)
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+  })
+
+  it('asks for a new sender when the draft\'s alias was removed', async () => {
+    setup(draft({ senderAddress: 'gone@example.com' }), [account], { identities: [primary] })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await waitFor(() => expect(picker).toHaveTextContent('选择发件账号'))
+    expect(picker).not.toHaveTextContent('gone@example.com')
   })
 
   it('puts the MCP note and the host controls at the end of the From row', async () => {

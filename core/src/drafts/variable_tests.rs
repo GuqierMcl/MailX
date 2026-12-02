@@ -42,6 +42,7 @@ fn with_to(f: &Fixture, draft: &Draft, to: Vec<MailAddress>) -> Draft {
     f.core
         .draft_update(UpdateDraftRequest {
             id: draft.id.clone(),
+            sender_address: None,
             expected_revision: draft.revision,
             account_id: None,
             to,
@@ -158,6 +159,7 @@ async fn replies_fill_the_original_message() {
             kind: DraftKind::Reply,
             client_mutation_id: id(),
             signature: None,
+            sender_address: None,
             template: Some(DraftTemplateSelection::Specific {
                 template_id: state.templates[0].id.clone(),
             }),
@@ -326,6 +328,7 @@ async fn a_forwards_originals_stay_out_of_a_template() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            sender_address: None,
         })
         .unwrap();
     let forward = add(&f, &forward, "mine.txt", b"mine").unwrap();
@@ -343,4 +346,47 @@ async fn a_forwards_originals_stay_out_of_a_template() {
         .map(|a| a.file_name.as_str())
         .collect();
     assert_eq!(names, ["mine.txt"]);
+}
+
+#[tokio::test]
+async fn my_name_and_address_follow_the_alias_the_draft_sends_from() {
+    let f = fixture(&[plain("x")]);
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({"senderName": "Sales Desk"}),
+    );
+    let body = format!(
+        "<p>{} &lt;{}&gt;</p>",
+        var("myName", None),
+        var("myEmail", None)
+    );
+    let state = save_with(&f, request("Sig", "", body));
+    let template_id = state.templates[0].id.clone();
+
+    let mut from_alias = f.blank(None);
+    from_alias.sender_address = Some("sales@example.invalid".into());
+    from_alias.template = Some(DraftTemplateSelection::Specific {
+        template_id: template_id.clone(),
+    });
+    let draft = f.core.draft_create(from_alias, NONE).unwrap();
+    assert_eq!(
+        draft.sender_address.as_deref(),
+        Some("sales@example.invalid")
+    );
+    assert!(
+        draft
+            .body_text
+            .contains("Sales Desk <sales@example.invalid>"),
+        "{}",
+        draft.body_text
+    );
+
+    // The primary address fills in the account's own address.
+    let primary = start(&f, &template_id, vec![]);
+    assert!(
+        primary.body_text.contains("<fixture@example.invalid>"),
+        "{}",
+        primary.body_text
+    );
 }

@@ -39,19 +39,7 @@ pub(crate) struct EwsPlan {
 #[derive(Debug)]
 pub(crate) enum SubmitPlan {
     Smtp(SmtpPlan),
-    Ews {
-        plan: EwsPlan,
-        sender_address: String,
-    },
-}
-
-impl SubmitPlan {
-    pub(crate) fn sender_address(&self) -> &str {
-        match self {
-            Self::Smtp(plan) => &plan.sender_address,
-            Self::Ews { sender_address, .. } => sender_address,
-        }
-    }
+    Ews { plan: EwsPlan },
 }
 
 #[derive(Debug)]
@@ -122,11 +110,7 @@ impl AccountService {
 
     pub(crate) fn submit_plan(&self, account_id: &str) -> Result<SubmitPlan, PlanError> {
         if let Some(plan) = self.ews_plan(account_id)? {
-            let sender_address = self.storage.account_sender(account_id)?.0;
-            Ok(SubmitPlan::Ews {
-                plan,
-                sender_address,
-            })
+            Ok(SubmitPlan::Ews { plan })
         } else {
             self.smtp_plan(account_id).map(SubmitPlan::Smtp)
         }
@@ -198,7 +182,6 @@ impl AccountService {
                 trusted_certificate: smtp.certificate_pin(),
             },
             route,
-            sender_address: account.email_address.clone(),
         })
     }
 

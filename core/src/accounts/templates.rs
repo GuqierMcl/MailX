@@ -436,28 +436,38 @@ impl AccountService {
         self.materialize_template(account_id, &id, values).map(Some)
     }
 
-    /// What the variables of a draft from `account_id` to `to` stand for;
-    /// `original` is the message a reply or forward answers.
+    /// What the variables of a draft from `account_id`, sending from `sender`
+    /// (`None`: the primary address), to `to` stand for; `original` is the
+    /// message a reply or forward answers. My name and address are the ones
+    /// `From` will carry (an alias's own name, else the account's).
     pub(crate) fn variable_values(
         &self,
         account_id: &str,
+        sender: Option<&str>,
         to: &[MailAddress],
         original: Option<&crate::mail::EmailSummary>,
     ) -> Result<VariableValues, AppError> {
-        let (my_email, sender_name) = self.storage.account_sender(account_id)?;
-        let my_name = match sender_name.filter(|name| !name.trim().is_empty()) {
+        // An alias that is gone fills in as the primary address: editing must
+        // not fail because of it (queueing still refuses the draft).
+        let resolved = match self.resolve_sender(account_id, sender) {
+            Err(error) if error.code == ErrorCode::SenderUnavailable => {
+                self.resolve_sender(account_id, None)?
+            }
+            other => other?,
+        };
+        let my_name = match resolved.name.filter(|name| !name.trim().is_empty()) {
             Some(name) => name,
             None => self
                 .storage
                 .account_display_name(account_id)?
                 .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| my_email.clone()),
+                .unwrap_or_else(|| resolved.address.clone()),
         };
         let offset = super::drafts::local_offset();
         Ok(VariableValues {
             to: to.to_vec(),
             my_name,
-            my_email,
+            my_email: resolved.address,
             today: VariableValues::today_local(),
             original: original.map(|summary| OriginalValues {
                 sender: summary
@@ -480,7 +490,12 @@ impl AccountService {
             .as_deref()
             .and_then(|id| self.storage.get_email(id).ok())
             .map(|detail| detail.summary);
-        self.variable_values(&draft.account_id, &draft.to, original.as_ref())
+        self.variable_values(
+            &draft.account_id,
+            draft.sender_address.as_deref(),
+            &draft.to,
+            original.as_ref(),
+        )
     }
 
     fn materialize_template(

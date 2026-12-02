@@ -155,12 +155,16 @@ frontend/src/features/startup/
 
 同一迁移给 `drafts` 增加可空的 `template_id`（引用 `templates(id)`，删除模板时置空）与 `untouched_fingerprint`。后者是应用生成草稿内容（创建或套用模板）时，主题、签名块以外的正文文字与 `cid:` 图片数的 64 位 FNV-1a 指纹，忽略空白；草稿仍与它一致时视为用户还没写任何内容。已有草稿两列为空，行为不变。旧版本忽略新列，可以正常读取草稿。
 
+### 发件地址（别名）
+
+`0046_sender_identities.sql` 新建 `sender_identities`（账号的别名：地址、可空的发件人名称与回复地址、`hidden`、`is_default`；`(account_id, lower(address))` 唯一，每个账号至多一行 `is_default = 1`，随账号级联删除）与 `identity_signatures`（别名的签名覆盖，结构同 `account_signatures`，未记录即跟随账号，签名删除时级联删除）。主地址不存行，仍是 `accounts.email_address`。同一迁移给 `drafts` 增加可空的 `sender_address`，`NULL` 表示主地址；已有草稿为空，行为不变。旧版本忽略新表与新列，用别名的草稿在旧版本中会按主地址发出。
+
 ## 4. 版本与执行规则
 
 
 ### 模板带来的草稿附件
 
-`0046_template_files.sql` 给 `draft_attachments` 增加 `from_template`（`0` / `1`，默认 `0`），标记模板套用时复制进草稿的普通附件，切换模板时只替换这些附件。表是 STRICT 表，用 `ADD COLUMN` 加带 CHECK 的列即可，不需要重建；已有附件都是 `0`。模板自己的普通附件存在 `0045` 建的 `template_files` 里（`inline = 0`）。旧版本忽略这一列，能正常读取。
+`0047_template_files.sql` 给 `draft_attachments` 增加 `from_template`（`0` / `1`，默认 `0`），标记模板套用时复制进草稿的普通附件，切换模板时只替换这些附件。表是 STRICT 表，用 `ADD COLUMN` 加带 CHECK 的列即可，不需要重建；已有附件都是 `0`。模板自己的普通附件存在 `0045` 建的 `template_files` 里（`inline = 0`）。旧版本忽略这一列，能正常读取。
 ### 4.1 沿用 v1 记录格式
 
 继续使用当前两处记录：

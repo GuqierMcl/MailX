@@ -11,8 +11,6 @@ use crate::net::NetRoute;
 pub(crate) struct SmtpPlan {
     pub login: SmtpLogin,
     pub route: NetRoute,
-    /// The account address, used for `MAIL FROM` and `From`.
-    pub sender_address: String,
 }
 
 /// A plan that could not be built is a failure before any connection:

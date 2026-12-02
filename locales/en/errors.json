@@ -4,6 +4,7 @@
   "conflict": "These settings have changed. Reload and try again.",
   "idempotencyConflict": "This request ID was used for different content. Submit again.",
   "draftLocked": "This message is in the send queue and cannot be edited.",
+  "senderUnavailable": "This sending address is no longer available. Choose the sender again.",
   "forbidden": "This caller is not allowed to perform this action.",
   "alreadySending": "Sending has started and can no longer be undone.",
   "bodyNotCached": "The message body has not been downloaded. Open the message first.",

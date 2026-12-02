@@ -14,6 +14,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
+- Send from your mailbox's aliases: add them under Accounts → Sending addresses, each with its own sender name, reply-to address and signature, and replies automatically use the address the message was sent to. / 支持用邮箱别名发信：在“账号 → 发件地址”中添加，每个别名可以有自己的发件人名称、回复地址和签名，回复时自动使用对方写信给的地址。 ([#266](https://github.com/GuqierMcl/MailX/pull/266))
 - On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - Templates can use variables such as the recipient's name and today's date, filled in as you write, and can carry attachments. / 模板支持收件人姓名、今天日期等变量，写信时自动填入，还可以带附件。 ([#272](https://github.com/GuqierMcl/MailX/pull/272))

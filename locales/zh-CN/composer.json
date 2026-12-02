@@ -230,6 +230,7 @@
     "authUnavailable": "发信服务器不支持 MailX 可用的登录方式",
     "authRejected": "发信服务器拒绝了账号登录，请检查密码或授权码",
     "messageTooLarge": "邮件超过发信服务器允许的大小",
+    "senderRejected": "发信服务器不接受这个发件地址，请确认已在邮箱服务商那里开通",
     "credentialUntrusted": "发信凭证需要重新确认，请在账号设置中处理",
     "credentialMissing": "没有找到发信密码，请在账号设置中重新输入",
     "secretStore": "系统凭据库暂时不可用",

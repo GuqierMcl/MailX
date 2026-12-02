@@ -24,6 +24,10 @@ const MAX_NAME_CHARS: usize = 200;
 pub struct CreateDraftInput {
     /// Id from accounts_list; choose by emailAddress. Omit for its isDefault account.
     pub account_id: Option<String>,
+    /// One of senderAddresses from accounts_list to send from. Omit for the
+    /// account's default address. With accountId omitted, the account that
+    /// has this address is used.
+    pub sender_address: Option<String>,
     /// Recipients, at most 50.
     #[schemars(length(max = 50))]
     pub to: Vec<Address>,
@@ -87,6 +91,10 @@ pub struct CreateReplyDraftInput {
     /// The message to answer or forward.
     pub email_id: String,
     pub mode: ReplyMode,
+    /// One of the original account's senderAddresses from accounts_list.
+    /// Omit to answer from the address the message was sent to, else the
+    /// account's default address.
+    pub sender_address: Option<String>,
     /// Your own text, HTML, at most 200000 bytes. It is placed above the
     /// quoted original and sanitized to the composer whitelist. Omit for an
     /// empty reply. Recipients, subject and quote follow MailX's reply rules
@@ -454,6 +462,37 @@ fn resolve_account(
     })
 }
 
+/// A requested sending address, checked for shape only; the core checks it
+/// belongs to the account.
+fn sender_input(value: Option<String>) -> Result<Option<String>, ToolError> {
+    match value {
+        Some(address) if address.is_empty() || address.chars().count() > MAX_ADDRESS_CHARS => {
+            Err(ToolError::invalid("senderAddress", "invalid"))
+        }
+        other => Ok(other),
+    }
+}
+
+/// The permitted account that has `address` among its sending addresses.
+fn account_of_sender(call: &ToolCall<'_>, address: &str) -> Result<String, ToolError> {
+    let permitted: Vec<String> = call
+        .core
+        .account_identities()?
+        .into_iter()
+        .map(|account| account.id)
+        .filter(|id| call.ctx.grant.accounts.permits(id))
+        .collect();
+    call.core
+        .account_of_address(address, &permitted)
+        .map_err(|error| match error.code {
+            ErrorCode::Validation => ToolError::invalid(
+                "senderAddress",
+                "several accounts have this address; pass accountId as well",
+            ),
+            _ => ToolError::from(error),
+        })
+}
+
 fn signature_selection(
     include_signature: Option<bool>,
     signature_id: Option<String>,
@@ -552,13 +591,19 @@ fn draft_create(
     let to = addresses("to", Some(input.to))?;
     let cc = addresses("cc", input.cc)?;
     let bcc = addresses("bcc", input.bcc)?;
+    let sender_address = sender_input(input.sender_address)?;
     let default = call.default_account_id();
-    let account_id = resolve_account(call, input.account_id, &default)?;
+    let account_id = match (&input.account_id, &sender_address) {
+        // The permitted account that has this address; others look missing.
+        (None, Some(address)) => Some(account_of_sender(call, address)?),
+        _ => resolve_account(call, input.account_id, &default)?,
+    };
     if let Some(id) = &account_id {
         call.note_resource(id);
     }
     let draft = call.core.create_draft_with_origin(
         CreateDraftRequest {
+            sender_address,
             account_id,
             to,
             cc,
@@ -579,7 +624,9 @@ fn draft_create(
     call.note_resource(&draft.id);
     Ok(CreateDraftOutput {
         revision: draft.revision,
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address: call
+            .core
+            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         draft_id: draft.id,
         account_id: draft.account_id,
         subject: draft.subject,
@@ -609,6 +656,7 @@ fn draft_reply(
     }
     let signature = signature_selection(input.include_signature, input.signature_id)?;
     let template = template_selection(input.include_template, input.template_id)?;
+    let sender_address = sender_input(input.sender_address)?;
     // Scope first: a missing and an out-of-scope message answer identically,
     // and nothing is written before the check. The reply is sent from the
     // original's own account, which this check has just put in scope.
@@ -617,6 +665,7 @@ fn draft_reply(
     call.note_resource(&original.summary.account_id);
     let (draft, quote_truncated) = call.core.create_draft_from_reporting(
         CreateDraftFromRequest {
+            sender_address,
             email_id: input.email_id,
             kind: input.mode.into(),
             client_mutation_id: input
@@ -634,7 +683,9 @@ fn draft_reply(
     call.note_resource(&draft.id);
     Ok(CreateReplyDraftOutput {
         revision: draft.revision,
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address: call
+            .core
+            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         draft_id: draft.id,
         account_id: draft.account_id,
         subject: draft.subject,
@@ -765,6 +816,9 @@ pub struct UpdateDraftInput {
     pub subject: Option<String>,
     /// Replaces the HTML body, at most 200000 bytes; sanitized by MailX.
     pub body_html: Option<String>,
+    /// Sends from this one of the draft account's senderAddresses (see
+    /// accounts_list).
+    pub sender_address: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -875,7 +929,10 @@ fn draft_list(call: &ToolCall<'_>, input: ListDraftsInput) -> Result<ListDraftsO
     for summary in summaries {
         let locked = call.core.draft_locked(&summary.id)?;
         drafts.push(DraftListItem {
-            sender_email_address: call.core.account_email_address(&summary.account_id)?,
+            sender_email_address: call.core.draft_sender_email_address(
+                &summary.account_id,
+                summary.sender_address.as_deref(),
+            )?,
             open: call.draft_open(&summary.id),
             locked,
             to_count: summary.to.len(),
@@ -904,7 +961,9 @@ fn draft_read(call: &ToolCall<'_>, input: DraftIdInput) -> Result<ReadDraftOutpu
     let draft = load_draft(call, &input.draft_id)?;
     let locked = call.core.draft_locked(&draft.id)?;
     Ok(ReadDraftOutput {
-        sender_email_address: call.core.account_email_address(&draft.account_id)?,
+        sender_email_address: call
+            .core
+            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         open: call.draft_open(&draft.id),
         locked,
         to: draft.to.into_iter().map(Address::from).collect(),
@@ -955,9 +1014,11 @@ fn draft_update(
     let to = input.to.map(|l| addresses("to", Some(l))).transpose()?;
     let cc = input.cc.map(|l| addresses("cc", Some(l))).transpose()?;
     let bcc = input.bcc.map(|l| addresses("bcc", Some(l))).transpose()?;
+    let sender_address = sender_input(input.sender_address)?;
     let current = load_draft(call, &input.draft_id)?;
     ensure_editable(call, &current.id)?;
     let updated = call.core.draft_update(UpdateDraftRequest {
+        sender_address: sender_address.map(Some),
         id: current.id,
         expected_revision: input.expected_revision,
         account_id: None,
