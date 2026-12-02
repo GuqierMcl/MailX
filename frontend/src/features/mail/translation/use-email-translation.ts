@@ -292,6 +292,8 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
   return {
     /** Whether this message can be translated at all; otherwise the feature is absent. */
     available: eligible,
+    aiProvider: provider === AI_PROVIDER,
+    loadingAiModel: provider === AI_PROVIDER && ai.isPending,
     /** A service is chosen and ready: a keyless one, or one with a saved key. */
     configured,
     keyless,

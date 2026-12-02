@@ -139,7 +139,8 @@ describe('workbench', () => {
     })
     const unreadCount = rows().length
     const first = rows()[0]
-    const subject = first.textContent
+    const messageButton = first.querySelector('[data-email-id]')!
+    const messageId = messageButton.getAttribute('data-email-id')!
     await userEvent.click(first)
     await waitFor(() => expect(within(rows()[0]).queryByLabelText('未读')).not.toBeInTheDocument())
 
@@ -147,7 +148,7 @@ describe('workbench', () => {
     act(() => writtenBack?.({ localOnlyStars: 0 } as Parameters<NonNullable<typeof writtenBack>>[0]))
     await waitFor(() => expect(listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ unread: true, keepIds: expect.any(Array) })))
     expect(rows()).toHaveLength(unreadCount)
-    expect(rows()[0]).toHaveTextContent(subject!)
+    expect(rows()[0].querySelector('[data-email-id]')).toHaveAttribute('data-email-id', messageId)
     expect(rows()[0]).toHaveAttribute('aria-current', 'true')
 
     // Leaving the view lets it go.

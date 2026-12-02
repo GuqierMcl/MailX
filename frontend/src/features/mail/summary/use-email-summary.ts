@@ -114,7 +114,7 @@ export function useEmailSummary(client: MailxClient, email: EmailDetail | null):
   const language = preferences.language
   // Reads the latest choices without making the lookup run again when they change.
   const onFound = useEffectEvent((id: string, found: CachedEmailSummary | null) => {
-    if (current.current !== id) return
+    if (current.current !== id || requested) return
     if (found) {
       setKept({ text: found.text, style: found.style, at: new Date(found.createdAt) })
       setShown(true)

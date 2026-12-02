@@ -21,6 +21,8 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 - Want more room to read? Click the sidebar toggle in the title bar or press `Cmd/Ctrl + B` to collapse it into a narrow column of icons.
 - Each folder's first sync brings in the most recent **30 days** of mail (up to 1,000 messages). Messages you open are saved on your computer so you can read them offline later.
 
+In the unified inbox or an account’s inbox, swipe left on a message with two fingers to archive it, or right to toggle its read status. The row shows the action as you swipe. Slide back below the threshold to cancel. You can hold the highlighted action in place and lift your fingers to apply it. Windows requires a Precision Touchpad. On Linux, the touchpad driver must report the end of smooth scrolling. Under **Settings → Mail → Enhancements**, you can assign either direction to read/unread, archive, delete, star, AI summary or AI translation, or turn it off. AI actions open the message in the reader. For AI translation, select **AI model** in Translation settings.
+
 ## Date grouping, layout and conversations
 
 - **Group by date**: message lists and search results group mail by local date by default into **Today**, **Yesterday**, **This week**, **Last week** and **Earlier** (Today and Yesterday take priority). Under **Settings → Appearance → Message list**, change **First day of the week** or turn off **Group by date** for a flat list.

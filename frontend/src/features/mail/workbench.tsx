@@ -18,6 +18,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { identityKeys, mailKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
@@ -96,7 +97,7 @@ const NO_IDS: string[] = []
 const CONTACT_EXCLUDED_ROLES: FolderRole[] = ['junk', 'trash']
 
 /** What was opened, and which server of its account it came from at that moment. */
-type OpenedState = OpenedEmail & { source: string | null }
+type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeReaderAction }
 
 /**
  * One sender's mail, drilled into from a list. It sits on top of the mailbox
@@ -898,10 +899,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setThreadSession(null)
   }, [])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: { id: string; accountId: string }) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
     leaveInlineFor()
     keepListed(email.id)
-    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId) })
+    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
@@ -1358,6 +1359,19 @@ export function Workbench({ client }: { client: MailxClient }) {
               weekStartsOn={weekStartsOn}
               onFilterChange={setFilter}
               onSelect={openEmail}
+              swipe={inboxView && settingsQuery.data ? {
+                swipeLeft: settingsQuery.data.settings.mail.swipeLeft,
+                swipeRight: settingsQuery.data.settings.mail.swipeRight,
+                onReaderAction: (email, action) => {
+                  if (action === 'aiTranslate' && settingsQuery.data.settings.translation.provider !== 'ai') {
+                    toast.info(t('mail:swipeAiProvider'))
+                    openTranslationSettings()
+                  } else if (action === 'summary' && (!assistant.usable || settingsQuery.data.settings.assistant.excludedAccounts.includes(email.accountId))) {
+                    toast.info(t('mail:swipeSummarySetup'))
+                    setSettings({ section: 'ai' })
+                  } else openEmail(email, action)
+                },
+              } : undefined}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
               onDelete={deleteEmail.request}
@@ -1544,6 +1558,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         slots={addons}
         client={client}
         email={opened ? body.email : null}
+        swipeRequest={mailView && !readerHidden && !selecting && !inlineShown && opened?.id === body.email?.summary.id ? opened : null}
         codesReader={opened && !readerHidden && !selecting && mailView ? body.email?.summary ?? null : null}
         sourceIdentity={sourceIdentity}
         onCodeHidden={letGo}

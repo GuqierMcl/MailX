@@ -243,7 +243,20 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
                 }
             }),
     );
+    #[cfg(target_os = "macos")]
+    let builder = if app
+        .try_state::<crate::trackpad::macos::TrackpadPhases>()
+        .is_some()
+    {
+        builder.initialization_script("window.__MAILX_TRACKPAD_PHASES__ = true")
+    } else {
+        builder
+    };
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    let builder = builder.initialization_script("window.__MAILX_TRACKPAD_PHASES__ = true");
     let window = builder.build()?;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    crate::trackpad::attach(&window);
     watch_state(&window);
     crate::compose::watch_close(&window);
     crate::lifecycle::mark_main_created(app);

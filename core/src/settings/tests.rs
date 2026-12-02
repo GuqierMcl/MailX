@@ -481,7 +481,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now" },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -1712,6 +1712,43 @@ fn startup_view_defaults_to_now_recovers_and_persists() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn inbox_swipe_settings_recover_each_direction_independently() {
+    for left in [None, Some(serde_json::json!("unknown"))] {
+        let directory = TempDir::new().unwrap();
+        let mut mail = serde_json::json!({"swipeRight": "none", "autoCopyVerificationCodes": true});
+        if let Some(left) = left {
+            mail["swipeLeft"] = left;
+        }
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1, "settings":{"mail":mail}}).to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let mut saved = store.get().unwrap().settings.mail;
+        assert_eq!(saved.swipe_left, SwipeAction::Archive);
+        assert_eq!(saved.swipe_right, SwipeAction::None);
+        assert!(saved.auto_copy_verification_codes);
+        saved.swipe_left = SwipeAction::AiTranslate;
+        store
+            .patch(SettingsPatch {
+                mail: Some(saved.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail,
+            saved
+        );
+    }
 }
 
 #[test]

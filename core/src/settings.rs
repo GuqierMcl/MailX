@@ -981,6 +981,18 @@ impl<'de> Deserialize<'de> for SyncWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SwipeAction {
+    None,
+    Read,
+    Archive,
+    Delete,
+    Star,
+    Summary,
+    AiTranslate,
+}
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -995,6 +1007,8 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    pub swipe_left: SwipeAction,
+    pub swipe_right: SwipeAction,
 }
 
 impl Default for MailSettings {
@@ -1004,6 +1018,8 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            swipe_left: SwipeAction::Archive,
+            swipe_right: SwipeAction::Read,
         }
     }
 }
@@ -1686,6 +1702,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "trashVerificationMailAfterCopy",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
+                        mail.remove(key);
+                    }
+                }
+                for key in ["swipeLeft", "swipeRight"] {
+                    if mail.get(key).is_some_and(|value| {
+                        serde_json::from_value::<SwipeAction>(value.clone()).is_err()
+                    }) {
                         mail.remove(key);
                     }
                 }

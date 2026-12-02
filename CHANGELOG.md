@@ -12,6 +12,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🚀 Feature
+
+- Swipe on inbox messages with a trackpad and choose separate actions for each direction under Settings → Mail → Enhancements. / 收件箱邮件支持触摸板横滑，可在「设置 → 邮件 → 增强」中分别指定左右滑的操作。
+
 ## [0.6.0] - 2026-12-02
 
 ### 🚀 Feature

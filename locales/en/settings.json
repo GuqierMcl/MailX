@@ -548,6 +548,19 @@
   "nowReset": "Restore defaults",
   "nowResetLabel": "Restore defaults (Now)",
   "syncHistory": "History sync",
+  "inboxSwipes": "Inbox trackpad gestures",
+  "inboxSwipesHint": "Swipe across a message with two fingers. Release when the action is highlighted, or slide back to cancel.",
+  "swipeLeft": "Swipe left",
+  "swipeRight": "Swipe right",
+  "swipeOption": {
+    "none": "No action",
+    "read": "Toggle read / unread",
+    "archive": "Archive",
+    "delete": "Delete",
+    "star": "Toggle star",
+    "summary": "AI summary",
+    "aiTranslate": "AI translation"
+  },
   "syncWindow": "Default sync range",
   "syncWindowDescription": "Recent and starred messages always stay in sync. Narrowing the range keeps already-synced older messages on this device.",
   "syncWindowOption": {

@@ -543,6 +543,19 @@
   "nowReset": "恢复默认",
   "nowResetLabel": "恢复默认（此刻）",
   "syncHistory": "历史邮件",
+  "inboxSwipes": "收件箱触摸板手势",
+  "inboxSwipesHint": "在邮件行上双指横滑。滑到动作底色加深后松手即可执行，滑回可取消。",
+  "swipeLeft": "左滑",
+  "swipeRight": "右滑",
+  "swipeOption": {
+    "none": "无操作",
+    "read": "切换已读 / 未读",
+    "archive": "归档",
+    "delete": "删除",
+    "star": "切换星标",
+    "summary": "AI 摘要",
+    "aiTranslate": "AI 翻译"
+  },
   "syncWindow": "默认同步范围",
   "syncWindowDescription": "新邮件与星标邮件始终自动同步；调小范围时会保留本机已同步的旧邮件。",
   "syncWindowOption": {

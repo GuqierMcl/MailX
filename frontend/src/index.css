@@ -279,6 +279,28 @@ html[data-translucent].dark .app-canvas {
   --mail-list-tint: transparent;
   --row-wash: transparent;
 }
+/* Keep the virtualized hit target fixed. Sender, title, time and background
+   ride one composited surface; finger movement never interpolates. */
+.mail-row[data-swipe-id] { overflow: clip; }
+.mail-row[data-swipe-id] > .mail-row-surface {
+  background: var(--row-backing);
+  transform: translate3d(var(--swipe-offset, 0px), 0, 0);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mail-row[data-swipe-side]:not([data-swiping]) > .mail-row-surface {
+    transition: transform 140ms ease-out;
+  }
+}
+.mail-swipe-hint {
+  display: none;
+  color: var(--foreground);
+  background: var(--muted);
+}
+[data-swipe-side="left"] > [data-swipe-hint="left"] { display: flex; justify-content: flex-end; }
+[data-swipe-side="right"] > [data-swipe-hint="right"] { display: flex; }
+[data-swipe-armed] > .mail-swipe-hint { background: var(--primary); color: var(--primary-foreground); }
+.mail-swipe-hint[data-destructive] { color: var(--destructive); }
+[data-swipe-armed] > .mail-swipe-hint[data-destructive] { background: var(--destructive); color: white; }
 .row-backing {
   background: var(--row-backing);
 }

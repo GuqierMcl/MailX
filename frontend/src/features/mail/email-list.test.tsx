@@ -17,18 +17,146 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
   }
 }
 
-function renderList(emails: EmailSummary[], accounts: Account[] | null, previewLines: PreviewLines = 'one', sentView = false) {
+function renderList(emails: EmailSummary[], accounts: Account[] | null, previewLines: PreviewLines = 'one', sentView = false, actions: Partial<React.ComponentProps<typeof EmailList>> = {}) {
   render(
     <EmailList
       title="全部收件箱" sentView={sentView} emails={emails} accounts={accounts} loading={false}
       syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
       hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
       filter="all" search="" selectedId={null} previewLines={previewLines}
-      onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
+      onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()} {...actions}
     />,
   )
   return within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
 }
+
+describe('inbox trackpad actions', () => {
+  it('previews and commits one action on the initial row, and leaves vertical scroll, pinch and canceled swipes alone', () => {
+    vi.useFakeTimers()
+    try {
+      const onArchive = vi.fn()
+      const onFlag = vi.fn()
+      const onSelect = vi.fn()
+      const items = [email('a'), email('b')]
+      const [first, second] = renderList(items, null, 'one', false, {
+        swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+        onArchive, onFlag, onSelect, canArchive: () => true,
+      })
+      const wheel = (row: HTMLElement, deltaX: number, deltaY = 0, extra?: WheelEventInit) =>
+        fireEvent.wheel(row, { deltaX, deltaY, cancelable: true, ...extra })
+      const end = () => act(() => { vi.advanceTimersByTime(250) })
+
+      expect(wheel(first, 8, 60)).toBe(true)
+      expect(wheel(second, 120)).toBe(true)
+      end()
+      expect(wheel(first, 100, 0, { ctrlKey: true })).toBe(true)
+      end()
+      wheel(first, 100)
+      expect(first.querySelector('[data-swipe-hint="left"]')).toHaveTextContent('归档')
+      wheel(first, -80)
+      end()
+      expect(onArchive).not.toHaveBeenCalled()
+
+      expect(wheel(first, 58)).toBe(false)
+      wheel(second, 58)
+      expect(onArchive).not.toHaveBeenCalled()
+      end()
+      expect(onArchive).toHaveBeenCalledExactlyOnceWith(items[0], true)
+      wheel(second, -6, 0, { deltaMode: 1 })
+      expect(second.querySelector('[data-swipe-hint="right"]')).toHaveTextContent('标为未读')
+      end()
+      expect(onFlag).toHaveBeenCalledExactlyOnceWith(items[1], 'read', false)
+      expect(onSelect).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('tracks the first horizontal delta, holds while fingers rest, and commits once on native lift', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('__MAILX_TRACKPAD_PHASES__', true)
+    try {
+      const onArchive = vi.fn()
+      const onFlag = vi.fn()
+      const items = [email('a'), email('b')]
+      const [row, other] = renderList(items, null, 'one', false, {
+        swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+        onArchive, onFlag, canArchive: () => true,
+      })
+      const phase = (phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel', dx?: number) =>
+        act(() => { window.dispatchEvent(new CustomEvent('mailx:trackpad-phase', { detail: { phase, dx } })) })
+      const wheel = (el: HTMLElement, deltaX: number) => fireEvent.wheel(el, { deltaX, cancelable: true })
+      phase('begin')
+      wheel(row, 3)
+      expect(row).toHaveAttribute('data-swiping')
+      expect(row.style.getPropertyValue('--swipe-offset')).toBe('-3px')
+      expect(row.querySelector('.mail-row-surface')).toContainElement(row.querySelector('[data-email-id]'))
+      wheel(other, 100)
+      act(() => { vi.advanceTimersByTime(900) })
+      expect(row).toHaveAttribute('data-swipe-armed')
+      expect(onArchive).not.toHaveBeenCalled()
+      // Windows freezes the row if one fingertip remains. Inertia while
+      // holding must not move it back across the threshold or fire an action.
+      phase('hold')
+      wheel(row, -180)
+      act(() => { vi.advanceTimersByTime(1200) })
+      expect(onArchive).not.toHaveBeenCalled()
+      expect(row).toHaveAttribute('data-swipe-armed')
+      phase('end')
+      expect(onArchive).toHaveBeenCalledExactlyOnceWith(items[0], true)
+      expect(row).not.toHaveAttribute('data-swiping')
+      wheel(other, -150)
+      phase('end', -150)
+      expect(other).not.toHaveAttribute('data-swiping')
+      expect(onFlag).not.toHaveBeenCalled()
+
+      phase('begin')
+      wheel(row, -110)
+      phase('cancel', -110)
+      phase('begin')
+      wheel(row, -110)
+      wheel(row, 85)
+      phase('end', -25)
+      phase('begin')
+      wheel(row, -120)
+      phase('hold')
+      phase('resume')
+      wheel(row, 80)
+      phase('end')
+      expect(onFlag).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels an armed gesture when its virtual row is removed or the list becomes stale', () => {
+    vi.useFakeTimers()
+    try {
+      const onDelete = vi.fn()
+      const items = [email('a'), email('b')]
+      const props: React.ComponentProps<typeof EmailList> = {
+        title: 'Inbox', emails: items, accounts: null, loading: false,
+        syncStatus: { phase: 'idle', failure: null, windowCapped: false },
+        hasMore: false, loadingMore: false, refreshing: false, stale: false, loadMoreError: null, error: null,
+        filter: 'all', search: '', selectedId: null, previewLines: 'one',
+        onFilterChange: vi.fn(), onSelect: vi.fn(), onLoadMore: vi.fn(), onDelete,
+        swipe: { swipeLeft: 'delete', swipeRight: 'none', onReaderAction: vi.fn() },
+      }
+      const { rerender } = render(<EmailList {...props} />)
+      fireEvent.wheel(screen.getAllByRole('listitem')[0], { deltaX: 110 })
+      rerender(<EmailList {...props} emails={[items[1]]} />)
+      act(() => { vi.advanceTimersByTime(250) })
+      const row = screen.getByRole('listitem')
+      fireEvent.wheel(row, { deltaX: -110 })
+      expect(row.querySelector('[data-swipe-hint="right"]')).toBeNull()
+      expect(row).not.toHaveAttribute('data-swiping')
+      act(() => { vi.advanceTimersByTime(250) })
+      fireEvent.wheel(row, { deltaX: 110 })
+      rerender(<EmailList {...props} stale />)
+      act(() => { vi.advanceTimersByTime(250) })
+      expect(onDelete).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+})
 
 describe('which mailbox a message belongs to', () => {
   it('sits after the sender in a muted, small line, not under the card', () => {

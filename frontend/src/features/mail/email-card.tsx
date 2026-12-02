@@ -1,3 +1,4 @@
+import type { SwipeActions } from './inbox-swipe'
 import { previewText } from './preview-text'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState } from 'react'
@@ -67,6 +68,7 @@ const QUICK_ACTION_CLASS = 'size-6 min-h-[24px] min-w-[24px] bg-transparent tran
 
 type EmailCardProps = {
   email: EmailSummary
+  swipes?: SwipeActions
   sentView: boolean
   account: Account | null
   selected: boolean
@@ -101,7 +103,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -231,6 +233,9 @@ export function EmailCard({ email, sentView, account, selected: opened, listDens
       aria-posinset={position + 1}
       aria-current={selected ? 'true' : undefined}
       data-index={index}
+      data-swipe-id={swipes?.left || swipes?.right ? email.id : undefined}
+      data-swipe-left={swipes?.left?.label}
+      data-swipe-right={swipes?.right?.label}
       style={style}
       onMouseEnter={showActions}
       onMouseLeave={(event) => {
@@ -273,8 +278,7 @@ export function EmailCard({ email, sentView, account, selected: opened, listDens
       data-sender-group={group ? '' : undefined}
       data-density={listDensity}
       className={cn(
-        'mail-row group/row absolute inset-x-3 flex cursor-pointer items-center gap-1 rounded-lg pr-3 pl-1 text-left text-sm transition-colors focus-within:bg-foreground/5',
-        density.row,
+        'mail-row group/row absolute inset-x-3 cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',
@@ -282,148 +286,161 @@ export function EmailCard({ email, sentView, account, selected: opened, listDens
         selected && 'mail-selected',
       )}
     >
-      {selectionMode && !group && (
-        // The check, not only the colour, says the row is picked.
-        <span aria-hidden className="mail-pick-mark pointer-events-none absolute top-0 right-0 z-10 size-[22px] rounded-tr-lg">
-          <HugeiconsIcon icon={Tick02Icon} strokeWidth={3} className="absolute top-[3px] right-[3px] size-2.5" />
-        </span>
-      )}
-      <button
-        type="button"
-        data-email-id={group ? undefined : email.id}
-        role={selectionMode && !group ? 'checkbox' : undefined}
-        aria-checked={selectionMode && !group ? picked : undefined}
-        aria-description={dateGroupLabel}
-        aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
-        className="order-2 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
-      >
-        <span className="relative shrink-0">
-          <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
-          {mailboxBadge && account && (
-            <span
-              role="img"
-              aria-label={t('mail:mailboxLabel', { name: mailboxName })}
-              title={mailboxName}
-              className="row-backing absolute -right-1 -bottom-1 inline-flex rounded-full p-px"
-            >
-              <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-3.5 text-[8px]" />
+      {swipes && (['left', 'right'] as const).map((side) => {
+        const action = swipes[side]
+        return action && (
+          <div key={side} aria-hidden data-swipe-hint={side} data-destructive={action.destructive || undefined}
+            className="mail-swipe-hint pointer-events-none absolute inset-0 items-center">
+            <span className="flex w-[88px] flex-col items-center gap-0.5 text-xs font-medium">
+              <HugeiconsIcon icon={action.icon} className="size-4" />{t(action.label)}
             </span>
-          )}
-        </span>
-        <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
-          <div className={cn('flex w-full flex-col', density.header)}>
-            <div className="flex items-center gap-2 pr-16">
-              {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
-                  muted, and gives way to the sender before the time ever does. */}
-              <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate font-normal">{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
-                {group && (
-                  <>
-                    <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
-                    {group.unread > 0 && (
-                      <span className="shrink-0 text-xs text-blue-600 dark:text-blue-400">{t('mail:senderGroupUnread', { count: group.unread })}</span>
-                    )}
-                  </>
-                )}
-                {account && !group && !mailboxBadge && (
-                  <>
-                    <span aria-hidden className="shrink-0 text-xs text-muted-foreground">|</span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground" title={account.emailAddress}>{account.displayName}</span>
-                  </>
-                )}
-              </span>
-              {email.localOnly && !group && <LocalOnlyMarker className="ml-auto" />}
-              {email.archived && !group && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
-            </div>
-            {/* The blue dot is the only visual read-state marker in the row. */}
-            <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
-              {starMarker}
-              <span className="truncate">{email.subject || t('mail:noSubject')}</span>
-              {email.hasAttachment && (
-                <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
-              )}
-            </div>
           </div>
-          {/* The slot is always reserved, even without a preview, so every row has one height. */}
-          {previewLines !== 'none' && (
-            <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', group && 'pr-5')}>
-              {email.matchSnippet ? <SnippetText segments={email.matchSnippet} /> : previewText(email)}
-            </p>
+        )
+      })}
+      <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3 pl-1', density.row)}>
+        {selectionMode && !group && (
+          // The check, not only the colour, says the row is picked.
+          <span aria-hidden className="mail-pick-mark pointer-events-none absolute top-0 right-0 z-10 size-[22px] rounded-tr-lg">
+            <HugeiconsIcon icon={Tick02Icon} strokeWidth={3} className="absolute top-[3px] right-[3px] size-2.5" />
+          </span>
+        )}
+        <button
+          type="button"
+          data-email-id={group ? undefined : email.id}
+          role={selectionMode && !group ? 'checkbox' : undefined}
+          aria-checked={selectionMode && !group ? picked : undefined}
+          aria-description={dateGroupLabel}
+          aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
+          className="order-2 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
+        >
+          <span className="relative shrink-0">
+            <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
+            {mailboxBadge && account && (
+              <span
+                role="img"
+                aria-label={t('mail:mailboxLabel', { name: mailboxName })}
+                title={mailboxName}
+                className="row-backing absolute -right-1 -bottom-1 inline-flex rounded-full p-px"
+              >
+                <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-3.5 text-[8px]" />
+              </span>
+            )}
+          </span>
+          <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
+            <div className={cn('flex w-full flex-col', density.header)}>
+              <div className="flex items-center gap-2 pr-16">
+                {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
+                    muted, and gives way to the sender before the time ever does. */}
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="truncate font-normal">{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
+                  {group && (
+                    <>
+                      <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
+                      {group.unread > 0 && (
+                        <span className="shrink-0 text-xs text-blue-600 dark:text-blue-400">{t('mail:senderGroupUnread', { count: group.unread })}</span>
+                      )}
+                    </>
+                  )}
+                  {account && !group && !mailboxBadge && (
+                    <>
+                      <span aria-hidden className="shrink-0 text-xs text-muted-foreground">|</span>
+                      <span className="min-w-0 truncate text-xs text-muted-foreground" title={account.emailAddress}>{account.displayName}</span>
+                    </>
+                  )}
+                </span>
+                {email.localOnly && !group && <LocalOnlyMarker className="ml-auto" />}
+                {email.archived && !group && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
+              </div>
+              {/* The blue dot is the only visual read-state marker in the row. */}
+              <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
+                {starMarker}
+                <span className="truncate">{email.subject || t('mail:noSubject')}</span>
+                {email.hasAttachment && (
+                  <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
+              </div>
+            </div>
+            {/* The slot is always reserved, even without a preview, so every row has one height. */}
+            {previewLines !== 'none' && (
+              <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', group && 'pr-5')}>
+                {email.matchSnippet ? <SnippetText segments={email.matchSnippet} /> : previewText(email)}
+              </p>
+            )}
+          </div>
+        </button>
+        {/* A fixed narrow strip, the same on every row so the dots line up. It only
+            shows the unread dot; read rows leave it empty. */}
+        <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
+          {(group ? group.unread > 0 : !email.isRead) && (
+            <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
           )}
         </div>
-      </button>
-      {/* A fixed narrow strip, the same on every row so the dots line up. It only
-          shows the unread dot; read rows leave it empty. */}
-      <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
-        {(group ? group.unread > 0 : !email.isRead) && (
-          <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
-        )}
-      </div>
-      <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
-        <time
-          dateTime={email.receivedAt}
-          aria-hidden={hideTime || undefined}
-          className={cn(
-            'shrink-0 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',
-            hideTime ? 'opacity-0' : 'opacity-100',
-            selected ? 'text-foreground' : 'text-muted-foreground',
-          )}
-        >
-          {timeLabel ?? formatListTime(email.receivedAt)}
-        </time>
-        {hasActions && actionsMounted && (
-          <div
-            data-slot="email-quick-actions"
-            data-armed={actionsArmed ? '' : undefined}
+        <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
+          <time
+            dateTime={email.receivedAt}
+            aria-hidden={hideTime || undefined}
             className={cn(
-              'row-backing row-actions absolute right-0 flex h-7 items-center',
-              // Until armed, clicks fall through to the row instead of a button that is still fading in.
-              !actionsArmed && 'pointer-events-none',
-              actionVisibility,
+              'shrink-0 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',
+              hideTime ? 'opacity-0' : 'opacity-100',
+              selected ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
-            {actionCode && verification && !selectionMode && !group && !email.localOnly ? (
-              <Button data-row-action variant="ghost" size="sm"
-                className="h-6 min-h-[24px] px-1.5 text-xs"
-                aria-label={t('mail:verificationCopy')}
-                disabled={verification.busy(email.id)}
-                onClick={() => void verification.copy(email.id, actionCode.recognitionId)}>
-                {verification.busy(email.id) ? t('mail:verificationCopying')
-                  : verification.copied(email.id, actionCode.recognitionId) ? t('mail:verificationCopiedShort')
-                    : t('mail:verificationCopy')}
-              </Button>
-            ) : <>
-              {canChangeFlags && starButton}
-              {canChangeFlags && readButton}
-              {canChangeArchive && archiveButton}
-            </>}
-            {canDelete && (
-              <IconButton
-                data-row-action
-                label={t('mail:delete')}
-                className={cn(QUICK_ACTION_CLASS, 'ml-2 text-destructive hover:text-destructive')}
-                onClick={() => onDelete?.(email)}
-              >
-                <HugeiconsIcon icon={Delete02Icon} />
-              </IconButton>
-            )}
-            {canRemoveLocal && (
-              <IconButton
-                data-row-action
-                label={t('mail:removeLocalCopy')}
-                className={cn(QUICK_ACTION_CLASS, 'ml-2 text-destructive hover:text-destructive')}
-                onClick={() => onRemoveLocal?.(email)}
-              >
-                <HugeiconsIcon icon={Delete02Icon} />
-              </IconButton>
-            )}
-          </div>
+            {timeLabel ?? formatListTime(email.receivedAt)}
+          </time>
+          {hasActions && actionsMounted && (
+            <div
+              data-slot="email-quick-actions"
+              data-armed={actionsArmed ? '' : undefined}
+              className={cn(
+                'row-backing row-actions absolute right-0 flex h-7 items-center',
+                // Until armed, clicks fall through to the row instead of a button that is still fading in.
+                !actionsArmed && 'pointer-events-none',
+                actionVisibility,
+              )}
+            >
+              {actionCode && verification && !selectionMode && !group && !email.localOnly ? (
+                <Button data-row-action variant="ghost" size="sm"
+                  className="h-6 min-h-[24px] px-1.5 text-xs"
+                  aria-label={t('mail:verificationCopy')}
+                  disabled={verification.busy(email.id)}
+                  onClick={() => void verification.copy(email.id, actionCode.recognitionId)}>
+                  {verification.busy(email.id) ? t('mail:verificationCopying')
+                    : verification.copied(email.id, actionCode.recognitionId) ? t('mail:verificationCopiedShort')
+                      : t('mail:verificationCopy')}
+                </Button>
+              ) : <>
+                {canChangeFlags && starButton}
+                {canChangeFlags && readButton}
+                {canChangeArchive && archiveButton}
+              </>}
+              {canDelete && (
+                <IconButton
+                  data-row-action
+                  label={t('mail:delete')}
+                  className={cn(QUICK_ACTION_CLASS, 'ml-2 text-destructive hover:text-destructive')}
+                  onClick={() => onDelete?.(email)}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} />
+                </IconButton>
+              )}
+              {canRemoveLocal && (
+                <IconButton
+                  data-row-action
+                  label={t('mail:removeLocalCopy')}
+                  className={cn(QUICK_ACTION_CLASS, 'ml-2 text-destructive hover:text-destructive')}
+                  onClick={() => onRemoveLocal?.(email)}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} />
+                </IconButton>
+              )}
+            </div>
+          )}
+        </div>
+        {group && (
+          // Out of the flow, so the row keeps the height of any other row.
+          <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className={cn('pointer-events-none absolute right-2 size-4 text-muted-foreground', density.groupArrow)} />
         )}
       </div>
-      {group && (
-        // Out of the flow, so the row keeps the height of any other row.
-        <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className={cn('pointer-events-none absolute right-2 size-4 text-muted-foreground', density.groupArrow)} />
-      )}
     </div>
   )
 }

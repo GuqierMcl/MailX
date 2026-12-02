@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
@@ -88,6 +88,37 @@ describe('reader add-ons whose hooks fail', () => {
     await waitFor(() => {
       for (const area of ['translation', 'summary', 'verificationCode', 'actionItems']) expect(client.reportUiFailure).toHaveBeenCalledWith(area)
     })
+  })
+
+  it.each(['summary', 'aiTranslate'] as const)('runs a swiped %s on the targeted message and preserves its reader on failure', async (action) => {
+    const client = setup()
+    const { settings } = await client.getSettings()
+    const connection = { id: 'c1', providerId: 'openai', name: 'Test', protocol: 'openaiCompatible' as const,
+      baseUrl: 'https://example.test/v1', useProxy: false, hasKey: true }
+    client.aiState.mockResolvedValue({ connections: [connection], defaultModel: { connectionId: 'c1', modelId: 'model', name: 'Model', contextLength: null, outputLength: null },
+      translationModel: null, route: { kind: 'direct' }, proxyPasswordSet: false })
+    await client.updateSettings({ mail: { ...settings.mail, swipeRight: action },
+      translation: { ...settings.translation, provider: 'ai', consentedProvider: 'ai', consentedAi: { connectionId: connection.id, baseUrl: connection.baseUrl } } })
+    const other = { ...summary, id: 'other', subject: '另一封邮件' }
+    client.listEmails.mockResolvedValue({ ...page, items: [other, summary] })
+    client.getEmail.mockImplementation(async (id) => ({ ...detail, summary: id === other.id ? other : summary,
+      body: { ...detail.body!, hasHtml: action === 'aiTranslate' } }))
+    client.assistantStart.mockRejectedValue(new Error('service unavailable'))
+    client.translateEmail.mockRejectedValue(new Error('service unavailable'))
+    render(withTitleBar(<Workbench client={client} />))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getByText(other.subject))
+    expect(await screen.findByRole('heading', { name: other.subject })).toBeInTheDocument()
+    fireEvent.wheel(within(list).getByText(summary.subject), { deltaX: -112, cancelable: true })
+    expect(await screen.findByRole('heading', { name: summary.subject })).toBeInTheDocument()
+    if (action === 'summary') {
+      await waitFor(() => expect(client.assistantStart).toHaveBeenCalledTimes(1))
+      expect(client.assistantStart).toHaveBeenCalledWith(expect.objectContaining({ kind: expect.objectContaining({ type: 'emailSummary', emailId: summary.id }) }))
+    } else {
+      await waitFor(() => expect(client.translateEmail).toHaveBeenCalledExactlyOnceWith(summary.id, undefined))
+    }
+    expect(screen.getByRole('button', { name: '回复' })).toBeEnabled()
+    expect(screen.queryByText('这封邮件没能显示出来')).not.toBeInTheDocument()
   })
 
   it('report nothing while they work', async () => {
