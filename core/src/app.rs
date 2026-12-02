@@ -381,6 +381,13 @@ impl MailxCore {
         self.accounts()?.identity_save(request)
     }
 
+    pub fn identity_save_primary(
+        &self,
+        request: crate::SavePrimaryIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_save_primary(request)
+    }
+
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
         self.accounts()?.identity_delete(id)
     }

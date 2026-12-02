@@ -40,28 +40,29 @@ impl Storage {
         let mut accounts = self.db.prepare(
             "SELECT a.id, a.email_address, a.sender_name,
                     NOT EXISTS(SELECT 1 FROM sender_identities s
-                               WHERE s.account_id = a.id AND s.is_default = 1)
+                               WHERE s.account_id = a.id AND s.is_default = 1),
+                    a.reply_to, a.bcc
              FROM accounts a
              WHERE ?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1))
              ORDER BY a.created_at, a.id",
         )?;
-        let primaries = accounts
-            .query_map([&filter], |row| {
-                Ok(SenderIdentity {
-                    id: None,
-                    account_id: row.get(0)?,
-                    address: row.get(1)?,
-                    sender_name: row.get(2)?,
-                    reply_to: None,
-                    bcc: vec![],
-                    is_wildcard: false,
-                    signature: IdentitySignature::FollowAccount,
-                    hidden: false,
-                    is_primary: true,
-                    is_default: row.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = accounts.query([&filter])?;
+        let mut primaries = Vec::new();
+        while let Some(row) = rows.next()? {
+            primaries.push(SenderIdentity {
+                id: None,
+                account_id: row.get(0)?,
+                address: row.get(1)?,
+                sender_name: row.get(2)?,
+                reply_to: row.get(4)?,
+                bcc: decode(&row.get::<_, String>(5)?)?,
+                is_wildcard: false,
+                signature: IdentitySignature::FollowAccount,
+                hidden: false,
+                is_primary: true,
+                is_default: row.get(3)?,
+            });
+        }
         let mut aliases = self.db.prepare(
             "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
                     s.is_default, g.mode, g.signature_id, s.bcc
@@ -119,6 +120,28 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         Ok(all)
+    }
+
+    pub(crate) fn save_primary_identity(
+        &mut self,
+        account_id: &str,
+        reply_to: Option<Option<&str>>,
+        bcc: Option<&[String]>,
+    ) -> Result<(), AppError> {
+        let changed = self.db.execute(
+            "UPDATE accounts SET reply_to = CASE WHEN ?2 THEN ?3 ELSE reply_to END,
+                 bcc = COALESCE(?4, bcc) WHERE id = ?1",
+            params![
+                account_id,
+                reply_to.is_some(),
+                reply_to.flatten(),
+                bcc.map(|list| encode(&list)).transpose()?
+            ],
+        )?;
+        if changed == 0 {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        Ok(())
     }
 
     /// Inserts or updates an alias, with its signature override, in one

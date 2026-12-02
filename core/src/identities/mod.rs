@@ -51,7 +51,7 @@ pub struct SenderIdentity {
     /// The name recipients see. `null` on an alias uses the account's sender
     /// name; on the primary address it is the account's sender name itself.
     pub sender_name: Option<String>,
-    /// Written as `Reply-To` when set. Always `null` on the primary address.
+    /// Written as `Reply-To` when set.
     pub reply_to: Option<String>,
     pub bcc: Vec<String>,
     pub is_wildcard: bool,
@@ -98,6 +98,21 @@ pub struct SaveIdentityRequest {
     #[serde(default)]
     #[ts(optional)]
     pub hidden: Option<bool>,
+}
+
+/// Updates the settings attached to the account's primary sending address.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavePrimaryIdentityRequest {
+    pub account_id: String,
+    /// Omit to keep the address, or use `null` to clear it.
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub reply_to: Option<Option<String>>,
+    /// Omit to keep the list, or use an empty list to clear it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub bcc: Option<Vec<String>>,
 }
 
 /// Makes an alias the account's default address; `null` makes it the primary.

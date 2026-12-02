@@ -1,7 +1,8 @@
 //! Desktop IPC commands for an account's sending addresses (aliases),
 //! docs/architecture/identities.md.
 use mailx_core::{
-    ApiResult, IdentitySuggestion, SaveIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+    ApiResult, IdentitySuggestion, SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity,
+    SetDefaultIdentityRequest,
 };
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
@@ -103,6 +104,29 @@ pub(crate) async fn identities_save(
         Ok(args) => {
             state
                 .run(move |core| core.identity_save(args.request))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Ok(updated) = &result {
+        emit_identities_changed(&app, updated);
+    }
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_save_primary(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<SenderIdentity>>, ()> {
+    let parsed = authorize(&window, "identities_save_primary")
+        .and_then(|_| parse::<RequestArgs<SavePrimaryIdentityRequest>>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| core.identity_save_primary(args.request))
                 .await
         }
         Err(error) => Err(error),

@@ -1,3 +1,5 @@
+ALTER TABLE accounts ADD COLUMN reply_to TEXT;
+ALTER TABLE accounts ADD COLUMN bcc TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE sender_identities ADD COLUMN bcc TEXT NOT NULL DEFAULT '[]';
 
 -- A phase-one address containing '*' cannot supply a concrete draft default.

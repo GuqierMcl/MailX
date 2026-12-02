@@ -314,7 +314,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 47,
-        description: "alias auto-Bcc and dismissed sending address suggestions",
+        description: "sender auto-Bcc, primary reply address and dismissed address suggestions",
         required_tables: &["sender_identities", "identity_suggestion_dismissals"],
         sql: include_str!("migrations/0047_identity_bcc_and_suggestions.sql"),
     },
@@ -762,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn v47_preserves_existing_aliases_and_starts_with_no_auto_bcc() {
+    fn v47_preserves_existing_identities_with_empty_primary_settings_and_auto_bcc() {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(46)).unwrap();
         db.execute_batch(
@@ -785,6 +785,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(bcc, "[]");
+        let (primary_reply_to, primary_bcc): (Option<String>, String) = db
+            .query_row(
+                "SELECT reply_to, bcc FROM accounts WHERE id='a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(primary_reply_to, None);
+        assert_eq!(primary_bcc, "[]");
         assert!(
             !db.query_row(
                 "SELECT is_default FROM sender_identities WHERE id='pattern'",

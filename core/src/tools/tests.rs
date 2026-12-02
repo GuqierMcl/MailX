@@ -2579,6 +2579,15 @@ mod enhancements;
 #[tokio::test]
 async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
     let f = fx();
+    f.core
+        .identity_save_primary(
+            serde_json::from_value(json!({
+                "accountId": f.account, "replyTo": "reply@private.test",
+                "bcc": ["primary@private.test", "archive@private.test"],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let other = f.add_account();
     for (account, address) in [
         (&f.account, "sales@example.invalid"),
@@ -2615,6 +2624,7 @@ async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
             .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
             .unwrap();
         assert_eq!(read["senderEmailAddress"], "sales@example.invalid");
+        assert_eq!(read["autoBcc"], 0);
 
         // An alias of an account outside the grant looks like no alias at all.
         for patch in [
@@ -2647,6 +2657,11 @@ async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
             )
             .unwrap();
         assert_eq!(read["senderEmailAddress"], "fixture@example.invalid");
+        assert_eq!(read["autoBcc"], 2);
+        assert_eq!(read["bcc"], json!([]));
+        for output in [&listed, &read] {
+            assert!(!output.to_string().contains("@private.test"));
+        }
     }
 }
 

@@ -95,7 +95,7 @@ pub use events::{
 };
 pub use identities::{
     IdentitySignature, IdentitySuggestion, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
-    SenderIdentity, SetDefaultIdentityRequest,
+    SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{

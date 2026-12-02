@@ -946,20 +946,19 @@ fn draft_list(call: &ToolCall<'_>, input: ListDraftsInput) -> Result<ListDraftsO
 fn draft_read(call: &ToolCall<'_>, input: DraftIdInput) -> Result<ReadDraftOutput, ToolError> {
     let draft = load_draft(call, &input.draft_id)?;
     let locked = call.core.draft_locked(&draft.id)?;
-    let auto_bcc = match &draft.sender_address {
-        Some(address) => {
-            let identities = call
-                .core
-                .identities_of(std::slice::from_ref(&draft.account_id))?;
-            crate::identities::sender_identity(&identities, address)
-                .map_or(0, |identity| identity.bcc.len())
-        }
-        None => 0,
-    };
+    let identities = call
+        .core
+        .identities_of(std::slice::from_ref(&draft.account_id))?;
+    let primary = identities
+        .first()
+        .ok_or_else(|| ToolError::new(ToolErrorCode::NotFound))?;
+    let sender_email_address = draft
+        .sender_address
+        .unwrap_or_else(|| primary.address.clone());
+    let auto_bcc = crate::identities::sender_identity(&identities, &sender_email_address)
+        .map_or(0, |identity| identity.bcc.len());
     Ok(ReadDraftOutput {
-        sender_email_address: call
-            .core
-            .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
+        sender_email_address,
         open: call.draft_open(&draft.id),
         locked,
         auto_bcc,

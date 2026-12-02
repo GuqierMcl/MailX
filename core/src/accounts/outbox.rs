@@ -771,6 +771,51 @@ mod tests {
     }
 
     #[test]
+    fn primary_settings_are_frozen_with_the_envelope_and_mime() {
+        let directory = TempDir::new().unwrap();
+        let mut service = service(&directory);
+        let account_id = account(&mut service, "primary@example.net");
+        service
+            .identity_save_primary(
+                serde_json::from_value(json!({
+                    "accountId": account_id, "replyTo": "replies@example.net",
+                    "bcc": ["LI@EXAMPLE.ORG", "archive@example.net"],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let draft = draft(&mut service, &account_id);
+        assert_eq!(draft.sender_address, None);
+        let (item, _) = service.queue_send(&request(&draft), 0, t0()).unwrap();
+        service
+            .identity_save_primary(
+                serde_json::from_value(json!({
+                    "accountId": account_id, "replyTo": null, "bcc": [],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(service.get_draft(&draft.id).unwrap(), draft);
+        let Next::Job { job, .. } = service.outbox_step(&account_id, t0()).unwrap().next else {
+            panic!("the primary sender must be claimable")
+        };
+        assert_eq!(job.envelope.from, "primary@example.net");
+        assert_eq!(
+            job.envelope.recipients,
+            ["li@example.org", "archive@example.net"]
+        );
+        assert_eq!(item.recipients, ["li@example.org"]);
+        let raw = service.outbox_mime(&item.id).unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("archive@example.net"));
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert!(parsed.bcc().is_none());
+        assert_eq!(
+            parsed.reply_to().unwrap().first().unwrap().address(),
+            Some("replies@example.net")
+        );
+    }
+
+    #[test]
     fn alias_envelopes_freeze_auto_bcc_and_only_wildcard_sends_enter_own_address_history() {
         for (alias, sender, wildcard) in [
             ("*@example.org", "Desk@example.org", true),
@@ -779,6 +824,15 @@ mod tests {
             let directory = TempDir::new().unwrap();
             let mut service = service(&directory);
             let account_id = account(&mut service, "primary@example.net");
+            service
+                .identity_save_primary(
+                    serde_json::from_value(json!({
+                        "accountId": account_id, "replyTo": "primary-replies@example.net",
+                        "bcc": ["primary-archive@example.net"],
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
             let list = service.identity_save(serde_json::from_value(json!({
                 "accountId": account_id, "address": alias,
                 "bcc": ["TO@EXAMPLE.NET", "copy@example.net", "Bcc@example.net", "archive@example.net"],
@@ -825,13 +879,9 @@ mod tests {
             );
             let raw = service.outbox_mime(&item.id).unwrap();
             assert!(!String::from_utf8_lossy(&raw).contains("archive@example.net"));
-            assert!(
-                mail_parser::MessageParser::default()
-                    .parse(&raw)
-                    .unwrap()
-                    .bcc()
-                    .is_none()
-            );
+            let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+            assert!(parsed.bcc().is_none());
+            assert!(parsed.reply_to().is_none());
             let owned = |service: &AccountService| {
                 service
                     .storage
@@ -888,6 +938,7 @@ mod tests {
 
             let pending = create(&mut service);
             let (pending_item, _) = service.queue_send(&request(&pending), 30, t0()).unwrap();
+            assert_eq!(pending_item.recipient_count, 3);
             service.identity_delete(alias_id).unwrap();
             assert_eq!(owned(&service).contains(&sender.to_lowercase()), wildcard);
             let step = service.outbox_step(&account_id, t0() + secs(30)).unwrap();

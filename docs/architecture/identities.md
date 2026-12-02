@@ -27,11 +27,11 @@
 
 不做：按别名筛选收件箱；在 MailX 里替用户到服务商开通别名。
 
-## 3. 数据（迁移 v46）
+## 3. 数据（迁移 v46、v47）
 
 - `sender_identities`：`id`、`account_id`（账号删除时级联删除）、`address`、`sender_name`（可空，空时用账号的发件人名称）、`reply_to`（可空，单个地址）、`hidden`、`is_default`、`created_at`、`updated_at`。同一账号内地址不分大小写唯一；每个账号最多一行 `is_default = 1`。
 - `identity_signatures`：只存覆盖，结构同 `account_signatures`（`mode` 为 `none` / `specific`）；没有行表示跟随账号的签名设置，签名被删除时该行级联删除。
-- 主地址不存行，始终是 `accounts.email_address`，名称、签名都沿用账号设置；没有别名被设为默认时它就是默认。别名地址不能与主地址相同。
+- 主地址不存行，始终是 `accounts.email_address`，名称、签名都沿用账号设置。主地址的回复地址和自动密送分别保存在 `accounts.reply_to` 与 `accounts.bcc`；没有别名被设为默认时它就是默认。别名地址不能与主地址相同。
 - `drafts.sender_address`：草稿选用的发件地址，`NULL` 表示主地址（跟随账号地址变化）。
 
 校验：地址用发信的本地校验器（`valid_address`）；名称规则与 `senderName` 相同（去首尾空白、最多 128 个字符、无控制字符）；回复地址同样校验；每个账号最多 100 个别名。
@@ -40,7 +40,7 @@
 
 - 保存草稿时，传入与草稿当前相同的地址视为不变，即使别名已删除也照常保存（写信区每次保存都带上整份状态），写信区此时提示重新选择发件人。
 - 入队时按草稿的 `sender_address` 在本账号的发件地址中查找（不分大小写）。找不到（别名已删除或改了地址）返回 `senderUnavailable`，草稿不变，界面请用户重新选择；不会悄悄改用主地址。
-- `From` 用所选地址和它的有效名称；别名设了回复地址时写 `Reply-To`。SMTP `MAIL FROM` 与 `From` 相同，与 Thunderbird、Apple Mail 一致：退信回到别名，域名对齐更好。`Message-ID` 的域名随之取自所选地址。快照冻结后不再受别名的名称、回复地址修改影响；但排队中的项在发送前若发件地址已不属于账号（别名被删除或主地址改变），与原有的账号地址变化一样按 `accountChanged` 失败，草稿回到可编辑。
+- `From` 用所选地址和它的有效名称；所选地址设了回复地址时写 `Reply-To`，自动密送只进入信封。主地址和每个别名各用自己的回复地址和自动密送；别名这两项为空时就留空。SMTP `MAIL FROM` 与 `From` 相同，与 Thunderbird、Apple Mail 一致：退信回到别名，域名对齐更好。`Message-ID` 的域名随之取自所选地址。入队后的快照保留当时的名称、回复地址和自动密送；但排队中的项在发送前若发件地址已不属于账号（别名被删除或主地址改变），与原有的账号地址变化一样按 `accountChanged` 失败，草稿回到可编辑。
 - 自建 Exchange 账号上传同一份 MIME，`From` 是否生效取决于服务器授予的发送权限。
 - 服务器在 `MAIL FROM` 阶段以 5xx 拒绝（不是大小限制，也不是可能表示邮箱已满的裸 `552`）时，失败原因记为 `senderRejected`，界面提示“服务器不接受这个发件地址”，并建议到服务商确认已开通。这类拒绝常见于要求发件地址等于登录名的服务商。服务商把未验证地址改写为主地址时 SMTP 没有信号，只在用户指南中说明。
 
@@ -70,6 +70,7 @@
 应用接口（详见[应用契约](../contracts/app-api.md#发件地址)）：
 
 - `identities_list` → 全部账号的发件地址（`SenderIdentity[]`，主地址 `id` 为 `null`、`isPrimary = true`）。
+- `identities_save_primary { request: { accountId, replyTo?, bcc? } }`：仅主窗口可修改主地址的回复地址与自动密送。省略某项会保留原值；`replyTo` 传 `null` 或空白字符串可清除，`bcc` 传 `[]` 可清除。成功后返回全部发件地址并广播 `mailx://identities-changed`。
 - `identities_save`：新增（不带 `id`）或修改别名；`identities_delete`；`identities_set_default`（`identityId = null` 设回主地址）。均返回最新列表。
 - 草稿：`Draft.senderAddress`（`null` 为主地址）；`CreateDraftRequest` / `CreateDraftFromRequest` 可选 `senderAddress`，省略时按第 5 节选择；`accountId` 为空而多个账号都有该地址时返回 `validation`（字段 `senderAddress`），需指定账号；幂等比较时地址不分大小写、忽略首尾空白；`UpdateDraftRequest.senderAddress` 省略时保持（更换账号时改用新账号默认地址），`null` 或传主地址本身都表示主地址。
 
@@ -88,7 +89,7 @@ MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `
 
 ### 9.2 自动密送
 
-- 每个别名可设自动密送地址列表（`bcc`，最多 5 个，按发信地址校验、去重、不分大小写；主地址暂不支持）。新增时省略 `bcc` 表示空列表；编辑时省略则保留，传 `[]` 清空。
+- 主地址和每个别名都可单独设置自动密送地址列表（`bcc`），按发信地址校验，不分大小写去重后最多 5 个。新增时省略 `bcc` 表示空列表；编辑时省略则保留，传 `[]` 清空。
 - 入队冻结时把它们并入信封收件人（与草稿 Bcc 一样只进 `RCPT`，不写入头部，按不分大小写去重）；不修改草稿内容。已在 To / Cc / Bcc 中的地址不重复。快照冻结后不受之后的修改影响。
 - 界面待接入：写信区在发件人行下方用淡色小字说明“将自动密送给 x”（多个时写个数），点开可看全部；不提供在单封信里取消（要取消就改别名设置）。
 
@@ -104,13 +105,14 @@ MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `
 
 ### 9.5 数据（迁移 v47）
 
+- `accounts` 增加 `reply_to TEXT`（可空）和 `bcc TEXT NOT NULL DEFAULT '[]'`。升级时已有主地址的回复地址为空，自动密送为空列表。
 - `sender_identities` 增加 `bcc TEXT NOT NULL DEFAULT '[]'`（JSON 数组）。通配地址仍存在 `address` 列（`*@domain`），沿用原唯一索引。
 - 新表 `identity_suggestion_dismissals(account_id REFERENCES accounts ON DELETE CASCADE, address, created_at, PRIMARY KEY (account_id, address))`，`address` 存小写。
 
 ### 9.6 接口变化
 
-- `SenderIdentity` 增加 `bcc: string[]`、`isWildcard: boolean`；`SaveIdentityRequest` 增加可选 `bcc`。`identities_suggestions`（主窗口）、`identities_dismiss_suggestion`（主窗口，返回最新建议列表）。
-- MCP：`accounts_list.senderAddresses` 原样列出 `*@domain`，并说明可用该域名下任意地址作为 `senderAddress`；不暴露自动密送地址列表（只在 `draft_read` 返回 `autoBcc` 个数）。工具仍不能新增或修改别名、建议或忽略记录。
+- `SenderIdentity` 增加 `bcc: string[]`、`isWildcard: boolean`；`SaveIdentityRequest` 增加可选 `bcc`。主地址的 `replyTo` 和 `bcc` 返回账号上保存的值，使用 `SavePrimaryIdentityRequest` 经 `identities_save_primary` 修改（见第 8 节）。`identities_suggestions`（主窗口）、`identities_dismiss_suggestion`（主窗口，返回最新建议列表）。
+- MCP：`accounts_list.senderAddresses` 原样列出 `*@domain`，并说明可用该域名下任意地址作为 `senderAddress`；不暴露自动密送地址列表（`draft_read.autoBcc` 返回当前所选发件地址的自动密送个数，包括主地址）。工具不能修改主地址设置，也不能新增或修改别名、建议或忽略记录。
 
 ## 10. 验证
 

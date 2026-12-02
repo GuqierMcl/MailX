@@ -197,6 +197,7 @@ fn main() {
         SenderIdentity,
         IdentitySuggestion,
         SaveIdentityRequest,
+        SavePrimaryIdentityRequest,
         SetDefaultIdentityRequest,
         TemplateImage,
         Template,

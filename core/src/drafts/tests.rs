@@ -2508,6 +2508,76 @@ fn alias_id(list: &[crate::SenderIdentity], address: &str) -> String {
 }
 
 #[tokio::test]
+async fn primary_identity_settings_can_be_set_kept_and_cleared_independently() {
+    let f = fixture(&[plain("hi")]);
+    let list = save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({
+            "replyTo": "sales-replies@x", "bcc": ["sales-copy@x"]
+        }),
+    );
+    let alias = list[1].clone();
+    let mut expected = list[0].clone();
+    let save = |patch: serde_json::Value| {
+        let mut request = serde_json::json!({"accountId": f.account});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        f.core
+            .identity_save_primary(serde_json::from_value(request).unwrap())
+    };
+    let list = save(serde_json::json!({
+        "replyTo": "  Help@x  ", "bcc": [" B@x ", "b@X", "audit@x"]
+    }))
+    .unwrap();
+    expected.reply_to = Some("Help@x".into());
+    expected.bcc = vec!["B@x".into(), "audit@x".into()];
+    assert_eq!(list, [expected.clone(), alias.clone()]);
+    assert_eq!(save(serde_json::json!({})).unwrap()[0], expected);
+
+    for (patch, field) in [
+        (
+            serde_json::json!({"replyTo":"a\r\nBcc: x@evil", "bcc":[]}),
+            "replyTo",
+        ),
+        (serde_json::json!({"replyTo":null, "bcc":["broken"]}), "bcc"),
+        (
+            serde_json::json!({"bcc":["a@x","b@x","c@x","d@x","e@x","f@x"]}),
+            "bcc",
+        ),
+    ] {
+        assert_eq!(
+            code(save(patch)),
+            (ErrorCode::Validation, Some(field.into()))
+        );
+        assert_eq!(f.core.identities_list().unwrap()[0], expected);
+    }
+    expected.reply_to = None;
+    assert_eq!(
+        save(serde_json::json!({"replyTo":null})).unwrap()[0],
+        expected
+    );
+    expected.reply_to = Some("other@x".into());
+    assert_eq!(
+        save(serde_json::json!({"replyTo":"other@x"})).unwrap()[0],
+        expected
+    );
+    expected.bcc.clear();
+    assert_eq!(save(serde_json::json!({"bcc":[]})).unwrap()[0], expected);
+    expected.reply_to = None;
+    assert_eq!(
+        save(serde_json::json!({"replyTo":"  "})).unwrap(),
+        [expected, alias]
+    );
+    assert_eq!(
+        code(save(serde_json::json!({"accountId":id()}))).0,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
 async fn wildcard_validation_and_bcc_persistence() {
     let f = fixture(&[plain("hi")]);
     let save = |address: &str, extra: serde_json::Value| {

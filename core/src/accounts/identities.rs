@@ -5,8 +5,8 @@ use crate::{
     AppError, ErrorCode,
     drafts::validate::valid_address,
     identities::{
-        IdentitySignature, ResolvedSender, SaveIdentityRequest, SenderIdentity,
-        SetDefaultIdentityRequest, sender_identity,
+        IdentitySignature, ResolvedSender, SaveIdentityRequest, SavePrimaryIdentityRequest,
+        SenderIdentity, SetDefaultIdentityRequest, sender_identity,
     },
     storage::identities::IdentityRow,
 };
@@ -18,6 +18,14 @@ fn clean_address(value: &str, field: &str) -> Result<String, AppError> {
     } else {
         Err(AppError::validation(field))
     }
+}
+
+fn clean_reply_to(value: Option<&str>) -> Result<Option<String>, AppError> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|address| clean_address(address, "replyTo"))
+        .transpose()
 }
 
 fn clean_bcc(input: &[String]) -> Result<Vec<String>, AppError> {
@@ -85,10 +93,7 @@ impl AccountService {
                 normalize_sender_name(value).ok_or_else(|| AppError::validation("senderName"))?
             }
         };
-        let reply_to = match request.reply_to.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(value) => Some(clean_address(value, "replyTo")?),
-        };
+        let reply_to = clean_reply_to(request.reply_to.as_deref())?;
         let signature = request.signature.unwrap_or_default();
         if let IdentitySignature::Specific { signature_id } = &signature {
             validate_uuid(signature_id, "signatureId")?;
@@ -111,6 +116,25 @@ impl AccountService {
                 now: &now(),
             },
             request.id.is_none(),
+        )?;
+        self.identities_list()
+    }
+
+    pub fn identity_save_primary(
+        &mut self,
+        request: SavePrimaryIdentityRequest,
+    ) -> Result<Vec<SenderIdentity>, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        let reply_to = request
+            .reply_to
+            .as_ref()
+            .map(|value| clean_reply_to(value.as_deref()))
+            .transpose()?;
+        let bcc = request.bcc.as_deref().map(clean_bcc).transpose()?;
+        self.storage.save_primary_identity(
+            &request.account_id,
+            reply_to.as_ref().map(Option::as_deref),
+            bcc.as_deref(),
         )?;
         self.identities_list()
     }

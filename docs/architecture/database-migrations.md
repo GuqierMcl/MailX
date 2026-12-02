@@ -159,7 +159,7 @@ frontend/src/features/startup/
 
 `0046_sender_identities.sql` 新建 `sender_identities`（账号的别名：地址、可空的发件人名称与回复地址、`hidden`、`is_default`；`(account_id, lower(address))` 唯一，每个账号至多一行 `is_default = 1`，随账号级联删除）与 `identity_signatures`（别名的签名覆盖，结构同 `account_signatures`，未记录即跟随账号，签名删除时级联删除）。主地址不存行，仍是 `accounts.email_address`。同一迁移给 `drafts` 增加可空的 `sender_address`，`NULL` 表示主地址；已有草稿为空，行为不变。旧版本忽略新表与新列，用别名的草稿在旧版本中会按主地址发出。
 
-`0047_identity_bcc_and_suggestions.sql` 给 `sender_identities` 增加 `bcc TEXT NOT NULL DEFAULT '[]'`，已有别名的自动密送为空。通配别名以 `*@domain` 存在 `address`，沿用 v46 的唯一索引。旧版允许地址本地部分有 `*`：已有 `*@domain` 行升级后按通配别名解释。含 `*` 的地址原来若是默认别名，升级时取消默认，账号改用主地址。发件箱的信封 JSON 新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，联系人统计只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
+`0047_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。通配别名以 `*@domain` 存在 `address`，沿用 v46 的唯一索引。旧版允许地址本地部分有 `*`：已有 `*@domain` 行升级后按通配别名解释。含 `*` 的地址原来若是默认别名，升级时取消默认，账号改用主地址。发件箱的信封 JSON 新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，联系人统计只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
 
 ## 4. 版本与执行规则
 

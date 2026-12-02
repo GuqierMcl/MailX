@@ -1201,7 +1201,7 @@ id: string | null, accountId: string, address: string,
  */
 senderName: string | null,
 /**
- * Written as `Reply-To` when set. Always `null` on the primary address.
+ * Written as `Reply-To` when set.
  */
 replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
 /**
@@ -1220,6 +1220,16 @@ isDefault: boolean, };
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
 export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
+
+export type SavePrimaryIdentityRequest = { accountId: string,
+/**
+ * Omit to keep the address, or use `null` to clear it.
+ */
+replyTo?: string | null,
+/**
+ * Omit to keep the list, or use an empty list to clear it.
+ */
+bcc?: Array<string>, };
 
 export type SetDefaultIdentityRequest = { accountId: string, identityId: string | null, };
 

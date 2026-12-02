@@ -150,6 +150,7 @@ fn main() {
             "inline_image_preview",
             "identities_list",
             "identities_save",
+            "identities_save_primary",
             "identities_suggestions",
             "identities_dismiss_suggestion",
             "identities_delete",
