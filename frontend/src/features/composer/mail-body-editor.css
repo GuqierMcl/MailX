@@ -103,6 +103,18 @@
 @media (prefers-reduced-motion: reduce) {
   .mail-body-content [data-mailx-signature]::before { transition: none; }
 }
+/*
+ * ProseMirror puts this zero-size image after an inline atom (a variable chip, an inline picture) that ends a line,
+ * so the caret can sit behind it. Tailwind's base `img { display: block }` turned it into a line of its own: the
+ * caret showed on the next line while it was still right after the chip, and Backspace there deleted the chip.
+ */
+.mail-body-content img.ProseMirror-separator {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+}
 .mail-body-content .ProseMirror-hideselection *::selection { background: transparent; }
 .mail-body-content.ProseMirror-hideselection { caret-color: transparent; }
 .mail-body-content[aria-readonly="true"] { color: var(--muted-foreground); }
