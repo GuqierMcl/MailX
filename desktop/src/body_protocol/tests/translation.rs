@@ -186,6 +186,7 @@ async fn drafts_never_carry_a_variant() {
     let draft = core
         .draft_create(
             mailx_core::CreateDraftRequest {
+                sender_address: None,
                 account_id: None,
                 to: vec![],
                 cc: vec![],

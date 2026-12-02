@@ -50,6 +50,7 @@ fn apply(f: &Fixture, draft: &Draft, template_id: Option<&str>) -> Draft {
 fn derive_with(f: &Fixture, kind: DraftKind, template: Option<DraftTemplateSelection>) -> Draft {
     f.core
         .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
             email_id: f.emails[0].clone(),
             kind,
             client_mutation_id: id(),
@@ -447,6 +448,7 @@ async fn a_draft_can_be_saved_as_a_template() {
     let updated = f
         .core
         .draft_update(UpdateDraftRequest {
+            sender_address: None,
             id: draft.id.clone(),
             expected_revision: draft.revision,
             account_id: None,

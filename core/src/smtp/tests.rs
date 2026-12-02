@@ -335,7 +335,6 @@ mod plan {
             plan.login.credential.secret().unwrap().expose_secret(),
             "mail-secret"
         );
-        assert_eq!(plan.sender_address, "lin@example.com");
         assert!(plan.route.proxy.is_none());
         assert!(!format!("{plan:?}").contains("mail-secret"));
     }
@@ -623,6 +622,7 @@ fn data_payload_is_stuffed_crlf_and_terminated() {
 #[tokio::test]
 async fn a_built_message_survives_the_session_and_parses_back() {
     let draft = Draft {
+        sender_address: None,
         id: "d".into(),
         account_id: "a".into(),
         kind: DraftKind::New,
@@ -651,6 +651,7 @@ async fn a_built_message_survives_the_session_and_parses_back() {
     };
     let id = super::message::new_message_id("zhang@example.com").unwrap();
     let built = build(&OutgoingMessage {
+        reply_to: None,
         sender_address: "zhang@example.com",
         sender_name: Some("张三"),
         draft: &draft,
@@ -763,6 +764,19 @@ async fn mail_from_523_is_message_too_large_and_bare_552_is_not() {
         plain_via_starttls(|s| *s = s.clone().reply(Stage::Mail, "552 insufficient storage")).await;
     let outcome = run.go(hook(&seen)).await;
     assert_eq!(reason_of(&outcome), (false, FailureReason::Server));
+}
+
+#[tokio::test]
+async fn a_refused_sending_address_is_sender_rejected() {
+    let (run, seen, _tls) = plain_via_starttls(|s| {
+        *s = s
+            .clone()
+            .reply(Stage::Mail, "553 Mail from must equal authorized user")
+    })
+    .await;
+    let outcome = run.go(hook(&seen)).await;
+    assert_eq!(reason_of(&outcome), (false, FailureReason::SenderRejected));
+    assert!(!saw(&seen, "BODY"));
 }
 
 #[tokio::test]

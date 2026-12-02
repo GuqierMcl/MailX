@@ -1,0 +1,88 @@
+//! Sending addresses of an account: its primary address and the aliases the
+//! user added (docs/architecture/identities.md).
+mod pick;
+
+pub(crate) use pick::{delivery_addresses, is_own, pick};
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Most aliases one account can have.
+pub const MAX_IDENTITIES_PER_ACCOUNT: usize = 100;
+
+/// Which signature a new draft from this address starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum IdentitySignature {
+    /// Whatever the account's signature setting gives.
+    #[default]
+    FollowAccount,
+    /// No signature.
+    None,
+    /// This saved signature.
+    Specific {
+        #[serde(rename = "signatureId")]
+        signature_id: String,
+    },
+}
+
+/// One address an account can send from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderIdentity {
+    /// `null` for the account's primary address, which has no row of its own.
+    pub id: Option<String>,
+    pub account_id: String,
+    pub address: String,
+    /// The name recipients see. `null` on an alias uses the account's sender
+    /// name; on the primary address it is the account's sender name itself.
+    pub sender_name: Option<String>,
+    /// Written as `Reply-To` when set. Always `null` on the primary address.
+    pub reply_to: Option<String>,
+    /// Always `followAccount` on the primary address.
+    pub signature: IdentitySignature,
+    /// Left out of the composer's list (still used for replies).
+    pub hidden: bool,
+    pub is_primary: bool,
+    /// The address new mail from this account starts with.
+    pub is_default: bool,
+}
+
+/// Adds an alias (no `id`) or changes one.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveIdentityRequest {
+    pub account_id: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub id: Option<String>,
+    pub address: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub reply_to: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub signature: Option<IdentitySignature>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub hidden: Option<bool>,
+}
+
+/// Makes an alias the account's default address; `null` makes it the primary.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetDefaultIdentityRequest {
+    pub account_id: String,
+    pub identity_id: Option<String>,
+}
+
+/// What the `From` (and `Reply-To`) of a message are built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedSender {
+    pub address: String,
+    pub name: Option<String>,
+    pub reply_to: Option<String>,
+}

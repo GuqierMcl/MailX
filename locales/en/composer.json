@@ -233,6 +233,7 @@
     "authUnavailable": "The sending server does not support a sign-in method available in MailX",
     "authRejected": "The sending server rejected sign-in. Check the password or app password.",
     "messageTooLarge": "The message exceeds the sending server’s size limit",
+    "senderRejected": "The sending server does not accept this address. Check that it is set up with your email provider",
     "credentialUntrusted": "Confirm the sending credentials in account settings",
     "credentialMissing": "The sending password is missing. Enter it again in account settings.",
     "secretStore": "The system credential store is temporarily unavailable",

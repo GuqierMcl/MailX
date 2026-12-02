@@ -17,6 +17,7 @@ pub mod drafts;
 pub mod error;
 pub mod events;
 mod ews;
+pub mod identities;
 mod imap;
 pub mod localization;
 pub mod mail;
@@ -91,6 +92,10 @@ pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
+};
+pub use identities::{
+    IdentitySignature, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest, SenderIdentity,
+    SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{

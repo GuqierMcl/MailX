@@ -42,6 +42,7 @@ describe('compose lists follow list density', () => {
   const draft: DraftSummary = {
     id: 'draft-1',
     accountId: 'acc-1',
+    senderAddress: null,
     kind: 'new',
     sourceEmailId: null,
     to: [{ name: 'Alice', address: 'alice@example.com' }],

@@ -46,6 +46,8 @@ pub(crate) struct BuiltMessage {
 pub(crate) struct OutgoingMessage<'a> {
     pub sender_address: &'a str,
     pub sender_name: Option<&'a str>,
+    /// Written as `Reply-To` when set (the sending address's reply address).
+    pub reply_to: Option<&'a str>,
     pub draft: &'a Draft,
     /// With angle brackets; see [`new_message_id`].
     pub message_id: &'a str,
@@ -135,6 +137,10 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
     if sender_name.is_some_and(|name| !plain(name)) {
         return Err(AppError::validation("account.senderName"));
     }
+    let reply_to = message
+        .reply_to
+        .map(|address| checked_address(address.trim(), "identity.replyTo"))
+        .transpose()?;
     if !message_id_token(message.message_id) {
         return Err(AppError::validation("messageId"));
     }
@@ -188,6 +194,9 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
         .subject(draft.subject.clone())
         .message_id(Some(message.message_id.to_owned()))
         .envelope(envelope.clone());
+    if let Some(address) = reply_to {
+        builder = builder.reply_to(Mailbox::new(None, address));
+    }
     for entry in to {
         builder = builder.to(entry);
     }
@@ -269,6 +278,7 @@ mod tests {
 
     fn draft() -> Draft {
         Draft {
+            sender_address: None,
             id: "d".into(),
             account_id: "a".into(),
             kind: DraftKind::New,
@@ -303,6 +313,7 @@ mod tests {
         build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: name,
+            reply_to: None,
             draft,
             message_id: &id,
             date: date(),
@@ -502,6 +513,7 @@ mod tests {
         let error = build(&OutgoingMessage {
             sender_address: "zhang@example.com",
             sender_name: None,
+            reply_to: None,
             draft: &ok,
             message_id: "<a@b>\r\nBcc: s@c",
             date: date(),
@@ -530,6 +542,7 @@ mod tests {
         build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: None,
+            reply_to: None,
             draft: &draft(),
             message_id: &id,
             date: date(),
@@ -649,6 +662,7 @@ mod tests {
         let built = build(&OutgoingMessage {
             sender_address: "zhang@Mail.Example.com",
             sender_name: None,
+            reply_to: None,
             draft,
             message_id: &id,
             date: date(),

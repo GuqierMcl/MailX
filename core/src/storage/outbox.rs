@@ -546,7 +546,7 @@ impl Storage {
     pub(crate) fn fail_changed_sender(
         &mut self,
         account_id: &str,
-        current_address: &str,
+        own_addresses: &[String],
         now: DateTime<Utc>,
     ) -> Result<Vec<Changed>, AppError> {
         let tx = self.db.transaction()?;
@@ -563,7 +563,10 @@ impl Storage {
         let mut changed = Vec::new();
         for (id, envelope) in queued {
             let envelope: SmtpEnvelope = decode(&envelope)?;
-            if envelope.from.eq_ignore_ascii_case(current_address) {
+            if own_addresses
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(&envelope.from))
+            {
                 continue;
             }
             let error = OutboxError::reason("accountChanged");

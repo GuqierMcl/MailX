@@ -25,7 +25,6 @@ use crate::{
 /// store lock was released.
 pub(crate) struct SourceMessage<'a> {
     pub detail: &'a EmailDetail,
-    pub account_address: &'a str,
     pub headers: &'a SourceHeaders,
     /// What a forward carries over from the message, already in the blob store;
     /// empty for replies and for messages without files.
@@ -53,6 +52,12 @@ fn content_json(content: &DraftContent) -> serde_json::Value {
         "to": content.to, "cc": content.cc, "bcc": content.bcc,
         "subject": content.subject, "bodyHtml": content.body_html,
     })
+}
+
+/// A requested sending address as it takes part in idempotency: addresses
+/// are matched without case or surrounding space, so the canonical form is too.
+fn canonical_address(address: &str) -> String {
+    address.trim().to_ascii_lowercase()
 }
 
 /// Whether the caller supplied body text or images of its own.
@@ -132,14 +137,23 @@ impl AccountService {
             body_html: request.body_html,
             body_text: String::new(),
         })?;
-        let canonical = canonical(serde_json::json!({
+        let mut canonical_value = serde_json::json!({
             "op": "create", "accountId": request.account_id, "content": content_json(&base_content),
             "signature": request.signature, "template": request.template,
-        }))?;
+        });
+        if let Some(sender) = &request.sender_address {
+            canonical_value["senderAddress"] = serde_json::json!(canonical_address(sender));
+        }
+        let canonical = canonical(canonical_value)?;
         if let Some(draft) = self.replay(&request.client_mutation_id, &canonical)? {
             return Ok(draft);
         }
-        let account_id = self.resolve_account(request.account_id.as_deref(), default_account_id)?;
+        let account_id = match (&request.account_id, &request.sender_address) {
+            // The account that owns the address sends it.
+            (None, Some(address)) => self.account_of_address(address, None)?,
+            _ => self.resolve_account(request.account_id.as_deref(), default_account_id)?,
+        };
+        let sender = self.draft_sender(&account_id, request.sender_address.as_deref())?;
         let has_body = has_written_body(&base_content);
         // A subject from the caller (a mailto link, an agent) is content too.
         let app_made = !has_body && base_content.subject.trim().is_empty();
@@ -160,18 +174,21 @@ impl AccountService {
                 content.subject = template.subject.clone();
             }
         }
-        let sig_images =
-            match self.prepare_signature_for_draft(&account_id, request.signature.as_ref())? {
-                Some((block, images)) if !block.is_empty() => {
-                    content.body_html = crate::drafts::body::apply_signature_to_html(
-                        &content.body_html,
-                        Some(&block),
-                        DraftKind::New,
-                    );
-                    images
-                }
-                _ => Vec::new(),
-            };
+        let sig_images = match self.prepare_signature_for_draft(
+            &account_id,
+            sender.as_deref(),
+            request.signature.as_ref(),
+        )? {
+            Some((block, images)) if !block.is_empty() => {
+                content.body_html = crate::drafts::body::apply_signature_to_html(
+                    &content.body_html,
+                    Some(&block),
+                    DraftKind::New,
+                );
+                images
+            }
+            _ => Vec::new(),
+        };
         let content = validate::normalize(content)?;
         // Content the app made on its own: until it changes, nothing is written.
         let fingerprint = app_made.then(|| {
@@ -195,6 +212,7 @@ impl AccountService {
             &NewDraft {
                 id: &id,
                 account_id: &account_id,
+                sender_address: sender.as_deref(),
                 kind: DraftKind::New,
                 origin,
                 source_email_id: None,
@@ -212,10 +230,39 @@ impl AccountService {
     }
 
     fn from_canonical(request: &CreateDraftFromRequest) -> Result<String, AppError> {
-        canonical(serde_json::json!({
+        let mut value = serde_json::json!({
             "op": "createFrom", "emailId": request.email_id, "kind": request.kind.as_str(),
             "signature": request.signature, "template": request.template,
-        }))
+        });
+        if let Some(sender) = &request.sender_address {
+            value["senderAddress"] = serde_json::json!(canonical_address(sender));
+        }
+        canonical(value)
+    }
+
+    /// The sending address of a reply or forward: the one asked for, else
+    /// the account's address the message came from or was sent to, else the
+    /// account default (identities.md section 5).
+    fn reply_sender(
+        &self,
+        request: &CreateDraftFromRequest,
+        detail: &EmailDetail,
+        headers: &SourceHeaders,
+        own: &[String],
+    ) -> Result<Option<String>, AppError> {
+        let account_id = &detail.summary.account_id;
+        if let Some(requested) = request.sender_address.as_deref() {
+            return self.draft_sender(account_id, Some(requested));
+        }
+        let recipients = detail
+            .to
+            .iter()
+            .chain(&detail.cc)
+            .map(|entry| entry.address.as_str())
+            .chain(headers.delivered_to.iter().map(String::as_str));
+        let matched =
+            crate::identities::pick(own, Some(detail.summary.from.address.as_str()), recipients);
+        self.draft_sender(account_id, matched)
     }
 
     /// First half of `create_draft_from`: validate, replay, and gather what
@@ -266,7 +313,6 @@ impl AccountService {
     ) -> Result<(Draft, bool), AppError> {
         let SourceMessage {
             detail,
-            account_address,
             headers,
             forwarded,
         } = source;
@@ -312,6 +358,13 @@ impl AccountService {
                 locale,
             )
         };
+        let own: Vec<String> = self
+            .storage
+            .identities_of_account(&detail.summary.account_id)?
+            .into_iter()
+            .map(|identity| identity.address)
+            .collect();
+        let sender = self.reply_sender(request, detail, headers, &own)?;
         let Composed {
             content,
             in_reply_to,
@@ -320,7 +373,7 @@ impl AccountService {
             detail,
             &original.html,
             request.kind,
-            account_address,
+            &own,
             headers,
             offset,
             locale,
@@ -342,9 +395,11 @@ impl AccountService {
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
-        let sig_images = match self
-            .prepare_signature_for_draft(&detail.summary.account_id, request.signature.as_ref())?
-        {
+        let sig_images = match self.prepare_signature_for_draft(
+            &detail.summary.account_id,
+            sender.as_deref(),
+            request.signature.as_ref(),
+        )? {
             Some((block, images)) if !block.is_empty() => {
                 content.body_html = crate::drafts::body::apply_signature_to_html(
                     &content.body_html,
@@ -397,6 +452,7 @@ impl AccountService {
             &NewDraft {
                 id: &id,
                 account_id: &detail.summary.account_id,
+                sender_address: sender.as_deref(),
                 kind: request.kind,
                 origin,
                 // A local Sent copy is no `messages` row to point at.
@@ -460,6 +516,35 @@ impl AccountService {
         if let Some(account_id) = &request.account_id {
             self.check_account(account_id)?;
         }
+        // `sender` is `None` to keep the sending address, else the new value
+        // (`Some(None)` being the primary address).
+        let account_changed = request
+            .account_id
+            .as_deref()
+            .is_some_and(|account_id| account_id != current.account_id);
+        let target_account = request.account_id.as_deref().unwrap_or(&current.account_id);
+        let sender = match &request.sender_address {
+            Some(None) => {
+                // Still checks the account exists.
+                self.storage.identities_of_account(target_account)?;
+                Some(None)
+            }
+            // Saving the address the draft already has keeps it, even if the
+            // alias is gone: the composer saves its whole state each time, and
+            // edits must not fail because of it. Queueing still refuses it.
+            Some(Some(address))
+                if !account_changed
+                    && current
+                        .sender_address
+                        .as_deref()
+                        .is_some_and(|saved| saved.eq_ignore_ascii_case(address.trim())) =>
+            {
+                None
+            }
+            Some(Some(address)) => Some(self.draft_sender(target_account, Some(address))?),
+            None if account_changed => Some(self.draft_sender(target_account, None)?),
+            None => None,
+        };
         // A draft held by the send queue is the snapshot's source; editing it
         // now would suggest the queued mail changes.
         if self.storage.draft_locked(&request.id)? {
@@ -469,6 +554,7 @@ impl AccountService {
             &request.id,
             request.expected_revision,
             request.account_id.as_deref(),
+            sender.as_ref().map(Option::as_deref),
             &content,
             &now(),
         )

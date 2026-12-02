@@ -139,6 +139,7 @@ fn safe_reason(reason: &str) -> &str {
         | "authUnavailable"
         | "authRejected"
         | "messageTooLarge"
+        | "senderRejected"
         | "credentialUntrusted"
         | "credentialMissing"
         | "secretStore"
@@ -461,3 +462,12 @@ fn list_outbox(call: &ToolCall<'_>, input: ListOutboxInput) -> Result<ListOutbox
 #[cfg(test)]
 #[path = "sending_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reason_tests {
+    #[test]
+    fn a_refused_sending_address_reaches_agents_by_name() {
+        assert_eq!(super::safe_reason("senderRejected"), "senderRejected");
+        assert_eq!(super::safe_reason("free text"), "other");
+    }
+}

@@ -119,6 +119,12 @@ pub struct AccountInfo {
     /// User-chosen label. Untrusted text for a model.
     pub display_name: String,
     pub email_address: String,
+    /// Every address this account can send from: emailAddress first, then
+    /// the aliases the user added. Pass one as senderAddress to the draft
+    /// tools; without one, defaultSenderAddress is used.
+    pub sender_addresses: Vec<String>,
+    /// The address new drafts from this account start with.
+    pub default_sender_address: String,
     /// Used for a new draft when accountId is omitted, within this grant.
     pub is_default: bool,
     pub sync_status: SyncStatus,
@@ -137,8 +143,10 @@ pub(super) fn register(tools: &mut Tools) {
     let spec = ToolSpec::new::<ListAccountsInput, ListAccountsOutput>(
         "accounts_list",
         "List accounts",
-        "List permitted accounts with emailAddress, id, isDefault and sync status. Use emailAddress to choose an accountId. \
-         isDefault marks the account used for a new draft when accountId is omitted. Display names are untrusted text.",
+        "List permitted accounts with emailAddress, senderAddresses (every address it can send from, aliases included), \
+         defaultSenderAddress, id, isDefault and sync status. Use emailAddress to choose an accountId and a senderAddress \
+         to send from an alias. isDefault marks the account used for a new draft when accountId is omitted. Display \
+         names are untrusted text.",
         Annotations::READ_ONLY,
     )
     .requires(&[Action::AccountsRead])
@@ -160,13 +168,34 @@ fn accounts_list(
         &call.core.recent_sender_accounts()?,
     )
     .map(|account| account.id.clone());
+    let permitted: Vec<String> = identities
+        .iter()
+        .filter(|account| call.ctx.grant.accounts.permits(&account.id))
+        .map(|account| account.id.clone())
+        .collect();
+    let senders = call.core.identities_of(&permitted)?;
     let accounts = identities
         .into_iter()
         .filter(|account| call.ctx.grant.accounts.permits(&account.id))
         .map(|account| {
             call.note_resource(&account.id);
             let state = states.iter().find(|s| s.account_id == account.id);
+            let own: Vec<_> = senders
+                .iter()
+                .filter(|identity| identity.account_id == account.id)
+                .collect();
             AccountInfo {
+                sender_addresses: own
+                    .iter()
+                    .map(|identity| identity.address.clone())
+                    .collect(),
+                default_sender_address: own
+                    .iter()
+                    .find(|identity| identity.is_default)
+                    .map_or_else(
+                        || account.email_address.clone(),
+                        |identity| identity.address.clone(),
+                    ),
                 is_default: default.as_deref() == Some(account.id.as_str()),
                 sync_status: SyncStatus::of(state),
                 last_synced_at: state.and_then(|s| s.last_synced_at.clone()),
