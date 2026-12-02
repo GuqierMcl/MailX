@@ -133,7 +133,7 @@ impl MailxCore {
                 is_read: None,
                 is_starred: None,
             };
-            let summary = service.get_email(id).map(|detail| detail.summary);
+            let summary = service.email_summary(id);
             let mut changed = false;
             for (wanted, flag, output) in [
                 (is_read, crate::storage::Flag::Seen, &mut result.is_read),

@@ -6,7 +6,7 @@ export function isValidSenderAddress(address: string): boolean {
 }
 
 export function isValidIdentityAddress(address: string): boolean {
-  return isValidSenderAddress(address) || (address.startsWith('*@') && isValidAddress(address))
+  return isValidAddress(address)
 }
 
 export function resolveSenderIdentity(
@@ -16,9 +16,8 @@ export function resolveSenderIdentity(
   const primary = own.find((identity) => identity.isPrimary)
   if (address == null) return primary
   const key = address.trim().toLowerCase()
-  if (key.includes('*')) return undefined
   if (primary?.address.toLowerCase() === key) return primary
-  const exact = own.find((identity) => identity.address.toLowerCase() === key)
+  const exact = own.find((identity) => !identity.isWildcard && identity.address.toLowerCase() === key)
   if (exact || !isValidSenderAddress(address.trim())) return exact
   const wildcard = '*' + key.slice(key.indexOf('@'))
   return own.find((identity) => identity.isWildcard && identity.address.toLowerCase() === wildcard)
@@ -35,12 +34,13 @@ export function pickRecipientIdentity(identities: SenderIdentity[], accountId: s
     let address = candidate.trim()
     let identity = resolveSenderIdentity(identities, accountId, address)
     if (identity && !identity.isWildcard) return { identity, address }
-    if (!isValidSenderAddress(address)) continue
+    if (!isValidAddress(address)) continue
+    const allowWildcard = !address.includes('*')
     address = withoutSenderTag(address)
     identity = resolveSenderIdentity(identities, accountId, address)
     if (!identity) continue
     if (!identity.isWildcard) return { identity, address }
-    wildcard ??= { identity, address }
+    if (allowWildcard) wildcard ??= { identity, address }
   }
   return wildcard
 }

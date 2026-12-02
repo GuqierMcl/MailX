@@ -6,7 +6,7 @@ import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, AttachmentPolicy } from '@/generated/accounts'
+import type { Account, AttachmentPolicy, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   DropdownMenu,
@@ -258,8 +258,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [applySignature, runAttachment])
 
   const identities = useIdentities(client).data
-  const [wildcardId, setWildcardId] = useState<string | null>(null)
-  const wildcard = identities?.find((row) => row.isWildcard && row.id === wildcardId)
+  const [pendingWildcard, setPendingWildcard] = useState<SenderIdentity | null>(null)
+  const wildcard = pendingWildcard && identities?.find((row) => row.isWildcard && row.id === pendingWildcard.id
+    && row.accountId === pendingWildcard.accountId && row.address === pendingWildcard.address && (!row.hidden || pendingWildcard.hidden))
+  if (pendingWildcard && !wildcard) setPendingWildcard(null)
   const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
     editor.update({ accountId: nextAccountId, senderAddress })
@@ -526,7 +528,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                   <div className="-ml-2 flex min-w-0 flex-1 flex-col items-start gap-0.5">
                     <SenderPicker accounts={accounts} identities={identities} value={{ accountId: fields.accountId, senderAddress: fields.senderAddress }}
-                      current={senderIdentity} wildcard={wildcard} onWildcardChange={setWildcardId}
+                      current={senderIdentity} wildcard={wildcard ?? undefined} onWildcardChange={setPendingWildcard}
                       disabled={readOnly} labelId="composer-from-label" onChange={handleSenderChange} onFocus={leaveBody} />
                     {!wildcard && !collapsed && autoBcc.length > 0 && (
                       <Tooltip>

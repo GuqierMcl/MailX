@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Draft, DraftAttachmentSummary, DraftKind, DraftOrigin, InlineImage } from '@/generated/accounts'
 import { clientFailure, clientFailureCode, type MailxClient, type ClientFailure } from '@/lib/mailx-client'
 import { recipientsFromAddresses, toMailAddresses, type Recipient } from './address-parse'
-import { draftHtmlIsEmpty, draftIsUntouched } from './draft-html'
+import { draftHtmlIsEmpty, draftIsUntouched, mergeDraftSignature } from './draft-html'
 
 /** Typing pauses this long before the draft is written. */
 export const AUTOSAVE_DELAY_MS = 1000
@@ -398,19 +398,23 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
    * Runs one command that rewrites the saved body (a signature or template switch) after flushing pending edits,
    * then takes the body, subject, attachments and template stamp from the answer.
    */
-  const rewriteBody = useCallback(async (command: (expectedRevision: number) => Promise<Draft>): Promise<Draft | null> => {
+  const rewriteBody = useCallback(async (operation: 'signature' | 'template', command: (expectedRevision: number) => Promise<Draft>): Promise<Draft | null> => {
     if (detached.current || !alive.current || lockedRef.current || mutating.current) return null
     setAttaching(true)
     const run = (async (): Promise<Draft | null> => {
       const { ok } = await flush()
       if (!ok) throw new DraftUnsavedError()
       try {
+        const savedHtml = dirty.current ? undefined : latest.current?.bodyHtml
         const draft = await command(revision.current)
         if (!alive.current || detached.current) return null
         revision.current = draft.revision
         applyAttachments(draft.attachments)
         applyStamp(draft)
-        const next = latest.current ? { ...latest.current, subject: draft.subject, bodyHtml: draft.bodyHtml } : fieldsOf(draft)
+        const current = latest.current ?? fieldsOf(draft)
+        const next = operation === 'signature'
+          ? { ...current, bodyHtml: current.bodyHtml === savedHtml ? draft.bodyHtml : mergeDraftSignature(current.bodyHtml, draft.bodyHtml, draft.kind) }
+          : { ...current, subject: draft.subject, bodyHtml: draft.bodyHtml }
         latest.current = next
         setFields(next)
         setChangeToken((value) => value + 1)
@@ -434,13 +438,13 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
 
   /** Replaces or removes the draft's signature block after flushing pending edits. */
   const applySignature = useCallback(
-    (signatureId: string | null) => rewriteBody((expectedRevision) => client.applyDraftSignature({ draftId, expectedRevision, signatureId })),
+    (signatureId: string | null) => rewriteBody('signature', (expectedRevision) => client.applyDraftSignature({ draftId, expectedRevision, signatureId })),
     [client, draftId, rewriteBody],
   )
 
   /** Replaces what the user wrote with a template (`null` clears it); new mail may take the template's subject. */
   const applyTemplate = useCallback(
-    (templateId: string | null) => rewriteBody((expectedRevision) => client.applyDraftTemplate({ draftId, expectedRevision, templateId })),
+    (templateId: string | null) => rewriteBody('template', (expectedRevision) => client.applyDraftTemplate({ draftId, expectedRevision, templateId })),
     [client, draftId, rewriteBody],
   )
 

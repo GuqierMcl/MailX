@@ -21,10 +21,10 @@ it('validates partial primary edits and freezes deduplicated envelope-only Bcc',
   expect(updated).toHaveBeenCalledTimes(2)
   const draft = await client.createDraft({ ...content, accountId, clientMutationId: 'create' })
   const queued = await client.queueSend({ draftId: draft.id, expectedRevision: 1, clientMutationId: 'send' })
-  expect(queued).toMatchObject({ recipients: ['friend@outside.test'], recipientCount: 2 })
+  expect(queued).toMatchObject({ recipients: ['friend@outside.test'], recipientCount: 1 })
   expect((await client.getDraft(draft.id)).bcc).toEqual([])
   await client.saveIdentityPrimary({ accountId, bcc: [] })
-  expect((await client.getOutbox(queued.id)).recipientCount).toBe(2)
+  expect((await client.getOutbox(queued.id)).recipientCount).toBe(1)
 })
 
 it('chooses the concrete owner before wildcard owners and rechecks a frozen wildcard sender', async () => {
@@ -44,7 +44,7 @@ it('chooses the concrete owner before wildcard owners and rechecks a frozen wild
   await client.saveIdentity({ accountId: second.id, address: senderAddress })
   expect((await create('exact')).accountId).toBe(second.id)
   const queued = await client.queueSend({ draftId: draft.id, expectedRevision: 1, clientMutationId: 'send' })
-  expect(queued).toMatchObject({ senderEmailAddress: senderAddress, recipientCount: 2 })
+  expect(queued).toMatchObject({ senderEmailAddress: senderAddress, recipientCount: 1 })
   await client.deleteIdentity(alias.id!)
   await vi.advanceTimersByTimeAsync(1000)
   expect(await client.getOutbox(queued.id)).toMatchObject({ state: 'failed', error: { reason: 'accountChanged' } })
@@ -70,6 +70,48 @@ it('matches concrete, tagged and wildcard recipients for the reader and replies'
   const reply = await client.createDraftFrom({ emailId: sent.id, kind: 'replyAll', senderAddress: detail.receivedAs!, clientMutationId: 'reply' })
   expect(reply.senderAddress).toBe(detail.to[0].address)
   expect(reply.to).toEqual(detail.to.slice(1))
+})
+
+it('uses exact literal-star aliases without authorizing other star addresses', async () => {
+  const client = createMockClient()
+  const [{ id }] = await client.listAccounts()
+  const rows = await client.saveIdentity({ accountId: id, address: '*@test' })
+  const legacy = rows.map((identity) => ({ ...identity, isWildcard: false }))
+  expect(resolveSenderIdentity(legacy, id, '*@test')?.address).toBe('*@test')
+  expect(resolveSenderIdentity(legacy, id, 'someone@test')).toBeUndefined()
+  const exact = await client.saveIdentity({ accountId: id, address: 'a*b@test' })
+  expect(resolveSenderIdentity(exact, id, 'A*B@test')?.isWildcard).toBe(false)
+  expect(pickRecipientIdentity(exact, id, ['A*B+tag@test'])?.identity.address).toBe('a*b@test')
+  expect(resolveSenderIdentity(exact, id, '*@test')).toBeUndefined()
+  expect(resolveSenderIdentity(exact, id, 'another*sender@test')).toBeUndefined()
+})
+
+it('answers incoming colleagues and applies the selected alias signature before the quote', async () => {
+  const client = createMockClient()
+  const email = await client.getEmail('mock-email-1')
+  const accountId = email.summary.accountId
+  const image = await client.addSignatureImageBytes('logo.png', new Uint8Array([1, 2]))
+  const signature = (await client.saveSignature({
+    id: null, name: 'Sales', bodyHtml: `<p>Signature<img src="cid:${image.contentId}"></p>`, stagedImages: [image],
+  })).signatures[0]
+  const settings = { accountId, signature: { mode: 'specific' as const, signatureId: signature.id } }
+  await client.saveIdentity({ ...settings, address: '*@example.com' })
+  const reply = (senderAddress?: string) => client.createDraftFrom({
+    emailId: email.summary.id, kind: 'replyAll', clientMutationId: crypto.randomUUID(), senderAddress,
+  })
+  expect(await reply()).toMatchObject({ senderAddress: null, to: [email.summary.from] })
+  await client.saveIdentity({ ...settings, address: 'sales@example.com' })
+  for (const address of ['sales@example.com', 'team@example.com']) {
+    const draft = await reply(address)
+    expect(draft.senderAddress).toBe(address)
+    expect(draft.bodyHtml).toContain(`data-mailx-signature="${signature.id}"`)
+    expect(draft.bodyHtml.indexOf('data-mailx-signature')).toBeLessThan(draft.bodyHtml.indexOf('<blockquote>'))
+    expect(draft.attachments).toHaveLength(1)
+    const [attachment] = draft.attachments
+    expect(attachment.contentId).not.toBe(image.contentId)
+    expect(draft.bodyHtml).toContain(`cid:${attachment.contentId}`)
+    expect(new Uint8Array(await client.inlineImagePreview(draft.id, attachment.id))).toEqual(new Uint8Array([1, 2]))
+  }
 })
 
 it('derives suggestions from synced Sent messages and remembers dismissals', async () => {

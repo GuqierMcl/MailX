@@ -831,6 +831,23 @@ impl Storage {
         })
     }
 
+    pub(crate) fn email_summary(&self, id: &str) -> Result<EmailSummary, AppError> {
+        let (sql, key) = match id.strip_prefix(LOCAL_SENT_PREFIX) {
+            Some(key) => (
+                format!("SELECT {LOCAL_SUMMARY_COLUMNS} {LOCAL_COPIES} AND o.id = ?1"),
+                key,
+            ),
+            None => (
+                format!("SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND m.id = ?1"),
+                id,
+            ),
+        };
+        self.db
+            .query_row(&sql, [key], summary)
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+    }
+
     pub(crate) fn get_email(&self, id: &str) -> Result<EmailDetail, AppError> {
         if let Some(outbox_id) = id.strip_prefix(LOCAL_SENT_PREFIX) {
             return self.local_email(outbox_id);
@@ -910,7 +927,7 @@ impl Storage {
     fn local_email(&self, outbox_id: &str) -> Result<EmailDetail, AppError> {
         let not_found = || AppError::new(ErrorCode::NotFound);
         let id = format!("{LOCAL_SENT_PREFIX}{outbox_id}");
-        let summary = self
+        let mut summary = self
             .db
             .query_row(
                 &format!("SELECT {LOCAL_SUMMARY_COLUMNS} {LOCAL_COPIES} AND o.id = ?1"),
@@ -928,6 +945,14 @@ impl Storage {
         let parsed = mail_parser::MessageParser::default()
             .parse(&raw)
             .ok_or_else(not_found)?;
+        if summary.from.name.is_none()
+            && let Some(from) = parsed.from().and_then(|from| from.first())
+            && from
+                .address()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&summary.from.address))
+        {
+            summary.from.name = from.name().map(str::to_owned);
+        }
         let addresses = |address: Option<&mail_parser::Address<'_>>| -> Vec<MailAddress> {
             address
                 .into_iter()
@@ -994,7 +1019,7 @@ const SUMMARY_COLUMNS: &str = concat!(
 );
 /// Same 18 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
-const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, a.display_name, a.email_address, o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, o.recipient_count, 1, 0";
+const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0";
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -1265,7 +1290,10 @@ fn base_filters(
     }
     if let Some(address) = &query.from_address {
         filter.add("lower(m.from_address) = ?", address.clone());
-        local.add("lower(a.email_address) = ?", address.clone());
+        local.add(
+            "lower(json_extract(o.envelope, '$.from')) = ?",
+            address.clone(),
+        );
     }
     let terms = match &query.text {
         Some(text) => super::search_index::parse_query(text)?,

@@ -100,7 +100,7 @@ describe('sending addresses', () => {
     const address = dialog.getByLabelText('邮箱地址')
     const bcc = dialog.getByLabelText('自动密送')
     const save = dialog.getByRole('button', { name: '保存' })
-    await user.type(address, 'a*b@example.com')
+    await user.type(address, 'a*b@@example.com')
     expect(dialog.queryByText(/下的任意地址发信/)).not.toBeInTheDocument()
     await user.click(save)
     expect(address).toHaveAttribute('aria-invalid', 'true')

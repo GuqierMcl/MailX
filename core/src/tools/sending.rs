@@ -94,7 +94,7 @@ pub struct OutboxInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_id: Option<String>,
     pub subject: String,
-    /// Up to three explicitly addressed recipients. recipientCount counts the envelope.
+    /// Up to three explicitly addressed recipients. The total excludes automatic blind copies.
     pub recipients: Vec<String>,
     pub recipient_count: u32,
     /// accepted is not delivery confirmation; resolution records user overrides.

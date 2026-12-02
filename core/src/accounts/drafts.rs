@@ -253,15 +253,20 @@ impl AccountService {
         if let Some(requested) = request.sender_address.as_deref() {
             return Self::select_draft_sender(identities, Some(requested));
         }
+        // Other people at a wildcard domain may write to this account.
+        if let Some((identity, candidate)) =
+            crate::identities::pick(identities, [detail.summary.from.address.as_str()])
+            && (!identity.is_wildcard || self.storage.wildcard_followup(&detail.summary)?)
+        {
+            return Ok((!identity.is_primary).then(|| identity.concrete_address(&candidate)));
+        }
         let recipients = detail
             .to
             .iter()
             .chain(&detail.cc)
             .map(|entry| entry.address.as_str())
             .chain(headers.delivered_to.iter().map(String::as_str));
-        if let Some((identity, candidate)) =
-            crate::identities::pick(identities, Some(&detail.summary.from.address), recipients)
-        {
+        if let Some((identity, candidate)) = crate::identities::pick(identities, recipients) {
             return Ok((!identity.is_primary).then(|| identity.concrete_address(&candidate)));
         }
         Self::select_draft_sender(identities, None)

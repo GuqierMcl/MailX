@@ -22,7 +22,8 @@ export const mailKeys = {
   emailLists: () => [...mailKeys.all, 'emails'] as const,
   /** `sources` pins the accounts' server identities so a server change starts a fresh list. */
   emails: (sources: string, query: EmailListQuery) => [...mailKeys.emailLists(), sources, query] as const,
-  email: (id: string) => [...mailKeys.all, 'email', id] as const,
+  emailDetails: () => [...mailKeys.all, 'email'] as const,
+  email: (id: string) => [...mailKeys.emailDetails(), id] as const,
   /** Every cached conversation; not under `emailLists`, whose entries are infinite-query pages. */
   conversations: () => [...mailKeys.all, 'conversation'] as const,
   /** The thread of the message the user opened (the "anchor"), whichever message of it is expanded. */

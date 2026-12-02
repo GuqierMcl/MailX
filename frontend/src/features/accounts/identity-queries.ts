@@ -9,7 +9,6 @@ export function useIdentities(client: MailxClient) {
   const queryClient = useQueryClient()
   useEffect(() => client.onIdentitiesChanged((next) => {
     queryClient.setQueryData(identityKeys.list(), next)
-    void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
   }), [client, queryClient])
   // Deleting a signature puts aliases that used it back on the account's.
   useEffect(() => client.onSignaturesChanged(() => {

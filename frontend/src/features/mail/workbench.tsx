@@ -16,7 +16,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { identityKeys, mailKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
@@ -290,7 +290,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // reader closes through the usual "message ceased to exist" path.
   const refetchSentLists = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
-    void queryClient.invalidateQueries({ queryKey: [...mailKeys.all, 'email'] })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
   }, [queryClient])
   useComposeEvents(client, selectOutboxItem, {
     onChange: refetchSentLists,
@@ -299,6 +299,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   })
   // A copy removed from this device: the same refetch, without a send result.
   useEffect(() => client.onSentCopiesChanged(refetchSentLists), [client, refetchSentLists])
+  useEffect(() => client.onIdentitiesChanged((next) => {
+    queryClient.setQueryData(identityKeys.list(), next)
+    void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+  }), [client, queryClient])
 
   // One sync round can change many folders; reload the tree once for the burst.
   // The timer outlives the subscription effect below: snapshots are already
@@ -386,6 +391,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     const state = syncStates[account.id]
     return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
   }))
+  // Suggestions count synced Sent rows. A role change can add or remove a whole folder.
+  const sentRevision = JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
+    const sync = currentSyncStates[folder.accountId]
+    return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
+  }).sort())
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
+  }, [queryClient, sentRevision])
   const sentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !starredView && !contactView

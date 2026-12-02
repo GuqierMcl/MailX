@@ -46,7 +46,11 @@ fn suggestions_rank_visible_sent_senders_after_exclusions_with_a_per_account_lim
     f.target = target;
     put_sent(
         &mut f,
-        &[sent(1, "Top@example.test"), sent(2, "work@wild.test")],
+        &[
+            sent(1, "Top@example.test"),
+            sent(2, "work@wild.test"),
+            sent(3, "ops*desk@x.test"),
+        ],
     );
 
     let suggestions = f.service.identities_suggestions().unwrap();
@@ -74,7 +78,7 @@ fn suggestions_rank_visible_sent_senders_after_exclusions_with_a_per_account_lim
             .filter(|s| s.account_id == second.id)
             .map(|s| s.address.as_str())
             .collect::<Vec<_>>(),
-        ["work@wild.test", "top@example.test"]
+        ["ops*desk@x.test", "work@wild.test", "top@example.test"]
     );
 
     let dismissed = f

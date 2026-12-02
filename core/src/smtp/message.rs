@@ -31,6 +31,9 @@ use crate::mail::MailAddress;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SmtpEnvelope {
     pub from: String,
+    /// Display name frozen with the From header for local Sent summaries.
+    #[serde(default, rename = "fromName", skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
     /// Records how the sender was selected, even after the alias is deleted.
     #[serde(default, rename = "fromWildcard")]
     pub from_wildcard: bool,
@@ -283,6 +286,7 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
         mime: built.formatted(),
         envelope: SmtpEnvelope {
             from: sender_address.to_string(),
+            from_name: sender_name.map(str::to_owned),
             from_wildcard: false,
             explicit_recipient_count: None,
             recipients: envelope.to().iter().map(ToString::to_string).collect(),

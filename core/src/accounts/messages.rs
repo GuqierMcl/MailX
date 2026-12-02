@@ -228,6 +228,11 @@ impl AccountService {
         self.storage.select_emails(&validated.query, limit)
     }
 
+    pub(crate) fn email_summary(&self, email_id: &str) -> Result<EmailSummary, AppError> {
+        validate_email_id(email_id)?;
+        self.storage.email_summary(email_id)
+    }
+
     pub fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {
         validate_email_id(email_id)?;
         self.storage.mail_conversation(email_id)

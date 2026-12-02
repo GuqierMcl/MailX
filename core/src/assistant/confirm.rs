@@ -281,15 +281,15 @@ fn organize_details(
             .ok_or_else(|| AppError::validation("emailIds"))?;
         // The tools take at most 50 ids; anything longer fails there.
         for id in ids.iter().filter_map(Value::as_str).take(50) {
-            let Ok(mail) = core.get_email(id) else {
+            let Ok(mail) = core.email_summary(id) else {
                 continue;
             };
-            if !grant.accounts.permits(&mail.summary.account_id) {
+            if !grant.accounts.permits(&mail.account_id) {
                 continue;
             }
             count += 1;
             if subjects.len() < MAX_SUBJECTS {
-                subjects.push(clip(&mail.summary.subject, MAX_SUBJECT_CHARS));
+                subjects.push(clip(&mail.subject, MAX_SUBJECT_CHARS));
             }
         }
     }

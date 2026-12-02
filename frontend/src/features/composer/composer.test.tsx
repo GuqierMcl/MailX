@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft, SenderIdentity } from '@/generated/accounts'
+import type { Account, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -36,9 +36,10 @@ function draft(overrides: Partial<Draft> = {}): Draft {
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[] } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[] } = {}) {
   const client = testClient(accounts)
   if (identities) client.listIdentities.mockResolvedValue(identities)
+  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -692,6 +693,67 @@ describe('sender picker', () => {
     expect(screen.getByText('将自动密送给 sales@a.test')).toBeInTheDocument()
     await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
       senderAddress: 'Sales@example.com',
+    })), { timeout: 3000 })
+  })
+
+  it.each(['rename', 'hide', 'delete'])('cancels pending wildcard input on %s and never revives it', async (change) => {
+    const wildcard = alias('*@team.test', { isWildcard: true })
+    const { client } = setup(draft({ to: [li] }), [account], { identities: [primary, wildcard] })
+    await body()
+    const open = async () => {
+      await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+      await userEvent.click(await screen.findByRole('option', { name: '任意地址@team.test' }))
+      return screen.findByRole('textbox', { name: '@ 前的地址' })
+    }
+    const local = await open()
+    await userEvent.type(local, 'Unconfirmed')
+    const changed = client.onIdentitiesChanged.mock.calls.at(-1)![0]
+    await act(async () => changed(change === 'delete' ? [primary] : [primary, change === 'hide'
+      ? { ...wildcard, hidden: true } : { ...wildcard, address: '*@other.test' }]))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: '@ 前的地址' })).toBeNull())
+    await act(async () => changed([primary, wildcard]))
+    await screen.findByRole('combobox', { name: '发件人' })
+    expect(screen.queryByRole('textbox', { name: '@ 前的地址' })).toBeNull()
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled()
+    expect(await open()).toHaveValue('')
+    expect(client.updateDraft).not.toHaveBeenCalled()
+  })
+
+  it.each(['sender switch', 'manual selection'])('keeps edits and signature images when a %s response arrives late', async (mode) => {
+    const image = '<img src="cid:stamp@team.test">'
+    const signature = '<div data-mailx-signature="team-signature"><p>Team' + image + '</p></div>'
+    const oldSignature = mode === 'manual selection' ? '<div data-mailx-signature="old"><p>Old signature</p></div>' : ''
+    const initial = draft({ subject: 'Before', bodyHtml: '<p>Original</p>' + oldSignature })
+    const { client } = setup(initial, [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    const editor = await body()
+    let finish!: (draft: Draft) => void
+    client.applyDraftSignature.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    if (mode === 'sender switch') {
+      await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+      await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: '选择签名' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Team' }))
+    }
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledTimes(1))
+    const revision = client.applyDraftSignature.mock.calls[0][0].expectedRevision + 1
+    const subject = screen.getByRole('textbox', { name: '主题' })
+    fireEvent.change(subject, { target: { value: 'Latest subject' } })
+    await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'someone@example.org{Enter}')
+    fireEvent.change(editor, { target: { value: '<p>New text</p>' + oldSignature } })
+    await act(async () => finish({ ...initial, revision, bodyHtml: '<p>Original</p>' + signature,
+      attachments: [{ id: 'image', fileName: 'stamp.png', mediaType: 'image/png', contentId: 'stamp@team.test', inline: true, size: 64, origin: 'user' }] }))
+    expect(subject).toHaveValue('Latest subject')
+    const html = (editor as HTMLTextAreaElement).value
+    expect(html).toContain('<p>New text</p>')
+    expect(html).toContain(signature)
+    expect(html).not.toContain('Old signature')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRevision: revision, subject: 'Latest subject', bodyHtml: html,
+      to: [{ name: null, address: 'someone@example.org' }],
     })), { timeout: 3000 })
   })
 

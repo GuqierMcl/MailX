@@ -83,9 +83,6 @@ impl AccountService {
             validate_uuid(id, "id")?;
         }
         let address = clean_address(&request.address, "address")?;
-        if address.contains('*') && !address.starts_with("*@") {
-            return Err(AppError::validation("address"));
-        }
         let bcc = request.bcc.as_deref().map(clean_bcc).transpose()?;
         let sender_name = match request.sender_name.as_deref() {
             None => None,

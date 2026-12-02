@@ -21,7 +21,7 @@ pub struct IdentitySuggestion {
 }
 
 pub(crate) fn valid_sender_address(address: &str) -> bool {
-    !address.contains('*') && crate::drafts::validate::valid_address(address)
+    !address.starts_with("*@") && crate::drafts::validate::valid_address(address)
 }
 
 /// Which signature a new draft from this address starts with.

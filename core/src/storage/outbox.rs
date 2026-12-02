@@ -24,7 +24,7 @@ use crate::{
 
 /// Everything but the MIME bytes.
 const COLUMNS: &str = "id, draft_id, account_id, message_id, subject, recipients_preview,
-    recipient_count, state, not_before, data_started_at, attempts, next_attempt_at,
+    COALESCE(json_extract(envelope, '$.explicitRecipientCount'), recipient_count), state, not_before, data_started_at, attempts, next_attempt_at,
     first_queued_at, last_error, accepted_at, server_reply, server_copy_message_id,
     resolution, superseded_by, created_at, updated_at, json_extract(envelope, '$.from')";
 
@@ -471,7 +471,7 @@ impl Storage {
                 encode(new.envelope)?,
                 new.subject,
                 encode(&new.recipients_preview)?,
-                new.envelope.recipients.len() as i64,
+                new.envelope.explicit_recipient_count.unwrap_or(new.envelope.recipients.len()) as i64,
                 stamp(new.not_before),
                 now,
                 i64::try_from(new.snapshot.size).unwrap_or(i64::MAX),

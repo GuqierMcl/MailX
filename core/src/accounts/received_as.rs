@@ -7,9 +7,18 @@ use crate::{
     storage::bodies::{BlobStore, StoredBlob},
 };
 
-struct ReceivedAsSource {
-    identities: Vec<SenderIdentity>,
-    raw: Option<(BlobStore, StoredBlob)>,
+enum ReceivedAsSource {
+    Known(Option<String>),
+    CheckDelivery {
+        identities: Vec<SenderIdentity>,
+        blobs: BlobStore,
+        raw: StoredBlob,
+        recipient_match: Option<String>,
+    },
+}
+
+fn alias_address((identity, address): (&SenderIdentity, String)) -> Option<String> {
+    (!identity.is_primary).then(|| without_tag(&address).unwrap_or(address))
 }
 
 pub(crate) struct EmailRead {
@@ -31,15 +40,32 @@ impl AccountService {
                 let identities = self
                     .storage
                     .identities_of_account(&detail.summary.account_id)?;
-                let raw = if detail.body.is_some() && identities.len() > 1 {
-                    let identity = self.storage.body_identity(id)?;
-                    self.storage
-                        .body_raw(&identity)?
-                        .map(|raw| (self.storage.blobs.clone(), raw))
-                } else {
-                    None
-                };
-                Ok(ReceivedAsSource { identities, raw })
+                if identities.len() == 1 {
+                    return Ok(ReceivedAsSource::Known(None));
+                }
+                let recipients = detail
+                    .to
+                    .iter()
+                    .chain(&detail.cc)
+                    .map(|a| a.address.as_str());
+                let matched = pick(&identities, recipients);
+                let concrete = matched
+                    .as_ref()
+                    .is_some_and(|(identity, _)| !identity.is_wildcard);
+                let recipient_match = matched.and_then(alias_address);
+                if concrete || detail.body.is_none() {
+                    return Ok(ReceivedAsSource::Known(recipient_match));
+                }
+                let identity = self.storage.body_identity(id)?;
+                Ok(match self.storage.body_raw(&identity)? {
+                    None => ReceivedAsSource::Known(recipient_match),
+                    Some(raw) => ReceivedAsSource::CheckDelivery {
+                        identities,
+                        raw,
+                        recipient_match,
+                        blobs: self.storage.blobs.clone(),
+                    },
+                })
             },
             || Err(AppError::new(ErrorCode::Internal)),
         );
@@ -60,23 +86,22 @@ impl EmailRead {
             diagnostics,
         } = self;
         detail.received_as = addon(
-            || {
-                let source = source?;
-                let delivery = match source.raw {
-                    Some((blobs, raw)) => delivery_addresses(&blobs.read(&raw)?),
-                    None => Vec::new(),
-                };
-                let candidates = detail
-                    .to
-                    .iter()
-                    .chain(&detail.cc)
-                    .map(|entry| entry.address.as_str())
-                    .chain(delivery.iter().map(String::as_str));
-                Ok(
-                    pick(&source.identities, None, candidates).and_then(|(identity, address)| {
-                        (!identity.is_primary).then(|| without_tag(&address).unwrap_or(address))
-                    }),
-                )
+            || match source? {
+                ReceivedAsSource::Known(address) => Ok(address),
+                ReceivedAsSource::CheckDelivery {
+                    identities,
+                    blobs,
+                    raw,
+                    recipient_match,
+                } => {
+                    let delivery = delivery_addresses(&blobs.read(&raw)?);
+                    match pick(&identities, delivery.iter().map(String::as_str)) {
+                        Some(found) if !found.0.is_wildcard || recipient_match.is_none() => {
+                            Ok(alias_address(found))
+                        }
+                        _ => Ok(recipient_match),
+                    }
+                }
             },
             || Err(AppError::new(ErrorCode::Internal)),
         )

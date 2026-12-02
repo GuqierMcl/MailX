@@ -1647,6 +1647,22 @@ async fn a_removed_alias_is_not_sent_from() {
     assert_eq!(failed.error.unwrap().reason, "accountChanged");
     assert!(!fx.core.draft_locked(&draft.id).unwrap());
     assert_eq!(connections(&seen), 0);
+
+    // Remove the alias as the claim commits, after the queue's first ownership check.
+    save("*@race.test");
+    let draft = with_alias("new@race.test");
+    let item = fx.queue(&draft, 30);
+    let db = rusqlite::Connection::open(fx.dir.path().join("mailx.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER remove_claimed_alias AFTER UPDATE OF state ON outbox
+        WHEN NEW.state = 'sending' BEGIN
+            DELETE FROM sender_identities WHERE account_id = NEW.account_id AND address = '*@race.test';
+        END;").unwrap();
+    fx.clock.advance(Duration::from_secs(60));
+    let failed = fx.reaches(&item.id, OutboxState::Failed).await;
+    assert_eq!(failed.attempts, 1);
+    assert_eq!(failed.error.unwrap().reason, "accountChanged");
+    assert!(!fx.core.draft_locked(&draft.id).unwrap());
+    assert_eq!(connections(&seen), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1674,7 +1690,7 @@ async fn wildcard_auto_bcc_is_frozen_and_deduplicated_in_the_envelope_only() {
         .unwrap();
     let item = fx.queue(&draft, 30);
     assert_eq!(fx.core.get_draft(&draft.id).unwrap(), draft);
-    assert_eq!(item.recipient_count, 4);
+    assert_eq!(item.recipient_count, 3);
     assert_eq!(
         item.recipients,
         ["to@example.org", "cc@example.org", "bcc@example.org"]

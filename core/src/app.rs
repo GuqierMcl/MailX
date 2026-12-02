@@ -557,6 +557,10 @@ impl MailxCore {
             .and_then(|body| body.rendered.sanitized_html))
     }
 
+    pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
+        self.accounts()?.email_summary(email_id)
+    }
+
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
         let read = self.accounts()?.prepare_email_read(email_id)?;
         Ok(read.finish())

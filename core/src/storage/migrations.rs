@@ -763,7 +763,7 @@ mod tests {
 
     #[test]
     fn v47_preserves_existing_identities_with_empty_primary_settings_and_auto_bcc() {
-        let (_directory, mut db) = open_db();
+        let (directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(46)).unwrap();
         db.execute_batch(
             "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
@@ -795,8 +795,8 @@ mod tests {
         assert_eq!(primary_reply_to, None);
         assert_eq!(primary_bcc, "[]");
         assert!(
-            !db.query_row(
-                "SELECT is_default FROM sender_identities WHERE id='pattern'",
+            db.query_row(
+                "SELECT is_default AND NOT is_wildcard FROM sender_identities WHERE id='pattern'",
                 [],
                 |row| row.get::<_, bool>(0),
             )
@@ -814,6 +814,12 @@ mod tests {
             )
             .is_err()
         );
+        drop(db);
+        let storage = crate::storage::Storage::open(directory.path()).unwrap();
+        let team = storage.identities_of_account("b").unwrap();
+        let literal = crate::identities::sender_identity(&team, "*@team.org").unwrap();
+        assert!(literal.is_default && !literal.is_wildcard);
+        assert!(crate::identities::sender_identity(&team, "finance@team.org").is_none());
     }
 
     #[test]

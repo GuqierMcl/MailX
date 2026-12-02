@@ -10,7 +10,7 @@ use crate::{
     AppError, Draft, ErrorCode,
     accounts::sync_plan::{PlanError, SubmitPlan},
     drafts::body::{outgoing_body, referenced_cids},
-    identities::{ResolvedSender, SenderIdentity},
+    identities::ResolvedSender,
     send::types::*,
     smtp::{
         attachment::{AttachmentData, InlineImageData},
@@ -33,7 +33,6 @@ pub(crate) enum Next {
     Job {
         job: Box<ClaimedJob>,
         plan: Box<Result<SubmitPlan, PlanError>>,
-        identities: Vec<SenderIdentity>,
     },
 }
 
@@ -597,7 +596,6 @@ impl AccountService {
                 Next::Job {
                     job,
                     plan: Box::new(plan),
-                    identities,
                 }
             }
         };
@@ -854,6 +852,7 @@ mod tests {
             };
             let draft = create(&mut service);
             let (item, _) = service.queue_send(&request(&draft), 0, t0()).unwrap();
+            assert_eq!(item.recipient_count, 3);
             assert_eq!(service.get_draft(&draft.id).unwrap(), draft);
             service
                 .identity_save(
@@ -913,6 +912,11 @@ mod tests {
                 )
                 .unwrap();
             assert!(service.mail_contacts("archive", None).unwrap().is_empty());
+            let detail = service
+                .get_email(&format!("local-sent:{}", item.id))
+                .unwrap();
+            assert_eq!(detail.summary.from.address, sender);
+            assert_eq!(detail.summary.to.total, 3);
             assert_eq!(service.mail_contacts("bcc", None).unwrap().len(), 1);
             let recipients = [
                 "archive@example.net".to_owned(),

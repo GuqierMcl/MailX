@@ -66,7 +66,7 @@ type SenderPickerProps = {
   value: SenderChoice
   current: SenderIdentity | undefined
   wildcard: SenderIdentity | undefined
-  onWildcardChange: (id: string | null) => void
+  onWildcardChange: (identity: SenderIdentity | null) => void
   disabled?: boolean
   labelId: string
   onChange: (next: SenderChoice) => void
@@ -111,7 +111,7 @@ export function SenderPicker({ accounts, identities, value, current, wildcard, o
         const option = options.find((row) => row.key === next)
         if (!option) return
         if (option.wildcard) {
-          onWildcardChange(option.wildcard.id)
+          onWildcardChange(option.wildcard)
         } else {
           onWildcardChange(null)
           onChange({ accountId: option.account.id, senderAddress: option.primary ? null : option.address })
@@ -159,7 +159,7 @@ export function SenderPicker({ accounts, identities, value, current, wildcard, o
           ))}
       </SelectContent>
       {wildcard && (
-        <WildcardAddress key={wildcard.id} domain={wildcard.address.slice(2)} input={input} disabled={disabled}
+        <WildcardAddress key={keyOf(wildcard.id!, wildcard.address)} domain={wildcard.address.slice(2)} input={input} disabled={disabled}
           initialLocal={current?.id === wildcard.id ? value.senderAddress?.split('@')[0] ?? '' : ''}
           onCancel={() => { onWildcardChange(null); trigger.current?.focus() }}
           onCommit={(address, focusTrigger) => {

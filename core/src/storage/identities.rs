@@ -65,7 +65,7 @@ impl Storage {
         }
         let mut aliases = self.db.prepare(
             "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
-                    s.is_default, g.mode, g.signature_id, s.bcc
+                    s.is_default, g.mode, g.signature_id, s.bcc, s.is_wildcard
              FROM sender_identities s
              LEFT JOIN identity_signatures g ON g.identity_id = s.id
              WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
@@ -78,7 +78,7 @@ impl Storage {
             aliases.push(SenderIdentity {
                 id: Some(row.get(0)?),
                 account_id: row.get(1)?,
-                is_wildcard: address.starts_with("*@"),
+                is_wildcard: row.get(10)?,
                 address,
                 bcc: decode(&row.get::<_, String>(9)?)?,
                 sender_name: row.get(3)?,
@@ -181,8 +181,8 @@ impl Storage {
             }
             tx.execute(
                 "INSERT INTO sender_identities
-                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at, bcc)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
+                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at, bcc, is_wildcard)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
                 params![
                     row.id,
                     row.account_id,
@@ -191,7 +191,8 @@ impl Storage {
                     row.reply_to,
                     row.hidden,
                     row.now,
-                    encode(&row.bcc.unwrap_or_default())?
+                    encode(&row.bcc.unwrap_or_default())?,
+                    row.address.starts_with("*@")
                 ],
             )?;
         } else {
@@ -204,7 +205,8 @@ impl Storage {
             }
             let changed = tx.execute(
                 "UPDATE sender_identities
-                 SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7, bcc = COALESCE(?8, bcc)
+                 SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7,
+                     bcc = COALESCE(?8, bcc), is_wildcard = ?9
                  WHERE id = ?1 AND account_id = ?2",
                 params![
                     row.id,
@@ -214,7 +216,8 @@ impl Storage {
                     row.reply_to,
                     row.hidden,
                     row.now,
-                    row.bcc.map(|bcc| encode(&bcc)).transpose()?
+                    row.bcc.map(|bcc| encode(&bcc)).transpose()?,
+                    row.address.starts_with("*@")
                 ],
             )?;
             if changed == 0 {
@@ -289,7 +292,7 @@ impl Storage {
         )?;
         if let Some(identity_id) = identity_id {
             if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1 AND account_id = ?2 AND instr(address, '*') > 0)",
+                "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1 AND account_id = ?2 AND is_wildcard)",
                 params![identity_id, account_id],
                 |r| r.get::<_, bool>(0),
             )? {
@@ -307,6 +310,22 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn wildcard_followup(
+        &self,
+        message: &crate::EmailSummary,
+    ) -> Result<bool, AppError> {
+        if message.local_only {
+            return Ok(true);
+        }
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE account_id = ?1 AND id = ?2 AND role = 'sent')
+                 OR EXISTS(SELECT 1 FROM outbox WHERE account_id = ?1 AND state = 'accepted'
+                           AND lower(json_extract(envelope, '$.from')) = lower(?3))",
+            params![message.account_id, message.folder_id, message.from.address],
+            |row| row.get(0),
+        )?)
+    }
+
     /// A wildcard domain may be shared. Only include concrete addresses
     /// that an accepted snapshot shows the account has sent from.
     pub(crate) fn own_addresses(
@@ -319,7 +338,7 @@ impl Storage {
              WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))
              UNION
              SELECT lower(address) FROM sender_identities
-             WHERE instr(address, '*') = 0
+             WHERE is_wildcard = 0
                AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
              UNION
              SELECT lower(json_extract(envelope, '$.from')) FROM outbox

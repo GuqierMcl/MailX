@@ -2048,6 +2048,7 @@ async fn local_sent_copy_detail_body_and_attachment_come_from_the_snapshot() {
     assert!(detail.summary.local_only);
     assert_eq!(detail.summary.id, email);
     assert_eq!(detail.summary.subject, "Sent subject");
+    assert_eq!(detail.summary.from, who(Some("Me"), "own@example.com"));
     assert_eq!(detail.to[0].address, "ann@example.com");
     assert_eq!(detail.cc[0].address, "cc@example.com");
     assert_eq!(
@@ -2078,7 +2079,22 @@ async fn local_sent_copy_detail_body_and_attachment_come_from_the_snapshot() {
 #[tokio::test]
 async fn local_sent_copy_can_be_replied_to_and_forwarded() {
     let f = fixture(&[plain("x")]);
-    let (email, _) = local_sent(&f, &sent_raw(true));
+    save_alias(
+        &f,
+        "*@example.com",
+        serde_json::json!({"senderName": "Renamed"}),
+    );
+    let (email, outbox) = local_sent(&f, &sent_raw(true));
+    f.db.execute(
+        "UPDATE outbox SET envelope=json_set(envelope, '$.fromName', 'Me', '$.fromWildcard', 1) WHERE id=?1",
+        [outbox],
+    ).unwrap();
+    let detail = f.core.get_email(&email).unwrap();
+    assert_eq!(detail.summary.from, who(Some("Me"), "own@example.com"));
+    assert_eq!(
+        f.core.mail_conversation(&email).unwrap().messages[0].from,
+        detail.summary.from
+    );
     let derive = |kind| {
         f.core.create_draft_from(CreateDraftFromRequest {
             sender_address: None,
@@ -2090,6 +2106,7 @@ async fn local_sent_copy_can_be_replied_to_and_forwarded() {
         })
     };
     let reply = derive(DraftKind::Reply).unwrap();
+    assert_eq!(reply.sender_address.as_deref(), Some("own@example.com"));
     assert_eq!(reply.subject, "Re: Sent subject");
     assert_eq!(reply.to[0].address, "ann@example.com");
     assert_eq!(reply.in_reply_to.as_deref(), Some("<sent-1@example.com>"));
@@ -2591,11 +2608,11 @@ async fn wildcard_validation_and_bcc_persistence() {
     };
     let empty = serde_json::json!({});
     for address in [
-        "a*b@example.com",
+        "a*b@@example.com",
         "*@-bad.com",
         "*@foo..bar",
         "*@example.*",
-        "**@example.com",
+        "**@example..com",
     ] {
         assert_eq!(
             code(save(address, empty.clone())),
@@ -2649,6 +2666,72 @@ async fn wildcard_validation_and_bcc_persistence() {
     assert_eq!(
         code(save("*@x", serde_json::json!({"id": list[2].id}))),
         (ErrorCode::Validation, Some("address".into()))
+    );
+}
+
+#[tokio::test]
+async fn literal_star_identities_keep_their_default_and_only_match_exactly() {
+    let f = fixture(&[plain("hi")]);
+    // Same column defaults as an identity carried over from v46.
+    let legacy = id();
+    f.db.execute(
+        "INSERT INTO sender_identities (id,account_id,address,is_default,created_at,updated_at)
+        VALUES (?1, ?2, '*@example.org', 1, 't', 't')",
+        params![legacy, f.account],
+    )
+    .unwrap();
+    let configured = save_alias(&f, "A*b@example.net", serde_json::json!({}));
+    assert!(configured.iter().all(|identity| !identity.is_wildcard));
+    let mut request = f.blank(Some(&f.account));
+    request.to = vec![who(None, "bob@example.net")];
+    request.subject = "A literal sender".into();
+    let draft = f.core.draft_create(request, NONE).unwrap();
+    assert_eq!(draft.sender_address.as_deref(), Some("*@example.org"));
+    let (queued, _) = f
+        .core
+        .accounts()
+        .unwrap()
+        .queue_send(
+            &crate::QueueSendRequest {
+                draft_id: draft.id,
+                expected_revision: draft.revision,
+                client_mutation_id: id(),
+            },
+            30,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    assert_eq!(queued.sender_email_address, "*@example.org");
+    assert!(
+        f.core
+            .accounts()
+            .unwrap()
+            .overview_own_addresses()
+            .unwrap()
+            .contains(&"*@example.org".into())
+    );
+    let create = |address: &str| {
+        let mut request = f.blank(None);
+        request.sender_address = Some(address.into());
+        f.core.draft_create(request, NONE)
+    };
+    assert_eq!(
+        code(create("other@example.org")).0,
+        ErrorCode::SenderUnavailable
+    );
+    assert_eq!(
+        create("a*B@example.net").unwrap().sender_address.as_deref(),
+        Some("A*b@example.net")
+    );
+    let list = save_alias(&f, "*@example.net", serde_json::json!({}));
+    assert!(list.iter().any(|identity| identity.is_wildcard));
+    assert_eq!(
+        code(create("unknown*sender@example.net")).0,
+        ErrorCode::SenderUnavailable
+    );
+    assert_eq!(
+        code(create("*@example.net")).0,
+        ErrorCode::SenderUnavailable
     );
 }
 
@@ -2744,13 +2827,7 @@ async fn wildcard_replies_drop_the_tag_and_keep_other_domain_recipients() {
     let f = fixture(&[plain("hi")]);
     save_alias(&f, "*@team.invalid", serde_json::json!({"hidden": true}));
     let to = r#"[{"name":null,"address":"Support+thread@Team.invalid"},{"name":null,"address":"Bob@team.invalid"}]"#;
-    f.set_headers(
-        0,
-        "Hi",
-        ("Ann", "ann@remote.invalid"),
-        (to, "[]", "[]"),
-        None,
-    );
+    f.set_headers(0, "Hi", ("Ann", "ann@team.invalid"), (to, "[]", "[]"), None);
     let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
     assert_eq!(
         draft.sender_address.as_deref(),
@@ -2759,7 +2836,7 @@ async fn wildcard_replies_drop_the_tag_and_keep_other_domain_recipients() {
     assert_eq!(
         draft.to,
         [
-            who(Some("Ann"), "ann@remote.invalid"),
+            who(Some("Ann"), "ann@team.invalid"),
             who(None, "Bob@team.invalid")
         ]
     );
@@ -2771,6 +2848,20 @@ async fn wildcard_replies_drop_the_tag_and_keep_other_domain_recipients() {
         (to, "[]", "[]"),
         None,
     );
+    let incoming = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(
+        incoming.sender_address.as_deref(),
+        Some("Support@Team.invalid")
+    );
+    assert_eq!(
+        incoming.to,
+        [who(Some("Our sender"), "MINE+sent@Team.invalid")]
+    );
+    f.db.execute(
+        "UPDATE folders SET role='sent' WHERE id=(SELECT folder_id FROM messages WHERE id=?1)",
+        [&f.emails[0]],
+    )
+    .unwrap();
     let follow_up = f.derive(0, DraftKind::Reply).unwrap();
     assert_eq!(
         follow_up.sender_address.as_deref(),
@@ -2802,6 +2893,24 @@ async fn only_accepted_wildcard_senders_count_as_own() {
     let list = save_alias(&f, "*@team.invalid", serde_json::json!({}));
     let own = || f.core.accounts().unwrap().overview_own_addresses().unwrap();
     assert_eq!(own(), ["fixture@example.invalid"]);
+    f.set_headers(
+        0,
+        "Follow-up",
+        ("Sales", "Sales+ticket@team.invalid"),
+        (
+            r#"[{"name":null,"address":"bob@team.invalid"}]"#,
+            "[]",
+            "[]",
+        ),
+        None,
+    );
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("bob@team.invalid")
+    );
     let mut request = f.blank(Some(&f.account));
     request.sender_address = Some("Sales@team.invalid".into());
     request.to = vec![who(None, "bob@team.invalid")];
@@ -2828,6 +2937,31 @@ async fn only_accepted_wildcard_senders_count_as_own() {
     )
     .unwrap();
     assert_eq!(own(), ["fixture@example.invalid", "sales@team.invalid"]);
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("bob@team.invalid")
+    );
+    f.set_headers(
+        0,
+        "Follow-up",
+        ("Sales", "Sales@team.invalid"),
+        (
+            r#"[{"name":null,"address":"bob@team.invalid"}]"#,
+            "[]",
+            "[]",
+        ),
+        None,
+    );
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("Sales@team.invalid")
+    );
     f.core
         .identity_delete(&alias_id(&list, "*@team.invalid"))
         .unwrap();

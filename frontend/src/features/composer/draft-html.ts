@@ -1,3 +1,6 @@
+import type { DraftKind } from '@/generated/accounts'
+import { foldsReplyQuote, forwardHeaderIndex, replyQuoteSpan } from './reply-quote'
+
 /** A local hint while typing; the core derives the authoritative plain text on save. */
 export function draftHtmlIsEmpty(html: string): boolean {
   const template = document.createElement('template')
@@ -17,6 +20,36 @@ export function extractSignatureBlock(html: string): { signatureId: string; inne
     signatureId: block.getAttribute('data-mailx-signature') ?? '',
     innerHtml: block.innerHTML.trim(),
   }
+}
+
+/** Apply just the returned signature, including its draft-specific image CIDs, to newer local HTML. */
+export function mergeDraftSignature(html: string, savedHtml: string, kind: DraftKind): string {
+  const saved = document.createElement('template')
+  saved.innerHTML = savedHtml
+  const body = document.createElement('template')
+  body.innerHTML = html
+  const selector = 'div[data-mailx-signature]'
+  const replacement = Array.from(saved.content.children).find((element) => element.matches(selector))
+  const blocks = Array.from(body.content.children)
+  const existing = blocks.filter((element) => element.matches(selector))
+  if (existing.length) {
+    if (replacement) existing[0].before(replacement)
+    existing.forEach((element) => element.remove())
+  } else if (replacement) {
+    const empty = (element: Element | undefined) => element?.tagName === 'P' && !element.textContent.trim() && !element.querySelector('img')
+    let at = blocks.length
+    if (foldsReplyQuote(kind)) {
+      at = replyQuoteSpan(blocks.map((element) => ({ quote: element.tagName === 'BLOCKQUOTE', paragraph: element.tagName === 'P', empty: empty(element) })))?.start ?? at
+    } else if (kind === 'forward') {
+      const divider = forwardHeaderIndex(blocks.map((element) => element.tagName === 'P' ? element.textContent.trim() : ''))
+      if (divider >= 0) at = divider
+    }
+    const anchor = blocks[at] ?? null
+    if (!empty(blocks[at - 1])) body.content.insertBefore(document.createElement('p'), anchor)
+    body.content.insertBefore(replacement, anchor)
+    if (anchor && !empty(anchor)) body.content.insertBefore(document.createElement('p'), anchor)
+  }
+  return body.innerHTML
 }
 
 /** Whitespace by JavaScript and by Unicode, plus zero-width characters editors leave behind. */

@@ -1,6 +1,6 @@
 # 邮箱别名（发件地址）
 
-状态：**第一期已实现（仅自动测试）**（[#263](https://github.com/GuqierMcl/MailX/issues/263)），真实服务商发信待验，见[验证指引](../development/validation.md#发件地址)。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264) 已实现核心、桌面 IPC 与 MCP 接口，设置、写信和阅读界面待接入。第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 为规划。代码位于 `core/src/identities/`（类型与回复匹配）、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs`、`desktop/src/identities.rs`、`frontend/src/features/accounts/sender-addresses.tsx` 与 `frontend/src/features/composer/sender-picker.tsx`。
+状态：**第一、二期已实现（仅自动测试）**（[#263](https://github.com/GuqierMcl/MailX/issues/263)），真实服务商发信待验，见[验证指引](../development/validation.md#发件地址)。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264) 包括核心、桌面设置与写信和阅读界面、本地 MCP 接口。第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 为规划。代码位于 `core/src/identities/`（类型与回复匹配）、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs`、`desktop/src/identities.rs`、`frontend/src/features/accounts/sender-addresses.tsx` 与 `frontend/src/features/composer/sender-picker.tsx`。
 
 同一个邮箱往往有多个可以收发的地址：服务商提供的别名（iCloud、Outlook.com、QQ 英文 / Foxmail 地址）、自有域名的其他地址、Gmail 已验证的“用此地址发信”。MailX 把它们称为账号的**发件地址**：主地址就是账号的邮箱地址，其余是用户添加的别名。
 
@@ -54,7 +54,7 @@
 
   To / Cc 排在投递头之前：外部转发进来的邮件，`Delivered-To` 往往是主邮箱。投递头从已缓存的原始 MIME 读取（回复本就要求正文已缓存），同步时不额外拉取信头。隐藏的别名照常参与匹配。`+` 子地址命中时用别名本身的地址回复，不暴露标签。
 - 回复全部排除本账号的全部发件地址（含 `+` 子地址形式），以免把自己加回收件人。
-- 切换发件地址时，签名在用户没有手动改过的前提下联动到新地址的默认签名：别名有覆盖用覆盖，否则用账号的签名设置。
+- 切换发件地址时，签名在用户没有手动改过的前提下联动到新地址的默认签名：别名有覆盖用覆盖，否则用账号的签名设置。 应用签名期间继续编辑草稿时，界面只合入返回的签名块，保留刚输入的主题、收件人和正文。
 
 ## 6. “自己的地址”
 
@@ -76,37 +76,38 @@
 
 MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `defaultSenderAddress`；`draft_create`、`draft_reply`、`draft_update` 可带 `senderAddress`，必须属于授权范围内账号的发件地址。不提供新增或修改别名的工具：任意设置发件地址等于可冒充任何地址发信，只能由用户在界面上操作。
 
-## 9. 第二期（[#264](https://github.com/GuqierMcl/MailX/issues/264)，后端已实现，界面待接入）
+## 9. 第二期（[#264](https://github.com/GuqierMcl/MailX/issues/264)，已实现，仅自动测试；真实服务商待验）
 
 ### 9.1 通配地址
 
-- 别名的地址可以写成 `*@example.com`（只认 `*@` 开头加合法主机名，不分大小写；不允许 `*` 出现在其他位置）。它代表“这个域名下的任意地址”，名称、回复地址、签名、自动密送、隐藏都与普通别名相同。同一账号内同一域名只能有一个通配别名；通配别名的域名可以与主地址相同。
-- **草稿与发信**：草稿的 `sender_address` 永远是具体地址，从不存 `*@`。一个具体地址属于账号，当且仅当它是主地址、某个具体别名，或其域名与某个通配别名相同（且本地部分通过发信地址校验）。命中多个时优先级为：主地址 → 具体别名 → 通配别名；名称、回复地址、签名、自动密送取命中的那一个。入队、排队检查（`fail_changed_sender` 与发送前复核）与 MCP 的地址检查都按这条规则，通配别名删除后，用它派生地址的排队项按 `accountChanged` 失败。 新邮件默认值须能直接用于发信，因此通配别名不能设为默认；将现有默认别名改成通配前，须先另选默认地址。
-- **回复匹配**（第 5 节第 2 步之后加一步）：完全匹配与 `+` 子地址都没命中时，按同样的候选顺序找域名命中通配别名的地址，用该候选地址本身回复（去掉 `+标签`，保留大小写）。原邮件发件人是通配域名下的地址时（回复自己发出的信），同样沿用。
+- 别名的地址可以写成 `*@example.com`（保存以 `*@` 开头且域名合法的别名时启用，不分大小写）。它代表“这个域名下的任意地址”，名称、回复地址、签名、自动密送、隐藏都与普通别名相同。同一账号内同一域名只能有一个通配别名；通配别名的域名可以与主地址相同。其他位置的 `*` 按普通字符匹配。v46 升级时保留所有地址的字面含义与默认设置；已有的 `*@domain` 只有再次明确保存为通配别名时才覆盖该域。
+- **草稿与发信**：草稿的 `sender_address` 保存选定的具体地址；通配别名须先指定具体邮箱。一个具体地址属于账号，当且仅当它是主地址、某个具体别名，或该地址不含 `*`、通过发信校验且域名与某个通配别名相同。命中多个时优先级为：主地址 → 具体别名 → 通配别名；名称、回复地址、签名、自动密送取命中的那一个。入队、排队检查（`fail_changed_sender` 与发送前复核）与 MCP 的地址检查都按这条规则，通配别名删除后，用它派生地址的排队项按 `accountChanged` 失败。发送进程在读取快照后、连接服务器前重新检查当前归属。新邮件默认值须能直接用于发信，因此通配别名不能设为默认；将现有默认别名改成通配前，须先另选默认地址。
+- **回复匹配**（第 5 节第 2 步之后加一步）：完全匹配与 `+` 子地址都没命中时，按同样的候选顺序找域名命中通配别名的地址，用该候选地址本身回复（去掉 `+标签`，保留大小写）。若原邮件的 From 仅通过域名命中通配别名，还须满足一项：邮件位于已发送文件夹、是本机已发送副本，或同一账号已有使用该 From 的已接受发送记录。其他来信从 To、Cc 和投递头中选择回复地址。
 - **回复全部**排除：主地址、全部具体别名（含 `+` 形式）以及本次选中的发件地址；**不**排除通配域名下的其他地址，以免把同域名的同事删掉。
 - **“自己的地址”**（第 6 节）不包含通配域名，只加上实际用通配别名发过信的具体地址（来自本账号已接受的发件箱记录的信封发件人）。信封快照记录发件地址是否由通配别名派生，删除通配别名不影响已经接受的历史。
 - **账号之间**：`accountId` 为空时按地址推出账号，先找具体地址（主地址与具体别名）唯一命中，再找通配命中；同一层有多个账号命中时仍返回 `validation`（字段 `senderAddress`）。
+- 写信时可在通配域名前输入具体邮箱名。输入期间别名被隐藏、删除或改换域名，界面会取消这次输入，草稿沿用此前选定的地址。
 
 ### 9.2 自动密送
 
 - 主地址和每个别名都可单独设置自动密送地址列表（`bcc`），按发信地址校验，不分大小写去重后最多 5 个。新增时省略 `bcc` 表示空列表；编辑时省略则保留，传 `[]` 清空。
-- 入队冻结时把它们并入信封收件人（与草稿 Bcc 一样只进 `RCPT`，不写入头部，按不分大小写去重）；不修改草稿内容。已在 To / Cc / Bcc 中的地址不重复。快照冻结后不受之后的修改影响。
-- 界面待接入：写信区在发件人行下方用淡色小字说明“将自动密送给 x”（多个时写个数），点开可看全部；不提供在单封信里取消（要取消就改别名设置）。
+- 入队冻结时把它们并入信封收件人（与草稿 Bcc 一样只进 `RCPT`，不写入头部，按不分大小写去重）；不修改草稿内容。已在 To / Cc / Bcc 中的地址不重复。快照冻结后不受之后的修改影响。界面、MCP 及本机已发送副本的收件人列表和人数只反映草稿中的显式收件人。
+- 写信区在发件人行下方用淡色小字说明“将自动密送给 x”（多个时写个数），将指针停在提示上或聚焦提示可看全部；不提供在单封信里取消（要取消就改别名设置）。
 
 ### 9.3 阅读区“发给：某别名”
 
-- `EmailDetail` 增加 `receivedAs: string | null`：用第 5 节同样的候选顺序（不含“发件人是自己”这一步）在该邮件所属账号的地址中匹配，命中的是别名（具体或通配）时返回实际命中的候选地址（去掉 `+标签`），命中主地址或未命中时为 `null`。正文已缓存时才读投递头，否则只看 To / Cc。
-- 界面待接入：阅读区信头在收件人信息附近用淡色小字显示“发给 sales@example.com”。按[阅读优先](reading-first.md)：计算出错时该字段为 `null` 并写诊断日志，不影响信头、正文与其他操作。
+- `EmailDetail` 增加 `receivedAs: string | null`：用第 5 节同样的候选顺序（不含“发件人是自己”这一步）在该邮件所属账号的地址中匹配，命中的是别名（具体或通配）时返回实际命中的候选地址（去掉 `+标签`），命中主地址或未命中时为 `null`。没有别名时直接返回 `null`。To / Cc 已命中具体地址时即可确定结果；其余情况仅在正文已缓存时读取投递头。
+- 阅读区信头在收件人信息附近用淡色小字显示“发给 sales@example.com”。按[阅读优先](reading-first.md)：计算出错时该字段为 `null` 并写诊断日志，不影响信头、正文与其他操作。
 
 ### 9.4 发现用过的地址
 
 - `identities_suggestions` → `IdentitySuggestion[]`（`{ accountId, address, count, lastSentAt }`）：只读本机数据，从各账号已发送文件夹的已同步邮件的 `From` 地址统计，排除已是该账号地址（按 9.1 的归属规则）的、已忽略的、以及格式不合规的；每个账号最多 5 条，按次数、最近时间降序，同分按小写地址排序。时间优先取 `sent_at`，缺失时用 `received_at`。
-- 界面待接入：账号设置“发件地址”组底部显示建议：“你用过这些地址发信”，每条可“添加”（打开预填地址的添加弹窗，仍需用户保存）或“忽略”（`identities_dismiss_suggestion { accountId, address }`，存入 `identity_suggestion_dismissals`，随账号删除）。从不自动添加。
+- 账号设置“发件地址”组底部显示建议：“你用过这些地址发信”，每条可“添加”（打开预填地址的添加弹窗，仍需用户保存）或“忽略”（`identities_dismiss_suggestion { accountId, address }`，存入 `identity_suggestion_dismissals`，随账号删除）。从不自动添加。
 
 ### 9.5 数据（迁移 v47）
 
 - `accounts` 增加 `reply_to TEXT`（可空）和 `bcc TEXT NOT NULL DEFAULT '[]'`。升级时已有主地址的回复地址为空，自动密送为空列表。
-- `sender_identities` 增加 `bcc TEXT NOT NULL DEFAULT '[]'`（JSON 数组）。通配地址仍存在 `address` 列（`*@domain`），沿用原唯一索引。
+- `sender_identities` 增加 `bcc TEXT NOT NULL DEFAULT '[]'`（JSON 数组）。通配地址仍存在 `address` 列（`*@domain`），沿用原唯一索引；`is_wildcard INTEGER NOT NULL DEFAULT 0` 只取 0 或 1。升级前的行均为 0，查询和发信按标记判断通配。
 - 新表 `identity_suggestion_dismissals(account_id REFERENCES accounts ON DELETE CASCADE, address, created_at, PRIMARY KEY (account_id, address))`，`address` 存小写。
 
 ### 9.6 接口变化

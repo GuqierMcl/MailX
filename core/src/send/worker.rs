@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use super::Clock;
 use super::schedule::{self, Transition};
 use super::types::{OutboxChanged, OutboxError};
-use crate::accounts::sync_plan::{EwsPlan, SubmitPlan};
+use crate::accounts::sync_plan::{EwsPlan, PlanError, SubmitPlan};
 use crate::accounts::{AccountService, Next, SendAdmission};
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
@@ -376,56 +376,11 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                     () = wake.notified() => {}
                 }
             }
-            Next::Job {
-                job,
-                plan,
-                identities,
-            } => {
+            Next::Job { job, plan } => {
                 let item_id = job.item.id.clone();
                 let outcome = match *plan {
                     Err(error) => Ok(SubmitOutcome::Smtp(plan_failure(&error))),
-                    // The address changed between claiming and planning: the
-                    // snapshot's sender is no longer one of the account's.
-                    Ok(_)
-                        if crate::identities::sender_identity(&identities, &job.envelope.from)
-                            .is_none() =>
-                    {
-                        Err(OutboxError::reason("accountChanged"))
-                    }
-                    Ok(plan) => match read_snapshot(&job).await {
-                        // The frozen bytes are gone or damaged: fail before any
-                        // data goes out, and never rebuild them from the draft.
-                        None => Err(OutboxError::reason("snapshotMissing")),
-                        Some(mime) => {
-                            let hook = data_started(&shared, &service, item_id.clone());
-                            match plan {
-                                SubmitPlan::Ews { plan, .. } => {
-                                    Ok(send_via_ews(&plan, &mime, &job.envelope, hook).await)
-                                }
-                                SubmitPlan::Smtp(plan) => {
-                                    let attempt = smtp::send_with_tls(
-                                        &plan.route,
-                                        &plan.login,
-                                        &job.envelope,
-                                        &mime,
-                                        &shared.config.timeouts,
-                                        &shared.config.tls,
-                                        hook,
-                                    )
-                                    .await;
-                                    let account_id = job.item.account_id.clone();
-                                    let size = attempt.advertised_size;
-                                    blocking(&service, move |service| {
-                                        service.record_smtp_size(&account_id, size);
-                                        Ok(())
-                                    })
-                                    .await
-                                    .ok();
-                                    Ok(SubmitOutcome::Smtp(attempt.outcome))
-                                }
-                            }
-                        }
-                    },
+                    Ok(plan) => send_claimed(&shared, &service, &job, plan).await,
                 };
                 let first_queued = job.retry_started_at;
                 record(
@@ -449,6 +404,59 @@ enum SubmitOutcome {
     Accepted,
     Failed(OutboxError),
     Unknown,
+}
+
+async fn send_claimed(
+    shared: &Arc<Shared>,
+    service: &Arc<Mutex<AccountService>>,
+    job: &ClaimedJob,
+    plan: SubmitPlan,
+) -> Result<SubmitOutcome, OutboxError> {
+    let mime = read_snapshot(job)
+        .await
+        .ok_or_else(|| OutboxError::reason("snapshotMissing"))?;
+    let id = job.item.account_id.clone();
+    let from = job.envelope.from.clone();
+    // Identity edits can commit during the snapshot read.
+    if let Err(error) = blocking(service, move |service| {
+        service.resolve_sender(&id, Some(&from)).map(|_| ())
+    })
+    .await
+    {
+        return match error.code {
+            ErrorCode::SenderUnavailable | ErrorCode::NotFound => {
+                Err(OutboxError::reason("accountChanged"))
+            }
+            _ => Ok(SubmitOutcome::Smtp(plan_failure(&PlanError::Account(
+                error,
+            )))),
+        };
+    }
+    let hook = data_started(shared, service, job.item.id.clone());
+    match plan {
+        SubmitPlan::Ews { plan, .. } => Ok(send_via_ews(&plan, &mime, &job.envelope, hook).await),
+        SubmitPlan::Smtp(plan) => {
+            let attempt = smtp::send_with_tls(
+                &plan.route,
+                &plan.login,
+                &job.envelope,
+                &mime,
+                &shared.config.timeouts,
+                &shared.config.tls,
+                hook,
+            )
+            .await;
+            let account_id = job.item.account_id.clone();
+            let size = attempt.advertised_size;
+            blocking(service, move |service| {
+                service.record_smtp_size(&account_id, size);
+                Ok(())
+            })
+            .await
+            .ok();
+            Ok(SubmitOutcome::Smtp(attempt.outcome))
+        }
+    }
 }
 
 async fn send_via_ews(
