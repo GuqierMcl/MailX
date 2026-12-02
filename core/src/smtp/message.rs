@@ -31,7 +31,35 @@ use crate::mail::MailAddress;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SmtpEnvelope {
     pub from: String,
+    /// Records how the sender was selected, even after the alias is deleted.
+    #[serde(default, rename = "fromWildcard")]
+    pub from_wildcard: bool,
     pub recipients: Vec<String>,
+    /// Automatic blind copies follow this prefix. Older envelopes contain only explicit recipients.
+    #[serde(
+        default,
+        rename = "explicitRecipientCount",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub explicit_recipient_count: Option<usize>,
+}
+
+impl SmtpEnvelope {
+    pub(crate) fn add_auto_bcc(&mut self, bcc: &[String]) -> Result<(), AppError> {
+        let explicit_count = self.recipients.len();
+        for address in bcc {
+            let address = checked_address(address, "identity.bcc")?;
+            if !self
+                .recipients
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(address.as_ref()))
+            {
+                self.explicit_recipient_count.get_or_insert(explicit_count);
+                self.recipients.push(address.to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What is persisted at enqueue time and sent unchanged on every attempt.
@@ -255,6 +283,8 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
         mime: built.formatted(),
         envelope: SmtpEnvelope {
             from: sender_address.to_string(),
+            from_wildcard: false,
+            explicit_recipient_count: None,
             recipients: envelope.to().iter().map(ToString::to_string).collect(),
         },
         message_id: message.message_id.to_owned(),

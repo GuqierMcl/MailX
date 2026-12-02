@@ -24,7 +24,7 @@ const MAX_NAME_CHARS: usize = 200;
 pub struct CreateDraftInput {
     /// Id from accounts_list; choose by emailAddress. Omit for its isDefault account.
     pub account_id: Option<String>,
-    /// One of senderAddresses from accounts_list to send from. Omit for the
+    /// A concrete address matching senderAddresses from accounts_list. Omit for the
     /// account's default address. With accountId omitted, the account that
     /// has this address is used.
     pub sender_address: Option<String>,
@@ -91,7 +91,7 @@ pub struct CreateReplyDraftInput {
     /// The message to answer or forward.
     pub email_id: String,
     pub mode: ReplyMode,
-    /// One of the original account's senderAddresses from accounts_list.
+    /// A concrete address matching the original account's senderAddresses.
     /// Omit to answer from the address the message was sent to, else the
     /// account's default address.
     pub sender_address: Option<String>,
@@ -773,6 +773,8 @@ pub struct ReadDraftOutput {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Number of automatic Bcc addresses configured on the sending identity.
+    pub auto_bcc: usize,
     pub subject: String,
     /// Stored sanitized HTML.
     pub body_html: String,
@@ -801,8 +803,7 @@ pub struct UpdateDraftInput {
     pub subject: Option<String>,
     /// Replaces the HTML body, at most 200000 bytes; sanitized by MailX.
     pub body_html: Option<String>,
-    /// Sends from this one of the draft account's senderAddresses (see
-    /// accounts_list).
+    /// A concrete address matching the draft account's senderAddresses.
     pub sender_address: Option<String>,
 }
 
@@ -945,12 +946,23 @@ fn draft_list(call: &ToolCall<'_>, input: ListDraftsInput) -> Result<ListDraftsO
 fn draft_read(call: &ToolCall<'_>, input: DraftIdInput) -> Result<ReadDraftOutput, ToolError> {
     let draft = load_draft(call, &input.draft_id)?;
     let locked = call.core.draft_locked(&draft.id)?;
+    let auto_bcc = match &draft.sender_address {
+        Some(address) => {
+            let identities = call
+                .core
+                .identities_of(std::slice::from_ref(&draft.account_id))?;
+            crate::identities::sender_identity(&identities, address)
+                .map_or(0, |identity| identity.bcc.len())
+        }
+        None => 0,
+    };
     Ok(ReadDraftOutput {
         sender_email_address: call
             .core
             .draft_sender_email_address(&draft.account_id, draft.sender_address.as_deref())?,
         open: call.draft_open(&draft.id),
         locked,
+        auto_bcc,
         to: draft.to.into_iter().map(Address::from).collect(),
         cc: draft.cc.into_iter().map(Address::from).collect(),
         bcc: draft.bcc.into_iter().map(Address::from).collect(),

@@ -19,7 +19,7 @@ const summary = (id: string, over: Partial<EmailSummary> = {}): EmailSummary => 
   receivedAt: '2026-11-16T08:00:00Z', isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
   to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...over,
 })
-const detail = (id: string): EmailDetail => ({ summary: summary(id), to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] })
+const detail = (id: string): EmailDetail => ({ summary: summary(id), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })
 
 const tool = (over: Partial<ToolActivity> & { settledAt?: number | null; at?: number }): RunTool => ({
   callId: 'k1', name: 'mail_archive', status: 'done', summary: { type: 'done' }, at: 0, settledAt: Date.now(), ...over,

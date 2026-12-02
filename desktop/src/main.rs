@@ -493,6 +493,8 @@ fn main() {
             compose_files::inline_image_preview,
             identities::identities_list,
             identities::identities_save,
+            identities::identities_suggestions,
+            identities::identities_dismiss_suggestion,
             identities::identities_delete,
             identities::identities_set_default,
             signatures::signatures_list,

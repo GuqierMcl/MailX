@@ -9,7 +9,7 @@ import { SenderAddresses } from './sender-addresses'
 const account = exampleAccount({ senderName: '林薇' })
 const primary: SenderIdentity = {
   id: null, accountId: account.id, address: account.emailAddress, senderName: '林薇', replyTo: null,
-  signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
+  signature: { mode: 'followAccount' }, bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
 }
 const sales: SenderIdentity = {
   ...primary, id: 'alias-1', address: 'sales@example.com', senderName: null, replyTo: 'team@example.com', isPrimary: false, isDefault: false,

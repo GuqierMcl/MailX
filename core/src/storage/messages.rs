@@ -894,6 +894,7 @@ impl Storage {
             summary,
             to: decode(&to)?,
             cc: decode(&cc)?,
+            received_as: None,
             reply_to: decode(&reply_to)?,
             body,
             body_failure,
@@ -954,6 +955,7 @@ impl Storage {
             summary,
             to: addresses(parsed.to()),
             cc: addresses(parsed.cc()),
+            received_as: None,
             reply_to: addresses(parsed.reply_to()),
             body: Some(EmailBody {
                 text: rendered.plain_text,

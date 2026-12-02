@@ -312,6 +312,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_identities", "identity_signatures"],
         sql: include_str!("migrations/0046_sender_identities.sql"),
     },
+    Migration {
+        version: 47,
+        description: "alias auto-Bcc and dismissed sending address suggestions",
+        required_tables: &["sender_identities", "identity_suggestion_dismissals"],
+        sql: include_str!("migrations/0047_identity_bcc_and_suggestions.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -756,10 +762,56 @@ mod tests {
     }
 
     #[test]
+    fn v47_preserves_existing_aliases_and_starts_with_no_auto_bcc() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(46)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO sender_identities(id,account_id,address,is_default,created_at,updated_at)
+             VALUES ('alias','a','sales@example.org',1,'t','t');
+             INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('b',1,'Team','me@team.org','src-b','t','t');
+             INSERT INTO sender_identities(id,account_id,address,is_default,created_at,updated_at)
+             VALUES ('pattern','b','*@team.org',1,'t','t');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let bcc: String = db
+            .query_row(
+                "SELECT bcc FROM sender_identities WHERE id='alias' AND is_default=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bcc, "[]");
+        assert!(
+            !db.query_row(
+                "SELECT is_default FROM sender_identities WHERE id='pattern'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        );
+        db.execute(
+            "INSERT INTO identity_suggestion_dismissals VALUES ('a','old@example.org','t')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO identity_suggestion_dismissals VALUES ('a','old@example.org','later')",
+                [],
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 46);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 47);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1675,7 +1727,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            46
+            47
         );
     }
 

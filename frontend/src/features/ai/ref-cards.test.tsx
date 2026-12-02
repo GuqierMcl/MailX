@@ -16,7 +16,7 @@ const summary = (over: Partial<EmailSummary> = {}): EmailSummary => ({
   receivedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready',
   pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...over,
 })
-const detail = (over: Partial<EmailSummary> = {}): EmailDetail => ({ summary: summary(over), to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] })
+const detail = (over: Partial<EmailSummary> = {}): EmailDetail => ({ summary: summary(over), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })
 const folder = (over: Partial<Folder> = {}): Folder => ({
   id: FOLDER, accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, archivedUnreadCount: 0, ...over,
 })

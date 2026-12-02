@@ -71,7 +71,7 @@ describe('body failure guidance', () => {
         from: { name: null, address: 'synthetic@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
         isRead: false, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', preview: '',
       },
-      to: [], cc: [], replyTo: [], attachments: [], body: null, bodyFailure,
+      to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, body: null, bodyFailure,
     }
     const onDownload = vi.fn()
     const client = testClient([account])
@@ -102,7 +102,7 @@ describe('local-only sent copy', () => {
         isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [{ name: null, address: 'you@example.com' }], total: 1 }, localOnly, archived: false,
         hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
       },
-      to: [{ name: null, address: 'you@example.com' }], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, bodyFailure: null,
+      to: [{ name: null, address: 'you@example.com' }], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
     }
   }
   function mount(email: EmailDetail, extra: { onRemoveLocal?: (e: EmailDetail['summary']) => void, onRespond?: () => void } = {}) {
@@ -150,7 +150,7 @@ describe('local archive button', () => {
         isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived,
         hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
       },
-      to: [], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, bodyFailure: null,
+      to: [], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
     }
   }
   function mount(email: EmailDetail, onArchive?: () => void) {

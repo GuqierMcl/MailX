@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     AppError, ErrorCode,
+    identities::{SenderIdentity, sender_identity},
     send::clock::stamp,
     send::types::{
         DraftChange, DraftChanged, OutboxError, OutboxItem, OutboxResolution, OutboxState,
@@ -30,6 +31,10 @@ const COLUMNS: &str = "id, draft_id, account_id, message_id, subject, recipients
 /// A draft is held by the queue while one of its items is in flight, waiting,
 /// or an `unknown` the user has not settled.
 const LIVE: &str = "(state IN ('queued', 'sending') OR (state = 'unknown' AND resolution IS NULL))";
+
+/// Filters json_each(envelope, '$.recipients') j to the draft's recipients.
+/// Before automatic Bcc every envelope recipient was explicit.
+pub(super) const EXPLICIT_RECIPIENT: &str = "j.key < COALESCE(json_extract(envelope, '$.explicitRecipientCount'), json_array_length(envelope, '$.recipients'))";
 
 pub(crate) struct NewOutbox<'a> {
     pub id: &'a str,
@@ -546,7 +551,7 @@ impl Storage {
     pub(crate) fn fail_changed_sender(
         &mut self,
         account_id: &str,
-        own_addresses: &[String],
+        identities: &[SenderIdentity],
         now: DateTime<Utc>,
     ) -> Result<Vec<Changed>, AppError> {
         let tx = self.db.transaction()?;
@@ -563,10 +568,7 @@ impl Storage {
         let mut changed = Vec::new();
         for (id, envelope) in queued {
             let envelope: SmtpEnvelope = decode(&envelope)?;
-            if own_addresses
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(&envelope.from))
-            {
+            if sender_identity(identities, &envelope.from).is_some() {
                 continue;
             }
             let error = OutboxError::reason("accountChanged");

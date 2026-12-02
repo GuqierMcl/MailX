@@ -2,13 +2,27 @@
 //! user added (docs/architecture/identities.md).
 mod pick;
 
-pub(crate) use pick::{delivery_addresses, is_own, pick};
+pub(crate) use pick::{delivery_addresses, is_own, pick, sender_identity, without_tag};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Most aliases one account can have.
 pub const MAX_IDENTITIES_PER_ACCOUNT: usize = 100;
+
+/// A sender seen in the account's synced Sent mail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentitySuggestion {
+    pub account_id: String,
+    pub address: String,
+    pub count: u32,
+    pub last_sent_at: String,
+}
+
+pub(crate) fn valid_sender_address(address: &str) -> bool {
+    !address.contains('*') && crate::drafts::validate::valid_address(address)
+}
 
 /// Which signature a new draft from this address starts with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -39,6 +53,8 @@ pub struct SenderIdentity {
     pub sender_name: Option<String>,
     /// Written as `Reply-To` when set. Always `null` on the primary address.
     pub reply_to: Option<String>,
+    pub bcc: Vec<String>,
+    pub is_wildcard: bool,
     /// Always `followAccount` on the primary address.
     pub signature: IdentitySignature,
     /// Left out of the composer's list (still used for replies).
@@ -46,6 +62,16 @@ pub struct SenderIdentity {
     pub is_primary: bool,
     /// The address new mail from this account starts with.
     pub is_default: bool,
+}
+
+impl SenderIdentity {
+    pub(crate) fn concrete_address(&self, candidate: &str) -> String {
+        if self.is_wildcard {
+            candidate.trim().to_owned()
+        } else {
+            self.address.clone()
+        }
+    }
 }
 
 /// Adds an alias (no `id`) or changes one.
@@ -63,6 +89,9 @@ pub struct SaveIdentityRequest {
     #[serde(default)]
     #[ts(optional)]
     pub reply_to: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub bcc: Option<Vec<String>>,
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<IdentitySignature>,
@@ -85,4 +114,6 @@ pub(crate) struct ResolvedSender {
     pub address: String,
     pub name: Option<String>,
     pub reply_to: Option<String>,
+    pub bcc: Vec<String>,
+    pub is_wildcard: bool,
 }

@@ -167,7 +167,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
     {
       id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-      signature: { mode: 'followAccount' } as IdentitySignature, hidden: false, isPrimary: true,
+      signature: { mode: 'followAccount' } as IdentitySignature, bcc: [], isWildcard: false, hidden: false, isPrimary: true,
       isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
     },
     ...aliases.filter((alias) => alias.accountId === account.id).map(clone),
@@ -1427,7 +1427,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const replyTo = request.replyTo?.trim() || null
       if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) throw invalid('replyTo')
       const fields = {
-        address, senderName: request.senderName?.trim() || null, replyTo,
+        address, senderName: request.senderName?.trim() || null, replyTo, bcc: request.bcc ?? [], isWildcard: address.startsWith('*@'),
         signature: request.signature ?? { mode: 'followAccount' as const }, hidden: request.hidden ?? false,
       }
       if (request.id) {
@@ -2447,6 +2447,7 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       replyTo: [],
       body: { text: seed.text, hasHtml: (htmlFirst && index === 0) || seed.html === true, truncated: false, remoteImagesBlocked: htmlFirst && index === 0 ? 1 : 0 },
       bodyFailure: null,
+      receivedAs: null,
       attachments: (seed.attachments ?? []).map(([filename, mimeType, size], position) => ({
         id: `${id}-attachment-${position + 1}`,
         filename,

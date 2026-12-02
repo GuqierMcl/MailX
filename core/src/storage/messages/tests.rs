@@ -1,4 +1,5 @@
 mod contacts;
+mod identity_suggestions;
 mod sent_identity;
 mod threading;
 use std::sync::Arc;

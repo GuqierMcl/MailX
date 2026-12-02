@@ -28,7 +28,7 @@ const page = (items: EmailSummary[]): EmailPage => ({
 })
 
 const detail = (summary: EmailSummary): EmailDetail => ({
-  summary, to: summary.to.addresses, cc: [], replyTo: [], attachments: [], bodyFailure: null,
+  summary, to: summary.to.addresses, cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
   body: { text: '会议室已订好', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
 })
 

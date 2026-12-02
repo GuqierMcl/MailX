@@ -1515,6 +1515,7 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
             serde_json::from_value(json!({
                 "accountId": account.id, "address": "Sales@Example.net",
                 "senderName": "Lin Sales", "replyTo": "team@example.net",
+                "bcc": ["archive@example.org"],
             }))
             .unwrap(),
         )
@@ -1534,6 +1535,7 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
         .unwrap();
     assert_eq!(draft.sender_address.as_deref(), Some("Sales@Example.net"));
     let item = fx.queue(&draft, 0);
+    assert_eq!(item.recipients, ["li@example.org"]);
     let done = fx.reaches(&item.id, OutboxState::Accepted).await;
     assert!(
         done.message_id.ends_with("@Example.net>"),
@@ -1543,10 +1545,15 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
     let log = seen.lock().unwrap().log.clone();
     assert!(
         log.iter()
+            .any(|entry| entry == "RCPT TO:<archive@example.org>")
+    );
+    assert!(
+        log.iter()
             .any(|entry| entry.starts_with("MAIL FROM:<Sales@Example.net>")),
         "{log:?}"
     );
     let mime = fx.core.outbox_mime_for_tests(&item.id);
+    assert!(!String::from_utf8_lossy(&mime).contains("archive@example.org"));
     let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
     let from = parsed.from().unwrap().first().unwrap();
     assert_eq!(from.address(), Some("Sales@Example.net"));
@@ -1558,6 +1565,7 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
     let primary = fx.draft(&account);
     assert_eq!(primary.sender_address, None);
     let item = fx.queue(&primary, 0);
+    assert_eq!(item.recipient_count, 1);
     fx.reaches(&item.id, OutboxState::Accepted).await;
     let mime = fx.core.outbox_mime_for_tests(&item.id);
     let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
@@ -1627,4 +1635,80 @@ async fn a_removed_alias_is_not_sent_from() {
     let failed = fx.reaches(&item.id, OutboxState::Failed).await;
     assert_eq!(failed.error.unwrap().reason, "accountChanged");
     assert_eq!(connections(&seen), 0);
+
+    let list = save("*@company.test");
+    let draft = with_alias("staff@company.test");
+    let item = fx.queue(&draft, 30);
+    fx.core
+        .identity_delete(&alias_id(&list, "*@company.test"))
+        .unwrap();
+    fx.clock.advance(Duration::from_secs(60));
+    let failed = fx.reaches(&item.id, OutboxState::Failed).await;
+    assert_eq!(failed.error.unwrap().reason, "accountChanged");
+    assert!(!fx.core.draft_locked(&draft.id).unwrap());
+    assert_eq!(connections(&seen), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wildcard_auto_bcc_is_frozen_and_deduplicated_in_the_envelope_only() {
+    let fx = fixture();
+    let (port, seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let list = fx.core.identity_save(serde_json::from_value(json!({
+        "accountId": account.id, "address": "*@Example.net",
+        "senderName": "Support", "replyTo": "desk@example.net",
+        "bcc": ["TO@example.org", "CC@example.org", "BCC@example.org", "archive@example.org"]
+    })).unwrap()).unwrap();
+    let draft = fx
+        .core
+        .draft_create(
+            serde_json::from_value(json!({
+                "accountId": account.id, "senderAddress": "Support@Example.net",
+                "to": [{"address": "to@example.org"}], "cc": [{"address": "cc@example.org"}],
+                "bcc": [{"address": "bcc@example.org"}], "subject": "hi", "bodyHtml": "hello",
+                "clientMutationId": id(),
+            }))
+            .unwrap(),
+            "",
+        )
+        .unwrap();
+    let item = fx.queue(&draft, 30);
+    assert_eq!(fx.core.get_draft(&draft.id).unwrap(), draft);
+    assert_eq!(item.recipient_count, 4);
+    assert_eq!(
+        item.recipients,
+        ["to@example.org", "cc@example.org", "bcc@example.org"]
+    );
+    fx.core.identity_save(serde_json::from_value(json!({
+        "accountId": account.id, "id": list.iter().find(|identity| identity.is_wildcard).unwrap().id,
+        "address": "*@example.net", "bcc": ["changed@example.org"]
+    })).unwrap()).unwrap();
+    fx.clock.advance(Duration::from_secs(60));
+    fx.reaches(&item.id, OutboxState::Accepted).await;
+    let mime = fx.core.outbox_mime_for_tests(&item.id);
+    let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
+    let from = parsed.from().unwrap().first().unwrap();
+    assert_eq!(from.address(), Some("Support@Example.net"));
+    assert_eq!(from.name(), Some("Support"));
+    assert_eq!(
+        parsed.reply_to().unwrap().first().unwrap().address(),
+        Some("desk@example.net")
+    );
+    assert!(parsed.bcc().is_none());
+    assert!(!String::from_utf8_lossy(&mime).contains("archive@example.org"));
+    let log = seen.lock().unwrap();
+    let recipients: Vec<_> = log
+        .log
+        .iter()
+        .filter(|line| line.starts_with("RCPT TO:"))
+        .collect();
+    assert_eq!(
+        recipients,
+        [
+            "RCPT TO:<to@example.org>",
+            "RCPT TO:<cc@example.org>",
+            "RCPT TO:<bcc@example.org>",
+            "RCPT TO:<archive@example.org>"
+        ]
+    );
 }

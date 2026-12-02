@@ -357,6 +357,8 @@ pub struct EmailDetail {
     pub summary: EmailSummary,
     pub to: Vec<MailAddress>,
     pub cc: Vec<MailAddress>,
+    /// The alias that received the message, when one matched its headers.
+    pub received_as: Option<String>,
     pub reply_to: Vec<MailAddress>,
     /// `None` until `summary.body_state` is `ready`.
     pub body: Option<EmailBody>,

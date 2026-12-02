@@ -31,7 +31,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
 }
 
 function detail(summary: EmailSummary): EmailDetail {
-  return { summary, to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] }
+  return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
 function page(items: EmailSummary[] = [], nextCursor: string | null = null, headersComplete = true): EmailPage {

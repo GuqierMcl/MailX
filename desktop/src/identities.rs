@@ -1,6 +1,8 @@
 //! Desktop IPC commands for an account's sending addresses (aliases),
 //! docs/architecture/identities.md.
-use mailx_core::{ApiResult, SaveIdentityRequest, SenderIdentity, SetDefaultIdentityRequest};
+use mailx_core::{
+    ApiResult, IdentitySuggestion, SaveIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
@@ -34,6 +36,46 @@ struct RequestArgs<T> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct IdArgs {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DismissArgs {
+    account_id: String,
+    address: String,
+}
+
+#[tauri::command]
+pub(crate) async fn identities_suggestions(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<Vec<IdentitySuggestion>>, ()> {
+    let result = match authorize(&window, "identities_suggestions") {
+        Ok(_) => state.run(|core| core.identities_suggestions()).await,
+        Err(error) => Err(error),
+    };
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_dismiss_suggestion(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<IdentitySuggestion>>, ()> {
+    let parsed = authorize(&window, "identities_dismiss_suggestion")
+        .and_then(|_| parse::<DismissArgs>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    core.identities_dismiss_suggestion(&args.account_id, &args.address)
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    Ok(respond(result))
 }
 
 #[tauri::command]

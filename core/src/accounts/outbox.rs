@@ -10,6 +10,7 @@ use crate::{
     AppError, Draft, ErrorCode,
     accounts::sync_plan::{PlanError, SubmitPlan},
     drafts::body::{outgoing_body, referenced_cids},
+    identities::{ResolvedSender, SenderIdentity},
     send::types::*,
     smtp::{
         attachment::{AttachmentData, InlineImageData},
@@ -32,9 +33,7 @@ pub(crate) enum Next {
     Job {
         job: Box<ClaimedJob>,
         plan: Box<Result<SubmitPlan, PlanError>>,
-        /// The account's sending addresses (lowercased) when the plan was
-        /// made; the snapshot's envelope sender must still be one of them.
-        own_addresses: Vec<String>,
+        identities: Vec<SenderIdentity>,
     },
 }
 
@@ -85,9 +84,7 @@ pub(crate) enum SendPlan {
 /// Everything needed to build the snapshot without holding the store lock.
 pub(crate) struct SendBuild {
     draft: Draft,
-    address: String,
-    name: Option<String>,
-    reply_to: Option<String>,
+    sender: ResolvedSender,
     message_id: String,
     canonical: String,
     files: Vec<AttachmentFile>,
@@ -97,6 +94,7 @@ pub(crate) struct SendBuild {
 /// Phase two: the MIME bytes, already written to the blob store.
 pub(crate) struct Frozen {
     built: BuiltMessage,
+    recipients_preview: Vec<String>,
     snapshot: StoredBlob,
     /// Plain-text excerpt of the frozen message (sending.md section 9.2).
     preview: String,
@@ -145,16 +143,20 @@ impl SendBuild {
             draft.body_html = body.html;
             draft.body_text = body.text;
         }
-        let built = build(&OutgoingMessage {
-            sender_address: &self.address,
-            sender_name: self.name.as_deref(),
-            reply_to: self.reply_to.as_deref(),
+        let mut built = build(&OutgoingMessage {
+            sender_address: &self.sender.address,
+            sender_name: self.sender.name.as_deref(),
+            reply_to: self.sender.reply_to.as_deref(),
             draft: &draft,
             message_id: &self.message_id,
             date: local_now(),
             attachments: &attachments,
             inline_images: &inline_images,
         })?;
+        // Previews also go to MCP. Only explicitly addressed recipients appear there.
+        let recipients_preview = built.envelope.recipients.iter().take(3).cloned().collect();
+        built.envelope.from_wildcard = self.sender.is_wildcard;
+        built.envelope.add_auto_bcc(&self.sender.bcc)?;
         let snapshot = self.blobs.put(&built.mime)?;
         // Same rule as a downloaded message's list preview.
         let rendered = render(&built.mime, &self.message_id).ok();
@@ -169,6 +171,7 @@ impl SendBuild {
         .unwrap_or(u32::MAX);
         Ok(Frozen {
             built,
+            recipients_preview,
             snapshot,
             preview,
             attachment_count,
@@ -250,7 +253,6 @@ impl AccountService {
         }
         // The draft's sending address must still be one of the account's.
         let sender = self.resolve_sender(&draft.account_id, draft.sender_address.as_deref())?;
-        let (address, name, reply_to) = (sender.address, sender.name, sender.reply_to);
         // Only what will be sent counts: regular attachments and the inline
         // images the body references. A reference without a row is dropped
         // from the sent body in `freeze`.
@@ -277,12 +279,10 @@ impl AccountService {
         if total > policy.max_total_bytes {
             return Err(AppError::new(ErrorCode::AttachmentTooLarge));
         }
-        let message_id = new_message_id(&address)?;
+        let message_id = new_message_id(&sender.address)?;
         Ok(SendPlan::Build(Box::new(SendBuild {
             draft,
-            address,
-            name,
-            reply_to,
+            sender,
             message_id,
             canonical,
             files,
@@ -320,13 +320,12 @@ impl AccountService {
         }
         let Frozen {
             built,
+            recipients_preview,
             snapshot,
             preview,
             attachment_count,
         } = frozen;
         let draft = &build.draft;
-        let recipients_preview: Vec<String> =
-            built.envelope.recipients.iter().take(3).cloned().collect();
         let id = new_id();
         let item = self.storage.insert_outbox(&NewOutbox {
             id: &id,
@@ -576,8 +575,8 @@ impl AccountService {
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<Step, AppError> {
-        match self.storage.account_sender(account_id) {
-            Ok(_) => {}
+        let identities = match self.storage.identities_of_account(account_id) {
+            Ok(identities) => identities,
             Err(error) if error.code == ErrorCode::NotFound => {
                 return Ok(Step {
                     changed: Vec::new(),
@@ -585,11 +584,10 @@ impl AccountService {
                 });
             }
             Err(error) => return Err(error),
-        }
-        let own_addresses = self.storage.own_addresses(Some(&[account_id.to_owned()]))?;
+        };
         let mut changed = self
             .storage
-            .fail_changed_sender(account_id, &own_addresses, now)?;
+            .fail_changed_sender(account_id, &identities, now)?;
         let (claim, claimed) = self.storage.claim_next(account_id, now)?;
         changed.extend(claimed);
         let next = match claim {
@@ -599,7 +597,7 @@ impl AccountService {
                 Next::Job {
                     job,
                     plan: Box::new(plan),
-                    own_addresses,
+                    identities,
                 }
             }
         };
@@ -770,6 +768,137 @@ mod tests {
 
     fn is_job(step: &Step) -> bool {
         matches!(step.next, Next::Job { .. })
+    }
+
+    #[test]
+    fn alias_envelopes_freeze_auto_bcc_and_only_wildcard_sends_enter_own_address_history() {
+        for (alias, sender, wildcard) in [
+            ("*@example.org", "Desk@example.org", true),
+            ("Desk@example.org", "Desk@example.org", false),
+        ] {
+            let directory = TempDir::new().unwrap();
+            let mut service = service(&directory);
+            let account_id = account(&mut service, "primary@example.net");
+            let list = service.identity_save(serde_json::from_value(json!({
+                "accountId": account_id, "address": alias,
+                "bcc": ["TO@EXAMPLE.NET", "copy@example.net", "Bcc@example.net", "archive@example.net"],
+            })).unwrap()).unwrap();
+            let alias_id = list
+                .iter()
+                .find(|identity| !identity.is_primary)
+                .unwrap()
+                .id
+                .as_deref()
+                .unwrap();
+            let create = |service: &mut AccountService| {
+                service.draft_create(serde_json::from_value(json!({
+                "accountId": account_id, "senderAddress": sender,
+                "to": [{"address": "to@example.net"}], "cc": [{"address": "copy@example.net"}],
+                "bcc": [{"address": "bcc@example.net"}], "subject": "hi", "bodyHtml": "hello",
+                "clientMutationId": id(),
+            })).unwrap(), "", crate::drafts::types::DraftOrigin::User).unwrap()
+            };
+            let draft = create(&mut service);
+            let (item, _) = service.queue_send(&request(&draft), 0, t0()).unwrap();
+            assert_eq!(service.get_draft(&draft.id).unwrap(), draft);
+            service
+                .identity_save(
+                    serde_json::from_value(json!({
+                        "accountId": account_id, "id": alias_id, "address": alias, "bcc": [],
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            let Next::Job { job, .. } = service.outbox_step(&account_id, t0()).unwrap().next else {
+                panic!("the configured sender must be claimable")
+            };
+            assert_eq!(job.envelope.from, sender);
+            assert_eq!(job.envelope.from_wildcard, wildcard);
+            assert_eq!(
+                job.envelope.recipients,
+                [
+                    "to@example.net",
+                    "copy@example.net",
+                    "bcc@example.net",
+                    "archive@example.net"
+                ]
+            );
+            let raw = service.outbox_mime(&item.id).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("archive@example.net"));
+            assert!(
+                mail_parser::MessageParser::default()
+                    .parse(&raw)
+                    .unwrap()
+                    .bcc()
+                    .is_none()
+            );
+            let owned = |service: &AccountService| {
+                service
+                    .storage
+                    .own_addresses(Some(std::slice::from_ref(&account_id)))
+                    .unwrap()
+            };
+            assert_eq!(owned(&service).contains(&sender.to_lowercase()), !wildcard);
+            service
+                .outbox_accept(
+                    &item.id,
+                    &ServerReplyInfo {
+                        code: Some(250),
+                        text: "ok".into(),
+                    },
+                    t0(),
+                )
+                .unwrap()
+                .unwrap();
+
+            service
+                .storage
+                .db
+                .execute(
+                    "INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name,
+                 role, selectable, attributes, unread_count, total_count, synced_at)
+                 SELECT 'sent', id, mailbox_source_id, 'Sent', 'Sent', 'sent', 1, '[]', 0, 0, ''
+                 FROM accounts WHERE id = ?1",
+                    [&account_id],
+                )
+                .unwrap();
+            assert!(service.mail_contacts("archive", None).unwrap().is_empty());
+            assert_eq!(service.mail_contacts("bcc", None).unwrap().len(), 1);
+            let recipients = [
+                "archive@example.net".to_owned(),
+                "bcc@example.net".to_owned(),
+            ];
+            assert_eq!(
+                service
+                    .storage
+                    .known_correspondents(&account_id, &recipients)
+                    .unwrap(),
+                ["bcc@example.net"]
+            );
+            assert_eq!(
+                service.storage.overview_sent_to(&recipients).unwrap(),
+                ["bcc@example.net"]
+            );
+            let overview = service
+                .storage
+                .overview_sent_recipients("2026-01", "2027-01")
+                .unwrap();
+            assert_eq!(overview.len(), 3);
+            assert!(overview.iter().all(|r| r.address != "archive@example.net"));
+
+            let pending = create(&mut service);
+            let (pending_item, _) = service.queue_send(&request(&pending), 30, t0()).unwrap();
+            service.identity_delete(alias_id).unwrap();
+            assert_eq!(owned(&service).contains(&sender.to_lowercase()), wildcard);
+            let step = service.outbox_step(&account_id, t0() + secs(30)).unwrap();
+            assert!(matches!(step.next, Next::Wait(None)));
+            assert_eq!(step.changed.len(), 1);
+            let failed = &step.changed[0].item;
+            assert_eq!(failed.id, pending_item.id);
+            assert_eq!(failed.state, OutboxState::Failed);
+            assert_eq!(failed.error.as_ref().unwrap().reason, "accountChanged");
+            assert!(!service.draft_locked(&pending.id).unwrap());
+        }
     }
 
     #[test]

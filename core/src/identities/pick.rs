@@ -1,5 +1,6 @@
 //! Which of an account's addresses a reply or forward is sent from
 //! (identities.md section 5). Pure functions; no storage.
+use super::{SenderIdentity, valid_sender_address};
 use mail_parser::{HeaderValue, MessageParser};
 
 /// Headers that name the address a message was delivered to, in the order
@@ -10,46 +11,92 @@ const DELIVERY_HEADERS: [&str; 3] = ["Delivered-To", "X-Original-To", "Envelope-
 /// `Delivered-To` lines after several forwards.
 const MAX_DELIVERY_ADDRESSES: usize = 20;
 
-/// `local+tag@domain` → `local@domain`, lowercased. `None` when the address
-/// has no tag.
-fn without_tag(address: &str) -> Option<String> {
+/// Preserve the spelling of the concrete address when removing a tag.
+pub(crate) fn without_tag(address: &str) -> Option<String> {
     let (local, domain) = address.rsplit_once('@')?;
     let (base, _) = local.split_once('+')?;
-    (!base.is_empty()).then(|| format!("{base}@{domain}").to_ascii_lowercase())
+    (!base.is_empty()).then(|| format!("{base}@{domain}"))
 }
 
-/// The own address `candidate` is, if any: exactly (case-insensitively),
-/// else once its `+tag` is removed. Returns the own address as spelled there.
-fn matching<'a>(own: &'a [String], candidate: &str) -> Option<&'a str> {
-    let candidate = candidate.trim();
-    if let Some(found) = own
-        .iter()
-        .find(|address| address.eq_ignore_ascii_case(candidate))
-    {
-        return Some(found);
+/// The account's identity that authorizes this concrete sender. Storage
+/// returns the primary first. A concrete alias always beats a wildcard.
+pub(crate) fn sender_identity<'a>(
+    identities: &'a [SenderIdentity],
+    address: &str,
+) -> Option<&'a SenderIdentity> {
+    let address = address.trim();
+    if address.contains('*') {
+        return None;
     }
-    let base = without_tag(candidate)?;
-    own.iter()
-        .find(|address| address.to_ascii_lowercase() == base)
-        .map(String::as_str)
+    if let Some(identity) = identities
+        .iter()
+        .find(|i| i.address.eq_ignore_ascii_case(address))
+    {
+        return Some(identity);
+    }
+    if !valid_sender_address(address) {
+        return None;
+    }
+    let (_, domain) = address.split_once('@')?;
+    identities.iter().find(|i| {
+        i.is_wildcard
+            && i.address
+                .strip_prefix("*@")
+                .is_some_and(|d| d.eq_ignore_ascii_case(domain))
+    })
 }
 
 /// Whether `address` is one of `own`, also as a `+tag` sub-address.
 pub(crate) fn is_own(own: &[String], address: &str) -> bool {
-    matching(own, address).is_some()
+    let address = address.trim();
+    let base = without_tag(address);
+    own.iter().any(|a| {
+        a.eq_ignore_ascii_case(address)
+            || base
+                .as_ref()
+                .is_some_and(|base| a.eq_ignore_ascii_case(base))
+    })
 }
 
-/// The own address to answer from: the sender when the message is the
-/// user's own, else the first of `recipients` (To, Cc, then delivery headers)
-/// that is one. `None` leaves the choice to the account default.
+fn candidate_match<'a>(
+    identities: &'a [SenderIdentity],
+    address: &str,
+) -> Option<(&'a SenderIdentity, String)> {
+    let address = address.trim();
+    let direct = sender_identity(identities, address);
+    if let Some(exact) = direct.filter(|i| !i.is_wildcard) {
+        return Some((exact, address.to_owned()));
+    }
+    if !valid_sender_address(address) {
+        return None;
+    }
+    if let Some(base) = without_tag(address) {
+        return sender_identity(identities, &base).map(|i| (i, base));
+    }
+    direct.map(|i| (i, address.to_owned()))
+}
+
+/// Follow up from the original sender first. Across recipients, any
+/// concrete match (including a sub-address) wins over the first wildcard.
 pub(crate) fn pick<'a, 'b>(
-    own: &'a [String],
+    identities: &'a [SenderIdentity],
     from: Option<&'b str>,
     recipients: impl IntoIterator<Item = &'b str>,
-) -> Option<&'a str> {
-    from.into_iter()
-        .chain(recipients)
-        .find_map(|candidate| matching(own, candidate))
+) -> Option<(&'a SenderIdentity, String)> {
+    if let Some(found) = from.and_then(|address| candidate_match(identities, address)) {
+        return Some(found);
+    }
+    let mut wildcard = None;
+    for (identity, address) in recipients
+        .into_iter()
+        .filter_map(|a| candidate_match(identities, a))
+    {
+        if !identity.is_wildcard {
+            return Some((identity, address));
+        }
+        wildcard.get_or_insert((identity, address));
+    }
+    wildcard
 }
 
 /// Addresses from `Delivered-To`, `X-Original-To` and `Envelope-To`, in that
@@ -101,15 +148,28 @@ pub(crate) fn delivery_addresses(raw: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn own() -> Vec<String> {
-        vec!["me@example.com".into(), "Sales@Example.com".into()]
+    fn identity(address: &str) -> SenderIdentity {
+        SenderIdentity {
+            id: None,
+            account_id: String::new(),
+            address: address.into(),
+            sender_name: None,
+            reply_to: None,
+            bcc: vec![],
+            is_wildcard: false,
+            signature: Default::default(),
+            hidden: false,
+            is_primary: false,
+            is_default: false,
+        }
     }
 
     #[test]
     fn the_sender_comes_first_then_recipients_in_order() {
-        let own = own();
+        let own = [identity("me@example.com"), identity("Sales@Example.com")];
         assert_eq!(
-            pick(&own, Some("me@example.com"), ["sales@example.com"]),
+            pick(&own, Some("me@example.com"), ["sales@example.com"])
+                .map(|(i, _)| i.address.as_str()),
             Some("me@example.com")
         );
         assert_eq!(
@@ -117,7 +177,8 @@ mod tests {
                 &own,
                 Some("friend@other.org"),
                 ["x@y.z", "SALES@example.com"]
-            ),
+            )
+            .map(|(i, _)| i.address.as_str()),
             Some("Sales@Example.com")
         );
         assert_eq!(pick(&own, Some("friend@other.org"), ["x@y.z"]), None);
@@ -125,15 +186,16 @@ mod tests {
 
     #[test]
     fn a_plus_sub_address_matches_its_base_but_an_exact_alias_wins() {
-        let own = vec!["me@example.com".into(), "me+news@example.com".into()];
+        let own = [identity("me@example.com"), identity("me+news@example.com")];
         assert_eq!(
-            pick(&own, None, ["me+shop@example.com"]),
+            pick(&own, None, ["me+shop@example.com"]).map(|(i, _)| i.address.as_str()),
             Some("me@example.com")
         );
         assert_eq!(
-            pick(&own, None, ["ME+NEWS@example.com"]),
+            pick(&own, None, ["ME+NEWS@example.com"]).map(|(i, _)| i.address.as_str()),
             Some("me+news@example.com")
         );
+        let own = own.map(|i| i.address);
         assert!(is_own(&own, "me+anything@EXAMPLE.com"));
         assert!(!is_own(&own, "+tag@example.com"));
         assert!(!is_own(&own, "someone@example.com"));

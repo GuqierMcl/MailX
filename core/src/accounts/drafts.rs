@@ -248,11 +248,10 @@ impl AccountService {
         request: &CreateDraftFromRequest,
         detail: &EmailDetail,
         headers: &SourceHeaders,
-        own: &[String],
+        identities: &[crate::SenderIdentity],
     ) -> Result<Option<String>, AppError> {
-        let account_id = &detail.summary.account_id;
         if let Some(requested) = request.sender_address.as_deref() {
-            return self.draft_sender(account_id, Some(requested));
+            return Self::select_draft_sender(identities, Some(requested));
         }
         let recipients = detail
             .to
@@ -260,9 +259,12 @@ impl AccountService {
             .chain(&detail.cc)
             .map(|entry| entry.address.as_str())
             .chain(headers.delivered_to.iter().map(String::as_str));
-        let matched =
-            crate::identities::pick(own, Some(detail.summary.from.address.as_str()), recipients);
-        self.draft_sender(account_id, matched)
+        if let Some((identity, candidate)) =
+            crate::identities::pick(identities, Some(&detail.summary.from.address), recipients)
+        {
+            return Ok((!identity.is_primary).then(|| identity.concrete_address(&candidate)));
+        }
+        Self::select_draft_sender(identities, None)
     }
 
     /// First half of `create_draft_from`: validate, replay, and gather what
@@ -358,13 +360,16 @@ impl AccountService {
                 locale,
             )
         };
-        let own: Vec<String> = self
+        let identities = self
             .storage
-            .identities_of_account(&detail.summary.account_id)?
+            .identities_of_account(&detail.summary.account_id)?;
+        let sender = self.reply_sender(request, detail, headers, &identities)?;
+        let own: Vec<String> = identities
             .into_iter()
+            .filter(|identity| !identity.is_wildcard)
             .map(|identity| identity.address)
+            .chain(sender.iter().cloned())
             .collect();
-        let sender = self.reply_sender(request, detail, headers, &own)?;
         let Composed {
             content,
             in_reply_to,

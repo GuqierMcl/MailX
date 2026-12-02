@@ -600,7 +600,11 @@ export type AttachmentSummary = { id: string, filename: string, mimeType: string
 
 export type EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number, };
 
-export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>, replyTo: Array<MailAddress>,
+export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>,
+/**
+ * The alias that received the message, when one matched its headers.
+ */
+receivedAs: string | null, replyTo: Array<MailAddress>,
 /**
  * `None` until `summary.body_state` is `ready`.
  */
@@ -1199,7 +1203,7 @@ senderName: string | null,
 /**
  * Written as `Reply-To` when set. Always `null` on the primary address.
  */
-replyTo: string | null,
+replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
 /**
  * Always `followAccount` on the primary address.
  */
@@ -1213,7 +1217,9 @@ hidden: boolean, isPrimary: boolean,
  */
 isDefault: boolean, };
 
-export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, signature?: IdentitySignature, hidden?: boolean, };
+export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
+
+export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
 
 export type SetDefaultIdentityRequest = { accountId: string, identityId: string | null, };
 
@@ -1315,7 +1321,7 @@ senderEmailAddress: string,
  */
 messageId: string, subject: string,
 /**
- * The first few envelope recipients.
+ * The first few explicitly addressed recipients.
  */
 recipients: Array<string>, recipientCount: number, state: OutboxState,
 /**

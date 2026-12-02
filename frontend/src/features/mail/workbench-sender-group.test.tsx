@@ -56,7 +56,7 @@ async function setup() {
     truncated: false,
   })
   client.getEmail.mockImplementation(async (id): Promise<EmailDetail> =>
-    ({ summary: items.find((row) => row.id === id)!, to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] }))
+    ({ summary: items.find((row) => row.id === id)!, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }))
   render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
   await screen.findByRole('list', { name: '邮件列表' })
   await waitFor(() => expect(rows()).toHaveLength(2))

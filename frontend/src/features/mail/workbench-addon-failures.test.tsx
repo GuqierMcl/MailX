@@ -50,7 +50,7 @@ const summary: EmailSummary = {
   to: { addresses: [], total: 0 }, localOnly: false, archived: false,
 }
 const detail: EmailDetail = {
-  summary, to: [], cc: [], replyTo: [], attachments: [], bodyFailure: null,
+  summary, to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
   body: { text: '今天(11月22日)是你的生日', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
 }
 const page: EmailPage = {

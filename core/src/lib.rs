@@ -94,8 +94,8 @@ pub use events::{
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
 pub use identities::{
-    IdentitySignature, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest, SenderIdentity,
-    SetDefaultIdentityRequest,
+    IdentitySignature, IdentitySuggestion, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{

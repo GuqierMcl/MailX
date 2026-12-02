@@ -26,7 +26,7 @@ function mail(id: string, subject: string): EmailSummary {
   }
 }
 const mails = [mail('mail-1', '季度计划'), mail('mail-2', '周会纪要')]
-const detail = (summary: EmailSummary): EmailDetail => ({ summary, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, bodyFailure: null, attachments: [] })
+const detail = (summary: EmailSummary): EmailDetail => ({ summary, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, receivedAs: null, bodyFailure: null, attachments: [] })
 
 const NEW_ID = '11111111-1111-4111-8111-111111111111'
 const REPLY_ID = '22222222-2222-4222-8222-222222222222'

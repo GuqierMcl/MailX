@@ -107,7 +107,7 @@ describe('verification code reader notice', () => {
   it.each([false, true])('uses the expanded message identity for %s HTML body', async (hasHtml) => {
     const verification = controls()
     verification.status = (id) => ready(id)
-    const detail = (id: string): EmailDetail => ({ summary: email({ id, isRead: true, archived: true }), body: { text: 'Body', hasHtml, truncated: false, remoteImagesBlocked: 0 }, bodyFailure: null, to: [], cc: [], replyTo: [], attachments: [] })
+    const detail = (id: string): EmailDetail => ({ summary: email({ id, isRead: true, archived: true }), body: { text: 'Body', hasHtml, truncated: false, remoteImagesBlocked: 0 }, receivedAs: null, bodyFailure: null, to: [], cc: [], replyTo: [], attachments: [] })
     const props = { client: testClient(), email: detail('first'), verification, loading: false, error: null, downloading: false,
       onDownload: vi.fn(), onFlag: vi.fn(), onClose: vi.fn(), onRespond: vi.fn() }
     const { rerender } = render(<TooltipProvider><EmailView {...props} /></TooltipProvider>)

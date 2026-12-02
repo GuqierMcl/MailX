@@ -1,7 +1,7 @@
 //! Sender identities (aliases) and their signature overrides.
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
-use super::{Storage, encode};
+use super::{Storage, decode, encode};
 use crate::{
     AppError, ErrorCode,
     identities::{IdentitySignature, MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity},
@@ -14,6 +14,7 @@ pub(crate) struct IdentityRow<'a> {
     pub address: &'a str,
     pub sender_name: Option<&'a str>,
     pub reply_to: Option<&'a str>,
+    pub bcc: Option<&'a [String]>,
     pub signature: &'a IdentitySignature,
     pub hidden: bool,
     pub now: &'a str,
@@ -52,6 +53,8 @@ impl Storage {
                     address: row.get(1)?,
                     sender_name: row.get(2)?,
                     reply_to: None,
+                    bcc: vec![],
+                    is_wildcard: false,
                     signature: IdentitySignature::FollowAccount,
                     hidden: false,
                     is_primary: true,
@@ -61,27 +64,30 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let mut aliases = self.db.prepare(
             "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
-                    s.is_default, g.mode, g.signature_id
+                    s.is_default, g.mode, g.signature_id, s.bcc
              FROM sender_identities s
              LEFT JOIN identity_signatures g ON g.identity_id = s.id
              WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
              ORDER BY s.created_at, s.rowid",
         )?;
-        let aliases = aliases
-            .query_map([&filter], |row| {
-                Ok(SenderIdentity {
-                    id: Some(row.get(0)?),
-                    account_id: row.get(1)?,
-                    address: row.get(2)?,
-                    sender_name: row.get(3)?,
-                    reply_to: row.get(4)?,
-                    hidden: row.get(5)?,
-                    is_default: row.get(6)?,
-                    signature: signature(row.get(7)?, row.get(8)?),
-                    is_primary: false,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = aliases.query([&filter])?;
+        let mut aliases = Vec::new();
+        while let Some(row) = rows.next()? {
+            let address: String = row.get(2)?;
+            aliases.push(SenderIdentity {
+                id: Some(row.get(0)?),
+                account_id: row.get(1)?,
+                is_wildcard: address.starts_with("*@"),
+                address,
+                bcc: decode(&row.get::<_, String>(9)?)?,
+                sender_name: row.get(3)?,
+                reply_to: row.get(4)?,
+                hidden: row.get(5)?,
+                is_default: row.get(6)?,
+                signature: signature(row.get(7)?, row.get(8)?),
+                is_primary: false,
+            });
+        }
         let mut all = Vec::with_capacity(primaries.len() + aliases.len());
         for primary in primaries {
             let account_id = primary.account_id.clone();
@@ -152,8 +158,8 @@ impl Storage {
             }
             tx.execute(
                 "INSERT INTO sender_identities
-                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at, bcc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
                 params![
                     row.id,
                     row.account_id,
@@ -161,13 +167,21 @@ impl Storage {
                     row.sender_name,
                     row.reply_to,
                     row.hidden,
-                    row.now
+                    row.now,
+                    encode(&row.bcc.unwrap_or_default())?
                 ],
             )?;
         } else {
+            if row.address.starts_with("*@") && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1 AND account_id = ?2 AND is_default)",
+                params![row.id, row.account_id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(AppError::validation("address"));
+            }
             let changed = tx.execute(
                 "UPDATE sender_identities
-                 SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7
+                 SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7, bcc = COALESCE(?8, bcc)
                  WHERE id = ?1 AND account_id = ?2",
                 params![
                     row.id,
@@ -176,7 +190,8 @@ impl Storage {
                     row.sender_name,
                     row.reply_to,
                     row.hidden,
-                    row.now
+                    row.now,
+                    row.bcc.map(|bcc| encode(&bcc)).transpose()?
                 ],
             )?;
             if changed == 0 {
@@ -250,6 +265,13 @@ impl Storage {
             [account_id],
         )?;
         if let Some(identity_id) = identity_id {
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1 AND account_id = ?2 AND instr(address, '*') > 0)",
+                params![identity_id, account_id],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(AppError::validation("identityId"));
+            }
             let changed = tx.execute(
                 "UPDATE sender_identities SET is_default = 1 WHERE id = ?1 AND account_id = ?2",
                 params![identity_id, account_id],
@@ -262,33 +284,8 @@ impl Storage {
         Ok(())
     }
 
-    /// The signature override of the alias `address` of `account_id`:
-    /// `None` follows the account.
-    pub(crate) fn identity_signature(
-        &self,
-        account_id: &str,
-        address: &str,
-    ) -> Result<IdentitySignature, AppError> {
-        let found: Option<(Option<String>, Option<String>)> = self
-            .db
-            .query_row(
-                "SELECT g.mode, g.signature_id
-                 FROM sender_identities s
-                 LEFT JOIN identity_signatures g ON g.identity_id = s.id
-                 WHERE s.account_id = ?1 AND lower(s.address) = lower(?2)",
-                params![account_id, address],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(
-            found.map_or(IdentitySignature::FollowAccount, |(mode, id)| {
-                signature(mode, id)
-            }),
-        )
-    }
-
-    /// Every own address of the given accounts (all when `None`): primary
-    /// addresses and aliases, lowercased and deduplicated.
+    /// A wildcard domain may be shared. Only include concrete addresses
+    /// that an accepted snapshot shows the account has sent from.
     pub(crate) fn own_addresses(
         &self,
         account_ids: Option<&[String]>,
@@ -299,7 +296,12 @@ impl Storage {
              WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))
              UNION
              SELECT lower(address) FROM sender_identities
-             WHERE ?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1))",
+             WHERE instr(address, '*') = 0
+               AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
+             UNION
+             SELECT lower(json_extract(envelope, '$.from')) FROM outbox
+             WHERE state = 'accepted' AND json_extract(envelope, '$.fromWildcard') = 1
+               AND (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))",
         )?;
         let rows = statement
             .query_map([&filter], |row| row.get(0))?

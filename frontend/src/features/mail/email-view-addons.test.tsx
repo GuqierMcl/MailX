@@ -23,7 +23,7 @@ function email(): EmailDetail {
     },
     to: [], cc: [], replyTo: [], attachments: [],
     body: { hasHtml: false, text: '今天(11月22日)是你的生日', truncated: false, remoteImagesBlocked: 0 } as never,
-    bodyFailure: null,
+    receivedAs: null, bodyFailure: null,
   }
 }
 

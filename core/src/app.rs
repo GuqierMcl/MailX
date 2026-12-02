@@ -206,7 +206,8 @@ impl MailxCore {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let service = AccountService::open(path, secrets)?;
+        let mut service = AccountService::open(path, secrets)?;
+        service.diagnostics = events.diagnostics();
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
@@ -340,6 +341,19 @@ impl MailxCore {
     /// Every account's sending addresses (identities.md).
     pub fn identities_list(&self) -> Result<Vec<crate::SenderIdentity>, AppError> {
         self.accounts()?.identities_list()
+    }
+
+    pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?.identities_suggestions()
+    }
+
+    pub fn identities_dismiss_suggestion(
+        &self,
+        account_id: &str,
+        address: &str,
+    ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?
+            .identities_dismiss_suggestion(account_id, address)
     }
 
     /// The one account among `account_ids` that has `address`.
@@ -537,7 +551,8 @@ impl MailxCore {
     }
 
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
-        self.accounts()?.get_email(email_id)
+        let read = self.accounts()?.prepare_email_read(email_id)?;
+        Ok(read.finish())
     }
 
     /// The locally known messages of the email's conversation, oldest first.

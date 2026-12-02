@@ -582,7 +582,7 @@ fn endpoint_keeps_case_and_trailing_slash_and_rejects_unsafe_urls() {
 }
 
 fn frozen() -> (Vec<u8>, SmtpEnvelope) {
-    (b"From: Sender <sender@example.org>\r\nTo: Visible <visible@example.org>\r\nCc: copy@example.org\r\nSubject: Hello\r\nMessage-ID: <frozen@example.org>\r\n\r\nFrozen body\r\n".to_vec(), SmtpEnvelope { from: "sender@example.org".into(), recipients: vec!["visible@example.org".into(), "COPY@example.org".into(), "hidden@example.org".into()] })
+    (b"From: Sender <sender@example.org>\r\nTo: Visible <visible@example.org>\r\nCc: copy@example.org\r\nSubject: Hello\r\nMessage-ID: <frozen@example.org>\r\n\r\nFrozen body\r\n".to_vec(), SmtpEnvelope { from: "sender@example.org".into(), from_wildcard: false, explicit_recipient_count: None, recipients: vec!["visible@example.org".into(), "COPY@example.org".into(), "hidden@example.org".into()] })
 }
 
 #[test]
