@@ -64,6 +64,7 @@ import {
   type ThreadMode,
 } from './conversation-state'
 import { RemoveLocalCopyDialog } from './email-view'
+import { ReceivedAs } from './received-as'
 import { displayName, formatFullTime, formatListTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { LocalOnlyMarker } from './local-only-marker'
@@ -1032,6 +1033,7 @@ function ExpandedCard({
           <div className="break-words">{senderTitle}</div>
           {email.to.length > 0 && <div className="break-words">{t('mail:toLabel')}{addressList(email.to)}</div>}
           {email.cc.length > 0 && <div className="break-words">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+          <ReceivedAs email={email} client={client} />
         </div>
       )}
 

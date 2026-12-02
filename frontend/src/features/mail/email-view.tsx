@@ -30,6 +30,7 @@ import { IconButton } from '@/components/icon-button'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
+import { ReceivedAs } from './received-as'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -307,6 +308,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
               </div>
               {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
               {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+              <ReceivedAs email={email} client={props.client} />
             </div>
             {summary.localOnly && <LocalOnlyMarker />}
             <span ref={setImageDetailsSlot} className="shrink-0 empty:hidden" />

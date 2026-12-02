@@ -14,6 +14,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
+- Send from any address at a configured domain, set reply-to and automatic Bcc per sending address, see which alias received a message, and add aliases suggested by Sent mail. / 可使用已配置域名下的任意地址发信，为每个发件地址设置回复地址和自动密送，查看邮件发给了哪个别名，并从已发送邮件的建议中添加别名。 ([#273](https://github.com/GuqierMcl/MailX/pull/273))
 - Send from your mailbox's aliases: add them under Accounts → Sending addresses, each with its own sender name, reply-to address and signature, and replies automatically use the address the message was sent to. / 支持用邮箱别名发信：在“账号 → 发件地址”中添加，每个别名可以有自己的发件人名称、回复地址和签名，回复时自动使用对方写信给的地址。 ([#266](https://github.com/GuqierMcl/MailX/pull/266))
 - On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))

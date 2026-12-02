@@ -52,6 +52,7 @@ export const signatureKeys = {
 export const identityKeys = {
   all: ['identities'] as const,
   list: () => [...identityKeys.all, 'list'] as const,
+  suggestions: () => [...identityKeys.all, 'suggestions'] as const,
 }
 
 export const templateKeys = {

@@ -63,6 +63,8 @@ import type {
   StagedSignatureImage,
   SaveSignatureRequest,
   SaveIdentityRequest,
+  SavePrimaryIdentityRequest,
+  IdentitySuggestion,
   SenderIdentity,
   SetDefaultIdentityRequest,
   SetDefaultSignatureRequest,
@@ -434,6 +436,9 @@ export interface MailxClient {
   listIdentities(): Promise<SenderIdentity[]>
   /** Main window. Adds (no `id`) or changes an alias and returns the full list. */
   saveIdentity(request: SaveIdentityRequest): Promise<SenderIdentity[]>
+  saveIdentityPrimary(request: SavePrimaryIdentityRequest): Promise<SenderIdentity[]>
+  listIdentitySuggestions(): Promise<IdentitySuggestion[]>
+  dismissIdentitySuggestion(accountId: string, address: string): Promise<IdentitySuggestion[]>
   /** Main window. Removes an alias and returns the full list. */
   deleteIdentity(id: string): Promise<SenderIdentity[]>
   /** Main window. Makes an alias (or, with `null`, the primary) the account's default address. */
@@ -943,6 +948,9 @@ export function createDesktopClient(): MailxClient {
     },
     listIdentities: () => call<SenderIdentity[]>('identities_list'),
     saveIdentity: (request) => call<SenderIdentity[]>('identities_save', { request }),
+    saveIdentityPrimary: (request) => call<SenderIdentity[]>('identities_save_primary', { request }),
+    listIdentitySuggestions: () => call<IdentitySuggestion[]>('identities_suggestions'),
+    dismissIdentitySuggestion: (accountId, address) => call<IdentitySuggestion[]>('identities_dismiss_suggestion', { accountId, address }),
     deleteIdentity: (id) => call<SenderIdentity[]>('identities_delete', { id }),
     setDefaultIdentity: (request) => call<SenderIdentity[]>('identities_set_default', { request }),
     onIdentitiesChanged: (listener) => subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),

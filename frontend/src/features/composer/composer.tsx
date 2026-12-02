@@ -52,6 +52,8 @@ import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
 import { SenderPicker, type SenderChoice } from './sender-picker'
 import { useIdentities } from '@/features/accounts/identity-queries'
+import { resolveSenderIdentity } from '@/lib/sender-identities'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FileDropOverlay } from './file-drop-overlay'
 import { useFileDrop, type FileDrop } from './use-file-drop'
 
@@ -256,6 +258,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [applySignature, runAttachment])
 
   const identities = useIdentities(client).data
+  const [wildcardId, setWildcardId] = useState<string | null>(null)
+  const wildcard = identities?.find((row) => row.isWildcard && row.id === wildcardId)
   const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
     editor.update({ accountId: nextAccountId, senderAddress })
@@ -264,9 +268,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const currentInner = currentBlock?.innerHtml ?? null
     if (expectedSignatureRef.current !== undefined && currentInner !== expectedSignatureRef.current) return
     // An alias's own signature setting comes first, then the account's (identities.md section 5).
-    const alias = senderAddress
-      ? identities?.find((row) => row.accountId === nextAccountId && row.address.toLowerCase() === senderAddress.toLowerCase())
-      : undefined
+    const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
     const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
     const globalDefaultId = signaturesState.signatures.find((item) => item.isDefault)?.id ?? null
     const accountDefaultId = !override || override.mode === 'followDefault'
@@ -475,7 +477,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const failedSave = editor.status === 'failed'
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error
+  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
+  const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
   const summary = headerSummary(account?.displayName ?? fields.accountId, recipients)
   const grid = cn('grid', userActed && !reducedMotion && 'transition-[grid-template-rows] duration-150 ease-out')
@@ -520,9 +524,19 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
               >
                 <div className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
-                  <div className="-ml-2 flex min-w-0 flex-1 items-center">
+                  <div className="-ml-2 flex min-w-0 flex-1 flex-col items-start gap-0.5">
                     <SenderPicker accounts={accounts} identities={identities} value={{ accountId: fields.accountId, senderAddress: fields.senderAddress }}
+                      current={senderIdentity} wildcard={wildcard} onWildcardChange={setWildcardId}
                       disabled={readOnly} labelId="composer-from-label" onChange={handleSenderChange} onFocus={leaveBody} />
+                    {!wildcard && !collapsed && autoBcc.length > 0 && (
+                      <Tooltip>
+                        <TooltipTrigger type="button" className="max-w-full truncate rounded px-2 text-left text-xs text-muted-foreground focus-visible:outline-ring">
+                          {autoBcc.length === 1 ? t('composer:field.autoBccAddress', { address: autoBcc[0] })
+                            : t('composer:field.autoBccCount', { count: autoBcc.length })}
+                        </TooltipTrigger>
+                        <TooltipContent className="block break-all">{autoBcc.join(', ')}</TooltipContent>
+                      </Tooltip>
+                    )}
                   </div>
                   {origin && <span className="shrink-0 truncate text-xs text-muted-foreground">{origin}</span>}
                 </div>
@@ -707,8 +721,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           {t('composer:action.discard')}</Button>
         <SendButton
           subjectEmpty={!fields.subject.trim()}
-          disabled={readOnly || busy || editor.attaching || confirmDiscard}
-          resetToken={editor.changeToken}
+          disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
+          resetToken={wildcard?.id ?? editor.changeToken}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}

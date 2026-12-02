@@ -108,6 +108,8 @@ Open **Accounts** in the sidebar to adjust any mailbox:
 
 - **Name and look**: change the display name, sender name, icon and color tag (handy for telling mailboxes apart in the unified inbox). Changes save automatically.
 - **Sending addresses**: add aliases to a mailbox to send from them; replies also use the address a message was sent to. You can make an alias the default for new mail, or keep it out of the sender list. Set the alias up with your email provider first; see [Writing and sending](writing.md).
+- **Reply-to and automatic Bcc.** Edit the primary address or an alias to set where replies go and up to five addresses that always get a blind copy. Each sending address keeps its own settings. To send from different addresses at a domain your provider has enabled, add `*@example.com` as an alias and enter the specific address when composing. The default for new messages must be a specific address.
+- **Addresses from Sent mail.** The sending addresses section suggests addresses found in the mailbox’s synced Sent folder. **Add** opens a form with the address filled in. Review it and save to enable the alias, or choose **Dismiss** to hide the suggestion for that account.
 - **Check or update sign-in**: use **Verify connection** and **Edit connection** (or **Sign in again** for browser sign-in accounts) at the bottom of the page. Updating an expired password keeps all your mail and settings intact.
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.

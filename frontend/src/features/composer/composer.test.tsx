@@ -646,6 +646,65 @@ describe('sender picker', () => {
     expect(picker).not.toHaveTextContent('gone@example.com')
   })
 
+  it('saves only a confirmed, valid concrete address from a wildcard', async () => {
+    const { client } = setup(draft({ to: [li] }), [account, personal], {
+      identities: [primary, alias('*@team.example', { accountId: personal.id, isWildcard: true, signature: { mode: 'specific', signatureId: 'team-signature' } })],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({ accountId: personal.id, senderAddress: 'Sales+tag@team.example', revision: 3 }))
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await userEvent.click(picker)
+    await userEvent.click(await screen.findByRole('option', { name: '任意地址@team.example' }))
+    const local = await screen.findByRole('textbox', { name: '@ 前的地址' })
+    await waitFor(() => expect(local).toHaveFocus())
+    await userEvent.type(local, 'bad..name{Enter}')
+    expect(local).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent('@ 前地址')
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled()
+    expect(client.updateDraft).not.toHaveBeenCalled()
+    await userEvent.clear(local)
+    await userEvent.type(local, 'Sales+tag{Enter}')
+    expect(picker).toHaveTextContent('个人邮箱Sales+tag@team.example')
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      accountId: personal.id, senderAddress: 'Sales+tag@team.example',
+    })), { timeout: 3000 })
+    expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' })
+  })
+
+  it('marks the current hidden wildcard and resolves an exact alias on blur', async () => {
+    const { client } = setup(draft({ senderAddress: 'Desk@example.com' }), [account], {
+      identities: [primary, alias('*@example.com', { hidden: true, isWildcard: true, bcc: ['archive@a.test'] }),
+        alias('Sales@example.com', { bcc: ['sales@a.test'] })],
+    })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    expect(picker).toHaveTextContent('工作邮箱Desk@example.com')
+    expect(await screen.findByText('将自动密送给 archive@a.test')).toBeInTheDocument()
+    await userEvent.click(picker)
+    expect(await screen.findByRole('option', { name: /Desk@example.com/ })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('option', { name: '任意地址@example.com' }))
+    const local = await screen.findByRole('textbox', { name: '@ 前的地址' })
+    expect(local).toHaveValue('Desk')
+    await userEvent.clear(local)
+    await userEvent.type(local, 'sales')
+    await userEvent.tab()
+    expect(picker).toHaveTextContent('Sales@example.com')
+    expect(screen.getByText('将自动密送给 sales@a.test')).toBeInTheDocument()
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      senderAddress: 'Sales@example.com',
+    })), { timeout: 3000 })
+  })
+
+  it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {
+    setup(draft({ to: [li] }), [account], { identities: [{ ...primary, bcc: ['one@example.net', 'two@example.net'] }] })
+    const hint = await screen.findByRole('button', { name: '将自动密送给 2 个地址' })
+    await userEvent.hover(hint)
+    expect(await screen.findByText('one@example.net, two@example.net', { selector: '[data-slot="tooltip-content"]' })).toBeInTheDocument()
+    fireEvent.focus(await body())
+    await waitFor(() => expect(rowsCollapsed()).toBe(true))
+    expect(screen.queryByText('将自动密送给 2 个地址')).toBeNull()
+  })
+
   it('puts the MCP note and the host controls at the end of the From row', async () => {
     setup(draft({ origin: 'mcp' }), [account], { headerActions: <button type="button">关闭写信</button> })
     await body()
