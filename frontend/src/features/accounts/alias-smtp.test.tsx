@@ -13,7 +13,7 @@ const configured: IdentitySmtpSummary = {
 }
 const alias: SenderIdentity = {
   id: 'id-sales', accountId: account.id, address: 'sales@example.com', senderName: null, replyTo: null, bcc: [],
-  signature: { mode: 'followAccount' }, smtp: configured, sentFolder: null, isWildcard: false, isPrimary: false,
+  signature: { mode: 'followAccount' }, smtp: configured, sentFolder: null, template: [], isWildcard: false, isPrimary: false,
   isDefault: false, hidden: false,
 }
 const primary = { ...alias, id: null, isPrimary: true, address: account.emailAddress, smtp: null, isDefault: true }

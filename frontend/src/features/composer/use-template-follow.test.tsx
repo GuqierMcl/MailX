@@ -160,7 +160,7 @@ describe('the template follows an untouched draft', () => {
   it('uses the address its own template when the sender changes', async () => {
     const primary: SenderIdentity = {
       id: null, accountId: work.id, address: work.emailAddress, senderName: work.senderName ?? null, replyTo: null,
-      signature: { mode: 'followAccount' }, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+      signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
     }
     const sales: SenderIdentity = {
       ...primary, id: 'id-sales', address: 'sales@example.com', isPrimary: false, isDefault: false,
