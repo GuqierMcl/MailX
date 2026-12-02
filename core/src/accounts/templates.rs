@@ -25,6 +25,7 @@ use crate::{
         validate::{self, DraftContent, MAX_SUBJECT_BYTES},
         variables::{OriginalValues, VariableValues, fill, fill_subject},
     },
+    identities::sender_identity,
     mail::render::validate_image,
     smtp::message::new_content_id,
     storage::{
@@ -414,11 +415,50 @@ impl AccountService {
         self.storage.templates_state()
     }
 
+    /// The template a draft from `account_id` sent from `sender` starts with:
+    /// the address's own override for this kind, else its reply override for
+    /// reply-all, else the account's (sending.md section 17.10).
+    pub(crate) fn identity_template_id(
+        &self,
+        account_id: &str,
+        sender: Option<&str>,
+        kind: DraftKind,
+    ) -> Result<Option<String>, AppError> {
+        let identities = self.storage.identities_of_account(account_id)?;
+        let identity = match sender {
+            Some(address) => sender_identity(&identities, address),
+            None => identities.iter().find(|identity| identity.is_primary),
+        };
+        if let Some(identity) = identity {
+            let own = |kind: DraftKind| {
+                identity
+                    .template
+                    .iter()
+                    .find(|item| item.kind == kind)
+                    .map(|item| &item.selection)
+            };
+            let selection = own(kind).or_else(|| {
+                (kind == DraftKind::ReplyAll)
+                    .then(|| own(DraftKind::Reply))
+                    .flatten()
+            });
+            match selection {
+                Some(AccountTemplateMode::None) => return Ok(None),
+                Some(AccountTemplateMode::Specific { template_id }) => {
+                    return Ok(Some(template_id.clone()));
+                }
+                _ => {}
+            }
+        }
+        self.storage.account_template_id(account_id, kind)
+    }
+
     /// The template a new draft starts with. `Default` gives way to text the
     /// caller already supplied (an MCP or AI draft); `Specific` goes above it.
     pub(crate) fn prepare_template_for_draft(
         &self,
         account_id: &str,
+        sender: Option<&str>,
         kind: DraftKind,
         selection: Option<&DraftTemplateSelection>,
         has_body: bool,
@@ -428,7 +468,7 @@ impl AccountService {
             DraftTemplateSelection::None => return Ok(None),
             DraftTemplateSelection::Default if has_body => return Ok(None),
             DraftTemplateSelection::Default => {
-                match self.storage.account_template_id(account_id, kind)? {
+                match self.identity_template_id(account_id, sender, kind)? {
                     Some(id) => id,
                     None => return Ok(None),
                 }

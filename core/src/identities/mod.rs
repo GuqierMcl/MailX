@@ -7,6 +7,9 @@ pub(crate) use pick::{delivery_addresses, is_own, pick, sender_identity, without
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::AccountTemplateMode;
+use crate::drafts::types::DraftKind;
+
 /// Most aliases one account can have.
 pub const MAX_IDENTITIES_PER_ACCOUNT: usize = 100;
 
@@ -40,6 +43,16 @@ pub enum IdentitySignature {
     },
 }
 
+/// A template an alias uses for one kind of draft (sending.md section
+/// 17.10). Kinds it does not set follow the account's setting; reply-all
+/// follows the alias's reply when it has one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityTemplateDefault {
+    pub kind: DraftKind,
+    pub selection: AccountTemplateMode,
+}
+
 /// One address an account can send from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +70,9 @@ pub struct SenderIdentity {
     pub is_wildcard: bool,
     /// Always `followAccount` on the primary address.
     pub signature: IdentitySignature,
+    /// Per-kind template overrides; empty on the primary address, which
+    /// follows the account.
+    pub template: Vec<IdentityTemplateDefault>,
     /// Left out of the composer's list (still used for replies).
     pub hidden: bool,
     pub is_primary: bool,
@@ -95,6 +111,10 @@ pub struct SaveIdentityRequest {
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<IdentitySignature>,
+    /// Omit to keep the overrides, or use an empty list to follow the account.
+    #[serde(default)]
+    #[ts(optional)]
+    pub template: Option<Vec<IdentityTemplateDefault>>,
     #[serde(default)]
     #[ts(optional)]
     pub hidden: Option<bool>,

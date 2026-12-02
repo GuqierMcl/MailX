@@ -153,6 +153,7 @@ mod tests {
             bcc: vec![],
             is_wildcard: false,
             signature: Default::default(),
+            template: vec![],
             hidden: false,
             is_primary: false,
             is_default: false,

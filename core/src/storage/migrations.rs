@@ -324,6 +324,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_identities", "identity_suggestion_dismissals"],
         sql: include_str!("migrations/0048_identity_bcc_and_suggestions.sql"),
     },
+    Migration {
+        version: 49,
+        description: "per-address template overrides",
+        required_tables: &["sender_identities", "identity_templates"],
+        sql: include_str!("migrations/0049_identity_templates.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

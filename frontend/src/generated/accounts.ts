@@ -1216,6 +1216,11 @@ replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
  */
 signature: IdentitySignature,
 /**
+ * Per-kind template overrides; empty on the primary address, which
+ * follows the account.
+ */
+template: Array<IdentityTemplateDefault>,
+/**
  * Left out of the composer's list (still used for replies).
  */
 hidden: boolean, isPrimary: boolean,
@@ -1226,7 +1231,11 @@ isDefault: boolean, };
 
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
-export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
+export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature,
+/**
+ * Omit to keep the overrides, or use an empty list to follow the account.
+ */
+template?: Array<IdentityTemplateDefault>, hidden?: boolean, };
 
 export type SavePrimaryIdentityRequest = { accountId: string,
 /**

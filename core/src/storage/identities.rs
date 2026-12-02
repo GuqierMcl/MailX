@@ -1,10 +1,13 @@
-//! Sender identities (aliases) and their signature overrides.
+//! Sender identities (aliases) and their signature and template overrides.
 use rusqlite::params;
 
 use super::{Storage, decode, encode};
 use crate::{
-    AppError, ErrorCode,
-    identities::{IdentitySignature, MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity},
+    AccountTemplateMode, AppError, ErrorCode,
+    drafts::types::DraftKind,
+    identities::{
+        IdentitySignature, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity,
+    },
 };
 
 /// A validated alias to insert or update.
@@ -16,6 +19,7 @@ pub(crate) struct IdentityRow<'a> {
     pub reply_to: Option<&'a str>,
     pub bcc: Option<&'a [String]>,
     pub signature: &'a IdentitySignature,
+    pub template: Option<&'a [IdentityTemplateDefault]>,
     pub hidden: bool,
     pub now: &'a str,
 }
@@ -58,6 +62,7 @@ impl Storage {
                 bcc: decode(&row.get::<_, String>(5)?)?,
                 is_wildcard: false,
                 signature: IdentitySignature::FollowAccount,
+                template: Vec::new(),
                 hidden: false,
                 is_primary: true,
                 is_default: row.get(3)?,
@@ -86,8 +91,37 @@ impl Storage {
                 hidden: row.get(5)?,
                 is_default: row.get(6)?,
                 signature: signature(row.get(7)?, row.get(8)?),
+                template: Vec::new(),
                 is_primary: false,
             });
+        }
+        let mut templates = self.db.prepare(
+            "SELECT t.identity_id, t.kind, t.mode, t.template_id
+             FROM identity_templates t
+             JOIN sender_identities s ON s.id = t.identity_id
+             WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
+             ORDER BY t.rowid",
+        )?;
+        let mut rows = templates.query([&filter])?;
+        while let Some(row) = rows.next()? {
+            let identity_id: String = row.get(0)?;
+            let kind = DraftKind::parse(&row.get::<_, String>(1)?)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let mode: String = row.get(2)?;
+            let template_id: Option<String> = row.get(3)?;
+            let selection = match (mode.as_str(), template_id) {
+                ("none", _) => AccountTemplateMode::None,
+                ("specific", Some(template_id)) => AccountTemplateMode::Specific { template_id },
+                _ => continue,
+            };
+            if let Some(alias) = aliases
+                .iter_mut()
+                .find(|alias| alias.id.as_deref() == Some(identity_id.as_str()))
+            {
+                alias
+                    .template
+                    .push(IdentityTemplateDefault { kind, selection });
+            }
         }
         let mut all = Vec::with_capacity(primaries.len() + aliases.len());
         for primary in primaries {
@@ -255,6 +289,43 @@ impl Storage {
                      SET mode = 'specific', signature_id = excluded.signature_id",
                     params![row.id, signature_id],
                 )?;
+            }
+        }
+        if let Some(list) = row.template {
+            tx.execute(
+                "DELETE FROM identity_templates WHERE identity_id = ?1",
+                [row.id],
+            )?;
+            for item in list {
+                match &item.selection {
+                    AccountTemplateMode::FollowDefault => {}
+                    AccountTemplateMode::None => {
+                        tx.execute(
+                            "INSERT INTO identity_templates (identity_id, kind, mode, template_id)
+                             VALUES (?1, ?2, 'none', NULL)
+                             ON CONFLICT(identity_id, kind) DO UPDATE
+                             SET mode = 'none', template_id = NULL",
+                            params![row.id, item.kind.as_str()],
+                        )?;
+                    }
+                    AccountTemplateMode::Specific { template_id } => {
+                        let exists: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM templates WHERE id = ?1)",
+                            [template_id],
+                            |r| r.get(0),
+                        )?;
+                        if !exists {
+                            return Err(AppError::new(ErrorCode::NotFound));
+                        }
+                        tx.execute(
+                            "INSERT INTO identity_templates (identity_id, kind, mode, template_id)
+                             VALUES (?1, ?2, 'specific', ?3)
+                             ON CONFLICT(identity_id, kind) DO UPDATE
+                             SET mode = 'specific', template_id = excluded.template_id",
+                            params![row.id, item.kind.as_str(), template_id],
+                        )?;
+                    }
+                }
             }
         }
         tx.commit()?;

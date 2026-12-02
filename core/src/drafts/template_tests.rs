@@ -609,3 +609,128 @@ fn user_region_and_fingerprint_rules() {
         "1e2ab31f944a99bc"
     );
 }
+
+#[tokio::test]
+async fn an_address_uses_its_own_template_for_new_mail() {
+    let f = fixture(&[plain("x")]);
+    let (account_default, _) = save(&f, "Account", "", "<p>Account template</p>");
+    set_default(&f, DraftKind::New, Some(&account_default));
+    let (own, _) = save(&f, "Own", "", "<p>Alias template</p>");
+    let identities = save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({
+            "template": [{"kind": "new", "selection": {"mode": "specific", "templateId": own}}]
+        }),
+    );
+    let alias = identities
+        .iter()
+        .find(|identity| identity.address == "sales@example.invalid")
+        .unwrap();
+    assert_eq!(alias.template.len(), 1);
+    assert_eq!(alias.template[0].kind, DraftKind::New);
+
+    let primary = f.core.draft_create(f.blank(None), NONE).unwrap();
+    assert!(
+        primary.body_html.contains("Account template"),
+        "{}",
+        primary.body_html
+    );
+
+    let mut from_alias = f.blank(None);
+    from_alias.sender_address = Some("sales@example.invalid".into());
+    let alias_draft = f.core.draft_create(from_alias, NONE).unwrap();
+    assert!(
+        alias_draft.body_html.contains("Alias template"),
+        "{}",
+        alias_draft.body_html
+    );
+    assert!(!alias_draft.body_html.contains("Account template"));
+}
+
+#[tokio::test]
+async fn an_address_can_use_no_template_or_follow_the_account() {
+    let f = fixture(&[plain("x")]);
+    let (account_default, _) = save(&f, "Account", "", "<p>Account template</p>");
+    set_default(&f, DraftKind::New, Some(&account_default));
+    save_alias(
+        &f,
+        "quiet@example.invalid",
+        serde_json::json!({
+            "template": [{"kind": "new", "selection": {"mode": "none"}}]
+        }),
+    );
+    save_alias(&f, "plain@example.invalid", serde_json::json!({}));
+
+    let mut quiet = f.blank(None);
+    quiet.sender_address = Some("quiet@example.invalid".into());
+    let quiet = f.core.draft_create(quiet, NONE).unwrap();
+    assert!(
+        !quiet.body_html.contains("Account template"),
+        "{}",
+        quiet.body_html
+    );
+
+    let mut following = f.blank(None);
+    following.sender_address = Some("plain@example.invalid".into());
+    let following = f.core.draft_create(following, NONE).unwrap();
+    assert!(
+        following.body_html.contains("Account template"),
+        "{}",
+        following.body_html
+    );
+}
+
+#[tokio::test]
+async fn reply_all_uses_the_addresses_reply_template() {
+    let f = fixture(&[plain("x")]);
+    let (reply_template, _) = save(&f, "Reply", "", "<p>Reply template</p>");
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({
+            "template": [{"kind": "reply", "selection": {"mode": "specific", "templateId": reply_template}}]
+        }),
+    );
+    let draft = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: Some("sales@example.invalid".into()),
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::ReplyAll,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+        })
+        .unwrap();
+    assert!(
+        draft.body_html.contains("Reply template"),
+        "{}",
+        draft.body_html
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_template_falls_back_to_the_account() {
+    let f = fixture(&[plain("x")]);
+    let (account_default, _) = save(&f, "Account", "", "<p>Account template</p>");
+    set_default(&f, DraftKind::New, Some(&account_default));
+    let (own, _) = save(&f, "Own", "", "<p>Alias template</p>");
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({
+            "template": [{"kind": "new", "selection": {"mode": "specific", "templateId": own}}]
+        }),
+    );
+    f.core.delete_template(&own).unwrap();
+
+    let mut from_alias = f.blank(None);
+    from_alias.sender_address = Some("sales@example.invalid".into());
+    let draft = f.core.draft_create(from_alias, NONE).unwrap();
+    assert!(
+        draft.body_html.contains("Account template"),
+        "{}",
+        draft.body_html
+    );
+}
