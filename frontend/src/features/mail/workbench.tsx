@@ -1271,7 +1271,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           )}</ReaderAddons>
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
-          <div className="min-h-0 flex-1 bg-muted/40" />
+          <div className="min-h-0 flex-1 bg-mail-list" />
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
@@ -1289,7 +1289,9 @@ export function Workbench({ client }: { client: MailxClient }) {
             panelRef={listPanel}
             defaultSize={listWidth}
             minSize={LIST_MIN}
-            className="bg-muted/40"
+            // Dedicated opaque compositing layer so reader mount/iframe/animation
+            // churn inside the shared Island does not flip list font smoothing on 1x macOS displays.
+            className="isolate bg-mail-list [contain:layout_paint] [transform:translateZ(0)]"
             tabIndex={singlePane ? -1 : undefined}
             inert={listHidden || undefined}
             aria-hidden={listHidden || undefined}
@@ -1407,6 +1409,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
+            className="isolate bg-background [contain:layout_paint]"
             onResize={() => {
               if (singlePane) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
