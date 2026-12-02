@@ -53,7 +53,7 @@ import { SHOWCASE_DATASET } from '@/lib/mock-showcase'
 import type { McpClientConfig, McpStatus } from '@/features/mcp/types'
 import { mockMcpAgents } from '@/features/mcp/mock-agents'
 import { mockDraftBody, mockPlainToHtml } from './mock-draft-body'
-import { mockReplaceUserRegion, mockUserRegion } from './mock-templates'
+import { mockFillSubject, mockFillVariables, mockReplaceUserRegion, mockTemplateVariables, mockUserRegion, type MockVariableValues } from './mock-templates'
 import { draftIsUntouched, untouchedFingerprint } from '@/features/composer/draft-html'
 import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
@@ -199,6 +199,28 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (hasBody) return null
     const id = effectiveTemplateId(currentTemplatesState(), accountId, kind)
     return id ? templates.get(id) ?? null : null
+  }
+  const variableValues = (accountId: string, to: readonly MailAddress[], sourceEmailId: string | null): MockVariableValues => {
+    const account = accounts.find((row) => row.id === accountId)
+    const source = sourceEmailId ? emails.find((row) => row.summary.id === sourceEmailId) : undefined
+    return {
+      to,
+      myName: account?.senderName || account?.displayName || account?.emailAddress || '',
+      myEmail: account?.emailAddress ?? '',
+      original: source ? {
+        sender: source.summary.from.name || source.summary.from.address,
+        subject: source.summary.subject,
+        date: source.summary.receivedAt.slice(0, 16).replace('T', ' '),
+      } : null,
+    }
+  }
+  const templateFiles = (draft: Draft) => draft.attachments.filter((item) => item.fromTemplate && !item.inline).length
+  /** Copies a template's files into a draft, replacing the files the previous template brought. */
+  const placeTemplateFiles = (draft: Draft, template: Template | null) => {
+    draft.attachments = [
+      ...draft.attachments.filter((item) => !item.fromTemplate),
+      ...(template?.attachments ?? []).map((file) => ({ id: crypto.randomUUID(), fileName: file.fileName, mediaType: file.mediaType, size: file.size, origin: 'user' as const, inline: false, contentId: null, fromTemplate: true })),
+    ]
   }
   const draftsByMutation = new Map<string, string>()
   const previewListeners = new Set<(previews: EmailPreviews) => void>()
@@ -406,7 +428,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const total = draft.attachments.reduce((sum, a) => sum + a.size, 0)
     if (draft.attachments.length >= 20) throw new MailxClientError({ code: 'tooManyAttachments', message: '附件最多 20 个。', field: null })
     if (total + size > MOCK_ATTACHMENT_LIMIT) throw new MailxClientError({ code: 'attachmentTooLarge', message: '附件总大小超过 20 MB。', field: null })
-    draft.attachments.push({ id: crypto.randomUUID(), fileName, mediaType, size, origin: 'user', inline: false, contentId: null })
+    draft.attachments.push({ id: crypto.randomUUID(), fileName, mediaType, size, origin: 'user', inline: false, contentId: null, fromTemplate: false })
     return touchDraft(draft)
   }
 
@@ -416,7 +438,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   function addMockInline(draft: Draft, fileName: string, bytes: Uint8Array) {
     const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
     const image: InlineImage = { attachmentId: crypto.randomUUID(), contentId: `${hex}@example.com`, fileName }
-    draft.attachments.push({ id: image.attachmentId, fileName, mediaType: 'image/png', size: bytes.byteLength, origin: 'user', inline: true, contentId: image.contentId })
+    draft.attachments.push({ id: image.attachmentId, fileName, mediaType: 'image/png', size: bytes.byteLength, origin: 'user', inline: true, contentId: image.contentId, fromTemplate: false })
     inlineBytes.set(image.attachmentId, bytes)
     return image
   }
@@ -1286,12 +1308,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const given = mockDraftBody(request.bodyHtml)
       const hasBody = given.bodyText.trim() !== ''
       const template = startingTemplate(accountId, 'new', request.template, hasBody)
-      const body = template ? mockDraftBody(`${template.bodyHtml}${hasBody ? given.bodyHtml : ''}`) : given
-      const subject = request.subject.trim() || !template ? request.subject : template.subject
+      const values = variableValues(accountId, request.to, null)
+      const body = template ? mockDraftBody(`${mockFillVariables(template.bodyHtml, values)}${hasBody ? given.bodyHtml : ''}`) : given
+      const subject = request.subject.trim() || !template ? request.subject : mockFillSubject(template.subject, values)
       const draft = newDraft({
         accountId, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
-        templateId: template?.id ?? null, untouchedFingerprint: hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml),
+        templateId: template?.id ?? null,
       })
+      placeTemplateFiles(draft, template)
+      draft.untouchedFingerprint = hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
@@ -1308,19 +1333,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         : `<p></p>${mockPlainToHtml(`---------- 转发的邮件 ----------\n发件人：${email.summary.from.address}\n日期：${email.summary.receivedAt}\n主题：${email.summary.subject}\n收件人：${email.to.map((address) => address.address).join(', ')}`)}${original}`
       const template = startingTemplate(email.summary.accountId, request.kind, request.template, false)
       const subject = `${reply ? '回复' : '转发'}：${base}`
-      const body = mockDraftBody(template ? `${template.bodyHtml}${quoted}` : quoted)
+      const to = reply ? [email.summary.from] : []
+      const values = variableValues(email.summary.accountId, to, email.summary.id)
+      const body = mockDraftBody(template ? `${mockFillVariables(template.bodyHtml, values)}${quoted}` : quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
-        to: reply ? [email.summary.from] : [], cc: request.kind === 'replyAll' ? email.cc : [], bcc: [],
+        to, cc: request.kind === 'replyAll' ? email.cc : [], bcc: [],
         subject, ...body, inReplyTo: null, references: null,
-        templateId: template?.id ?? null, untouchedFingerprint: untouchedFingerprint(subject, body.bodyHtml),
+        templateId: template?.id ?? null,
       })
+      placeTemplateFiles(draft, template)
+      draft.untouchedFingerprint = untouchedFingerprint(subject, body.bodyHtml, templateFiles(draft))
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
     async listDrafts(accountId = null) {
       return [...drafts.values()].filter((d) => !accountId || d.accountId === accountId)
-        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || ((d.subject.trim() !== '' || d.bodyText.trim() !== '') && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint))))
+        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.attachments.some((a) => !a.inline && !a.fromTemplate) || ((d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0) && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d)))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
     async getDraft(id) { return clone(requireDraft(id)) },
@@ -1331,7 +1360,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (draft.revision !== request.expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
       const { id: _id, expectedRevision: _revision, accountId, ...content } = request
       void _id; void _revision
-      Object.assign(draft, content, mockDraftBody(request.bodyHtml), { accountId: accountId ?? draft.accountId, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const bodyHtml = request.to.length > 0 ? mockFillVariables(request.bodyHtml, variableValues(accountId ?? draft.accountId, request.to, draft.sourceEmailId)) : request.bodyHtml
+      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: accountId ?? draft.accountId, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
     },
@@ -1467,14 +1499,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const body = mockDraftBody(request.bodyHtml)
       const images = [...(existing?.images ?? []), ...(request.stagedImages ?? []).map(({ id, fileName, mediaType, size, contentId }) => ({ id, fileName, mediaType, size, contentId }))]
         .filter((img) => body.bodyHtml.includes(`cid:${img.contentId}`))
+      const subject = (request.subject ?? '').trim()
+      const kept = (existing?.attachments ?? []).filter((file) => !request.keptAttachments || request.keptAttachments.includes(file.id))
+      const added = (request.stagedAttachments ?? []).map(({ id: fileId, fileName, mediaType, size }) => ({ id: fileId, fileName, mediaType, size }))
       templates.set(id, {
-        id, name, subject: (request.subject ?? '').trim(), bodyHtml: body.bodyHtml, bodyText: body.bodyText, images,
-        createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso,
+        id, name, subject, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images, attachments: [...kept, ...added],
+        variables: mockTemplateVariables(subject, body.bodyHtml), createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso,
       })
       emitTemplates()
       return currentTemplatesState()
     },
-    async saveTemplateFromDraft({ draftId, name }) {
+    async addTemplateAttachments() {
+      const id = crypto.randomUUID()
+      return [{ id, fileName: '周报模板.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 48_213, blobHash: id }]
+    },
+    async saveTemplateFromDraft({ draftId, name, includeAttachments }) {
       const draft = requireDraft(draftId)
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const id = crypto.randomUUID()
@@ -1482,7 +1521,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const body = mockDraftBody(mockUserRegion(draft.bodyHtml, draft.kind))
       templates.set(id, {
         id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
-        createdAt: nowIso, updatedAt: nowIso,
+        attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],
+        variables: mockTemplateVariables('', body.bodyHtml), createdAt: nowIso, updatedAt: nowIso,
       })
       emitTemplates()
       return currentTemplatesState()
@@ -1525,14 +1565,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const draft = mutableDraft(draftId, expectedRevision)
       const template = templateId ? templates.get(templateId) ?? null : null
       if (templateId && !template) throw notFound()
-      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint)
+      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
+      const values = variableValues(draft.accountId, draft.to, draft.sourceEmailId)
       const previous = draft.templateId ? templates.get(draft.templateId) : undefined
-      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && previous?.subject === draft.subject))) draft.subject = template?.subject ?? ''
-      const next = mockDraftBody(mockReplaceUserRegion(draft.bodyHtml, template?.bodyHtml ?? null, draft.kind))
+      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && previous && mockFillSubject(previous.subject, values) === draft.subject))) {
+        draft.subject = template ? mockFillSubject(template.subject, values) : ''
+      }
+      const next = mockDraftBody(mockReplaceUserRegion(draft.bodyHtml, template ? mockFillVariables(template.bodyHtml, values) : null, draft.kind))
       draft.bodyHtml = next.bodyHtml
       draft.bodyText = next.bodyText
       draft.templateId = template?.id ?? null
-      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml)
+      placeTemplateFiles(draft, template)
+      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
       return touchDraft(draft)
     },
     async removeAttachment({ draftId, attachmentId, expectedRevision }) {

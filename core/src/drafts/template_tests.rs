@@ -16,6 +16,8 @@ fn save(f: &Fixture, name: &str, subject: &str, body_html: &str) -> (String, Tem
             subject: subject.into(),
             body_html: body_html.into(),
             staged_images: vec![],
+            kept_attachments: None,
+            staged_attachments: vec![],
         })
         .unwrap();
     let id = state
@@ -68,6 +70,8 @@ async fn template_names_subjects_and_bodies_are_validated() {
         subject: subject.into(),
         body_html: "<p>Hi</p><script>alert(1)</script>".into(),
         staged_images: vec![],
+        kept_attachments: None,
+        staged_attachments: vec![],
     };
     assert_eq!(
         code(f.core.save_template(request("  ", ""))),
@@ -96,6 +100,8 @@ async fn template_names_subjects_and_bodies_are_validated() {
             subject: String::new(),
             body_html: r#"<div data-mailx-signature="">Sig</div><p>Body</p>"#.into(),
             staged_images: vec![],
+            kept_attachments: None,
+            staged_attachments: vec![],
         })
         .unwrap();
     assert!(
@@ -372,6 +378,8 @@ async fn template_images_are_copied_into_each_draft() {
             subject: String::new(),
             body_html: format!("<p>Hello</p><p><img src=\"cid:{cid}\"></p>"),
             staged_images: vec![staged],
+            kept_attachments: None,
+            staged_attachments: vec![],
         })
         .unwrap();
     let template = &state.templates[0];
@@ -428,6 +436,7 @@ async fn a_draft_can_be_saved_as_a_template() {
         .save_template_from_draft(SaveTemplateFromDraftRequest {
             draft_id: reply.id.clone(),
             name: "Agree".into(),
+            include_attachments: false,
         })
         .unwrap();
     let template = &state.templates[0];
@@ -462,6 +471,7 @@ async fn a_draft_can_be_saved_as_a_template() {
         .save_template_from_draft(SaveTemplateFromDraftRequest {
             draft_id: updated.id.clone(),
             name: "Status".into(),
+            include_attachments: false,
         })
         .unwrap();
     let saved = state.templates.iter().find(|t| t.name == "Status").unwrap();
@@ -518,26 +528,30 @@ fn user_region_and_fingerprint_rules() {
     );
 
     // The fingerprint ignores whitespace and the signature, not text or images.
-    let base = untouched_fingerprint("Subject", "<p>Hello world</p>");
+    let base = untouched_fingerprint("Subject", "<p>Hello world</p>", 0);
     assert_eq!(
         base,
-        untouched_fingerprint(" Subject ", "<p>Hello\u{a0}world</p>\n<p></p>")
+        untouched_fingerprint(" Subject ", "<p>Hello\u{a0}world</p>\n<p></p>", 0)
     );
     assert_eq!(
         base,
         untouched_fingerprint(
             "Subject",
-            r#"<p>Hello world</p><div data-mailx-signature="x"><p>Sig</p></div>"#
+            r#"<p>Hello world</p><div data-mailx-signature="x"><p>Sig</p></div>"#,
+            0
         )
     );
     assert_ne!(
         base,
-        untouched_fingerprint("Subject", "<p>Hello world!</p>")
+        untouched_fingerprint("Subject", "<p>Hello world!</p>", 0)
     );
-    assert_ne!(base, untouched_fingerprint("Other", "<p>Hello world</p>"));
     assert_ne!(
         base,
-        untouched_fingerprint("Subject", r#"<p>Hello world<img src="cid:a@b"></p>"#)
+        untouched_fingerprint("Other", "<p>Hello world</p>", 0)
+    );
+    assert_ne!(
+        base,
+        untouched_fingerprint("Subject", r#"<p>Hello world<img src="cid:a@b"></p>"#, 0)
     );
     assert_eq!(base.len(), 16);
 
@@ -545,8 +559,27 @@ fn user_region_and_fingerprint_rules() {
     assert_eq!(
         untouched_fingerprint(
             "周报 Weekly",
-            r#"<p>Hello <strong>世界</strong></p><p><img src="cid:a@b"></p><div data-mailx-signature=""><p>Sig</p></div>"#
+            r#"<p>Hello <strong>世界</strong></p><p><img src="cid:a@b"></p><div data-mailx-signature=""><p>Sig</p></div>"#,
+            0
         ),
         "5952ed82c2d206d6"
+    );
+    // A chip's label is the UI language's; it does not count.
+    assert_eq!(
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-mailx-var="today">今天日期</span>好</p>"#,
+            0
+        ),
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-mailx-var="today">Today's date</span>好</p>"#,
+            0
+        )
+    );
+    // Template files count too; with none the value is unchanged from before.
+    assert_eq!(
+        untouched_fingerprint("周报", "<p>Hi</p>", 2),
+        "1e2ab31f944a99bc"
     );
 }

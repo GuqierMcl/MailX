@@ -2464,3 +2464,6 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
 
 #[path = "template_tests.rs"]
 mod template_tests;
+
+#[path = "variable_tests.rs"]
+mod variable_tests;

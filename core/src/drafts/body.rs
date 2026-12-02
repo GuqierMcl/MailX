@@ -14,6 +14,7 @@ use crate::SupportedLocale;
 use crate::drafts::signatures::MAX_SIGNATURE_HTML_BYTES;
 use crate::drafts::templates::MAX_TEMPLATE_HTML_BYTES;
 use crate::drafts::types::DraftKind;
+use crate::drafts::variables::{TemplateVariable, clean_fallback, is_filled_span, variable_of};
 use crate::error::AppError;
 use uuid::Uuid;
 
@@ -377,10 +378,16 @@ fn fingerprint_ignored(c: char) -> bool {
 }
 
 /// A short fingerprint of what the user can change in a draft: the subject,
-/// the body text outside signature blocks, and how many `cid:` images sit
-/// outside them. Whitespace is ignored so an editor round trip keeps it. The
-/// frontend computes the same value (`draft-html.ts`); keep them in step.
-pub(crate) fn untouched_fingerprint(subject: &str, body_html: &str) -> String {
+/// the body text outside signature blocks (a variable chip's label, which
+/// follows the UI language, does not count), how many `cid:` images sit outside
+/// them, and how many regular attachments a template brought in.
+/// Whitespace is ignored so an editor round trip keeps it. The frontend
+/// computes the same value (`draft-html.ts`); keep them in step.
+pub(crate) fn untouched_fingerprint(
+    subject: &str,
+    body_html: &str,
+    template_files: usize,
+) -> String {
     let document = Html::parse_fragment(body_html);
     let mut canonical: String = subject
         .chars()
@@ -394,7 +401,12 @@ pub(crate) fn untouched_fingerprint(subject: &str, body_html: &str) -> String {
                 let outside = node
                     .parent()
                     .and_then(ElementRef::wrap)
-                    .is_none_or(|parent| !is_signature_div(parent) && !inside_signature(parent));
+                    .is_none_or(|parent| {
+                        !is_signature_div(parent)
+                            && !inside_signature(parent)
+                            // A chip's label is display text in the UI language.
+                            && variable_of(parent).is_none()
+                    });
                 if outside {
                     canonical.extend(text.text.chars().filter(|c| !fingerprint_ignored(*c)));
                 }
@@ -413,6 +425,10 @@ pub(crate) fn untouched_fingerprint(subject: &str, body_html: &str) -> String {
     }
     canonical.push('\u{1f}');
     canonical.push_str(&images.to_string());
+    if template_files > 0 {
+        canonical.push('\u{1f}');
+        canonical.push_str(&template_files.to_string());
+    }
     // FNV-1a, 64 bit: cheap, stable and easy to mirror in the frontend.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in canonical.as_bytes() {
@@ -548,7 +564,15 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
         ("h1", HashSet::from(["data-align"])),
         ("h2", HashSet::from(["data-align"])),
         ("h3", HashSet::from(["data-align"])),
-        ("span", HashSet::from(["data-color"])),
+        (
+            "span",
+            HashSet::from([
+                "data-color",
+                "data-mailx-var",
+                "data-fallback",
+                "data-mailx-filled",
+            ]),
+        ),
         ("mark", HashSet::from(["data-highlight"])),
         ("img", HashSet::from(["src", "alt", "width", "height"])),
     ]
@@ -577,6 +601,11 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("span", "data-color") if palette_color(TEXT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
+            ("span", "data-mailx-var") if TemplateVariable::parse(value).is_some() => {
+                Some(Cow::Borrowed(value))
+            }
+            ("span", "data-fallback") => clean_fallback(value).map(Cow::Owned),
+            ("span", "data-mailx-filled") => Some(Cow::Borrowed("")),
             ("mark", "data-highlight") if palette_color(HIGHLIGHT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
@@ -948,6 +977,19 @@ fn serialize(
                 .then(|| element.value().attr("data-highlight"))
                 .flatten()
                 .filter(|name| palette_color(HIGHLIGHT_COLORS, name).is_some());
+            let variable = (!quoting && tag == "span")
+                .then(|| variable_of(element))
+                .flatten();
+            let filled = !quoting && mode == Mode::Draft && is_filled_span(element);
+            if let Some((_, fallback)) = &variable
+                && mode == Mode::Email
+            {
+                // A value that never arrived: its fallback, or nothing.
+                if let Some(fallback) = fallback {
+                    full = !escape_into(fallback, &mut output, limit.saturating_sub(reserved));
+                }
+                continue;
+            }
             let signature_attr = (!quoting && tag == "div")
                 .then(|| element.value().attr("data-mailx-signature"))
                 .flatten()
@@ -958,7 +1000,7 @@ fn serialize(
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
                 && (tag != "div" || signature_attr.is_some())
-                && (tag != "span" || color.is_some())
+                && (tag != "span" || color.is_some() || variable.is_some() || filled)
                 && (tag != "mark" || highlight.is_some())
             {
                 open.push('<');
@@ -1026,6 +1068,21 @@ fn serialize(
                             open.push_str(&format!(" {attribute}=\"{n}\""));
                         }
                     }
+                }
+                if mode == Mode::Draft
+                    && let Some((key, fallback)) = &variable
+                {
+                    open.push_str(" data-mailx-var=\"");
+                    open.push_str(key.key());
+                    open.push('"');
+                    if let Some(fallback) = fallback {
+                        open.push_str(" data-fallback=\"");
+                        escape_into(fallback, &mut open, usize::MAX);
+                        open.push('"');
+                    }
+                }
+                if filled {
+                    open.push_str(" data-mailx-filled=\"\"");
                 }
                 if mode == Mode::Draft {
                     for (attribute, value) in [
@@ -1257,6 +1314,13 @@ fn plain_text(
                     }
                 }
                 _ => {}
+            }
+            continue;
+        }
+        if let Some((_, fallback)) = variable_of(element) {
+            // The text a message would carry: the fallback, or nothing.
+            if let Some(fallback) = fallback {
+                writer.text(&fallback)?;
             }
             continue;
         }

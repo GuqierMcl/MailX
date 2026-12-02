@@ -895,6 +895,16 @@ impl MailxCore {
         self.accounts()?.set_account_default_template(request)
     }
 
+    /// Stores a file picked for a template (read by the host).
+    pub fn prepare_template_attachment(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<crate::StagedTemplateAttachment, AppError> {
+        self.accounts()?
+            .prepare_template_attachment(file_name, bytes)
+    }
+
     pub fn template_image_preview(
         &self,
         template_id: &str,

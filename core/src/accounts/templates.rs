@@ -7,53 +7,68 @@ use super::{
     validate_uuid,
 };
 use crate::{
-    AppError, AttachmentOrigin, Draft, ErrorCode,
+    AppError, AttachmentOrigin, Draft, ErrorCode, MailAddress,
     drafts::{
-        attachments::sanitize_file_name,
+        attachments::{sanitize_file_name, sniff_media_type},
         body::{
             normalize_template, referenced_cids, replace_user_region, rewrite_cids,
             untouched_fingerprint, user_region_html,
         },
         templates::{
             AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,
-            MAX_TEMPLATE_IMAGE_BYTES, MAX_TEMPLATE_IMAGES, MAX_TEMPLATE_NAME_BYTES,
-            SaveTemplateFromDraftRequest, SaveTemplateRequest, SetAccountTemplateRequest,
-            SetDefaultTemplateRequest, TemplatesState,
+            MAX_TEMPLATE_ATTACHMENT_BYTES, MAX_TEMPLATE_ATTACHMENTS, MAX_TEMPLATE_IMAGE_BYTES,
+            MAX_TEMPLATE_IMAGES, MAX_TEMPLATE_NAME_BYTES, SaveTemplateFromDraftRequest,
+            SaveTemplateRequest, SetAccountTemplateRequest, SetDefaultTemplateRequest,
+            StagedTemplateAttachment, TemplatesState,
         },
         types::DraftKind,
         validate::{self, DraftContent, MAX_SUBJECT_BYTES},
+        variables::{OriginalValues, VariableValues, fill, fill_subject},
     },
     mail::render::validate_image,
     smtp::message::new_content_id,
     storage::{
         attachments::NewAttachment,
         bodies::StoredBlob,
-        templates::{NewTemplateImage, SaveTemplateRow},
+        templates::{NewTemplateAttachment, NewTemplateImage, SaveTemplateRow},
     },
 };
 
-/// A template ready to go into a draft: its HTML with the draft's own
-/// Content-IDs, and copies of its images.
+/// A template ready to go into a draft: its subject and HTML with every known
+/// variable filled in, the draft's own Content-IDs, and copies of its files.
 pub(crate) struct PreparedTemplate {
     pub id: String,
     pub subject: String,
     pub body_html: String,
     pub images: Vec<PreparedSignatureImage>,
+    /// Regular attachments, each under a new id for the draft.
+    pub files: Vec<(String, String, String, StoredBlob)>,
 }
 
 impl PreparedTemplate {
     pub(crate) fn attachments(&self) -> Vec<NewAttachment<'_>> {
-        self.images
+        let images = self.images.iter().map(|img| NewAttachment {
+            id: &img.id,
+            content_id: Some(&img.content_id),
+            file_name: &img.file_name,
+            media_type: &img.media_type,
+            blob: &img.blob,
+            origin: AttachmentOrigin::User,
+            from_template: false,
+        });
+        let files = self
+            .files
             .iter()
-            .map(|img| NewAttachment {
-                id: &img.id,
-                content_id: Some(&img.content_id),
-                file_name: &img.file_name,
-                media_type: &img.media_type,
-                blob: &img.blob,
+            .map(|(id, file_name, media_type, blob)| NewAttachment {
+                id,
+                content_id: None,
+                file_name,
+                media_type,
+                blob,
                 origin: AttachmentOrigin::User,
-            })
-            .collect()
+                from_template: true,
+            });
+        images.chain(files).collect()
     }
 }
 
@@ -82,6 +97,20 @@ fn clean_template_subject(raw: &str) -> Result<String, AppError> {
 /// Reply-all has no global default of its own: it follows reply.
 fn has_global_default(kind: DraftKind) -> bool {
     kind != DraftKind::ReplyAll
+}
+
+/// Checks a template's regular attachments against its limits.
+fn check_attachment_limits<'a>(sizes: impl Iterator<Item = &'a u64>) -> Result<(), AppError> {
+    let (count, total) = sizes.fold((0usize, 0u64), |(count, total), size| {
+        (count + 1, total.saturating_add(*size))
+    });
+    if count > MAX_TEMPLATE_ATTACHMENTS {
+        return Err(AppError::new(ErrorCode::TooManyAttachments));
+    }
+    if total > MAX_TEMPLATE_ATTACHMENT_BYTES {
+        return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+    }
+    Ok(())
 }
 
 /// Keeps the images `body_html` references, in order, and checks the limits.
@@ -119,7 +148,7 @@ impl AccountService {
     ) -> Result<(String, Vec<u8>), AppError> {
         validate_uuid(template_id, "templateId")?;
         validate_uuid(image_id, "imageId")?;
-        let (_, images) = self.storage.get_template(template_id)?;
+        let (_, images, _) = self.storage.get_template(template_id)?;
         let row = images
             .into_iter()
             .find(|item| item.summary.id == image_id)
@@ -148,8 +177,23 @@ impl AccountService {
         let referenced: HashSet<String> = referenced_cids(&body.html).into_iter().collect();
 
         let mut by_cid = HashMap::new();
+        let mut files: Vec<(String, String, String, StoredBlob)> = Vec::new();
         if !is_new {
-            let (_, existing) = self.storage.get_template(&id)?;
+            let (_, existing, existing_files) = self.storage.get_template(&id)?;
+            for row in existing_files {
+                let keep = request
+                    .kept_attachments
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&row.summary.id));
+                if keep {
+                    files.push((
+                        row.summary.id,
+                        row.summary.file_name,
+                        row.summary.media_type,
+                        row.blob,
+                    ));
+                }
+            }
             for row in existing {
                 by_cid.insert(
                     row.summary.content_id,
@@ -183,9 +227,55 @@ impl AccountService {
                 (staged.id, file_name, media_type.to_owned(), blob),
             );
         }
+        for staged in request.staged_attachments {
+            files.push(self.check_staged_attachment(staged)?);
+        }
+        check_attachment_limits(files.iter().map(|(_, _, _, blob)| &blob.size))?;
         let kept = keep_referenced(&body.html, by_cid)?;
-        self.store_template(&id, is_new, &name, &subject, &body.html, &body.text, &kept)?;
+        self.store_template(
+            &id, is_new, &name, &subject, &body.html, &body.text, &kept, &files,
+        )?;
         self.storage.templates_state()
+    }
+
+    /// Stores a file picked for a template and returns what the save request
+    /// carries for it.
+    pub fn prepare_template_attachment(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<StagedTemplateAttachment, AppError> {
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_TEMPLATE_ATTACHMENT_BYTES {
+            return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+        }
+        let file_name =
+            sanitize_file_name(file_name).ok_or_else(|| AppError::validation("fileName"))?;
+        let media_type = sniff_media_type(bytes, &file_name);
+        let blob = self.storage.blobs.put(bytes)?;
+        Ok(StagedTemplateAttachment {
+            id: new_id(),
+            file_name,
+            media_type,
+            size: blob.size,
+            blob_hash: blob.sha256,
+        })
+    }
+
+    fn check_staged_attachment(
+        &self,
+        staged: StagedTemplateAttachment,
+    ) -> Result<(String, String, String, StoredBlob), AppError> {
+        validate_uuid(&staged.id, "stagedAttachment.id")?;
+        let file_name = sanitize_file_name(&staged.file_name)
+            .ok_or_else(|| AppError::validation("stagedAttachment.fileName"))?;
+        let blob = StoredBlob {
+            sha256: staged.blob_hash,
+            size: staged.size,
+        };
+        // The blob must exist; the type is read from the bytes, not the request.
+        let raw = self.storage.blobs.read(&blob)?;
+        let media_type = sniff_media_type(&raw, &file_name);
+        Ok((staged.id, file_name, media_type, blob))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -198,6 +288,7 @@ impl AccountService {
         body_html: &str,
         body_text: &str,
         kept: &[KeptImage],
+        files: &[(String, String, String, StoredBlob)],
     ) -> Result<(), AppError> {
         let rows: Vec<NewTemplateImage<'_>> = kept
             .iter()
@@ -211,6 +302,15 @@ impl AccountService {
                 },
             )
             .collect();
+        let attachments: Vec<NewTemplateAttachment<'_>> = files
+            .iter()
+            .map(|(id, file_name, media_type, blob)| NewTemplateAttachment {
+                id,
+                file_name,
+                media_type,
+                blob,
+            })
+            .collect();
         self.storage.save_template(&SaveTemplateRow {
             id,
             is_new,
@@ -219,6 +319,7 @@ impl AccountService {
             body_html,
             body_text,
             images: &rows,
+            attachments: &attachments,
             now: &now(),
         })
     }
@@ -239,15 +340,27 @@ impl AccountService {
         };
         let body = normalize_template(&user_region_html(&draft.body_html, draft.kind))?;
         let mut by_cid = HashMap::new();
+        let mut files = Vec::new();
         for file in self.storage.attachment_files(&request.draft_id)? {
             let summary = file.summary;
-            if let Some(cid) = summary.content_id.filter(|_| summary.inline) {
-                by_cid.insert(
-                    cid,
-                    (new_id(), summary.file_name, summary.media_type, file.blob),
-                );
+            match summary.content_id.filter(|_| summary.inline) {
+                Some(cid) => {
+                    by_cid.insert(
+                        cid,
+                        (new_id(), summary.file_name, summary.media_type, file.blob),
+                    );
+                }
+                // A forward's originals belong to that one message, not to a template.
+                None if request.include_attachments
+                    && !summary.inline
+                    && summary.origin != AttachmentOrigin::Forwarded =>
+                {
+                    files.push((new_id(), summary.file_name, summary.media_type, file.blob));
+                }
+                None => {}
             }
         }
+        check_attachment_limits(files.iter().map(|(_, _, _, blob)| &blob.size))?;
         let kept = keep_referenced(&body.html, by_cid)?;
         self.store_template(
             &new_id(),
@@ -257,6 +370,7 @@ impl AccountService {
             &body.html,
             &body.text,
             &kept,
+            &files,
         )?;
         self.storage.templates_state()
     }
@@ -303,6 +417,7 @@ impl AccountService {
         kind: DraftKind,
         selection: Option<&DraftTemplateSelection>,
         has_body: bool,
+        values: &VariableValues,
     ) -> Result<Option<PreparedTemplate>, AppError> {
         let id = match selection.unwrap_or(&DraftTemplateSelection::Default) {
             DraftTemplateSelection::None => return Ok(None),
@@ -318,15 +433,63 @@ impl AccountService {
                 template_id.clone()
             }
         };
-        self.materialize_template(account_id, &id).map(Some)
+        self.materialize_template(account_id, &id, values).map(Some)
+    }
+
+    /// What the variables of a draft from `account_id` to `to` stand for;
+    /// `original` is the message a reply or forward answers.
+    pub(crate) fn variable_values(
+        &self,
+        account_id: &str,
+        to: &[MailAddress],
+        original: Option<&crate::mail::EmailSummary>,
+    ) -> Result<VariableValues, AppError> {
+        let (my_email, sender_name) = self.storage.account_sender(account_id)?;
+        let my_name = match sender_name.filter(|name| !name.trim().is_empty()) {
+            Some(name) => name,
+            None => self
+                .storage
+                .account_display_name(account_id)?
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| my_email.clone()),
+        };
+        let offset = super::drafts::local_offset();
+        Ok(VariableValues {
+            to: to.to_vec(),
+            my_name,
+            my_email,
+            today: VariableValues::today_local(),
+            original: original.map(|summary| OriginalValues {
+                sender: summary
+                    .from
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map_or_else(|| summary.from.address.clone(), str::to_owned),
+                subject: summary.subject.replace(['\r', '\n'], " "),
+                date: VariableValues::original_date(&summary.received_at, offset),
+            }),
+        })
+    }
+
+    /// The values for an existing draft: its recipients, sender and source.
+    pub(crate) fn draft_variable_values(&self, draft: &Draft) -> Result<VariableValues, AppError> {
+        let original = draft
+            .source_email_id
+            .as_deref()
+            .and_then(|id| self.storage.get_email(id).ok())
+            .map(|detail| detail.summary);
+        self.variable_values(&draft.account_id, &draft.to, original.as_ref())
     }
 
     fn materialize_template(
         &self,
         account_id: &str,
         template_id: &str,
+        values: &VariableValues,
     ) -> Result<PreparedTemplate, AppError> {
-        let (template, images) = self.storage.get_template(template_id)?;
+        let (template, images, files) = self.storage.get_template(template_id)?;
         let (sender, _) = self.storage.account_sender(account_id)?;
         let referenced: HashSet<String> =
             referenced_cids(&template.body_html).into_iter().collect();
@@ -347,10 +510,21 @@ impl AccountService {
             });
         }
         Ok(PreparedTemplate {
-            body_html: rewrite_cids(&template.body_html, &mapping),
+            body_html: fill(&rewrite_cids(&template.body_html, &mapping), values),
             id: template.id,
-            subject: template.subject,
+            subject: fill_subject(&template.subject, values),
             images: prepared,
+            files: files
+                .into_iter()
+                .map(|row| {
+                    (
+                        new_id(),
+                        row.summary.file_name,
+                        row.summary.media_type,
+                        row.blob,
+                    )
+                })
+                .collect(),
         })
     }
 
@@ -373,10 +547,11 @@ impl AccountService {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let untouched = draft.is_untouched();
+        let values = self.draft_variable_values(&draft)?;
         let prepared = request
             .template_id
             .as_deref()
-            .map(|id| self.materialize_template(&draft.account_id, id))
+            .map(|id| self.materialize_template(&draft.account_id, id, &values))
             .transpose()?;
         let body_html = replace_user_region(
             &draft.body_html,
@@ -387,9 +562,9 @@ impl AccountService {
         // The subject the previous template set, if the user has not changed it.
         let subject_from_template = untouched
             && draft.template_id.as_deref().is_some_and(|id| {
-                self.storage
-                    .get_template(id)
-                    .is_ok_and(|(previous, _)| previous.subject == draft.subject)
+                self.storage.get_template(id).is_ok_and(|(previous, _, _)| {
+                    fill_subject(&previous.subject, &values) == draft.subject
+                })
             });
         let subject = if draft.kind != DraftKind::New {
             draft.subject
@@ -406,7 +581,9 @@ impl AccountService {
             body_html,
             body_text: String::new(),
         })?;
-        let fingerprint = untouched_fingerprint(&content.subject, &content.body_html);
+        let template_files = prepared.as_ref().map_or(0, |t| t.files.len());
+        let fingerprint =
+            untouched_fingerprint(&content.subject, &content.body_html, template_files);
         let policy = self.attachment_policy(&draft.account_id)?;
         let rows = prepared
             .as_ref()

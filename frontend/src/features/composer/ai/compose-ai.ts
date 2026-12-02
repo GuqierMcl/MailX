@@ -75,6 +75,16 @@ export function hasImage(doc: ProseMirrorNode, range: DocRange): boolean {
   return found
 }
 
+/** Template variables waiting for a value have no Markdown form: a rewrite would drop them. */
+export function hasVariable(doc: ProseMirrorNode, range: DocRange): boolean {
+  let found = false
+  doc.nodesBetween(range.from, range.to, (node) => {
+    if (node.type.name === 'templateVariable') found = true
+    return !found
+  })
+  return found
+}
+
 /** The range as Markdown, the form the model reads and writes. */
 export function rangeMarkdown(editor: Editor, range: DocRange): string {
   const slice = editor.state.doc.slice(range.from, range.to)

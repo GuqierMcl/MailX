@@ -267,3 +267,58 @@
    of height with an invisible break, so the preview must do the same or the spaces vanish there. */
 .mail-ai-preview { white-space: pre-wrap; cursor: text; }
 .mail-ai-preview p:empty { min-height: 1.5em; }
+
+/* Template variables (sending.md section 17.11). A chip is one unit: no border, a soft tint, a ring when picked. */
+.mail-body-content .mail-variable {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3em;
+  margin: 0 0.05em;
+  padding: 0 0.4em;
+  border-radius: 0.35rem;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: 0.92em;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease;
+}
+.mail-body-content .mail-variable:hover { background: color-mix(in oklab, var(--primary) 18%, transparent); }
+.mail-body-content .mail-variable[data-selected] { box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent); }
+/* A fallback is set: a small dot, so a list of chips shows at a glance which have one. */
+.mail-body-content .mail-variable[data-has-fallback]::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  align-self: center;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.55;
+}
+/* Still waiting for a value in a draft: amber, so it reads as "to do", not as formatting. */
+.mail-body-content .mail-variable[data-mode="draft"] {
+  background: color-mix(in oklab, #f59e0b 16%, transparent);
+  color: color-mix(in oklab, #b45309 85%, var(--foreground));
+}
+.dark .mail-body-content .mail-variable[data-mode="draft"] {
+  background: color-mix(in oklab, #f59e0b 20%, transparent);
+  color: #fcd34d;
+}
+.mail-body-content .mail-variable[data-mode="draft"][data-selected] { box-shadow: 0 0 0 2px color-mix(in oklab, #f59e0b 50%, transparent); }
+.mail-body-content .mail-variable-pending { font-size: 0.85em; opacity: 0.7; }
+.mail-body-content[aria-readonly="true"] .mail-variable { cursor: default; }
+
+/* A value just filled in: a short, soft highlight that fades out. */
+.mail-body-content .mail-filled-variable {
+  border-radius: 0.2rem;
+  animation: mail-filled-variable 1.6s ease-out forwards;
+}
+@keyframes mail-filled-variable {
+  0%, 35% { background: color-mix(in oklab, var(--primary) 18%, transparent); }
+  100% { background: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mail-body-content .mail-filled-variable { animation: none; }
+}

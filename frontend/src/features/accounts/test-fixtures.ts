@@ -190,6 +190,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     setDefaultTemplate: vi.fn<MailxClient['setDefaultTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
     setAccountDefaultTemplate: vi.fn<MailxClient['setAccountDefaultTemplate']>().mockResolvedValue({ templates: [], defaults: [], accountDefaults: [] }),
     templateImagePreview: vi.fn<MailxClient['templateImagePreview']>().mockRejectedValue(new Error('unused')),
+    addTemplateAttachments: vi.fn<MailxClient['addTemplateAttachments']>().mockResolvedValue(null),
     onTemplatesChanged: vi.fn<MailxClient['onTemplatesChanged']>().mockReturnValue(() => undefined),
     applyDraftTemplate: vi.fn<MailxClient['applyDraftTemplate']>().mockRejectedValue(new Error('unused')),
     removeAttachment: vi.fn<MailxClient['removeAttachment']>().mockRejectedValue(new Error('unused')),

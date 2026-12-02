@@ -162,6 +162,11 @@ pub struct TemplateListItem {
     pub subject: String,
     /// Single-line plain-text preview of the body.
     pub preview: String,
+    /// Variables MailX fills in when the template is applied, such as
+    /// recipientName or today. Leave them to MailX rather than typing values.
+    pub variables: Vec<String>,
+    /// File names of the attachments the template adds to a draft.
+    pub attachments: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -366,6 +371,16 @@ fn templates_list(
         .into_iter()
         .map(|template| TemplateListItem {
             preview: one_line_preview(&template.body_text),
+            variables: template
+                .variables
+                .iter()
+                .map(|v| v.key().to_owned())
+                .collect(),
+            attachments: template
+                .attachments
+                .into_iter()
+                .map(|file| file.file_name)
+                .collect(),
             id: template.id,
             name: template.name,
             subject: template.subject,

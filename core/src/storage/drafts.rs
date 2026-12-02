@@ -181,8 +181,8 @@ impl Storage {
             tx.execute(
                 "INSERT INTO draft_attachments
                     (draft_id, id, file_name, media_type, size, blob_hash, inline, content_id,
-                     origin, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     origin, created_at, from_template)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     draft.id,
                     attachment.id,
@@ -194,6 +194,7 @@ impl Storage {
                     attachment.content_id,
                     attachment.origin.as_str(),
                     draft.now,
+                    attachment.from_template,
                 ],
             )?;
         }
@@ -361,6 +362,9 @@ impl Storage {
         account_id: Option<&str>,
         content: &DraftContent,
         now: &str,
+        // Moves the "nothing written yet" mark along with content the app
+        // itself changed (variables filled in), in the same write.
+        untouched_fingerprint: Option<&str>,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -375,6 +379,12 @@ impl Storage {
         let next = current
             .checked_add(1)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if let Some(fingerprint) = untouched_fingerprint {
+            tx.execute(
+                "UPDATE drafts SET untouched_fingerprint = ?2 WHERE id = ?1",
+                params![id, fingerprint],
+            )?;
+        }
         tx.execute(
             "UPDATE drafts SET account_id = COALESCE(?2, account_id), to_addresses = ?3,
                 cc_addresses = ?4, bcc_addresses = ?5, subject = ?6, body_text = ?7,
@@ -481,6 +491,13 @@ impl Storage {
                 params![id, content.subject, template_id, fingerprint],
             )?;
         }
+        if template.is_some() {
+            // The previous template's files make way for the new one's.
+            tx.execute(
+                "DELETE FROM draft_attachments WHERE draft_id = ?1 AND inline = 0 AND from_template = 1",
+                [id],
+            )?;
+        }
         // Drop inline images no longer referenced in the updated HTML.
         let referenced = crate::drafts::body::referenced_cids(&content.body_html);
         let stale: Vec<String> = {
@@ -523,8 +540,8 @@ impl Storage {
                 tx.execute(
                     "INSERT INTO draft_attachments
                         (draft_id, id, file_name, media_type, size, blob_hash, inline, content_id,
-                         origin, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                         origin, created_at, from_template)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         id,
                         attachment.id,
@@ -536,6 +553,7 @@ impl Storage {
                         attachment.content_id,
                         attachment.origin.as_str(),
                         now,
+                        attachment.from_template,
                     ],
                 )?;
             }

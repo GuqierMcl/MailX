@@ -24,7 +24,9 @@
     "addAttachment": "添加附件",
     "sendAnyway": "仍要发送",
     "foldersSkipped_other": "文件夹不能作为附件，已跳过 {{count}} 个",
-    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加"
+    "imagesAttachedInstead_other": "{{count}} 张图片无法放进正文，已作为附件添加",
+    "pendingVariables_other": "还有 {{count}} 处没填",
+    "fillNow": "去填写"
   },
   "draft": {
     "createdViaMcp": "由 MCP 创建",
@@ -273,7 +275,8 @@
     "overCount_other": "最多只能添加 {{count}} 个附件，请移除部分后再发送。",
     "serverHint": "发信服务器可能拒收超过约 {{limit}} MB 的邮件。",
     "dropHere": "松开以添加附件",
-    "dropInline": "松开以插入到正文"
+    "dropInline": "松开以插入到正文",
+    "fromTemplate": "模板"
   },
   "signature": {
     "button": "签名",
@@ -305,7 +308,10 @@
     "saving": "正在保存…",
     "cancel": "取消",
     "saved": "已存为模板“{{name}}”",
-    "nameRequired": "请输入模板名称。"
+    "nameRequired": "请输入模板名称。",
+    "replaceDescriptionWithFiles": "套用“{{name}}”会替换你写的正文和模板带来的附件，签名和引用的原文不变。",
+    "clearDescriptionWithFiles": "你写的正文和模板带来的附件会被清除，签名和引用的原文不变。",
+    "includeAttachments_other": "包括附件（{{count}} 个）"
   },
   "ai": {
     "button": "AI 写作",
@@ -359,7 +365,49 @@
     "consent": "AI 写作需要把这份草稿和它回复的邮件发送给 {{service}}。",
     "failed": "没能完成",
     "blockedImage": "选中的内容里有图片，图片不会送去改写。请只选中文字。",
+    "blockedVariable": "选中的内容里有待填的变量，改写会丢掉它们。先填好变量，或只选中其余文字。",
     "blockedQuote": "引用的原邮件不会送去改写。请只选中你自己写的部分。",
     "blockedEmpty": "还没有可以改写的内容。"
+  },
+  "variable": {
+    "insert": "插入变量",
+    "menu": "变量",
+    "pending": "待填",
+    "pendingLabel": "{{name}}，待填",
+    "label": "变量：{{name}}",
+    "labelWithFallback": "变量：{{name}}，拿不到时用“{{fallback}}”",
+    "fallbackHint": "拿不到时用：{{fallback}}",
+    "fallbackTitle": "{{name}}的默认文字",
+    "fillTitle": "填写{{name}}",
+    "fallbackLabel": "拿不到时用",
+    "fallbackPlaceholder": "例如：您好",
+    "fallbackHelp": "比如还没填收件人时，先用这段文字。不填则留空。",
+    "fillLabel": "填写{{name}}",
+    "fill": "填入",
+    "name": {
+      "recipientName": "收件人姓名",
+      "recipientEmail": "收件人邮箱",
+      "myName": "我的名字",
+      "myEmail": "我的邮箱",
+      "today": "今天日期",
+      "originalSender": "原发件人",
+      "originalSubject": "原邮件主题",
+      "originalDate": "原邮件日期"
+    },
+    "group": {
+      "recipient": "收件人",
+      "me": "我",
+      "original": "原邮件",
+      "date": "日期"
+    },
+    "example": {
+      "recipientName": "张三",
+      "recipientEmail": "zhang@example.com",
+      "myName": "李四",
+      "myEmail": "li@example.com",
+      "originalSender": "王五",
+      "originalSubject": "项目进展",
+      "originalDate": "2026-12-01 09:30"
+    }
   }
 }

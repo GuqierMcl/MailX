@@ -25,6 +25,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
+import { subjectForDisplay, templatePreviewText } from '@/features/composer/template-variables'
 import { TemplateDialog } from './template-dialog'
 import { ALL_TEMPLATE_KINDS, GLOBAL_TEMPLATE_KINDS, effectiveTemplateId } from './template-defaults'
 import { useTemplateMutation, useTemplates } from './template-queries'
@@ -42,8 +43,13 @@ function kindLabel(kind: DraftKind): string {
 }
 
 function templatePreview(template: Template): string {
-  const text = template.bodyText.replace(/\s+/g, ' ').trim()
-  const parts = [template.subject && t('settings:templatesSubjectPreview', { subject: template.subject }), text].filter(Boolean)
+  const text = templatePreviewText(template.bodyHtml)
+  const subject = subjectForDisplay(template.subject).replace(/\{([^{}]+)\}/g, '[$1]')
+  const parts = [
+    subject && t('settings:templatesSubjectPreview', { subject }),
+    text,
+    template.attachments.length > 0 && t('settings:templatesAttachmentCount', { count: template.attachments.length }),
+  ].filter(Boolean)
   if (parts.length > 0) return parts.join(' · ')
   return template.images.length > 0 ? t('settings:templatesImageOnly') : ''
 }

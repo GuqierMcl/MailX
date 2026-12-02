@@ -11,7 +11,8 @@ use crate::{
     AppError, AttachmentOrigin, AttachmentPolicy, Draft, DraftAttachmentSummary, ErrorCode,
 };
 
-const COLUMNS: &str = "id, file_name, media_type, size, blob_hash, origin, inline, content_id";
+const COLUMNS: &str =
+    "id, file_name, media_type, size, blob_hash, origin, inline, content_id, from_template";
 
 pub(crate) struct NewAttachment<'a> {
     pub id: &'a str,
@@ -21,6 +22,8 @@ pub(crate) struct NewAttachment<'a> {
     pub media_type: &'a str,
     pub blob: &'a StoredBlob,
     pub origin: AttachmentOrigin,
+    /// Brought in by a template; switching templates replaces it.
+    pub from_template: bool,
 }
 
 /// An attachment together with the blob holding its bytes.
@@ -41,6 +44,7 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<AttachmentFile> {
             origin: AttachmentOrigin::parse(&origin).ok_or(rusqlite::Error::InvalidQuery)?,
             inline: row.get(6)?,
             content_id: row.get(7)?,
+            from_template: row.get(8)?,
         },
         blob: StoredBlob {
             sha256: row.get(4)?,
@@ -191,8 +195,8 @@ impl Storage {
             tx.execute(
                 "INSERT INTO draft_attachments
                     (draft_id, id, file_name, media_type, size, blob_hash, inline, content_id,
-                     origin, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     origin, created_at, from_template)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     draft_id,
                     attachment.id,
@@ -204,6 +208,7 @@ impl Storage {
                     attachment.content_id,
                     attachment.origin.as_str(),
                     now,
+                    attachment.from_template,
                 ],
             )?;
         }

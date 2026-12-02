@@ -10,6 +10,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -43,6 +44,7 @@ export function TemplateMenu({ client, draftId, editor, disabled, run, onManage 
   const [pending, setPending] = useState<{ template: Template | null } | null>(null)
   const [saving, setSaving] = useState(false)
   const active = templates.find((item) => item.id === editor.templateStamp.templateId) ?? null
+  const templateFiles = editor.attachments.some((item) => item.fromTemplate && !item.inline)
   const label = active ? t('composer:template.current', { name: active.name }) : t('composer:template.choose')
 
   const apply = (template: Template | null) => void run(() => editor.applyTemplate(template?.id ?? null))
@@ -101,8 +103,8 @@ export function TemplateMenu({ client, draftId, editor, disabled, run, onManage 
             <AlertDialogTitle>{pending?.template ? t('composer:template.replaceTitle') : t('composer:template.clearTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
               {pending?.template
-                ? t('composer:template.replaceDescription', { name: pending.template.name })
-                : t('composer:template.clearDescription')}
+                ? t(templateFiles ? 'composer:template.replaceDescriptionWithFiles' : 'composer:template.replaceDescription', { name: pending.template.name })
+                : t(templateFiles ? 'composer:template.clearDescriptionWithFiles' : 'composer:template.clearDescription')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -134,6 +136,9 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
 }) {
   const save = useTemplateMutation((request: SaveTemplateFromDraftRequest) => client.saveTemplateFromDraft(request))
   const [name, setName] = useState('')
+  // A forward's originals stay with that message; only files the user (or a template) added are offered.
+  const files = editor.attachments.filter((item) => !item.inline && item.origin !== 'forwarded').length
+  const [includeAttachments, setIncludeAttachments] = useState(true)
   const [problem, setProblem] = useState<string | null>(null)
 
   const submit = async () => {
@@ -146,7 +151,7 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
     try {
       const { ok } = await editor.flush()
       if (!ok) throw new DraftUnsavedError()
-      await save.mutateAsync({ draftId, name: trimmed })
+      await save.mutateAsync({ draftId, name: trimmed, includeAttachments: files > 0 && includeAttachments })
       toast.success(t('composer:template.saved', { name: trimmed }))
       onClose()
     } catch (error) {
@@ -181,6 +186,12 @@ function SaveTemplateDialog({ client, draftId, editor, onClose }: {
               {editor.kind === 'new' ? t('composer:template.saveDescriptionNew') : t('composer:template.saveDescriptionReply')}
             </FieldDescription>
           </Field>
+          {files > 0 && (
+            <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked={includeAttachments} onCheckedChange={(value) => setIncludeAttachments(value === true)} />
+              {t('composer:template.includeAttachments', { count: files })}
+            </label>
+          )}
           {problem && <ErrorNotice message={problem} />}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>{t('composer:template.cancel')}</Button>

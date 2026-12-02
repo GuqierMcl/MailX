@@ -338,6 +338,7 @@ impl AccountService {
                 media_type: &img.media_type,
                 blob: &img.blob,
                 origin: AttachmentOrigin::User,
+                from_template: false,
             })
             .collect();
         self.storage.apply_draft_signature(

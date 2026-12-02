@@ -72,6 +72,9 @@ pub struct DraftAttachmentSummary {
     /// The Content-ID, without angle brackets, that the body's `<img>` uses.
     /// Set exactly when `inline` is true.
     pub content_id: Option<String>,
+    /// A regular attachment a template brought in; switching templates
+    /// replaces it.
+    pub from_template: bool,
 }
 
 /// What a draft may carry, resolved per account.

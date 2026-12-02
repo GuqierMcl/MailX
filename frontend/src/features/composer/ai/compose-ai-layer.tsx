@@ -27,7 +27,7 @@ import type { ComposeTask, DraftKind, ErrorCode, RewriteStyle } from '@/generate
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { answerHtml, answerText, blockEnd, diff, emptyBlock, hasImage, ownEnd, ownRange, rangeMarkdown, type DocRange } from './compose-ai'
+import { answerHtml, answerText, blockEnd, diff, emptyBlock, hasImage, hasVariable, ownEnd, ownRange, rangeMarkdown, type DocRange } from './compose-ai'
 import { composeAiKey, composeAiPlugin, type ComposeAiMarks, type ComposeAiMeta } from './compose-ai-plugin'
 
 type Style = Exclude<RewriteStyle['type'], 'translate' | 'custom'>
@@ -48,7 +48,7 @@ type Job = {
 }
 
 /** Why a request cannot go. */
-type Blocked = 'image' | 'quote' | 'empty'
+type Blocked = 'image' | 'variable' | 'quote' | 'empty'
 
 export type ComposeAiProps = {
   editor: Editor | null
@@ -181,6 +181,7 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
     if (!range) return { reason: 'empty', anchor }
     if (range.to > end) return { reason: 'quote', anchor }
     if (hasImage(doc, range)) return { reason: 'image', anchor }
+    if (hasVariable(doc, range)) return { reason: 'variable', anchor }
     return { range }
   }
 
@@ -436,7 +437,7 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
     [AUTO]: t('composer:ai.languageAuto'),
     ...Object.fromEntries(TRANSLATION_TARGETS.map((code) => [code, nativeLanguageName(code)])),
   }
-  const blockedText = blocked === 'image' ? t('composer:ai.blockedImage') : blocked === 'quote' ? t('composer:ai.blockedQuote') : t('composer:ai.blockedEmpty')
+  const blockedText = blocked === 'image' ? t('composer:ai.blockedImage') : blocked === 'variable' ? t('composer:ai.blockedVariable') : blocked === 'quote' ? t('composer:ai.blockedQuote') : t('composer:ai.blockedEmpty')
 
   let body: React.ReactNode
   if (blocked) body = <p className="text-muted-foreground">{blockedText}</p>

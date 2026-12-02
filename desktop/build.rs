@@ -164,6 +164,7 @@ fn main() {
             "templates_set_default",
             "templates_set_account_default",
             "templates_image_preview",
+            "templates_add_attachments",
             "drafts_apply_template",
             "drafts_delete",
             "outbox_queue_send",

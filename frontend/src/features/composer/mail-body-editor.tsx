@@ -23,9 +23,13 @@ import { InlineImageController } from './inline-image'
 import { allowedMailLink, mailEditorOptions } from './mail-body-editor-schema'
 import { MAIL_COLORS, MAIL_HIGHLIGHTS, type MailColor, type MailHighlight, type MailTextAlign } from './mail-body-format'
 import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quote-fold'
+import { hasFilledMarks, type ActiveVariable, type VariableHost } from './template-variable-node'
+import { VariablePopover } from './variable-ui'
 import './mail-body-editor.css'
 
 export type MailBodySelection = { from: number; to: number }
+/** How long a value the core filled in stays highlighted; matches the CSS animation. */
+const FILLED_HIGHLIGHT_MS = 1600
 /** Where a drop on the body would land: a document position and the caret to draw there (viewport pixels). */
 export type MailBodyDropTarget = { position: number; caret: { left: number; top: number; height: number } }
 export type MailBodyEditorHandle = {
@@ -36,6 +40,8 @@ export type MailBodyEditorHandle = {
   insertInlineImages: (images: readonly InlineImage[], at?: number) => void
   /** The drop target under a viewport point, or `null` when the point is not over the editable body. */
   dropTargetAt: (point: { x: number; y: number }) => MailBodyDropTarget | null
+  /** Selects the first template variable still waiting for a value and opens its fill-in box. */
+  focusPendingVariable: () => boolean
 }
 
 type MailBodyEditorProps = {
@@ -123,7 +129,10 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   }, [images])
   // The editor starts once; whether it folds is decided then.
   const [foldQuote] = useState(foldReplyQuote)
-  const options = mailEditorOptions(images)
+  // Variables a template left waiting (no recipient yet): picking one opens a small fill-in box.
+  const [activeVariable, setActiveVariable] = useState<ActiveVariable | null>(null)
+  const [variableHost] = useState<VariableHost>(() => ({ mode: 'draft', onActivate: (active) => setActiveVariable(active) }))
+  const options = mailEditorOptions(images, variableHost)
   const editor = useEditor({
     ...options,
     extensions: [...(options.extensions ?? []), ReplyQuoteFold.configure({ enabled: foldQuote })],
@@ -208,6 +217,12 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       if (at === undefined) editor.chain().focus().insertContent(nodes).run()
       else editor.chain().focus().insertContentAt(Math.max(0, Math.min(at, editor.state.doc.content.size)), nodes).run()
     },
+    focusPendingVariable: () => {
+      if (!editor || editor.isDestroyed || !editor.isEditable) return false
+      editor.commands.setTextSelection(0)
+      editor.view.focus()
+      return editor.commands.selectNextTemplateVariable()
+    },
     dropTargetAt: (point) => {
       if (!editor || editor.isDestroyed || !editor.isEditable) return null
       const surface = root.current?.querySelector('.mail-body-surface')
@@ -264,6 +279,17 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       // Let toolbar subscribers observe the reset, without producing an edit.
       editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
     }
+  }, [editor, value])
+
+  // A value the core just filled in shows a short highlight (CSS), then the mark goes so it is not saved again.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !hasFilledMarks(editor.state.doc)) return
+    const timer = setTimeout(() => {
+      if (editor.isDestroyed || !editor.isEditable) return
+      const type = editor.schema.marks.filledVariable
+      editor.view.dispatch(editor.state.tr.removeMark(0, editor.state.doc.content.size, type).setMeta('addToHistory', false))
+    }, FILLED_HIGHLIGHT_MS)
+    return () => clearTimeout(timer)
   }, [editor, value])
 
   const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen)
@@ -513,6 +539,13 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         </div>
       )}
       <EditorContent editor={editor} className="mail-body-surface" />
+      <VariablePopover
+        active={readOnly ? null : activeVariable}
+        mode="draft"
+        onClose={() => { setActiveVariable(null); if (editor && !editor.isDestroyed) editor.view.focus() }}
+        onFallback={() => undefined}
+        onFill={(pos, text) => { editor?.commands.fillTemplateVariable(pos, text) }}
+      />
       {ai && <ComposeAi {...ai} editor={editor} readOnly={readOnly} toolbarSlot={aiSlot} />}
       {state?.quoteWidget && createPortal(
         <IconButton label={t('composer:editor.showQuote')} size="icon-xs" className="mail-quote-fold-button"

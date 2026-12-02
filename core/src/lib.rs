@@ -86,7 +86,12 @@ pub use drafts::templates::{
     SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplateDefault, TemplateImage,
     TemplatesState,
 };
+pub use drafts::templates::{
+    MAX_TEMPLATE_ATTACHMENT_BYTES, MAX_TEMPLATE_ATTACHMENTS, StagedTemplateAttachment,
+    TemplateAttachment,
+};
 pub use drafts::types::*;
+pub use drafts::variables::TemplateVariable;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
