@@ -121,6 +121,7 @@ fn main() {
         FontSize,
         MailTheme,
         WeekStartsOn,
+        ThreadOrder,
         AppearanceSettings,
         RemoteImagePolicy,
         ImageFetchError,

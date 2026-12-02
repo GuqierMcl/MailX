@@ -683,6 +683,8 @@ export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
+export type ThreadOrder = "oldestFirst" | "newestFirst";
+
 export type AppearanceSettings = { theme: ThemeMode,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -695,7 +697,11 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+/**
+ * Which end of a conversation shows the newest message.
+ */
+threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type RemoteImagePolicy = "ask" | "automatic" | "never";
 

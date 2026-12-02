@@ -230,6 +230,17 @@ describe('settings dialog', () => {
     }))
   })
 
+  it('offers conversation order with the newest at the bottom by default', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+    const group = await screen.findByRole('radiogroup', { name: '对话内的邮件顺序' })
+    expect(within(group).getByRole('radio', { name: '最新在下' })).toBeChecked()
+    await userEvent.click(within(group).getByRole('radio', { name: '最新在上' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst' },
+    }))
+  })
+
   it('enables date grouping with Monday by default and remembers a different week start when disabled', async () => {
     const { client } = renderDialog()
     const toggle = await screen.findByRole('switch', { name: '按日期分组' })

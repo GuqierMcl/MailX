@@ -1,4 +1,4 @@
-import type { EmailSummary } from '@/generated/accounts'
+import type { EmailSummary, ThreadOrder } from '@/generated/accounts'
 
 export type ThreadMode = 'thread' | 'single'
 
@@ -48,6 +48,36 @@ export function initialExpandedIds(messages: EmailSummary[], entryId: string): s
 export type StreamItem =
   | { kind: 'message'; message: EmailSummary; index: number }
   | { kind: 'hidden'; messages: EmailSummary[]; startIndex: number }
+
+/** The cards in the order the reader shows them. */
+export function displayOrder(messages: EmailSummary[], order: ThreadOrder): EmailSummary[] {
+  return order === 'newestFirst' ? [...messages].reverse() : messages
+}
+
+/**
+ * The message that should take focus when one card goes away: the next card in
+ * the reading order, otherwise the last one still shown.
+ */
+export function neighborAfterRemoval(
+  messages: EmailSummary[],
+  removedId: string,
+  isLost: (id: string) => boolean,
+  order: ThreadOrder,
+): EmailSummary | null {
+  const ordered = displayOrder(messages, order)
+  const index = ordered.findIndex((message) => message.id === removedId)
+  if (index < 0) {
+    return ordered.filter((message) => !isLost(message.id)).at(-1) ?? null
+  }
+  const after = ordered
+    .slice(index + 1)
+    .find((message) => message.id !== removedId && !isLost(message.id))
+  if (after) return after
+  return ordered
+    .slice(0, index)
+    .filter((message) => !isLost(message.id))
+    .at(-1) ?? null
+}
 
 /**
  * The card a conversation opens on: the first unread message, otherwise the
