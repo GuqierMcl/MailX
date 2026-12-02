@@ -48,6 +48,7 @@ import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
 import { TemplateMenu } from './template-menu'
+import { pendingVariableCount } from './template-variables'
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
 import { SenderPicker, type SenderChoice } from './sender-picker'
@@ -157,6 +158,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const sendRef = useRef<SendButtonHandle>(null)
   // The reminder belongs to the content it was raised for: any edit or added file withdraws it.
   const [reminderAt, setReminderAt] = useState<string | null>(null)
+  // Which reminder the row above the bar shows: a forgotten attachment, or template variables still empty.
+  const [reminderKind, setReminderKind] = useState<{ kind: 'attachment' } | { kind: 'variables'; count: number }>({ kind: 'attachment' })
 
   const suggest = useCallback((query: string, limit?: number) => client.suggestContacts(query, limit), [client])
   // Addresses in any row are not suggested again, in any row.
@@ -383,14 +386,15 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   const readOnly = editor.readOnly
   const hasInvalid = [...fields.to, ...fields.cc, ...fields.bcc].some((item) => !item.valid)
-  const empty = fieldsAreBlank(fields, editor.templateStamp, editor.kind) && regularAttachments === 0
+  const templateFiles = editor.attachments.filter((item) => !item.inline && item.fromTemplate).length
+  const empty = fieldsAreBlank(fields, editor.templateStamp, editor.kind, templateFiles) && regularAttachments === templateFiles
   const activeSignatureBlock = extractSignatureBlock(fields.bodyHtml)
   const activeSignatureId = activeSignatureBlock?.signatureId || null
   const activeSignature = signaturesState?.signatures.find((item) => item.id === activeSignatureId) ?? null
 
   // First press of the send button: check, save, and hand back the saved revision.
-  // "仍要发送" runs it again without the forgotten-attachment check.
-  const prepare = async ({ skipAttachmentCheck = false } = {}): Promise<number | null> => {
+  // "仍要发送" runs it again without the forgotten-attachment and empty-variable checks.
+  const prepare = async ({ skipAttachmentCheck = false, skipVariableCheck = false } = {}): Promise<number | null> => {
     if (!editor.isAvailable()) return null
     setError(null)
     setReminderAt(null)
@@ -421,6 +425,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     }
     if (!skipAttachmentCheck && regularAttachments === 0
       && draftMentionsAttachment(latest, editor.kind)) {
+      setReminderKind({ kind: 'attachment' })
       setReminderAt(reminderKey)
       return null
     }
@@ -428,6 +433,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     if (!editor.isAvailable()) return null
     if (!ok) {
       setError({ key: 'composer:validation.unsaved' })
+      return null
+    }
+    // Saving fills in what it can (a recipient now exists); what is left still waits for the user.
+    const pending = skipVariableCheck ? 0 : pendingVariableCount(editor.latest()?.bodyHtml ?? '')
+    if (pending > 0) {
+      setReminderKind({ kind: 'variables', count: pending })
+      setReminderAt(reminderKey)
       return null
     }
     // Pictures whose attachment is gone are left out of the sent mail; say so, but let the send go on.
@@ -624,14 +636,21 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       />
       {/* Its own row above the bar, so the whole sentence fits and the bar's buttons never move (sending.md section 17.6). */}
       {reminder && (
-        <div role="alert" data-slot="attachment-reminder"
+        <div role="alert" data-slot={reminderKind.kind === 'attachment' ? 'attachment-reminder' : 'variable-reminder'}
           className="mx-3 flex shrink-0 animate-in flex-wrap items-center gap-x-1 gap-y-0.5 rounded-lg bg-muted/50 py-1 pr-1 pl-3 text-xs duration-150 fade-in-0 motion-reduce:animate-none">
-          <span className="mr-1">{t('composer:notice.attachmentMentioned')}</span>
+          <span className="mr-1">
+            {reminderKind.kind === 'attachment' ? t('composer:notice.attachmentMentioned') : t('composer:notice.pendingVariables', { count: reminderKind.count })}
+          </span>
           <span className="flex items-center gap-1">
-            <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy || editor.attaching}
-              onClick={() => void runAttachment(addAttachments)}>{t('composer:notice.addAttachment')}</Button>
+            {reminderKind.kind === 'attachment' ? (
+              <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy || editor.attaching}
+                onClick={() => void runAttachment(addAttachments)}>{t('composer:notice.addAttachment')}</Button>
+            ) : (
+              <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy}
+                onClick={() => { setReminderAt(null); bodyRef.current?.focusPendingVariable() }}>{t('composer:notice.fillNow')}</Button>
+            )}
             <Button type="button" variant="ghost" size="sm" className="hover:bg-muted" disabled={readOnly || busy}
-              onClick={() => sendRef.current?.prepare(() => prepare({ skipAttachmentCheck: true }))}>{t('composer:notice.sendAnyway')}</Button>
+              onClick={() => sendRef.current?.prepare(() => prepare({ skipAttachmentCheck: true, skipVariableCheck: reminderKind.kind === 'variables' }))}>{t('composer:notice.sendAnyway')}</Button>
           </span>
         </div>
       )}

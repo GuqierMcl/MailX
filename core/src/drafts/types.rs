@@ -113,10 +113,23 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// Regular attachments a template brought in.
+    pub fn template_files(&self) -> usize {
+        self.attachments
+            .iter()
+            .filter(|item| item.from_template && !item.inline)
+            .count()
+    }
+
     /// Whether the draft still holds only what the app put there.
     pub fn is_untouched(&self) -> bool {
         self.untouched_fingerprint.as_deref().is_some_and(|saved| {
-            saved == super::body::untouched_fingerprint(&self.subject, &self.body_html)
+            saved
+                == super::body::untouched_fingerprint(
+                    &self.subject,
+                    &self.body_html,
+                    self.template_files(),
+                )
         })
     }
 
@@ -128,14 +141,20 @@ impl Draft {
         if !self.to.is_empty() || !self.cc.is_empty() || !self.bcc.is_empty() {
             return false;
         }
-        if self.attachments.iter().any(|item| !item.inline) {
+        // Files the user added always count; a template's own files count
+        // only once the draft has changed (they are in the fingerprint).
+        if self
+            .attachments
+            .iter()
+            .any(|item| !item.inline && !item.from_template)
+        {
             return false;
         }
         // Only new mail: a reply or forward keeps its quote even when untouched.
         if self.kind == DraftKind::New && self.is_untouched() {
             return true;
         }
-        if !self.subject.trim().is_empty() {
+        if !self.subject.trim().is_empty() || self.template_files() > 0 {
             return false;
         }
         if !body_text_without_signature(&self.body_html)

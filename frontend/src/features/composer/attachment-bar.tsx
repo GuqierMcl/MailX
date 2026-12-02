@@ -52,6 +52,7 @@ export function AttachmentBar({ attachments, policy, readOnly, busy, onRemove }:
             <li key={item.id} className="group flex items-center gap-2 rounded-lg px-2 py-0.5 text-sm hover:bg-foreground/5">
               <span className="min-w-0 flex-1 truncate" title={item.fileName}>{item.fileName}</span>
               {item.origin === 'forwarded' && <span className="shrink-0 text-xs text-muted-foreground">{t('attachment.forwarded')}</span>}
+              {item.fromTemplate && <span className="shrink-0 text-xs text-muted-foreground">{t('attachment.fromTemplate')}</span>}
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatSize(item.size)}</span>
               <IconButton
                 type="button"

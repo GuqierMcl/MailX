@@ -33,6 +33,9 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const signatureBlock = signature != null && (signature === '' || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(signature))
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
+    const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
+    const fallback = variable ? node.getAttribute('data-fallback') : null
+    const filled = node.tagName === 'SPAN' && node.hasAttribute('data-mailx-filled')
     for (const attribute of Array.from(node.attributes)) {
       node.removeAttribute(attribute.name)
     }
@@ -44,7 +47,10 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
     if (isMailHighlight(highlight)) node.setAttribute('data-highlight', highlight)
-    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color)) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if (variable) node.setAttribute('data-mailx-var', variable)
+    if (fallback) node.setAttribute('data-fallback', fallback)
+    if (filled) node.setAttribute('data-mailx-filled', '')
+    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !variable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }
@@ -53,6 +59,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const inside = Array.from(node.childNodes).map(text).join('')
     if (!(node instanceof HTMLElement)) return inside
     if (node.tagName === 'BR') return '\n'
+    if (node.tagName === 'SPAN' && node.hasAttribute('data-mailx-var')) return node.getAttribute('data-fallback') ?? ''
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')
       return href && inside !== href ? `${inside} <${href}>` : inside

@@ -372,7 +372,7 @@ describe('save status', () => {
 })
 
 describe('attachments', () => {
-  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null }
+  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
 
   it('dispatches the attachment menu action through the draft revision and host picker', async () => {
     const { client } = setup()
@@ -745,7 +745,7 @@ describe('sender picker', () => {
     await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'someone@example.org{Enter}')
     fireEvent.change(editor, { target: { value: '<p>New text</p>' + oldSignature } })
     await act(async () => finish({ ...initial, revision, bodyHtml: '<p>Original</p>' + signature,
-      attachments: [{ id: 'image', fileName: 'stamp.png', mediaType: 'image/png', contentId: 'stamp@team.test', inline: true, size: 64, origin: 'user' }] }))
+      attachments: [{ id: 'image', fileName: 'stamp.png', mediaType: 'image/png', contentId: 'stamp@team.test', inline: true, size: 64, origin: 'user', fromTemplate: false }] }))
     expect(subject).toHaveValue('Latest subject')
     const html = (editor as HTMLTextAreaElement).value
     expect(html).toContain('<p>New text</p>')
@@ -952,7 +952,7 @@ describe('header collapse', () => {
 })
 
 describe('forgotten attachment reminder', () => {
-  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null }
+  const file = { id: 'a1', fileName: '报表.pdf', mediaType: 'application/pdf', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
   const reminder = () => document.querySelector('[data-slot="attachment-reminder"]') as HTMLElement | null
   const sendButton = () => document.querySelector('[data-stage]') as HTMLElement
 
@@ -966,7 +966,7 @@ describe('forgotten attachment reminder', () => {
   })
 
   it('checks a new message’s subject too, in either language, and ignores inline images', async () => {
-    setup(draft({ to: [zhang], subject: 'Contract attached', attachments: [{ ...file, inline: true, contentId: 'c1' }] }))
+    setup(draft({ to: [zhang], subject: 'Contract attached', attachments: [{ ...file, inline: true, contentId: 'c1', fromTemplate: false }] }))
     await body()
     await userEvent.click(screen.getByRole('button', { name: '发送' }))
     expect(await screen.findByText('正文提到了附件，但还没有添加')).toBeInTheDocument()

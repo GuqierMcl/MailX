@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use common::Fixture;
+use common::{DEFAULT_TOOL_COUNT, Fixture};
 use mailx_mcp_server::{McpServer, discovery_path};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -95,7 +95,7 @@ async fn bridge_relays_mcp_between_stdio_and_the_server() {
 
     let list = bridge.request(2, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), DEFAULT_TOOL_COUNT);
     assert!(
         tools
             .iter()
@@ -106,6 +106,7 @@ async fn bridge_relays_mcp_between_stdio_and_the_server() {
         "mailx_mail_conversation",
         "mailx_mail_contacts",
         "mailx_mail_save_attachment",
+        "mailx_mail_move",
     ] {
         assert!(tools.iter().any(|tool| tool["name"] == name));
     }

@@ -22,6 +22,16 @@ pub(crate) const MAX_MOVE_BATCH: usize = 500;
 /// back to the user, as for deletions.
 pub(crate) const MAX_MOVE_ATTEMPTS: u32 = 5;
 
+pub(crate) enum MoveMode<'a> {
+    All,
+    Partial,
+    FromFolder(&'a str),
+}
+
+fn is_filing_folder(role: &str) -> bool {
+    matches!(role, "inbox" | "archive" | "other")
+}
+
 /// What a move request turned into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScheduledMove {
@@ -143,7 +153,7 @@ impl Storage {
         &mut self,
         message_ids: &[String],
         target_folder_id: &str,
-        partial: bool,
+        mode: MoveMode<'_>,
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledMove, AppError> {
@@ -157,9 +167,10 @@ impl Storage {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let tx = self.db.transaction()?;
-        let target: Option<(String, String, String, bool, String)> = tx
+        let target: Option<(String, String, String, bool, String, bool)> = tx
             .query_row(
-                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable, a.mail_backend
+                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable, a.mail_backend,
+                        EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
                  FROM folders f JOIN accounts a ON a.id = f.account_id
                       AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.id = ?1",
@@ -171,11 +182,14 @@ impl Storage {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((account_id, source_id, target_role, selectable, backend)) = target else {
+        let Some((account_id, source_id, target_role, selectable, backend, target_is_all_mail)) =
+            target
+        else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         if backend == "ews" {
@@ -184,14 +198,21 @@ impl Storage {
         if !selectable || target_role == "drafts" {
             return Err(AppError::new(ErrorCode::Validation));
         }
+        let partial = matches!(mode, MoveMode::Partial);
+        if matches!(mode, MoveMode::FromFolder(_))
+            && (!is_filing_folder(&target_role) || target_is_all_mail)
+        {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
         let batch_id = Uuid::new_v4().to_string();
         let due_at = now + delay;
         let mut skipped_ids: Vec<String> = Vec::new();
         let mut scheduled = 0;
         for id in ids {
-            let row: Option<(String, String, String, String, u32, u32)> = tx
+            let row: Option<(String, String, String, String, u32, u32, bool)> = tx
                 .query_row(
-                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid
+                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid,
+                            EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -209,11 +230,20 @@ impl Storage {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((message_account, message_source, folder_id, role, uid_validity, uid)) = row
+            let Some((
+                message_account,
+                message_source,
+                folder_id,
+                role,
+                uid_validity,
+                uid,
+                source_is_all_mail,
+            )) = row
             else {
                 if partial {
                     skipped_ids.push(id.to_owned());
@@ -225,6 +255,14 @@ impl Storage {
             // does not do; the caller asked for something impossible.
             if message_account != account_id || message_source != source_id {
                 return Err(AppError::new(ErrorCode::Validation));
+            }
+            if let MoveMode::FromFolder(expected) = mode {
+                if folder_id != expected {
+                    return Err(AppError::new(ErrorCode::Validation));
+                }
+                if !is_filing_folder(&role) || source_is_all_mail {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
             }
             if folder_id == target_folder_id || role == "drafts" {
                 if partial {

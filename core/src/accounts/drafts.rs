@@ -12,6 +12,7 @@ use crate::{
         compose::{self, Composed, SourceHeaders},
         types::*,
         validate::{self, DraftContent},
+        variables::{fill, has_variables},
     },
     mail::{BodyState, EmailDetail},
     storage::{
@@ -157,11 +158,14 @@ impl AccountService {
         let has_body = has_written_body(&base_content);
         // A subject from the caller (a mailto link, an agent) is content too.
         let app_made = !has_body && base_content.subject.trim().is_empty();
+        let values =
+            self.variable_values(&account_id, sender.as_deref(), &base_content.to, None)?;
         let template = self.prepare_template_for_draft(
             &account_id,
             DraftKind::New,
             request.template.as_ref(),
             has_body,
+            &values,
         )?;
         let mut content = base_content;
         if let Some(template) = &template {
@@ -191,8 +195,13 @@ impl AccountService {
         };
         let content = validate::normalize(content)?;
         // Content the app made on its own: until it changes, nothing is written.
+        let template_files = template.as_ref().map_or(0, |t| t.files.len());
         let fingerprint = app_made.then(|| {
-            crate::drafts::body::untouched_fingerprint(&content.subject, &content.body_html)
+            crate::drafts::body::untouched_fingerprint(
+                &content.subject,
+                &content.body_html,
+                template_files,
+            )
         });
         let id = new_id();
         let now = now();
@@ -207,6 +216,7 @@ impl AccountService {
             media_type: &img.media_type,
             blob: &img.blob,
             origin: AttachmentOrigin::User,
+            from_template: false,
         }));
         self.storage.insert_draft_with(
             &NewDraft {
@@ -396,11 +406,18 @@ impl AccountService {
             content.body_html = format!("{intro}{}", content.body_html);
         }
         // A template goes first, above any supplied text and the quote.
+        let values = self.variable_values(
+            &detail.summary.account_id,
+            sender.as_deref(),
+            &content.to,
+            Some(&detail.summary),
+        )?;
         let template = self.prepare_template_for_draft(
             &detail.summary.account_id,
             request.kind,
             request.template.as_ref(),
             has_intro,
+            &values,
         )?;
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
@@ -421,8 +438,13 @@ impl AccountService {
             _ => Vec::new(),
         };
         let content = validate::normalize(content)?;
+        let template_files = template.as_ref().map_or(0, |t| t.files.len());
         let fingerprint = (!has_intro).then(|| {
-            crate::drafts::body::untouched_fingerprint(&content.subject, &content.body_html)
+            crate::drafts::body::untouched_fingerprint(
+                &content.subject,
+                &content.body_html,
+                template_files,
+            )
         });
         let canonical = Self::from_canonical(request)?;
         // The lock was released while the raw MIME was read: an identical
@@ -445,6 +467,7 @@ impl AccountService {
                 media_type: &file.media_type,
                 blob: &file.blob,
                 origin: AttachmentOrigin::Forwarded,
+                from_template: false,
             })
             .collect();
         if let Some(template) = &template {
@@ -457,6 +480,7 @@ impl AccountService {
             media_type: &img.media_type,
             blob: &img.blob,
             origin: AttachmentOrigin::User,
+            from_template: false,
         }));
         let draft = self.storage.insert_draft_with(
             &NewDraft {
@@ -516,7 +540,7 @@ impl AccountService {
             bcc: request.bcc,
             subject: request.subject,
             body_html: request.body_html,
-            body_text: current.body_text,
+            body_text: current.body_text.clone(),
         };
         let content = if unchanged_body {
             validate::normalize_headers(content)?
@@ -555,6 +579,53 @@ impl AccountService {
             None if account_changed => Some(self.draft_sender(target_account, None)?),
             None => None,
         };
+        // Variables still waiting for a recipient get their value as soon as
+        // the draft has one (sending.md 17.11), from the address it sends from.
+        let template_files = current.template_files();
+        let was_untouched = current
+            .untouched_fingerprint
+            .as_deref()
+            .is_some_and(|saved| {
+                saved
+                    == crate::drafts::body::untouched_fingerprint(
+                        &content.subject,
+                        &content.body_html,
+                        template_files,
+                    )
+            });
+        let mut refreshed_fingerprint = None;
+        let content = if !content.to.is_empty() && has_variables(&content.body_html) {
+            let sender_address = match &sender {
+                Some(next) => next.as_deref(),
+                None => current.sender_address.as_deref(),
+            };
+            let original = current
+                .source_email_id
+                .as_deref()
+                .and_then(|id| self.storage.get_email(id).ok())
+                .map(|detail| detail.summary);
+            let values = self.variable_values(
+                target_account,
+                sender_address,
+                &content.to,
+                original.as_ref(),
+            )?;
+            let filled = fill(&content.body_html, &values);
+            let content = validate::normalize(DraftContent {
+                body_html: filled,
+                ..content
+            })?;
+            if was_untouched {
+                refreshed_fingerprint = Some(crate::drafts::body::untouched_fingerprint(
+                    &content.subject,
+                    &content.body_html,
+                    template_files,
+                ));
+            }
+            content
+        } else {
+            content
+        };
         // A draft held by the send queue is the snapshot's source; editing it
         // now would suggest the queued mail changes.
         if self.storage.draft_locked(&request.id)? {
@@ -567,6 +638,7 @@ impl AccountService {
             sender.as_ref().map(Option::as_deref),
             &content,
             &now(),
+            refreshed_fingerprint.as_deref(),
         )
     }
 

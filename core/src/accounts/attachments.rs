@@ -103,6 +103,7 @@ impl AccountService {
                 media_type: &media_type,
                 blob: &blob,
                 origin,
+                from_template: false,
             },
             policy,
             &now(),
@@ -160,6 +161,7 @@ impl AccountService {
                     media_type,
                     blob,
                     origin: AttachmentOrigin::User,
+                    from_template: false,
                 },
             )
             .collect();

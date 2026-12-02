@@ -183,7 +183,13 @@ fn unread(f: &Fixture, folder: &SyncTarget) -> i64 {
 
 fn schedule(f: &mut Fixture, ids: &[String], target: &str) -> super::ScheduledMove {
     f.service
-        .schedule_move(ids, target, false, now(), Duration::seconds(5))
+        .schedule_move(
+            ids,
+            target,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
         .unwrap()
 }
 
@@ -277,7 +283,13 @@ fn requests_that_cannot_be_moved_are_refused_or_skipped() {
     let drafts = f.drafts.clone();
     let refuse = |f: &mut Fixture, ids: &[String], target: &str| {
         f.service
-            .schedule_move(ids, target, false, now(), Duration::seconds(5))
+            .schedule_move(
+                ids,
+                target,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
             .unwrap_err()
             .code
     };
@@ -326,7 +338,7 @@ fn requests_that_cannot_be_moved_are_refused_or_skipped() {
         .schedule_move(
             &[first.clone(), second.clone()],
             &work,
-            true,
+            super::MoveMode::Partial,
             now(),
             Duration::seconds(5),
         )

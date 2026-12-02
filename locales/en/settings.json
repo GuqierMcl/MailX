@@ -248,7 +248,7 @@
   "mcpToggleFailed": "Could not change the MCP server setting",
   "mcpConfirmTitle": "Turn on the MCP server?",
   "mcpConfirmAccess": "External programs can read mail and drafts from all accounts, create, edit and delete drafts, manage attachments, and send mail without per-message confirmation.",
-  "mcpConfirmLimits": "MailX attempts to sync read and starred flags to the server; archiving stays on this device. Mail cannot be deleted.",
+  "mcpConfirmLimits": "MailX tries to sync read and starred flags. Moving mail updates the mailbox on the server. Archiving stays on this device. Received mail cannot be deleted.",
   "mcpConfirmLocal": "Programs running as your system user can connect, read local files to attach, and export mail attachments to this device.",
   "mcpConfirmOff": "You can turn it off here at any time.",
   "mcpConfirmCancel": "Cancel",
@@ -637,5 +637,10 @@
   "templatesNameRequired": "Enter a template name.",
   "templatesNameInvalid": "The name can be at most 120 bytes and can't contain control characters.",
   "templatesSubjectInvalid": "The subject is too long or contains control characters.",
-  "templatesLimit": "You have 100 templates. Delete one you no longer use to add another."
+  "templatesLimit": "You have 100 templates. Delete one you no longer use to add another.",
+  "templatesAddAttachment": "Add attachment",
+  "templatesAttachmentLimit": "A template can have up to 20 attachments, 20 MB in total.",
+  "templatesAttachments": "Template attachments",
+  "templatesAttachmentCount_one": "{{count}} attachment",
+  "templatesAttachmentCount_other": "{{count}} attachments"
 }

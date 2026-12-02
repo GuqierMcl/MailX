@@ -12,7 +12,7 @@ beforeAll(() => {
 })
 
 function attachment(id: string, fileName: string, contentId: string | null): DraftAttachmentSummary {
-  return { id, fileName, mediaType: contentId ? 'image/png' : 'application/pdf', size: 4, origin: 'user', inline: contentId !== null, contentId }
+  return { id, fileName, mediaType: contentId ? 'image/png' : 'application/pdf', size: 4, origin: 'user', inline: contentId !== null, contentId, fromTemplate: false }
 }
 
 function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] = []) {

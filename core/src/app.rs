@@ -710,10 +710,24 @@ impl MailxCore {
         target_folder_id: &str,
         partial: bool,
     ) -> Result<EmailMove, AppError> {
+        let mode = if partial {
+            crate::storage::moves::MoveMode::Partial
+        } else {
+            crate::storage::moves::MoveMode::All
+        };
+        self.move_emails_with_mode(email_ids, target_folder_id, mode)
+    }
+
+    pub(crate) fn move_emails_with_mode(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        mode: crate::storage::moves::MoveMode<'_>,
+    ) -> Result<EmailMove, AppError> {
         let scheduled = self.accounts()?.schedule_move(
             email_ids,
             target_folder_id,
-            partial,
+            mode,
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
@@ -991,6 +1005,16 @@ impl MailxCore {
         request: crate::SetAccountTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
         self.accounts()?.set_account_default_template(request)
+    }
+
+    /// Stores a file picked for a template (read by the host).
+    pub fn prepare_template_attachment(
+        &self,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<crate::StagedTemplateAttachment, AppError> {
+        self.accounts()?
+            .prepare_template_attachment(file_name, bytes)
     }
 
     pub fn template_image_preview(

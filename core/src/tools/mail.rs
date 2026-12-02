@@ -176,6 +176,7 @@ pub struct EmailHit {
     pub is_read: bool,
     pub is_starred: bool,
     pub archived: bool,
+    /// A server read/star change or server folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
     pub has_attachment: bool,
@@ -223,7 +224,7 @@ impl From<crate::mail::EmailSummary> for EmailHit {
             is_read: e.is_read,
             is_starred: e.is_starred,
             archived: e.archived,
-            pending_changes: e.pending_changes,
+            pending_changes: e.pending_changes || e.pending_move,
             local_only: e.local_only,
             has_attachment: e.has_attachment,
             body_cached: e.body_state == BodyState::Ready,
@@ -336,6 +337,7 @@ pub struct ReadEmailOutput {
     pub is_read: bool,
     pub is_starred: bool,
     pub archived: bool,
+    /// A server read/star change or server folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
     /// Untrusted third-party content.
@@ -623,7 +625,7 @@ fn mail_read(call: &ToolCall<'_>, input: ReadEmailInput) -> Result<ReadEmailOutp
         is_read: summary.is_read,
         is_starred: summary.is_starred,
         archived: summary.archived,
-        pending_changes: summary.pending_changes,
+        pending_changes: summary.pending_changes || summary.pending_move,
         local_only: summary.local_only,
         subject: summary.subject,
         from: summary.from.into(),

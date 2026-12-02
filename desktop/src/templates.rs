@@ -1,8 +1,10 @@
 //! Desktop IPC commands for email templates (sending.md section 17.10).
 //! Template editor images are staged with the signature image commands.
 use mailx_core::{
-    ApiResult, ApplyDraftTemplateRequest, Draft, MailxCore, SaveTemplateFromDraftRequest,
-    SaveTemplateRequest, SetAccountTemplateRequest, SetDefaultTemplateRequest, TemplatesState,
+    ApiResult, AppError, ApplyDraftTemplateRequest, Draft, ErrorCode,
+    MAX_TEMPLATE_ATTACHMENT_BYTES, MAX_TEMPLATE_ATTACHMENTS, MailxCore,
+    SaveTemplateFromDraftRequest, SaveTemplateRequest, SetAccountTemplateRequest,
+    SetDefaultTemplateRequest, StagedTemplateAttachment, TemplatesState,
 };
 use serde::Deserialize;
 use tauri::ipc::Response;
@@ -195,14 +197,14 @@ pub(crate) async fn templates_image_preview(
     state: State<'_, DesktopState>,
     previews: State<'_, StagedSignaturePreviews>,
     request: tauri::ipc::Request<'_>,
-) -> Result<Response, mailx_core::AppError> {
+) -> Result<Response, AppError> {
     authorize(&window, "templates_image_preview")?;
     let args = parse::<PreviewArgs>(request.body())?;
     if let Some(bytes) = previews.get(&args.image_id) {
         return Ok(Response::new(bytes));
     }
     let Some(template_id) = args.template_id else {
-        return Err(mailx_core::AppError::new(mailx_core::ErrorCode::NotFound));
+        return Err(AppError::new(ErrorCode::NotFound));
     };
     let (_mime, bytes) = state
         .run(move |core| core.template_image_preview(&template_id, &args.image_id))
@@ -229,5 +231,57 @@ pub(crate) async fn drafts_apply_template(
         }
         Err(error) => Err(error),
     };
+    Ok(respond(result))
+}
+
+/// Main window: opens the file picker for the template editor and stores the
+/// chosen files; `null` when cancelled. Nothing is attached to a template
+/// until it is saved.
+#[tauri::command]
+pub(crate) async fn templates_add_attachments(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<Option<Vec<StagedTemplateAttachment>>>, ()> {
+    use tauri_plugin_dialog::DialogExt;
+    let auth = authorize(&window, "templates_add_attachments");
+    let result = async {
+        auth?;
+        let core = state.core()?;
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("添加附件")
+            .pick_files(move |paths| {
+                let _ = reply.send(paths);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let paths = picked
+            .into_iter()
+            .take(MAX_TEMPLATE_ATTACHMENTS)
+            .map(|path| path.into_path())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let staged = tauri::async_runtime::spawn_blocking(move || {
+            paths
+                .iter()
+                .map(|path| {
+                    let (name, bytes) =
+                        crate::signatures::read_bounded(path, MAX_TEMPLATE_ATTACHMENT_BYTES)?;
+                    core.prepare_template_attachment(&name, &bytes)
+                })
+                .collect::<Result<Vec<_>, AppError>>()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(Some(staged))
+    }
+    .await;
     Ok(respond(result))
 }

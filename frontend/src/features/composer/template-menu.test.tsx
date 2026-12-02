@@ -8,11 +8,12 @@ import { Composer } from './composer'
 import { untouchedFingerprint } from './draft-html'
 
 // The real editing engine is covered by mail-body-editor and composer-rich-text tests.
+const focusPendingVariable = vi.hoisted(() => vi.fn(() => true))
 vi.mock('./mail-body-editor', async () => {
   const { useImperativeHandle } = await import('react')
   return {
     default: function MockBodyEditor({ value, onChange, readOnly, editorRef }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown> }) {
-      useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, insertInlineImages: vi.fn(), dropTargetAt: () => null }), [])
+      useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, insertInlineImages: vi.fn(), dropTargetAt: () => null, focusPendingVariable }), [])
       return <textarea aria-label="正文" value={value} disabled={readOnly} onChange={(event) => onChange(event.target.value)} />
     },
   }
@@ -22,7 +23,7 @@ const DRAFT_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 const account = exampleAccount()
 
 function template(id: string, name: string, bodyHtml: string, subject = ''): Template {
-  return { id, name, subject, bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], createdAt: 't', updatedAt: 't' }
+  return { id, name, subject, bodyHtml, bodyText: bodyHtml.replace(/<[^>]+>/g, ''), images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't' }
 }
 
 const weekly = template('11111111-1111-4111-8111-111111111111', '周报', '<p>本周完成：</p>', '周报')
@@ -118,9 +119,51 @@ describe('composer templates', () => {
     expect(within(dialog).getByText('请输入模板名称。')).toBeInTheDocument()
     await userEvent.type(within(dialog).getByRole('textbox', { name: '模板名称' }), '常用')
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '常用' }))
+    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '常用', includeAttachments: false }))
     expect(client.updateDraft).toHaveBeenCalled()
     expect(await screen.findByText('已存为模板“常用”')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '存为模板' })).not.toBeInTheDocument())
+  })
+
+  it('counts a template\'s own files as untouched and tags them in the attachment bar', async () => {
+    const file = { id: 'f1', fileName: '周报模板.xlsx', mediaType: 'application/octet-stream', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: true }
+    const bodyHtml = '<p>本周完成：</p>'
+    const { client } = setup(draft({ subject: '周报', bodyHtml, templateId: weekly.id, attachments: [file], untouchedFingerprint: untouchedFingerprint('周报', bodyHtml, 1) }))
+    await body()
+    expect(screen.getByRole('list', { name: '附件' })).toHaveTextContent('周报模板.xlsx模板')
+    await userEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.deleteDraft).toHaveBeenCalledWith(DRAFT_ID))
+  })
+
+  it('reminds about variables still empty before sending and leads to them', async () => {
+    const pending = '<p><span data-mailx-var="recipientName" data-fallback="各位">收件人姓名</span>，您好</p>'
+    const { client } = setup(draft({ cc: [{ name: null, address: 'li@example.org' }], subject: '周报', bodyHtml: pending }))
+    await body()
+    await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    const reminder = await screen.findByRole('alert')
+    expect(reminder).toHaveTextContent('还有 1 处没填')
+    await userEvent.click(within(reminder).getByRole('button', { name: '去填写' }))
+    expect(focusPendingVariable).toHaveBeenCalled()
+    expect(screen.queryByText('还有 1 处没填')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '发送' }))
+    await userEvent.click(within(await screen.findByRole('alert')).getByRole('button', { name: '仍要发送' }))
+    expect(await screen.findByRole('button', { name: /确认发送/ })).toBeInTheDocument()
+    expect(client.queueSend).not.toHaveBeenCalled()
+  })
+
+  it('offers to keep the draft\'s attachments in a new template', async () => {
+    const file = { id: 'f1', fileName: 'report.pdf', mediaType: 'application/pdf', size: 1024, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
+    const { client } = setup(draft({ bodyHtml: '<p>报告见附件</p>', attachments: [file] }))
+    await body()
+    await openMenu()
+    await userEvent.click(await screen.findByRole('menuitem', { name: '存为模板…' }))
+    const dialog = await screen.findByRole('dialog', { name: '存为模板' })
+    const keep = within(dialog).getByRole('checkbox', { name: '包括附件（1 个）' })
+    expect(keep).toBeChecked()
+    await userEvent.type(within(dialog).getByRole('textbox', { name: '模板名称' }), '报告')
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveTemplateFromDraft).toHaveBeenCalledWith({ draftId: DRAFT_ID, name: '报告', includeAttachments: true }))
   })
 })

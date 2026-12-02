@@ -6,7 +6,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use common::Fixture;
+use common::{DEFAULT_TOOL_COUNT, Fixture};
 use mailx_mcp_server::{
     Discovery, MAX_CONNECTIONS, MAX_MESSAGE_BYTES, McpServer, McpStatus, discovery_path,
 };
@@ -108,7 +108,7 @@ async fn tools_list_and_calls_work_end_to_end() {
     let client = connect(&read_discovery(&fixture), "e2e-client").await;
 
     let tools = client.peer().list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), DEFAULT_TOOL_COUNT);
     for tool in &tools {
         assert!(tool.name.starts_with("mailx_"), "{}", tool.name);
         assert!(tool.output_schema.is_some(), "{}", tool.name);
@@ -191,6 +191,7 @@ async fn default_grant_exposes_organizing_and_reports_safe_per_field_failures() 
     for name in [
         "mailx_mail_flags",
         "mailx_mail_archive",
+        "mailx_mail_move",
         "mailx_accounts_refresh_sync",
         "mailx_show_in_app",
     ] {
@@ -217,6 +218,14 @@ async fn default_grant_exposes_organizing_and_reports_safe_per_field_failures() 
     assert_eq!(archive["annotations"]["idempotentHint"], true);
     assert_eq!(archive["annotations"]["openWorldHint"], false);
     assert_eq!(archive["_meta"]["mailx/writesServerData"], false);
+    let move_tool = tools
+        .iter()
+        .find(|tool| tool.name == "mailx_mail_move")
+        .unwrap();
+    let move_tool = serde_json::to_value(move_tool).unwrap();
+    assert_eq!(move_tool["annotations"]["idempotentHint"], false);
+    assert_eq!(move_tool["annotations"]["openWorldHint"], true);
+    assert_eq!(move_tool["_meta"]["mailx/writesServerData"], true);
     let read = tools.iter().find(|t| t.name == "mailx_mail_read").unwrap();
     let read = serde_json::to_value(read).unwrap();
     assert_eq!(read["annotations"]["readOnlyHint"], true);
@@ -533,7 +542,10 @@ async fn bad_handshakes_are_rejected() {
 
     // The server is still healthy.
     let client = connect(&discovery, "after-bad").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
     client.cancel().await.unwrap();
     handle.stop().await;
 }
@@ -558,7 +570,10 @@ async fn oversized_message_ends_the_session() {
 
     // Other sessions are unaffected.
     let client = connect(&discovery, "after-oversize").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
     client.cancel().await.unwrap();
     handle.stop().await;
 }
@@ -622,7 +637,10 @@ async fn token_rotates_and_restart_works() {
         let discovery = read_discovery(&fixture);
         tokens.push(discovery.token.clone());
         let client = connect(&discovery, "restart").await;
-        assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+        assert_eq!(
+            client.peer().list_all_tools().await.unwrap().len(),
+            DEFAULT_TOOL_COUNT
+        );
         client.cancel().await.unwrap();
         handle.stop().await;
     }
@@ -637,7 +655,10 @@ async fn stop_disconnects_sessions_and_refuses_new_connections() {
     let handle = McpServer::start(fixture.config()).await.unwrap();
     let discovery = read_discovery(&fixture);
     let client = connect(&discovery, "stopper").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
 
     handle.stop().await;
     assert_eq!(handle.status(), McpStatus::Off);
@@ -689,7 +710,10 @@ async fn second_server_on_the_same_data_dir_reports_endpoint_in_use() {
     assert_eq!(error.code, mailx_mcp_server::McpFailureCode::EndpointInUse);
     // The failed start must not have touched the first server's files.
     let client = connect(&read_discovery(&fixture), "still-alive").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
     client.cancel().await.unwrap();
     first.stop().await;
 }
@@ -717,7 +741,10 @@ async fn long_data_dir_falls_back_to_a_short_private_socket_path() {
         0o700
     );
     let client = connect(&discovery, "long-path").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
     client.cancel().await.unwrap();
     handle.stop().await;
     assert!(!endpoint.exists());
@@ -728,7 +755,10 @@ async fn open_session_is_rejected_per_call_once_disabled() {
     let fixture = Fixture::new().await;
     let handle = McpServer::start(fixture.config()).await.unwrap();
     let client = connect(&read_discovery(&fixture), "per-call").await;
-    assert_eq!(client.peer().list_all_tools().await.unwrap().len(), 24);
+    assert_eq!(
+        client.peer().list_all_tools().await.unwrap().len(),
+        DEFAULT_TOOL_COUNT
+    );
 
     // Flip the flag without aborting the session: the call itself must fail.
     handle.disable_calls_only_for_tests();
@@ -824,7 +854,7 @@ async fn stateless_client_without_initialize_gets_its_name_from_request_meta() {
     .await;
     assert_eq!(
         list["result"]["tools"].as_array().unwrap().len(),
-        24,
+        DEFAULT_TOOL_COUNT,
         "{list}"
     );
     assert!(matches!(

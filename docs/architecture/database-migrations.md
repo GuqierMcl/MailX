@@ -159,7 +159,13 @@ frontend/src/features/startup/
 
 `0046_sender_identities.sql` 新建 `sender_identities`（账号的别名：地址、可空的发件人名称与回复地址、`hidden`、`is_default`；`(account_id, lower(address))` 唯一，每个账号至多一行 `is_default = 1`，随账号级联删除）与 `identity_signatures`（别名的签名覆盖，结构同 `account_signatures`，未记录即跟随账号，签名删除时级联删除）。主地址不存行，仍是 `accounts.email_address`。同一迁移给 `drafts` 增加可空的 `sender_address`，`NULL` 表示主地址；已有草稿为空，行为不变。旧版本忽略新表与新列，用别名的草稿在旧版本中会按主地址发出。
 
-`0047_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。`sender_identities` 新增带 0/1 约束的 `is_wildcard INTEGER NOT NULL DEFAULT 0`。已有行的地址和默认设置照旧，含 `*` 的地址继续按字面匹配。保存通配别名时才将 `*@domain` 与标记 1 一并写入，地址唯一索引沿用 v46。发件箱的信封 JSON 可记录冻结时的发件人名称 `fromName`，并新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，显示收件人数、预览和统计时只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
+### 模板带来的草稿附件
+
+`0047_template_files.sql` 给 `draft_attachments` 增加 `from_template`（`0` / `1`，默认 `0`），标记模板套用时复制进草稿的普通附件，切换模板时只替换这些附件。表是 STRICT 表，用 `ADD COLUMN` 加带 CHECK 的列即可，不需要重建；已有附件都是 `0`。模板自己的普通附件存在 `0045` 建的 `template_files` 里（`inline = 0`）。旧版本忽略这一列，能正常读取。
+
+### 发件地址第二期（通配、自动密送与建议）
+
+`0048_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。`sender_identities` 新增带 0/1 约束的 `is_wildcard INTEGER NOT NULL DEFAULT 0`。已有行的地址和默认设置照旧，含 `*` 的地址继续按字面匹配。保存通配别名时才将 `*@domain` 与标记 1 一并写入，地址唯一索引沿用 v46。发件箱的信封 JSON 可记录冻结时的发件人名称 `fromName`，并新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，显示收件人数、预览和统计时只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
 
 ## 4. 版本与执行规则
 

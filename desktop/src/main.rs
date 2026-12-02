@@ -514,6 +514,7 @@ fn main() {
             templates::templates_set_default,
             templates::templates_set_account_default,
             templates::templates_image_preview,
+            templates::templates_add_attachments,
             templates::drafts_apply_template,
             compose::drafts_delete,
             compose::outbox_queue_send,
