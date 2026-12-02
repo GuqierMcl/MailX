@@ -110,7 +110,7 @@ describe('reader add-ons whose hooks fail', () => {
     await userEvent.click(within(list).getByText(other.subject))
     expect(await screen.findByRole('heading', { name: other.subject })).toBeInTheDocument()
     fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'begin' } }))
-    fireEvent.wheel(within(list).getByText(summary.subject), { deltaX: -112, cancelable: true })
+    fireEvent.wheel(within(list).getByText(summary.subject), { deltaX: -130, cancelable: true })
     fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'end' } }))
     expect(await screen.findByRole('heading', { name: summary.subject })).toBeInTheDocument()
     if (action === 'summary') {
