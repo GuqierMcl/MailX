@@ -1,0 +1,59 @@
+name: PR Triage
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+concurrency:
+  group: pr-triage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  title:
+    name: Check PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !github.event.pull_request.draft }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            package.json
+            scripts/check-pr-title.mjs
+            scripts/lib/pr-triage.mjs
+            scripts/lib/issue-labels.mjs
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Validate Conventional Commits title
+        run: bun scripts/check-pr-title.mjs
+
+  label:
+    name: Auto-label PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ github.event.action != 'edited' }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            package.json
+            scripts/label-pr.mjs
+            scripts/lib/pr-triage.mjs
+            scripts/lib/issue-labels.mjs
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Apply area and size labels
+        run: bun scripts/label-pr.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
