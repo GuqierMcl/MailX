@@ -684,10 +684,24 @@ impl MailxCore {
         target_folder_id: &str,
         partial: bool,
     ) -> Result<EmailMove, AppError> {
+        let mode = if partial {
+            crate::storage::moves::MoveMode::Partial
+        } else {
+            crate::storage::moves::MoveMode::All
+        };
+        self.move_emails_with_mode(email_ids, target_folder_id, mode)
+    }
+
+    pub(crate) fn move_emails_with_mode(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        mode: crate::storage::moves::MoveMode<'_>,
+    ) -> Result<EmailMove, AppError> {
         let scheduled = self.accounts()?.schedule_move(
             email_ids,
             target_folder_id,
-            partial,
+            mode,
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;

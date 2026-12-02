@@ -720,7 +720,7 @@ impl Storage {
         let (own, conversation_id) = self
             .db
             .query_row(&sql, [email_id], |row| {
-                Ok((summary(row)?, row.get::<_, Option<String>>(18)?))
+                Ok((summary(row)?, row.get::<_, Option<String>>(19)?))
             })
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
@@ -742,8 +742,8 @@ impl Storage {
             .query_map(params![own.account_id, conversation_id, email_id], |row| {
                 Ok((
                     summary(row)?,
-                    row.get::<_, Option<String>>(18)?,
-                    row.get::<_, bool>(19)?,
+                    row.get::<_, Option<String>>(19)?,
+                    row.get::<_, bool>(20)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -843,10 +843,10 @@ impl Storage {
             .query_row(&sql, [id], |row| {
                 Ok((
                     summary(row)?,
-                    row.get::<_, String>(18)?,
                     row.get::<_, String>(19)?,
                     row.get::<_, String>(20)?,
-                    row.get::<_, Option<String>>(21)?,
+                    row.get::<_, String>(21)?,
+                    row.get::<_, Option<String>>(22)?,
                 ))
             })
             .optional()?;
@@ -988,11 +988,12 @@ const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
     ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
-    archived_sql!()
+    archived_sql!(),
+    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
 );
-/// Same 18 columns for a local Sent copy; `to` is the stored recipient preview
+/// Same 19 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
-const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, a.display_name, a.email_address, o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, o.recipient_count, 1, 0";
+const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, a.display_name, a.email_address, o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, o.recipient_count, 1, 0, 0";
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -1106,23 +1107,24 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
         },
         local_only: row.get(16)?,
         archived: row.get(17)?,
+        pending_move: row.get(18)?,
         match_snippet: None,
         sender_group: None,
     })
 }
 
-/// A summary row of `list_emails`: columns 18 to 20 carry the sender group
+/// A summary row of `list_emails`: columns 19 to 21 carry the sender group
 /// (address, total, unread), all NULL for an ordinary row.
 fn list_summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
     let mut item = summary(row)?;
-    if let Some(address) = row.get::<_, Option<String>>(18)? {
+    if let Some(address) = row.get::<_, Option<String>>(19)? {
         let count = |index| -> rusqlite::Result<u32> {
             Ok(u32::try_from(row.get::<_, i64>(index)?).unwrap_or(u32::MAX))
         };
         item.sender_group = Some(SenderGroup {
             address,
-            total: count(19)?,
-            unread: count(20)?,
+            total: count(20)?,
+            unread: count(21)?,
         });
     }
     Ok(item)

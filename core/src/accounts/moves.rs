@@ -4,19 +4,19 @@ use chrono::{DateTime, Duration, Utc};
 
 use super::AccountService;
 use crate::error::AppError;
-use crate::storage::moves::{MoveLanding, PendingMove, ScheduledMove};
+use crate::storage::moves::{MoveLanding, MoveMode, PendingMove, ScheduledMove};
 
 impl AccountService {
     pub(crate) fn schedule_move(
         &mut self,
         message_ids: &[String],
         target_folder_id: &str,
-        partial: bool,
+        mode: MoveMode<'_>,
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledMove, AppError> {
         self.storage
-            .schedule_move(message_ids, target_folder_id, partial, now, delay)
+            .schedule_move(message_ids, target_folder_id, mode, now, delay)
     }
 
     pub(crate) fn cancel_move(&mut self, batch_id: &str) -> Result<String, AppError> {

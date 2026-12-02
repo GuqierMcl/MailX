@@ -290,7 +290,9 @@ preview: string,
  */
 receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
 /**
- * Local changes (read, star, move) not yet confirmed by the server.
+ * Local read or star changes not yet confirmed by the server. A queued
+ * folder move is not included, so the desktop still auto-marks a moved
+ * message read when it is opened.
  */
 pendingChanges: boolean,
 /**

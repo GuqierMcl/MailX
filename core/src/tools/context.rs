@@ -72,6 +72,8 @@ pub enum Action {
     MailOrganize,
     #[serde(rename = "mail:archive")]
     MailArchive,
+    #[serde(rename = "mail:move")]
+    MailMove,
     #[serde(rename = "mail:sync")]
     MailSync,
     #[serde(rename = "mail:send")]
@@ -132,6 +134,7 @@ impl Grant {
                 Action::MailRead,
                 Action::MailOrganize,
                 Action::MailArchive,
+                Action::MailMove,
                 Action::MailSync,
                 Action::MailSend,
                 Action::OutboxRead,
