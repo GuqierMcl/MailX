@@ -49,6 +49,23 @@ export type StreamItem =
   | { kind: 'message'; message: EmailSummary; index: number }
   | { kind: 'hidden'; messages: EmailSummary[]; startIndex: number }
 
+/**
+ * The card a conversation opens on: the first unread message, otherwise the
+ * message the user opened, otherwise the newest expanded one. Short threads used
+ * to stay at the oldest message, leaving the latest content below the fold.
+ */
+export function initialScrollTarget(
+  messages: EmailSummary[],
+  expandedIds: ReadonlySet<string>,
+  entryId: string,
+): string | null {
+  const expanded = messages.filter((message) => expandedIds.has(message.id))
+  const unread = expanded.find((message) => !message.isRead)
+  if (unread) return unread.id
+  if (expanded.some((message) => message.id === entryId)) return entryId
+  return expanded.at(-1)?.id ?? null
+}
+
 export function buildVisibleItems(
   messages: EmailSummary[],
   expandedIds: ReadonlySet<string>,

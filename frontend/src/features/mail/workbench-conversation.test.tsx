@@ -62,6 +62,19 @@ async function open(client: ReturnType<typeof setup>) {
 const collapsedRows = (id: string) => screen.queryAllByRole('button', { name: new RegExp(`预览 ${id}$`) })
   .filter((button) => !button.closest('[aria-label="邮件列表"]'))
 
+/** The conversation's single scroll container. */
+const threadViewport = () => screen.getByRole('group', { name: '这段对话里的邮件' }).parentElement!
+
+/** jsdom has no layout: give each message card a fixed box so the landing scroll is observable. */
+function mockCardLayout(boxes: Record<string, [top: number, bottom: number]>) {
+  const base = Element.prototype.getBoundingClientRect
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const box = boxes[(this as HTMLElement).dataset?.messageId ?? '']
+    if (!box) return base.call(this)
+    return DOMRect.fromRect({ x: 0, y: box[0], width: 400, height: box[1] - box[0] })
+  })
+}
+
 const threeMessages = () => [
   email('m1', 8),
   email('m2', 9, { from: mine, subject: 'Re: 团建地点' }),
@@ -342,6 +355,24 @@ describe('conversation reader', () => {
     await waitFor(() => expect(screen.getByText('正文 m1')).toBeInTheDocument())
     expect(screen.getByText('正文 m1').closest('article')).toHaveAttribute('data-active', 'true')
     expect(screen.getByText('正文 m18')).toBeInTheDocument()
+  })
+
+  it('opens a short, fully read conversation on the message the user opened', async () => {
+    const thread = threeMessages().map((message) => ({ ...message, isRead: true }))
+    mockCardLayout({ m1: [100, 600], m2: [612, 1000], m3: [1012, 1400] })
+    await open(setup(thread, thread[2]))
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    // The newest card is brought to the top instead of leaving the oldest message in view.
+    await waitFor(() => expect(threadViewport().scrollTop).toBe(1004))
+  })
+
+  it('opens a short conversation at the first unread message, not the oldest', async () => {
+    const thread = threeMessages()
+    thread[1] = { ...thread[1], isRead: false }
+    mockCardLayout({ m1: [100, 600], m2: [612, 1000], m3: [1012, 1400] })
+    await open(setup(thread, thread[2]))
+    expect(await screen.findByText('正文 m2')).toBeInTheDocument()
+    await waitFor(() => expect(threadViewport().scrollTop).toBe(604))
   })
 
   it('keeps the conversation open when background sync refreshes the thread before the active card reports notFound', async () => {
