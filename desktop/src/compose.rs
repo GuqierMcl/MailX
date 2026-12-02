@@ -951,7 +951,7 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
     };
     window.on_window_event(move |event| match (event, kind) {
         (WindowEvent::CloseRequested { api, .. }, WindowKind::Main) => {
-            if !is_exiting(&app) {
+            if !is_exiting(&app) && !crate::lifecycle::close_without_page(&app) {
                 api.prevent_close();
                 crate::lifecycle::close_main_requested(&app);
             }

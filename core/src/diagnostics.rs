@@ -45,6 +45,16 @@ pub enum ImapFlagsPhase {
     Retry,
 }
 
+/// How far the main window's page got. A page that never reaches `Finished`
+/// never rendered; one that never reaches [`DiagnosticEvent::UiBoot`] did not
+/// run the interface at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowLoadStage {
+    Started,
+    Finished,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImapDiagnosticOutcome {
@@ -76,6 +86,21 @@ pub enum DiagnosticEvent {
     StartupFailure {
         code: crate::ErrorCode,
     },
+    /// The main window's document began or finished loading. Missing events
+    /// tell a blank window apart from a broken page.
+    WindowLoad {
+        stage: WindowLoadStage,
+    },
+    /// The main window's WebView could not be built at all.
+    WindowBuildFailed {
+        code: crate::ErrorCode,
+    },
+    /// The interface made its first call into the host, so its document was
+    /// running. A blank window has no such event.
+    UiBoot,
+    /// A close arrived while the interface had never reported itself ready, so
+    /// the window was closed without asking it. Only a blank window does this.
+    CloseWithoutUi,
     SyncFailure {
         context: DiagnosticContext,
         code: SyncFailureCode,
@@ -169,6 +194,35 @@ mod tests {
     fn addon_failures_fall_back() {
         assert_eq!(addon(|| 1, || 0), 1);
         assert_eq!(addon(|| -> i32 { panic!("addon bug") }, || 0), 0);
+    }
+
+    #[test]
+    fn window_events_stay_typed_and_named() {
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowLoad {
+                stage: WindowLoadStage::Started
+            })
+            .unwrap(),
+            serde_json::json!({"event": "window_load", "stage": "started"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowLoad {
+                stage: WindowLoadStage::Finished
+            })
+            .unwrap(),
+            serde_json::json!({"event": "window_load", "stage": "finished"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::UiBoot).unwrap(),
+            serde_json::json!({"event": "ui_boot"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowBuildFailed {
+                code: crate::ErrorCode::Internal
+            })
+            .unwrap(),
+            serde_json::json!({"event": "window_build_failed", "code": "internal"})
+        );
     }
 
     #[test]

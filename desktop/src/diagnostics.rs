@@ -94,6 +94,16 @@ impl Diagnostics {
     }
 }
 
+/// Records a host-side event when the writer is running. Never blocks: a full
+/// queue drops the event, which is what keeps a broken disk from stalling the
+/// caller.
+pub(crate) fn record(app: &tauri::AppHandle, event: DiagnosticEvent) {
+    use tauri::Manager;
+    if let Some(logs) = app.try_state::<Diagnostics>() {
+        (logs.sink())(event);
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UiFailureArgs {
