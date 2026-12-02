@@ -1,6 +1,7 @@
 //! Main-window close policy. Window visibility never owns the Rust mail workers.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use mailx_core::{
     ApiResult, AppError, CloseBehavior, ErrorCode, SettingsSnapshot, SupportedLocale,
@@ -16,6 +17,11 @@ use crate::window_chrome::{self, MAIN_WINDOW, Platform};
 const EVENT: &str = "mailx://lifecycle";
 const DESKTOP_ACTION_EVENT: &str = "mailx://desktop-action";
 
+/// How long after the main window exists its page may take to make its first
+/// call. Past this a page that still has not is treated as blank: no close
+/// prompt can be answered, so the window is closed directly.
+const PAGE_BOOT_GRACE: Duration = Duration::from_secs(5);
+
 pub(crate) struct LifecycleState(Mutex<Inner>);
 
 struct Inner {
@@ -28,6 +34,9 @@ struct Inner {
     background_checked: bool,
     desktop_ready: bool,
     main_ready: bool,
+    /// When the main window was created. A page that has not called back this
+    /// long after it exists is blank, not booting.
+    main_created_at: Option<Instant>,
     pending: Option<u64>,
     resolving: bool,
     /// Generation waiting for the main window to flush inline drafts before
@@ -69,6 +78,7 @@ impl Default for LifecycleState {
             background_checked: false,
             desktop_ready: false,
             main_ready: false,
+            main_created_at: None,
             pending: None,
             resolving: false,
             releasing: None,
@@ -164,6 +174,32 @@ fn close_action(policy: CloseBehavior, background_available: bool) -> Option<Clo
         CloseBehavior::Background if !background_available => None,
         other => Some(other),
     }
+}
+
+/// A page that never loaded cannot render the close prompt, so closing it
+/// through the page would leave the window ignoring every close until the
+/// process is killed. Only a window that has been on screen longer than
+/// [`PAGE_BOOT_GRACE`] without a single call from its page qualifies; a page
+/// still booting keeps the normal prompt.
+fn close_bypasses_page(main_ready: bool, created: Option<Instant>, now: Instant) -> bool {
+    !main_ready
+        && created.is_some_and(|created| now.saturating_duration_since(created) >= PAGE_BOOT_GRACE)
+}
+
+/// Whether a close must bypass the page, recording it so a blank window is
+/// visible in diagnostics.
+pub(crate) fn close_without_page(app: &AppHandle) -> bool {
+    let bypass = app.try_state::<LifecycleState>().is_some_and(|state| {
+        let inner = state.lock();
+        close_bypasses_page(inner.main_ready, inner.main_created_at, Instant::now())
+    });
+    if bypass {
+        crate::diagnostics::record(
+            app,
+            mailx_core::diagnostics::DiagnosticEvent::CloseWithoutUi,
+        );
+    }
+    bypass
 }
 
 pub(crate) fn close_main_requested(app: &AppHandle) {
@@ -342,6 +378,7 @@ pub(crate) fn mark_main_created(app: &AppHandle) {
         inner.login_deferred = false;
         inner.releasing = None;
         inner.expect_empty_exit = false;
+        inner.main_created_at = Some(Instant::now());
     }
 }
 
@@ -371,7 +408,12 @@ pub(crate) fn reopen_after_queued_destroy(app: &AppHandle) -> bool {
 
 pub(crate) fn finish_main_destroy(app: &AppHandle) {
     let state = app.state::<LifecycleState>();
-    let reopen = std::mem::take(&mut state.lock().reopen_after_destroy);
+    let reopen = {
+        let mut inner = state.lock();
+        inner.main_ready = false;
+        inner.main_created_at = None;
+        std::mem::take(&mut inner.reopen_after_destroy)
+    };
     if reopen {
         window_chrome::focus_main_window(app);
     }
@@ -565,7 +607,19 @@ pub(crate) fn app_get_lifecycle(
         .and_then(|_| parse::<EmptyArgs>(request.body()))
         .map(|_| {
             let state = window.state::<LifecycleState>();
-            state.lock().main_ready = true;
+            let first = {
+                let mut inner = state.lock();
+                let first = !inner.main_ready;
+                inner.main_ready = true;
+                first
+            };
+            // The interface is running: a blank window never reaches this.
+            if first && window.label() == MAIN_WINDOW {
+                crate::diagnostics::record(
+                    window.app_handle(),
+                    mailx_core::diagnostics::DiagnosticEvent::UiBoot,
+                );
+            }
             snapshot(window.app_handle(), &state)
         });
     Ok(respond(result))
@@ -863,6 +917,21 @@ mod tests {
         ] {
             assert!(parse::<ResolveArgs>(&body(value)).is_err());
         }
+    }
+
+    #[test]
+    fn a_close_bypasses_a_page_that_never_booted() {
+        let created = Instant::now();
+        let booting = created + Duration::from_secs(1);
+        let blank = created + PAGE_BOOT_GRACE + Duration::from_secs(1);
+        // Still booting: the page may yet answer, so keep the prompt.
+        assert!(!close_bypasses_page(false, Some(created), booting));
+        // Long past the grace period with no call: the window must close.
+        assert!(close_bypasses_page(false, Some(created), blank));
+        // A page that reported itself is never bypassed, however long it runs.
+        assert!(!close_bypasses_page(true, Some(created), blank));
+        // No window means nothing to bypass.
+        assert!(!close_bypasses_page(false, None, blank));
     }
 
     #[test]

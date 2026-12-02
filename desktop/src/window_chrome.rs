@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mailx_core::Activity;
+use mailx_core::diagnostics::{DiagnosticEvent, WindowLoadStage};
 use serde::{Deserialize, Serialize};
 use tauri::plugin::TauriPlugin;
 use tauri::webview::PageLoadEvent;
@@ -233,7 +234,20 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             .focused(visible)
             .on_navigation(move |url| crate::body_protocol::navigation(&navigation_app, url))
             .on_page_load(move |window, payload| {
-                if payload.event() == PageLoadEvent::Finished
+                let finished = payload.event() == PageLoadEvent::Finished;
+                // A blank window after an update has to be told apart from a
+                // page that ran and failed: record how far the document got.
+                crate::diagnostics::record(
+                    window.app_handle(),
+                    DiagnosticEvent::WindowLoad {
+                        stage: if finished {
+                            WindowLoadStage::Finished
+                        } else {
+                            WindowLoadStage::Started
+                        },
+                    },
+                );
+                if finished
                     && load_show_flag.load(Ordering::SeqCst)
                     && !load_shown.swap(true, Ordering::SeqCst)
                 {
@@ -243,7 +257,14 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
                 }
             }),
     );
-    let window = builder.build()?;
+    let window = builder.build().inspect_err(|_| {
+        crate::diagnostics::record(
+            app,
+            DiagnosticEvent::WindowBuildFailed {
+                code: mailx_core::ErrorCode::Internal,
+            },
+        );
+    })?;
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     crate::trackpad::attach(&window);
     watch_state(&window);
