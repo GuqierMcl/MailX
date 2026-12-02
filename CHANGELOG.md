@@ -14,7 +14,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### ✨ Optimization
 
-- Values a template filled in now follow new recipients or a new sender even after you edit the message, shown with a faint dotted underline; a value you edit stays yours. Saving a message as a template turns untouched values back into variables. / 模板填入的内容在修改正文后仍会随新的收件人或发件人更新，并带一条淡下划线；你改过的值保持原样。存为模板时，没改过的内容会还原成变量。 ([#277](https://github.com/GuqierMcl/MailX/issues/277))
+- Values a template filled in now follow new recipients or a new sender even after you edit the message, shown with a faint dotted underline; a value you edit stays yours. Saving a message as a template turns untouched values back into variables. / 模板填入的内容在修改正文后仍会随新的收件人或发件人更新，并带一条淡下划线；你改过的值保持原样。存为模板时，没改过的内容会还原成变量。 ([#287](https://github.com/GuqierMcl/MailX/pull/287))
 - Conversations now open at the first unread message, or at the newest one when everything is read, instead of leaving the latest reply below the fold. / 对话形式下打开会话时停在第一封未读邮件，都已读过时停在最新一封，不再停在最旧一封、还要滚到底。 ([#284](https://github.com/GuqierMcl/MailX/pull/284))
 
 ### 🩹 Fixed
