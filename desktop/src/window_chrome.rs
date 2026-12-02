@@ -90,6 +90,14 @@ pub(crate) fn focus_existing_main_window<R: Runtime>(app: &AppHandle<R>) -> bool
 /// background (or skipped during a silent login launch). Before the window
 /// exists on initial startup, the activation is remembered for its creation.
 pub(crate) fn focus_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || focus_main_on_ui_thread(&handle));
+}
+
+fn focus_main_on_ui_thread(app: &AppHandle) {
+    if crate::lifecycle::reopen_after_queued_destroy(app) {
+        return;
+    }
     crate::lifecycle::cancel_releasing(app);
     if focus_existing_main_window(app) {
         main_window_shown(app);

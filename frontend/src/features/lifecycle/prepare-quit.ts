@@ -30,7 +30,7 @@ async function runQuitSaves(client: QueryClient): Promise<void> {
 }
 
 /** Waits for registered quit saves and pending main-window mutations, including layout saves started by this flush. */
-export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal): Promise<void> {
+export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal, intent: 'quit' | 'background' = 'quit'): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new DOMException('Quit cancelled', 'AbortError')); return }
     const cache = client.getMutationCache()
@@ -51,8 +51,12 @@ export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal):
       for (const mutation of cache.getAll()) if (mutation.state.status === 'pending') observed.add(mutation)
       for (const mutation of observed) {
         if (mutation.state.status === 'error') {
-          if (!hasFailure) failure = mutation.state.error
-          hasFailure = true
+          // A finished body download can be retried from the reader. It has
+          // no unsaved edits to protect when releasing a hidden window.
+          if (intent !== 'background' || mutation.options.mutationKey?.[0] !== 'body-download') {
+            if (!hasFailure) failure = mutation.state.error
+            hasFailure = true
+          }
           observed.delete(mutation)
         }
         else if (mutation.state.status === 'success') observed.delete(mutation)

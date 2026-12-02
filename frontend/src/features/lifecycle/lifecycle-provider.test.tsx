@@ -134,8 +134,8 @@ function LayoutEditor({ client }: { client: MailxClient }) {
   return <button onClick={() => save({ listWidth: 630 })}>Resize list</button>
 }
 
-function MutationEditor({ save }: { save: () => Promise<void> }) {
-  const mutation = useMutation({ mutationFn: save })
+function MutationEditor({ save, mutationKey }: { save: () => Promise<void>; mutationKey?: string[] }) {
+  const mutation = useMutation({ mutationFn: save, mutationKey })
   return <button onClick={() => mutation.mutate()}>Save preference</button>
 }
 
@@ -257,6 +257,35 @@ describe('main window quit acknowledgement', () => {
     await waitFor(() => expect(client.confirmBackgroundRelease).toHaveBeenCalledWith(41))
   })
 
+  it('ignores a cancelled release when a slow task finishes after reopening', async () => {
+    const { client, publish } = fixture({ closeRequestId: null })
+    let finish!: () => void
+    const save = vi.fn(async () => {}).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve }))
+    render(<LifecycleProvider client={client}><QuitSaver save={save} /></LifecycleProvider>)
+    await waitFor(() => expect(client.getSnapshot).toHaveBeenCalled())
+    publish({ releaseRequestId: 40 })
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    publish({ releaseRequestId: null })
+    await act(async () => finish())
+    expect(client.confirmBackgroundRelease).not.toHaveBeenCalled()
+    publish({ releaseRequestId: 41 })
+    await waitFor(() => expect(client.confirmBackgroundRelease).toHaveBeenCalledWith(41))
+  })
+
+  it('waits for a slow body download and can release after a read failure', async () => {
+    const { client, publish } = fixture({ closeRequestId: null })
+    let fail!: () => void
+    const download = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('Download failed')) }))
+    render(<LifecycleProvider client={client}><MutationEditor mutationKey={['body-download']} save={download} /></LifecycleProvider>)
+    await waitFor(() => expect(client.getSnapshot).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Save preference' }))
+    await waitFor(() => expect(download).toHaveBeenCalledOnce())
+    publish({ releaseRequestId: 43 })
+    expect(client.confirmBackgroundRelease).not.toHaveBeenCalled()
+    await act(async () => fail())
+    await waitFor(() => expect(client.confirmBackgroundRelease).toHaveBeenCalledWith(43))
+  })
+
   it('cancels a background release and reports failure when saving the inline draft fails', async () => {
     const { client, publish } = fixture({ closeRequestId: null })
     const save = vi.fn(async () => { throw new InlineDraftUnsaved() })
@@ -265,7 +294,7 @@ describe('main window quit acknowledgement', () => {
     publish({ releaseRequestId: 42 })
     await waitFor(() => expect(client.cancelBackgroundRelease).toHaveBeenCalledWith(42))
     expect(client.confirmBackgroundRelease).not.toHaveBeenCalled()
-    expect(await screen.findByRole('dialog', { name: '未能进入后台' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '已保留未保存的更改' })).toBeInTheDocument()
     expect(screen.getByText('主窗口里正在写的邮件没能保存。')).toBeInTheDocument()
   })
 })

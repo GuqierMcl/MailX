@@ -959,6 +959,7 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             {
                 crate::lifecycle::expect_window_empty_exit(&app);
             }
+            crate::lifecycle::finish_main_destroy(&app);
         }
         (WindowEvent::Destroyed, WindowKind::Composer(_)) => {
             if let Some(dropped) = app.try_state::<crate::compose_files::DroppedFiles>() {
