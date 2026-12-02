@@ -55,10 +55,10 @@ import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
 import type { BodyDownloadQueue } from './body-download-queue'
 import {
-  DEFAULT_EXPAND_ALL_LIMIT,
   MAX_EXPANDED_CARDS,
   buildVisibleItems,
   initialExpandedIds,
+  initialScrollTarget,
   type SavedThreadUiState,
   type StreamItem,
   type ThreadMode,
@@ -220,9 +220,12 @@ export function ConversationView({
     recentlyRemovedExpanded: savedState?.recentlyRemovedExpanded ?? [],
   }))
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const cardRefs = useRef(new Map<string, HTMLElement>())
   const requestedPreviewsRef = useRef(new Set<string>())
   const initialScrolledRef = useRef(false)
+  /** Card the opening scroll is keeping in view while bodies load; cleared once the user scrolls. */
+  const pinnedTargetRef = useRef<string | null>(null)
   const lastScrollTopRef = useRef(savedState?.scrollTop ?? 0)
 
   const expandedIds = useMemo(() => new Set(expandedOrder), [expandedOrder])
@@ -289,8 +292,26 @@ export function ConversationView({
     })
   }, [])
 
-  // Position scroll strictly inside `scrollRef.current` (NEVER `scrollIntoView`,
-  // which scrolls ancestor `overflow:hidden` panel containers and clips the header).
+  // Bring one card to the top of the reader. Scroll strictly inside `scrollRef.current`
+  // (NEVER `scrollIntoView`, which scrolls ancestor `overflow:hidden` panel containers
+  // and clips the header). Cards that already fit stay put because the browser clamps
+  // `scrollTop` to the scrollable range.
+  const scrollCardToTop = useCallback((messageId: string) => {
+    const container = scrollRef.current
+    const card = cardRefs.current.get(messageId)
+    if (!container || !card) return
+    const top = card.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
+    if (top <= 0 || Math.abs(top - container.scrollTop) < 1) return
+    container.scrollTop = top
+    lastScrollTopRef.current = container.scrollTop
+    latestUiStateRef.current.scrollTop = container.scrollTop
+  }, [])
+
+  // Open the conversation where the user will read it: the first unread message,
+  // otherwise the message they opened, otherwise the newest one — for every thread
+  // length. Short threads used to stay at the oldest message with the latest content
+  // below the fold. Bodies arrive as skeletons and grow later, so the target stays
+  // pinned until the user scrolls by themselves.
   useEffect(() => {
     if (initialScrolledRef.current) return
     initialScrolledRef.current = true
@@ -300,18 +321,38 @@ export function ConversationView({
       container.scrollTop = savedState.scrollTop
       return
     }
-    if (messages.length <= DEFAULT_EXPAND_ALL_LIMIT) return
-    const firstUnread = messages.find((m) => !m.isRead && expandedIds.has(m.id))
-    const targetId = firstUnread?.id ?? (expandedIds.has(entryId) ? entryId : messages[messages.length - 1]?.id)
-    const targetEl = targetId ? cardRefs.current.get(targetId) : null
-    if (targetEl) {
-      const top = targetEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 8
-      if (top > 0) {
-        container.scrollTop = top
-        lastScrollTopRef.current = top
-      }
+    const target = initialScrollTarget(messages, expandedIds, entryId)
+    if (!target) return
+    pinnedTargetRef.current = target
+    scrollCardToTop(target)
+  }, [entryId, expandedIds, messages, savedState, scrollCardToTop])
+
+  // Keep the opening target in view while card bodies finish loading, giving way as
+  // soon as the user takes over scrolling or clicking.
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container || typeof ResizeObserver !== 'function') return
+    const content = contentRef.current
+    if (!content) return
+    const release = () => { pinnedTargetRef.current = null }
+    const observer = new ResizeObserver(() => {
+      const target = pinnedTargetRef.current
+      if (target) scrollCardToTop(target)
+    })
+    observer.observe(content)
+    const options = { passive: true } as const
+    container.addEventListener('wheel', release, options)
+    container.addEventListener('touchstart', release, options)
+    container.addEventListener('pointerdown', release, options)
+    container.addEventListener('keydown', release)
+    return () => {
+      observer.disconnect()
+      container.removeEventListener('wheel', release)
+      container.removeEventListener('touchstart', release)
+      container.removeEventListener('pointerdown', release)
+      container.removeEventListener('keydown', release)
     }
-  }, [entryId, expandedIds, messages, savedState])
+  }, [scrollCardToTop])
 
   const items = useMemo(
     () => buildVisibleItems(messages, expandedIds, showAllMiddle),
@@ -554,7 +595,7 @@ export function ConversationView({
           )}
         </div>
 
-        <div role="group" aria-label={t('mail:threadMessages')} className="flex flex-col gap-3">
+        <div ref={contentRef} role="group" aria-label={t('mail:threadMessages')} className="flex flex-col gap-3">
           {items.map((item) => {
             if (item.kind === 'hidden') {
               return (
