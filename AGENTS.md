@@ -17,7 +17,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 面向开发者的双语文档以英文为主：`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md` 为英文版，对应 `*.zh-CN.md` 为中文版。用户指南与官网以中文为主：`docs/guides/zh-CN/` 与 `docs/guides/en/` 的页面一一对应。修改时两种语言同步更新并保持章节结构一致。
 - 官网与文档站在 `website/`（Astro + Starlight，部署到 Cloudflare Workers），约定见 `website/README.md`。官网文案面向所有人，不写协议名和术语；语言目录与 URL 统一用 `zh-CN`、`en`。应用新增对外连接时，同步更新两种语言的 `docs/guides/<语言>/privacy.md` 与 README 的隐私一节。
 - `docs/guides/` 是官网文档的构建源（构建时直接读取），只写面向用户的稳定使用说明；用户可见行为变化时同步更新。架构、开发、契约等文档保持中文，暂不做双语。
-- `CHANGELOG.md` 每条中英文写在同一行，英文在前、中文在后，用 ` / ` 分隔。数据库升级、迁移编号与内部数据格式记在[数据库迁移文档](docs/architecture/database-migrations.md)，不写进更新日志。升级或回退需要用户操作时，同步更新用户指南。
+- 普通 PR **禁止修改** `CHANGELOG.md`（由 CI 强制拦截，仅发版 PR 或带 `changelog-fix` 标签的 PR 可修改）；更新日志在发版 PR 中通过 `bun run release:collect` 与 `release` skill 按上一个版本标签以来的合并记录统一汇总。每条中英文写在同一行，英文在前、中文在后，用 ` / ` 分隔，末尾附完整 PR 链接。数据库升级、迁移编号与内部数据格式记在[数据库迁移文档](docs/architecture/database-migrations.md)，不写进更新日志。升级或回退需要用户操作时，同步更新用户指南。
 - 不把规划中的功能写成已经可用，不编造启动命令、测试结果、发布地址或性能数据。常规文档描述稳定行为并链接权威来源，不绑定某个版本或提交的临时信息；具体版本与变更写入 CHANGELOG，实际验证结果写入 PR 描述与 CI，验证要求写入验证指引。
 - 分发名称与产物规则以 `docs/development/release.md` 和实际构建配置为准；`mailx-app`、`mx` 等初始示例不代表现有命名，服务器程序与镜像名称仍待设计。
 - Rust 核心合并原 core / infra 职责，存储和协议实现在 core 内按需分模块；core 不依赖 Tauri、Axum 或 UI。前端、MCP 和 Web 后续通过同一应用服务访问数据。
@@ -34,7 +34,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 邮箱服务商图标使用可验证的官方原件并本地打包，PNG 可直接使用，不要求转为 SVG。禁止描摹、重画、裁掉品牌元素、去背景、改色、变形或用 AI 生成近似 Logo；没有合适官方素材时使用通用图标配服务商名称。新增或替换时同步记录来源、尺寸、哈希，并验证小尺寸下的浅深主题显示；权威细则见[服务商图标维护规范](frontend/src/assets/providers/README.md)。
 - 前端界面遵循 `docs/architecture/ui-design.md`：标题栏与导航同属画布，邮件列表与阅读区合成一个岛；岛内不加分割线和卡片边框；外壳用 `frontend/src/features/shell/` 的自有组件，不直接依赖 shadcn Sidebar。
 - 新增或修改错误提示时遵循[错误提示规范](docs/architecture/ui-design.md#错误提示)。整个内容区无法显示时居中，局部操作失败时就近提示，优先复用 `ErrorNotice`。
-- 版本号只通过 `bun run version:bump` / `version:set` 修改，用户可见变更写进 `CHANGELOG.md` 的 `[Unreleased]`；发版由推送 `v*` 标签触发 `.github/workflows/release.yml`，生成未签名的草稿 Release，内含应用内更新使用的 `latest.json`（已有多次真实发布，代码签名尚未实现）。流程见 `docs/development/release.md`。
+- 版本号只通过 `bun run version:bump` / `version:set` 修改，更新日志在发版 PR 中统一整理进 `CHANGELOG.md`；发版由推送 `v*` 标签触发 `.github/workflows/release.yml`，生成草稿 Release，内含应用内更新使用的 `latest.json`（macOS 已签名公证，Windows 代码签名尚未实现）。流程见 `docs/development/release.md`。
 - 结构化代码查询优先使用可用的 CodeGraph 工具；文字与文档查找使用 `rg`。
 
 ## 检查

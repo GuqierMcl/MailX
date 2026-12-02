@@ -1,0 +1,104 @@
+---
+name: release
+description: 'MailX 发版工作流。当用户要求准备或发布新版本、根据上次 tag 汇总 CHANGELOG、或调用 /release 时使用；自动收集提交与 PR、生成中英双语更新日志、升版开 PR 并按发版流程打标签触发构建。'
+---
+
+# MailX 发版工作流
+
+本 Skill 对应 [发版流程](../../../docs/development/release.md)。普通 PR 禁止修改 `CHANGELOG.md`，所有面向用户的更新日志都在发版 PR 中一次性汇总生成。
+
+## 执行步骤
+
+### 1. 同步 `main` 并检查 CI 状态
+
+```sh
+git switch main && git pull --ff-only origin main
+gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
+```
+
+确认最新 `main` 的 `CI result` 已通过（若仍在运行，可先继续准备草稿，但合并发版 PR 前需等待它变绿，以确保合并后只跑轻量检查）。
+
+### 2. 收集上一个版本标签以来的改动
+
+运行收集脚本，获取 `<上一个 v* tag>..HEAD` 的提交、PR 标题、可选 `## Release note` 提示、正文摘要与改动区域：
+
+```sh
+bun run release:collect
+```
+
+（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。）
+
+### 3. 确定版本号方案
+
+若用户未指定升级类型，根据收集到的变更体量建议 `patch`、`minor`、`major` 或预发布（`prepatch` / `preminor` / `pre` / `release`），并向用户确认：
+
+- **patch**：常规修复、中小体验优化或 1–3 个独立小功能；
+- **minor**：成批重量级新能力、显著界面/导航改版或多项新架构模块；
+- 禁止跳过 `bun run version:bump` / `version:set` 手工改版本号。
+
+### 4. 起草 `CHANGELOG.md` 的 `[Unreleased]` 条目
+
+按以下规则将收集结果整理成用户可读的中英双语条目，写入 `CHANGELOG.md` 的 `## [Unreleased]` 下：
+
+1. **只写用户可见变化**：跳过纯 CI、测试、重构、依赖小版本升级、内部文档等改动；若 PR 的 `## Release note` 明确写 `none`，默认跳过。
+2. **同类合并**：同一功能拆成多个 PR 时，优先合并为 1 条精炼条目，末尾附上所有相关 PR 的完整链接，例如 `([#253](https://github.com/GuqierMcl/MailX/pull/253), [#272](https://github.com/GuqierMcl/MailX/pull/272))`。
+3. **固定分类与顺序**（空分类省略）：
+   - `### 🚀 Feature`
+   - `### ✨ Optimization`
+   - `### 🩹 Fixed`
+   - `### 🔐 Security`
+   - `### 🔄 Changed`
+4. **双语格式**：每条以 `- ` 开头，英文在前、中文在后，用 ` / ` 分隔，末尾附完整 Markdown PR 链接。不确定界面名称时，查阅 `locales/en/` 与 `locales/zh-CN/` 保持与 App 内用词一致。
+5. **不写内部细节**：数据库迁移编号与表结构只记在 `docs/architecture/database-migrations.md`，不写进 `CHANGELOG.md`。
+
+若用户希望先审阅文案，先展示草稿并确认后再继续下一步；若用户已明确要求直接发版，可直接进入第 5 步。
+
+### 5. 创建发版分支、升版并校验
+
+```sh
+git switch -c release/vX.Y.Z
+# 将第 4 步定稿的条目写入 CHANGELOG.md 的 ## [Unreleased] 下
+bun run version:bump <patch|minor|major|...> --dry-run
+bun run version:bump <patch|minor|major|...>
+bun run version:check --release
+bun run version:test
+bun run release:notes
+git diff --stat && git diff --check
+```
+
+确认 `git diff --stat` **只包含版本文件与 `CHANGELOG.md`**，这样发版 PR 才会命中轻量 CI（`Release PR checks`）。
+
+### 6. 提交、开 PR 并合并
+
+```sh
+git commit -am "chore(release): vX.Y.Z"
+git push -u origin release/vX.Y.Z
+gh pr create -R GuqierMcl/MailX --base main --head release/vX.Y.Z \
+  --title "chore(release): vX.Y.Z" \
+  --body "Release MailX vX.Y.Z."
+```
+
+等待发版 PR 的 CI（`Release PR checks`、`Website`、`CI result`）和基准 `main` 的 `CI result` 均通过后，使用 squash 合并并删除远程分支：
+
+```sh
+gh pr merge <PR号> -R GuqierMcl/MailX --squash --delete-branch
+```
+
+### 7. 等待 `main` 轻量 CI 通过并推送标签
+
+```sh
+git switch main && git pull --ff-only origin main
+bun run version:check --release
+# 等待该合并提交在 main 上的 CI result 通过后再打标签
+git tag -a vX.Y.Z -m "MailX X.Y.Z"
+git push origin vX.Y.Z
+git branch -d release/vX.Y.Z
+```
+
+获取触发的 `Release` 工作流链接并汇报给用户：
+
+```sh
+gh run list -R GuqierMcl/MailX --workflow release.yml --limit 1 --json databaseId,status,displayTitle,url
+```
+
+**重要**：推送标签只会创建**草稿 Release**；绝不替用户点击正式发布（不勾 Pre-release 发布即向所有带更新器的用户推送更新），提醒用户在构建完成后核对草稿安装包与 `SHA256SUMS.txt` 再决定发布。

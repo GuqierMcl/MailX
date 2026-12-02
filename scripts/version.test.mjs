@@ -2,7 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { hasEntries, releaseNotes, releaseProblems, sectionBody, stampRelease } from "./lib/changelog.mjs";
+import {
+  checkChangelogPrPolicy,
+  hasEntries,
+  releaseNotes,
+  releaseProblems,
+  sectionBody,
+  sectionFormatProblems,
+  stampRelease,
+} from "./lib/changelog.mjs";
 import {
   bumpVersion,
   checkVersions,
@@ -68,15 +76,15 @@ const CHANGELOG = `# 更新日志
 
 ## [Unreleased]
 
-### 新增
+### 🚀 Feature
 
-- 新功能 A
+- Add feature A. / 新增功能 A。 ([#2](https://example.test/o/r/pull/2))
 
 ## [0.1.0] - 2026-01-01
 
-### 新增
+### 🚀 Feature
 
-- 初始版本
+- Initial release. / 初始版本。 ([#1](https://example.test/o/r/pull/1))
 
 [Unreleased]: https://example.test/o/r/compare/v0.1.0...HEAD
 [0.1.0]: https://example.test/o/r/releases/tag/v0.1.0
@@ -84,20 +92,26 @@ const CHANGELOG = `# 更新日志
 
 describe("changelog", () => {
   test("reads sections up to the next section or the link definitions", () => {
-    expect(sectionBody(CHANGELOG, "Unreleased")).toBe("### 新增\n\n- 新功能 A");
-    expect(sectionBody(CHANGELOG, "0.1.0")).toBe("### 新增\n\n- 初始版本");
+    expect(sectionBody(CHANGELOG, "Unreleased")).toBe(
+      "### 🚀 Feature\n\n- Add feature A. / 新增功能 A。 ([#2](https://example.test/o/r/pull/2))",
+    );
+    expect(sectionBody(CHANGELOG, "0.1.0")).toBe(
+      "### 🚀 Feature\n\n- Initial release. / 初始版本。 ([#1](https://example.test/o/r/pull/1))",
+    );
     expect(sectionBody(CHANGELOG, "9.9.9")).toBeNull();
   });
 
   test("entries need a list item; comments and bare headings do not count", () => {
     expect(hasEntries(null)).toBe(false);
-    expect(hasEntries("### 新增\n\n<!-- - 注释 -->")).toBe(false);
-    expect(hasEntries("### 新增\n\n- 内容")).toBe(true);
+    expect(hasEntries("### 🚀 Feature\n\n<!-- - 注释 -->")).toBe(false);
+    expect(hasEntries("### 🚀 Feature\n\n- 内容")).toBe(true);
   });
 
   test("stamps Unreleased into a dated section and moves the links", () => {
     const stamped = stampRelease(CHANGELOG, "0.2.0", "2026-02-02", "https://example.test/o/r");
-    expect(stamped).toContain("## [Unreleased]\n\n## [0.2.0] - 2026-02-02\n\n### 新增\n\n- 新功能 A");
+    expect(stamped).toContain(
+      "## [Unreleased]\n\n## [0.2.0] - 2026-02-02\n\n### 🚀 Feature\n\n- Add feature A. / 新增功能 A。 ([#2](https://example.test/o/r/pull/2))",
+    );
     expect(stamped).toContain("[Unreleased]: https://example.test/o/r/compare/v0.2.0...HEAD");
     expect(stamped).toContain("[0.2.0]: https://example.test/o/r/compare/v0.1.0...v0.2.0");
     expect(stamped).toContain("[0.1.0]: https://example.test/o/r/releases/tag/v0.1.0");
@@ -123,6 +137,44 @@ describe("changelog", () => {
     expect(releaseProblems(CHANGELOG, "0.2.0")).toHaveLength(1);
     expect(releaseProblems(CHANGELOG, "0.2.0-beta.1")).toEqual([]);
     expect(releaseProblems("## [Unreleased]\n", "0.2.0-beta.1")).toHaveLength(1);
+  });
+
+  test("sectionFormatProblems validates category headings, order, bilingual split and PR links", () => {
+    const valid = [
+      "### 🚀 Feature",
+      "",
+      "- Add X. / 新增 X。 ([#10](https://example.test/o/r/pull/10), [#11](https://example.test/o/r/pull/11))",
+      "",
+      "### 🩹 Fixed",
+      "",
+      "- Fix Y. / 修复 Y。 ([#12](https://example.test/o/r/pull/12))",
+    ].join("\n");
+    expect(sectionFormatProblems(valid, "0.2.0")).toEqual([]);
+
+    const badHeading = "### Feature\n\n- Add X. / 新增 X。 ([#1](https://example.test/o/r/pull/1))";
+    expect(sectionFormatProblems(badHeading, "0.2.0")).toHaveLength(1);
+
+    const outOfOrder = [
+      "### 🩹 Fixed",
+      "- Fix Y. / 修复 Y。 ([#1](https://example.test/o/r/pull/1))",
+      "### 🚀 Feature",
+      "- Add X. / 新增 X。 ([#2](https://example.test/o/r/pull/2))",
+    ].join("\n");
+    expect(sectionFormatProblems(outOfOrder, "0.2.0")).toHaveLength(1);
+
+    const missingBilingual = "### 🚀 Feature\n- Only English ([#1](https://example.test/o/r/pull/1))";
+    expect(sectionFormatProblems(missingBilingual, "0.2.0")).toHaveLength(1);
+
+    const missingLink = "### 🚀 Feature\n- Add X. / 新增 X。 (#1)";
+    expect(sectionFormatProblems(missingLink, "0.2.0")).toHaveLength(1);
+  });
+
+  test("checkChangelogPrPolicy blocks regular PRs editing CHANGELOG.md unless release or exempted", () => {
+    expect(checkChangelogPrPolicy({ files: ["frontend/src/App.tsx"], isRelease: false, labels: [] }).allowed).toBe(true);
+    expect(checkChangelogPrPolicy({ files: ["CHANGELOG.md"], isRelease: false, labels: [] }).allowed).toBe(false);
+    expect(checkChangelogPrPolicy({ files: ["CHANGELOG.md", "package.json"], isRelease: true, labels: [] }).allowed).toBe(true);
+    expect(checkChangelogPrPolicy({ files: ["CHANGELOG.md"], isRelease: false, labels: ["changelog-fix"] }).allowed).toBe(true);
+    expect(checkChangelogPrPolicy({ files: ["CHANGELOG.md"], isRelease: false, labels: ["CHANGELOG-FIX"] }).allowed).toBe(true);
   });
 });
 
@@ -188,7 +240,7 @@ describe("a project on disk", () => {
 
     const pre = releaseNotes(dir, "0.2.0-alpha.1");
     expect(pre).toStartWith("> **预发布版本 / Prerelease**");
-    expect(pre).toContain("- 新功能 A");
+    expect(pre).toContain("- Add feature A. / 新增功能 A。");
     expect(pre).toEndWith("---\n\n## 安装说明\n\n脚注\n");
 
     const stable = stampRelease(CHANGELOG, "0.2.0", "2026-02-02", "https://example.test/o/r");
