@@ -123,7 +123,13 @@ CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-de
 
 - 官网：构建所用的文件有变化时运行 `version:check`、`site:check` 与 `site:build`，计入 `CI result`；没有变化时跳过。只改官网时不运行下面的应用检查。
 - Ubuntu：`version:check`、`i18n:check`、`typecheck`、`lint`、`frontend:test` 与前端 `build`。
-- Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：前端构建后运行 `rust:clippy`（`-D warnings`）与 `rust:test`；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖。
+- Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：运行 `rust:clippy`（`-D warnings`）；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接。
+- Rust 测试：推送到 main 时四个平台都在前端构建后运行完整的 `rust:test:ci`。PR 上只有 Ubuntu 运行完整测试，macOS、Windows（x64）与 Windows 11（ARM64）只运行 clippy，用占位前端目录省去前端安装和构建。PR 改到以下内容时四个平台都运行完整测试：`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本，以及改动处或其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码。判定由基准提交上的 `scripts/check-change-scope.mjs` 完成，出错时按需要完整测试处理。
+- 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
+
+PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。修复时优先让测试不依赖真实时间与平台计时精度（如使用 tokio 的暂停时钟）；如果某类改动反复只在某个平台失败，把相应路径加进 `scripts/lib/change-scope.mjs` 的 `PLATFORM`。
+
+`rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。依赖在开发与测试构建中也按 `opt-level = 2` 编译（`.cargo/config.toml`），工作区自身的 crate 不优化。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上要 40 多分钟，任务上限为 60 分钟。
 
 `.github/workflows/linux-appimage.yml` 通过 `workflow_dispatch` 手动触发，在各自原生的 Ubuntu 24.04 runner 上构建无更新签名的 x64 和 ARM64 AppImage、DEB、RPM。检查安装包架构及主程序和 `mailx-mcp` 的 ELF 架构，并在干净的同架构 Ubuntu 容器中用 APT 安装 DEB。RPM 的安装和启动在目标发行版上验证。
 

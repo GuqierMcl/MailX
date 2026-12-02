@@ -155,7 +155,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
       underline: e?.isActive('underline') ?? false,
       strike: e?.isActive('strike') ?? false,
       link: e?.isActive('link') ?? false,
-      color: (e?.getAttributes('textStyle')?.mailColor as MailColor | undefined) ?? null,
+      color: (e?.getAttributes('mailColor')?.color as MailColor | undefined) ?? null,
       align: ((e?.getAttributes('paragraph')?.textAlign ?? 'left') as MailTextAlign),
       canUndo: e?.can().undo() ?? false,
       canRedo: e?.can().redo() ?? false,
@@ -240,7 +240,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
                   key={color.name}
                   type="button"
                   aria-label={color.label}
-                  data-color={color.name}
+                  data-swatch-color={color.name}
                   onClick={() => { editor?.chain().focus().setMailColor(color.name).run(); setColorOpen(false) }}
                   className="mail-color-swatch size-6 rounded-full border border-foreground/15 transition-transform hover:scale-110"
                 />
