@@ -34,8 +34,8 @@ export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, cal
 }
 
 const COMMIT_DISTANCE = 88
-// Only hosts that expose wheel deltas alone need an idle fallback.
-const WHEEL_END_DELAY = 150
+// A quiet wheel stream can reveal a button; only a click or native lift commits.
+const WHEEL_QUIET_MS = 150
 
 export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enabled: boolean,
   resolve: (id: string, side: Side) => Action | undefined) {
@@ -43,9 +43,10 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
   useEffect(() => {
     const viewport = viewportRef.current
     if (!enabled || !viewport) return
-    const nativePhases = '__MAILX_TRACKPAD_PHASES__' in window
     let touching = false
     let held = false
+    let draining = false
+    let confirmButton: HTMLButtonElement | null = null
     let timer = 0
     let row: HTMLElement | null = null
     let axis: 'horizontal' | 'vertical' | null = null
@@ -57,6 +58,9 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
       timer = 0
       touching = false
       held = false
+      draining = false
+      confirmButton?.setAttribute('inert', '')
+      confirmButton = null
       if (row) {
         // The release transition is enabled only after tracking has stopped.
         row.removeAttribute('data-swiping')
@@ -70,11 +74,16 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
     function finish(finalX: number) {
       const side = finalX > 0 ? 'left' : 'right'
       const id = row?.dataset.swipeId
-      const action = id && row?.isConnected && axis === 'horizontal' && Math.abs(finalX) >= COMMIT_DISTANCE
+      const action = id && row?.isConnected && row.hasAttribute('data-swipe-armed') && Math.abs(finalX) >= COMMIT_DISTANCE
         && row.dataset.swipeSide === side ? lookup(id, side) : undefined
       const run = action && action.label === row?.dataset.swipeLabel ? action.run : undefined
       reset()
       run?.()
+    }
+    function ignoreMomentum() {
+      draining = true
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => { draining = false }, WHEEL_QUIET_MS)
     }
     function phase(event: Event) {
       const detail = (event as CustomEvent<TrackpadPhase>).detail
@@ -83,20 +92,42 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
         return
       }
       if (detail.phase === 'end' && touching) finish(detail.dx ?? dx)
-      else {
-        reset()
-        touching = detail.phase === 'begin'
+      else reset()
+      touching = detail.phase === 'begin'
+      if (!touching) ignoreMomentum()
+    }
+    function revealOrClose() {
+      if (!row?.isConnected || !row.hasAttribute('data-swipe-armed')) return reset()
+      const side = row.dataset.swipeSide
+      confirmButton = row.querySelector<HTMLButtonElement>(`[data-swipe-hint="${side}"]`)
+      if (!confirmButton) return reset()
+      row.removeAttribute('data-swiping')
+      row.style.setProperty('--swipe-offset', `${side === 'left' ? -COMMIT_DISTANCE : COMMIT_DISTANCE}px`)
+      confirmButton.removeAttribute('inert')
+    }
+    function confirm(event: MouseEvent) {
+      if (confirmButton && event.target instanceof Node && confirmButton.contains(event.target)) {
+        event.stopPropagation()
+        finish(dx)
       }
+    }
+    function dismiss(event: Event) {
+      if (confirmButton && event.target instanceof Node && confirmButton.contains(event.target)
+          && (!(event instanceof KeyboardEvent) || event.key === 'Enter' || event.key === ' ')) return
+      if (confirmButton && event instanceof KeyboardEvent && event.key === 'Tab') return
+      reset()
     }
     function wheel(event: WheelEvent) {
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.defaultPrevented) {
         reset()
         return
       }
-      if (nativePhases && (!touching || held)) return // Includes all post-lift momentum.
-      if (!nativePhases) {
+      if (draining) { ignoreMomentum(); return }
+      if (held) return
+      if (confirmButton) reset()
+      if (!touching) {
         window.clearTimeout(timer)
-        timer = window.setTimeout(() => finish(dx), WHEEL_END_DELAY)
+        timer = window.setTimeout(revealOrClose, WHEEL_QUIET_MS)
       }
       if (axis === 'vertical') return
       if (!row) {
@@ -133,17 +164,19 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
       row.toggleAttribute('data-swipe-armed', distance >= COMMIT_DISTANCE)
       row.style.setProperty('--swipe-offset', `${dx > 0 ? -travel : travel}px`)
     }
-    if (nativePhases) window.addEventListener('mailx:trackpad-phase', phase)
+    window.addEventListener('mailx:trackpad-phase', phase)
+    viewport.addEventListener('click', confirm)
     viewport.addEventListener('wheel', wheel, { passive: false })
-    window.addEventListener('pointerdown', reset, true)
+    window.addEventListener('pointerdown', dismiss, true)
     window.addEventListener('blur', reset)
-    window.addEventListener('keydown', reset)
+    window.addEventListener('keydown', dismiss)
     return () => {
       window.removeEventListener('mailx:trackpad-phase', phase)
+      viewport.removeEventListener('click', confirm)
       viewport.removeEventListener('wheel', wheel)
-      window.removeEventListener('pointerdown', reset, true)
+      window.removeEventListener('pointerdown', dismiss, true)
       window.removeEventListener('blur', reset)
-      window.removeEventListener('keydown', reset)
+      window.removeEventListener('keydown', dismiss)
       reset()
     }
   }, [enabled, viewportRef])

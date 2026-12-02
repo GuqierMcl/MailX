@@ -1,4 +1,4 @@
-// Standalone MSVC test using synthetic HID reports and a real foreground HWND.
+// Run scripts\test-windows-touchpad.cmd to replay synthetic HID reports with MSVC.
 #include <windows.h>
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -38,7 +38,7 @@ static void record(void *context, int phase) {
     trace->phases[trace->count++] = phase;
 }
 static void released(void *context) { ((Trace *)context)->released++; }
-static void send(TouchpadInput *t, char count, char first, char second) {
+static void replay_report(TouchpadInput *t, char count, char first, char second) {
     char data[] = {count, first, second};
     report(t, data, sizeof(data));
 }
@@ -48,23 +48,23 @@ int main(void) {
     USHORT slots[] = {1, 2};
     TouchpadInput t = {0};
     t.context = &trace; t.event = record; t.fingers = slots; t.finger_count = 2;
-    send(&t, 2, 3, 3); send(&t, 2, 3, 3);
+    replay_report(&t, 2, 3, 3); replay_report(&t, 2, 3, 3);
     assert(trace.count == 1 && trace.phases[0] == Begin);
     Sleep(1050);
     assert(trace.count == 1);
-    send(&t, 2, 3, 0); send(&t, 1, 3, 0);
+    replay_report(&t, 2, 3, 0); replay_report(&t, 1, 3, 0);
     assert(trace.count == 2 && trace.phases[1] == Hold);
-    send(&t, 2, 3, 3); send(&t, 2, 0, 0); send(&t, 0, 0, 0);
+    replay_report(&t, 2, 3, 3); replay_report(&t, 2, 0, 0); replay_report(&t, 0, 0, 0);
     assert(trace.count == 4 && trace.phases[2] == Resume && trace.phases[3] == End);
     // Hybrid mode carries the second finger in a continuation report.
     t.finger_count = 1;
-    send(&t, 2, 3, 0); assert(trace.count == 4);
-    send(&t, 0, 3, 0); assert(trace.count == 5 && trace.phases[4] == Begin);
-    send(&t, 3, 3, 0); send(&t, 0, 3, 0); send(&t, 0, 3, 0);
+    replay_report(&t, 2, 3, 0); assert(trace.count == 4);
+    replay_report(&t, 0, 3, 0); assert(trace.count == 5 && trace.phases[4] == Begin);
+    replay_report(&t, 3, 3, 0); replay_report(&t, 0, 3, 0); replay_report(&t, 0, 3, 0);
     assert(trace.count == 6 && trace.phases[5] == Cancel);
-    send(&t, 2, 3, 0); send(&t, 0, 3, 0); send(&t, 1, 0, 0);
+    replay_report(&t, 2, 3, 0); replay_report(&t, 0, 3, 0); replay_report(&t, 1, 0, 0);
     assert(trace.count == 6);
-    send(&t, 2, 3, 0); send(&t, 0, 1, 0); send(&t, 2, 0, 0); send(&t, 0, 0, 0);
+    replay_report(&t, 2, 3, 0); replay_report(&t, 0, 1, 0); replay_report(&t, 2, 0, 0); replay_report(&t, 0, 0, 0);
     assert(trace.count == 6); // Non-confident palm never arms.
     HWND hwnd = CreateWindowExW(0, L"STATIC", L"Touchpad QA", WS_OVERLAPPEDWINDOW,
                                0, 0, 100, 100, NULL, NULL, GetModuleHandleW(NULL), NULL);

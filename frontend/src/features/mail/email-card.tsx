@@ -289,12 +289,12 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       {swipes && (['left', 'right'] as const).map((side) => {
         const action = swipes[side]
         return action && (
-          <div key={side} aria-hidden data-swipe-hint={side} data-destructive={action.destructive || undefined}
-            className="mail-swipe-hint pointer-events-none absolute inset-0 items-center">
+          <button key={side} type="button" inert data-row-action data-swipe-hint={side} data-destructive={action.destructive || undefined}
+            className="mail-swipe-hint absolute inset-0 items-center">
             <span className="flex w-[88px] flex-col items-center gap-0.5 text-xs font-medium">
               <HugeiconsIcon icon={action.icon} className="size-4" />{t(action.label)}
             </span>
-          </div>
+          </button>
         )
       })}
       <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3 pl-1', density.row)}>

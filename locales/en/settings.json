@@ -549,7 +549,7 @@
   "nowResetLabel": "Restore defaults (Now)",
   "syncHistory": "History sync",
   "inboxSwipes": "Inbox trackpad gestures",
-  "inboxSwipesHint": "Swipe across a message with two fingers. Release when the action is highlighted, or slide back to cancel.",
+  "inboxSwipesHint": "Swipe across a message with two fingers. Lift when the action is highlighted, or slide back to cancel. If your device only reports scrolling, click the revealed action.",
   "swipeLeft": "Swipe left",
   "swipeRight": "Swipe right",
   "swipeOption": {

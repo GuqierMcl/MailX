@@ -1007,7 +1007,9 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Action for a left swipe on an inbox message. Defaults to archive.
     pub swipe_left: SwipeAction,
+    /// Action for a right swipe on an inbox message. Defaults to toggling read status.
     pub swipe_right: SwipeAction,
 }
 

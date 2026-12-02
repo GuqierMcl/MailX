@@ -30,8 +30,12 @@ function renderList(emails: EmailSummary[], accounts: Account[] | null, previewL
   return within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
 }
 
+function phase(phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel', dx?: number) {
+  fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase, dx } }))
+}
+
 describe('inbox trackpad actions', () => {
-  it('previews and commits one action on the initial row, and leaves vertical scroll, pinch and canceled swipes alone', () => {
+  it('requires a click on the initial row for wheel-only input, and ignores vertical scroll, pinch and canceled swipes', () => {
     vi.useFakeTimers()
     try {
       const onArchive = vi.fn()
@@ -44,27 +48,37 @@ describe('inbox trackpad actions', () => {
       })
       const wheel = (row: HTMLElement, deltaX: number, deltaY = 0, extra?: WheelEventInit) =>
         fireEvent.wheel(row, { deltaX, deltaY, cancelable: true, ...extra })
-      const end = () => act(() => { vi.advanceTimersByTime(250) })
+      const pause = () => act(() => { vi.advanceTimersByTime(1000) })
 
       expect(wheel(first, 8, 60)).toBe(true)
       expect(wheel(second, 120)).toBe(true)
-      end()
+      pause()
       expect(wheel(first, 100, 0, { ctrlKey: true })).toBe(true)
-      end()
+      pause()
       wheel(first, 100)
       expect(first.querySelector('[data-swipe-hint="left"]')).toHaveTextContent('归档')
       wheel(first, -80)
-      end()
+      pause()
       expect(onArchive).not.toHaveBeenCalled()
 
       expect(wheel(first, 58)).toBe(false)
       wheel(second, 58)
       expect(onArchive).not.toHaveBeenCalled()
-      end()
+      pause()
+      const archive = within(first).getByRole('button', { name: '归档' })
+      expect(archive).not.toHaveAttribute('inert')
+      expect(onArchive).not.toHaveBeenCalled()
+      fireEvent.pointerDown(archive)
+      fireEvent.click(archive)
+      fireEvent.click(archive)
       expect(onArchive).toHaveBeenCalledExactlyOnceWith(items[0], true)
       wheel(second, -6, 0, { deltaMode: 1 })
       expect(second.querySelector('[data-swipe-hint="right"]')).toHaveTextContent('标为未读')
-      end()
+      pause()
+      expect(onFlag).not.toHaveBeenCalled()
+      const read = within(second).getByRole('button', { name: '标为未读' })
+      fireEvent.keyDown(read, { key: 'Enter' })
+      fireEvent.click(read, { detail: 0 })
       expect(onFlag).toHaveBeenCalledExactlyOnceWith(items[1], 'read', false)
       expect(onSelect).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
@@ -72,7 +86,6 @@ describe('inbox trackpad actions', () => {
 
   it('tracks the first horizontal delta, holds while fingers rest, and commits once on native lift', () => {
     vi.useFakeTimers()
-    vi.stubGlobal('__MAILX_TRACKPAD_PHASES__', true)
     try {
       const onArchive = vi.fn()
       const onFlag = vi.fn()
@@ -81,8 +94,6 @@ describe('inbox trackpad actions', () => {
         swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
         onArchive, onFlag, canArchive: () => true,
       })
-      const phase = (phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel', dx?: number) =>
-        act(() => { window.dispatchEvent(new CustomEvent('mailx:trackpad-phase', { detail: { phase, dx } })) })
       const wheel = (el: HTMLElement, deltaX: number) => fireEvent.wheel(el, { deltaX, cancelable: true })
       phase('begin')
       wheel(row, 3)
@@ -114,7 +125,8 @@ describe('inbox trackpad actions', () => {
       phase('begin')
       wheel(row, -110)
       wheel(row, 85)
-      phase('end', -25)
+      // AppKit can see more distance than the row actually displayed.
+      phase('end', -120)
       phase('begin')
       wheel(row, -120)
       phase('hold')
@@ -123,9 +135,51 @@ describe('inbox trackpad actions', () => {
       phase('end')
       expect(onFlag).not.toHaveBeenCalled()
     } finally {
-      vi.unstubAllGlobals()
       vi.useRealTimers()
     }
+  })
+
+  it('recovers from a missing native stop without acting on the canceled preview', () => {
+    vi.useFakeTimers()
+    try {
+      const onDelete = vi.fn()
+      const message = email('a')
+      const [row] = renderList([message], null, 'one', false, {
+        swipe: { swipeLeft: 'delete', swipeRight: 'none', onReaderAction: vi.fn() }, onDelete,
+      })
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 120 })
+      phase('cancel')
+      phase('end')
+      expect(row).not.toHaveAttribute('data-swipe-armed')
+      act(() => { vi.advanceTimersByTime(300) })
+      fireEvent.wheel(row, { deltaX: 120 })
+      act(() => { vi.advanceTimersByTime(300) })
+      const button = within(row).getByRole('button', { name: '删除' })
+      fireEvent.keyDown(button, { key: 'Escape' })
+      expect(button).toHaveAttribute('inert')
+      expect(onDelete).not.toHaveBeenCalled()
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 120 })
+      phase('end')
+      expect(onDelete).toHaveBeenCalledExactlyOnceWith(message)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('toggles stars on individual server messages and ignores local copies and sender groups', () => {
+    const onFlag = vi.fn()
+    const messages = [email('a'), email('b', { isStarred: true }), email('local', { localOnly: true }),
+      email('group', { senderGroup: { address: 'group@example.com', total: 3, unread: 1 } })]
+    const rows = renderList(messages, null, 'one', false, {
+      swipe: { swipeLeft: 'star', swipeRight: 'summary', onReaderAction: vi.fn() }, onFlag,
+    })
+    for (const row of rows) {
+      phase('begin')
+      fireEvent.wheel(row, { deltaX: 120 })
+      phase('end')
+    }
+    expect(onFlag.mock.calls).toEqual([[messages[0], 'starred', true], [messages[1], 'starred', false]])
+    for (const row of rows.slice(2)) expect(row).not.toHaveAttribute('data-swipe-id')
   })
 
   it('cancels an armed gesture when its virtual row is removed or the list becomes stale', () => {
@@ -142,17 +196,20 @@ describe('inbox trackpad actions', () => {
         swipe: { swipeLeft: 'delete', swipeRight: 'none', onReaderAction: vi.fn() },
       }
       const { rerender } = render(<EmailList {...props} />)
+      phase('begin')
       fireEvent.wheel(screen.getAllByRole('listitem')[0], { deltaX: 110 })
       rerender(<EmailList {...props} emails={[items[1]]} />)
-      act(() => { vi.advanceTimersByTime(250) })
+      phase('end')
+      phase('begin')
       const row = screen.getByRole('listitem')
       fireEvent.wheel(row, { deltaX: -110 })
       expect(row.querySelector('[data-swipe-hint="right"]')).toBeNull()
       expect(row).not.toHaveAttribute('data-swiping')
-      act(() => { vi.advanceTimersByTime(250) })
+      phase('end')
+      phase('begin')
       fireEvent.wheel(row, { deltaX: 110 })
       rerender(<EmailList {...props} stale />)
-      act(() => { vi.advanceTimersByTime(250) })
+      phase('end')
       expect(onDelete).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
   })

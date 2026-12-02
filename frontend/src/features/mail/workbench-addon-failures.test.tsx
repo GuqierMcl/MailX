@@ -109,7 +109,9 @@ describe('reader add-ons whose hooks fail', () => {
     const list = await screen.findByRole('list', { name: '邮件列表' })
     await userEvent.click(within(list).getByText(other.subject))
     expect(await screen.findByRole('heading', { name: other.subject })).toBeInTheDocument()
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'begin' } }))
     fireEvent.wheel(within(list).getByText(summary.subject), { deltaX: -112, cancelable: true })
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'end' } }))
     expect(await screen.findByRole('heading', { name: summary.subject })).toBeInTheDocument()
     if (action === 'summary') {
       await waitFor(() => expect(client.assistantStart).toHaveBeenCalledTimes(1))

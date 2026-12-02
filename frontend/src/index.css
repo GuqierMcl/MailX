@@ -299,6 +299,8 @@ html[data-translucent].dark .app-canvas {
 }
 [data-swipe-side="left"] > [data-swipe-hint="left"] { display: flex; justify-content: flex-end; }
 [data-swipe-side="right"] > [data-swipe-hint="right"] { display: flex; }
+.mail-swipe-hint:not([inert]) { cursor: pointer; }
+.mail-swipe-hint:focus-visible > span { outline: 2px solid currentColor; outline-offset: -2px; }
 [data-swipe-armed] > .mail-swipe-hint { background: var(--primary); color: var(--primary-foreground); }
 .mail-swipe-hint[data-destructive] { color: var(--destructive); }
 [data-swipe-armed] > .mail-swipe-hint[data-destructive] { background: var(--destructive); color: white; }

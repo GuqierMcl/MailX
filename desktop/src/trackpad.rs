@@ -1,4 +1,4 @@
-//! Keep WebView wheel deltas for movement. Only a native end event commits a desktop swipe.
+//! Keep WebView wheel deltas for movement. A native end event applies the previewed action on lift.
 use tauri::WebviewWindow;
 
 #[cfg(target_os = "linux")]

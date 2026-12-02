@@ -4,6 +4,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { MailxClient } from '@/lib/mailx-client'
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { errorText } from '@/i18n/errors'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateMailSettings } from './settings-queries'
@@ -24,7 +25,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
     <SettingsGroup title={t('inboxSwipes')} description={t('inboxSwipesHint')}>
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (
         <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}>
-          <Select value={settings.data?.settings.mail[direction] ?? (direction === 'swipeLeft' ? 'archive' : 'read')}
+          <Select value={settings.data?.settings.mail[direction] ?? DEFAULT_MAIL_SETTINGS[direction]}
             items={swipeOptions} disabled={!settings.data || update.isPending}
             onValueChange={(value) => { if (value) update.mutate({ [direction]: value }) }}>
             <SelectTrigger id={`mail.${direction}`} aria-label={t(direction)} className="w-44"><SelectValue /></SelectTrigger>

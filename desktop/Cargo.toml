@@ -83,6 +83,6 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [lints.rust]
-# Keep unsafe code denied across the desktop host, allowing only the isolated
-# macOS EventKit FFI boundary in `src/eventkit.rs`.
+# Keep unsafe code local to reviewed native API boundaries: macOS EventKit
+# and the macOS / Windows trackpad observers.
 unsafe_code = "deny"

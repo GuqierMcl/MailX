@@ -10,8 +10,6 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::notify;
 
-pub(crate) struct TrackpadPhases;
-
 struct Gesture {
     window: WebviewWindow,
     number: isize,
@@ -70,11 +68,7 @@ pub(crate) fn install(app: &AppHandle) {
     // SAFETY: the block has the local monitor signature, captures owned state
     // and runs on the app main thread. One monitor serves all main-window
     // recreations. AppKit keeps it registered for this application's lifetime.
-    if unsafe {
+    let _monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &block)
-    }
-    .is_some()
-    {
-        app.manage(TrackpadPhases);
-    }
+    };
 }
