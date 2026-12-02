@@ -78,9 +78,14 @@ export function changeDraft<K extends keyof AccountDraft>(draft: AccountDraft, k
 }
 
 /** A trusted certificate belongs to one server address and port, over TLS; changing any of them drops it. */
+export function changeEndpoint<K extends keyof ConnectionDraft>(previous: ConnectionDraft, field: K, value: ConnectionDraft[K]): ConnectionDraft {
+  const server: ConnectionDraft = { ...previous, [field]: value }
+  if (field !== 'username' && field !== 'trustedCertificate' && value !== previous[field]) delete server.trustedCertificate
+  return server
+}
+
 export function changeDraftServer<K extends keyof ConnectionDraft>(draft: AccountDraft, protocol: Protocol, field: K, value: ConnectionDraft[K]): AccountDraft {
-  const server: ConnectionDraft = { ...draft[protocol], [field]: value }
-  if (field !== 'username' && field !== 'trustedCertificate' && value !== draft[protocol][field]) delete server.trustedCertificate
+  const server = changeEndpoint(draft[protocol], field, value)
   const next = { ...draft, [protocol]: server }
   if (draft.endpointOverrides && field !== 'username' && field !== 'trustedCertificate') {
     next.endpointOverrides = { ...draft.endpointOverrides, [protocol]: { ...draft.endpointOverrides[protocol], [field]: true } }
@@ -150,13 +155,13 @@ function host(value: string, field: string): string {
   return result
 }
 
-function connection(value: ConnectionDraft, protocol: Protocol, emailAddress: string): ConnectionConfig {
+export function connection(value: ConnectionDraft, protocol: Protocol, emailAddress: string): ConnectionConfig {
   // Use Unicode White_Space plus U+FEFF at both the JS and Rust input boundaries.
   const username = value.username.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '') || emailAddress
   return { ...value, host: host(value.host, `${protocol}.host`), port: port(value.port, `${protocol}.port`), username }
 }
 
-function secret(value: SecretDraft, field: string): SecretUpdate {
+export function secret(value: SecretDraft, field: string): SecretUpdate {
   if (!value.replace) return { action: 'keep' }
   if (!value.value) invalid(field, t('accounts:passwordRequired'))
   return { action: 'replace', value: value.value }

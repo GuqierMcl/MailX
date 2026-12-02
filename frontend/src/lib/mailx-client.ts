@@ -63,6 +63,9 @@ import type {
   StagedSignatureImage,
   SaveSignatureRequest,
   SaveIdentityRequest,
+  SaveIdentitySmtpRequest,
+  IdentitySmtpTarget,
+  ProtocolVerification,
   SavePrimaryIdentityRequest,
   IdentitySuggestion,
   SenderIdentity,
@@ -437,6 +440,9 @@ export interface MailxClient {
   listIdentities(): Promise<SenderIdentity[]>
   /** Main window. Adds (no `id`) or changes an alias and returns the full list. */
   saveIdentity(request: SaveIdentityRequest): Promise<SenderIdentity[]>
+  saveIdentitySmtp(request: SaveIdentitySmtpRequest): Promise<SenderIdentity[]>
+  removeIdentitySmtp(target: IdentitySmtpTarget): Promise<SenderIdentity[]>
+  verifyIdentitySmtp(target: IdentitySmtpTarget, signal?: AbortSignal): Promise<ProtocolVerification>
   saveIdentityPrimary(request: SavePrimaryIdentityRequest): Promise<SenderIdentity[]>
   listIdentitySuggestions(): Promise<IdentitySuggestion[]>
   dismissIdentitySuggestion(accountId: string, address: string): Promise<IdentitySuggestion[]>
@@ -501,6 +507,7 @@ export interface MailxClient {
   /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
   deleteFailedOutbox(id: string): Promise<void>
   retryOutboxNow(id: string): Promise<OutboxItem>
+  retrySentCopy(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
   removeLocalCopy(emailId: string): Promise<void>
   /** Settles an `unknown` item; `resend` is an explicit new attempt and returns the new item. */
@@ -715,6 +722,20 @@ export function createDesktopClient(): MailxClient {
     return () => { disposed = true; unlisten?.() }
   }
 
+  async function verifySaved<T>(command: string, request: IdentitySmtpTarget | { accountId: string; expectedRevision: number }, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    const verificationId = crypto.randomUUID()
+    const abort = () => { void call<void>('accounts_cancel_verification', { request: { accountId: request.accountId, verificationId } }).catch(() => undefined) }
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await call<T>(command, { request: { ...request, verificationId } })
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      return result
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
   return {
     available,
     getStartupStatus: () => call<StartupStatus>('app_get_startup_status'),
@@ -722,19 +743,8 @@ export function createDesktopClient(): MailxClient {
     listAccounts: () => call<Account[]>('accounts_list'),
     getAccount: (accountId) => call<Account>('accounts_get', { accountId }),
     discoverEwsSettings: (request) => call('accounts_discover_ews_settings', { request }),
-    async verifyAccountConnection(accountId, expectedRevision, signal) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      const verificationId = crypto.randomUUID()
-      const abort = () => { void call<void>('accounts_cancel_verification', { request: { accountId, verificationId } }).catch(() => undefined) }
-      signal?.addEventListener('abort', abort, { once: true })
-      try {
-        const result = await call<AccountConnectionVerification>('accounts_verify_connection', { request: { accountId, expectedRevision, verificationId } })
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        return result
-      } finally {
-        signal?.removeEventListener('abort', abort)
-      }
-    },
+    verifyAccountConnection: (accountId, expectedRevision, signal) =>
+      verifySaved('accounts_verify_connection', { accountId, expectedRevision }, signal),
     async verifyDraftConnection(connection, signal) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
       const verificationId = crypto.randomUUID()
@@ -951,6 +961,9 @@ export function createDesktopClient(): MailxClient {
     },
     listIdentities: () => call<SenderIdentity[]>('identities_list'),
     saveIdentity: (request) => call<SenderIdentity[]>('identities_save', { request }),
+    saveIdentitySmtp: (request) => call<SenderIdentity[]>('identities_save_smtp', { request }),
+    removeIdentitySmtp: (request) => call<SenderIdentity[]>('identities_remove_smtp', { request }),
+    verifyIdentitySmtp: (target, signal) => verifySaved('identities_verify_smtp', target, signal),
     saveIdentityPrimary: (request) => call<SenderIdentity[]>('identities_save_primary', { request }),
     listIdentitySuggestions: () => call<IdentitySuggestion[]>('identities_suggestions'),
     dismissIdentitySuggestion: (accountId, address) => call<IdentitySuggestion[]>('identities_dismiss_suggestion', { accountId, address }),
@@ -1015,6 +1028,7 @@ export function createDesktopClient(): MailxClient {
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
+    retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>
       call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),

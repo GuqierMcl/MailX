@@ -19,13 +19,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { SettingsGroup } from '@/features/settings/settings-layout'
 import { useSignatures } from '@/features/settings/signature-queries'
+import { SentFolderField } from './sent-folder-field'
 import type { Account, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity } from '@/generated/accounts'
-import { clientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { AliasSmtpFields, AliasSmtpSummary } from './alias-smtp'
+import { aliasSmtpDraft, smtpChange } from './alias-smtp-draft'
 import { isValidIdentityAddress } from '@/lib/sender-identities'
 import { isValidAddress, mergeRecipients, parseRecipients } from '@/features/composer/address-parse'
 import {
   useDeleteIdentity, useDismissIdentitySuggestion, useIdentities, useIdentitySuggestions,
-  useSaveIdentity, useSavePrimaryIdentity, useSetDefaultIdentity,
+  useSaveIdentity, useSaveIdentitySmtp, useRemoveIdentitySmtp, useSavePrimaryIdentity, useSetDefaultIdentity,
 } from './identity-queries'
 
 const FOLLOW = '__follow__'
@@ -80,6 +83,10 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
               identity.bcc.length > 0 && t('accounts:senderBccCount', { count: identity.bcc.length }), identity.isPrimary && t('accounts:senderPrimary')]
               .filter(Boolean).join(' · ')}
           </span>
+          {!('ews' in account) && !identity.isPrimary && identity.id && identity.smtp && !editing && (
+            <AliasSmtpSummary key={JSON.stringify([account.revision, identity.smtp])} client={client}
+              target={{ accountId: account.id, identityId: identity.id }} smtp={identity.smtp} />
+          )}
         </div>
         {!identity.isDefault && !identity.isWildcard && (
           <Button variant="ghost" size="xs" disabled={busy}
@@ -185,13 +192,24 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   useTranslation('accounts')
   const save = useSaveIdentity(client)
   const savePrimary = useSavePrimaryIdentity(client)
+  const saveSmtp = useSaveIdentitySmtp(client)
+  const removeSmtp = useRemoveIdentitySmtp(client)
+  const [smtp, setSmtp] = useState(() => aliasSmtpDraft(editing?.smtp))
+  const [smtpError, setSmtpError] = useState<ClientFailure | null>(null)
+  const [aliasSaved, setAliasSaved] = useState(false)
+  const [identityId, setIdentityId] = useState(editing?.id ?? undefined)
+  const [savingServer, setSavingServer] = useState(false)
   const primary = editing?.isPrimary === true
-  const saving = save.isPending || savePrimary.isPending
+  const supportsServer = !primary && !('ews' in account)
+  const saving = save.isPending || savePrimary.isPending || savingServer
   const signatures = useSignatures(client).data?.signatures ?? []
   const [address, setAddress] = useState(editing?.address ?? initialAddress ?? '')
   const [senderName, setSenderName] = useState(editing?.senderName ?? '')
   const [replyTo, setReplyTo] = useState(editing?.replyTo ?? '')
   const [bccText, setBccText] = useState(editing?.bcc.join(', ') ?? '')
+  const [sentFolder, setSentFolder] = useState(editing?.sentFolder ?? null)
+  const [savedFolder, setSavedFolder] = useState(sentFolder)
+  const folderChanged = sentFolder !== savedFolder
   const [signature, setSignature] = useState(signatureValue(editing?.signature ?? { mode: 'followAccount' }))
   const [hidden, setHidden] = useState(editing?.hidden ?? false)
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null)
@@ -203,6 +221,7 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   const fieldError = (field: string) => (error?.field === field ? error.text : null)
 
   const submit = async () => {
+    if (saving) return
     if (!primary && !isValidIdentityAddress(trimmed)) {
       setError({ field: 'address', text: t(trimmed ? 'accounts:senderAddressInvalid' : 'accounts:senderAddressRequired') })
       return
@@ -218,31 +237,60 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
       return
     }
     setError(null)
+    setSmtpError(null)
+    let change: ReturnType<typeof smtpChange> = null
+    if (supportsServer) {
+      try { change = smtpChange(smtp, trimmed, editing?.smtp) }
+      catch (cause) { setSmtpError(clientFailure(cause)); return }
+    }
     try {
       if (primary) {
         const patch: SavePrimaryIdentityRequest = { accountId: account.id }
         const nextReplyTo = replyTo.trim() || null
         if (nextReplyTo !== editing.replyTo) patch.replyTo = nextReplyTo
         if (bcc.length !== editing.bcc.length || bcc.some((value, index) => value !== editing.bcc[index])) patch.bcc = bcc
-        if ('replyTo' in patch || 'bcc' in patch) await savePrimary.mutateAsync(patch)
+        if (folderChanged) patch.sentFolder = sentFolder
+        if ('replyTo' in patch || 'bcc' in patch || 'sentFolder' in patch) await savePrimary.mutateAsync(patch)
       } else {
-        await save.mutateAsync({
+        const next = await save.mutateAsync({
           accountId: account.id,
-          id: editing?.id ?? undefined,
+          id: identityId,
           address: trimmed,
           senderName: senderName.trim() || undefined,
           replyTo: replyTo.trim() || undefined,
           bcc,
+          ...(folderChanged ? { sentFolder } : {}),
           signature: signature === FOLLOW ? { mode: 'followAccount' } : signature === NONE ? { mode: 'none' } : { mode: 'specific', signatureId: signature },
           hidden,
         })
+        if (change) {
+          setSavedFolder(sentFolder)
+          const savedId = identityId ?? next.find((item) => item.accountId === account.id && !item.isPrimary
+            && item.address.toLowerCase() === trimmed.toLowerCase())?.id
+          setAliasSaved(true)
+          if (!savedId) throw new Error('Saved alias missing from identity list')
+          setIdentityId(savedId)
+          setSavingServer(true)
+          setSmtp((current) => ({ ...current, password: { ...current.password, value: '' } }))
+          const target = { accountId: account.id, identityId: savedId }
+          try {
+            if (change === 'remove') await removeSmtp.mutateAsync(target)
+            else await saveSmtp({ ...target, ...change })
+          } catch (cause) {
+            const failure = clientFailure(cause)
+            setSmtpError(failure.field === 'password' ? { ...failure, field: 'smtpPassword' } : failure)
+            return
+          } finally {
+            setSavingServer(false)
+          }
+        }
       }
       onClose()
     } catch (cause) {
       const failure = clientFailure(cause)
-      const field = failure.code === 'validation' && ['address', 'senderName', 'replyTo', 'bcc'].includes(failure.field ?? '') ? failure.field : null
+      const field = failure.code === 'validation' && ['address', 'senderName', 'replyTo', 'bcc', 'sentFolder'].includes(failure.field ?? '') ? failure.field : null
       const text = field === 'address' ? t('accounts:senderAddressInvalid') : field === 'bcc' ? t('accounts:senderBccInvalid')
-        : field === 'replyTo' ? t('accounts:invalidEmail') : errorText(cause)
+        : field === 'replyTo' ? t('accounts:invalidEmail') : field === 'sentFolder' ? t('accounts:sentFolderUnavailable') : errorText(cause)
       setError({ field, text })
     }
   }
@@ -292,6 +340,8 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
               ? <FieldError>{fieldError('replyTo')}</FieldError>
               : <FieldDescription>{t('accounts:senderReplyToHint')}</FieldDescription>}
           </Field>
+          <SentFolderField client={client} account={account} value={sentFolder} error={fieldError('sentFolder')}
+            onChange={(value) => { setSentFolder(value); setError(null) }} />
           <Field data-invalid={fieldError('bcc') ? true : undefined}>
             <FieldLabel htmlFor="identity.bcc">{t('accounts:senderBcc')}</FieldLabel>
             <Textarea id="identity.bcc" value={bccText} rows={2} spellCheck={false} autoComplete="off"
@@ -317,6 +367,9 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
               <FieldLabel htmlFor="identity.hidden" className="font-normal">{t('accounts:senderHidden')}</FieldLabel>
             </Field>
           </>}
+          {supportsServer && <AliasSmtpFields saved={editing?.smtp} draft={smtp} address={trimmed} error={smtpError}
+            onChange={(draft) => { setSmtp(draft); setSmtpError(null) }} />}
+          {smtpError && (aliasSaved || !smtpError.field) && <ErrorNotice message={t(aliasSaved ? 'accounts:aliasSmtpPartialSave' : 'accounts:profileNotSaved')} detail={errorText(smtpError)} />}
           {error && !error.field && <ErrorNotice message={t('accounts:profileNotSaved')} detail={error.text} />}
           <DialogFooter>
             <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{t('accounts:senderCancel')}</Button>

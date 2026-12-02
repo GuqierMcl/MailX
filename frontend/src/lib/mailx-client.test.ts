@@ -91,6 +91,30 @@ describe('desktop client boundary', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, 'sync_states', undefined)
   })
 
+  it('uses the alias SMTP and sent-copy commands and cancels only the original verification', async () => {
+    let finish!: (value: unknown) => void
+    vi.mocked(invoke).mockImplementation((command) => command === 'identities_verify_smtp'
+      ? new Promise((resolve) => { finish = resolve }) : Promise.resolve({ ok: true, data: [], requestId: 'test' }))
+    const client = createDesktopClient()
+    const target = { accountId: 'work', identityId: 'sales' }
+    const request = { ...target, smtp: { host: 'relay.example', port: 465, tls: 'implicit' as const, username: 'alias' }, password: { action: 'keep' as const } }
+    await client.saveIdentitySmtp(request)
+    await client.removeIdentitySmtp(target)
+    await client.retrySentCopy('copy')
+    expect(invoke).toHaveBeenCalledWith('identities_save_smtp', { request })
+    expect(invoke).toHaveBeenCalledWith('identities_remove_smtp', { request: target })
+    expect(invoke).toHaveBeenCalledWith('outbox_retry_sent_copy', { id: 'copy' })
+    const controller = new AbortController()
+    const pending = client.verifyIdentitySmtp(target, controller.signal)
+    const args = vi.mocked(invoke).mock.lastCall![1] as { request: { verificationId: string } }
+    const verificationId = args.request.verificationId
+    expect(invoke).toHaveBeenLastCalledWith('identities_verify_smtp', { request: { ...target, verificationId } })
+    controller.abort()
+    expect(invoke).toHaveBeenLastCalledWith('accounts_cancel_verification', { request: { accountId: target.accountId, verificationId } })
+    finish({ ok: true, data: { status: 'failed', stage: 'configuration', code: 'canceled' } })
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('forwards the complete email query and the selected email identifier', async () => {
     const query = emailQuery({ folderRole: 'inbox', unread: true, text: '主题', limit: 100, cursor: 'next-page' })
     const page = { items: [], nextCursor: null, coverage: { headersComplete: false, bodiesComplete: false, syncedAfter: null, syncedBefore: null } }

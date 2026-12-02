@@ -112,13 +112,14 @@ export function TextField({ id, label, value, onChange, placeholder, description
   )
 }
 
-function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixedEndpoint }: {
+export function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixedEndpoint, fieldsOnly = false }: {
   protocol: 'imap' | 'smtp'
   value: ConnectionDraft
   emailAddress: string
   onChange<K extends keyof ConnectionDraft>(field: K, value: ConnectionDraft[K]): void
   error: ClientFailure | null
   fixedEndpoint: boolean
+  fieldsOnly?: boolean
 }) {
   useTranslation()
   const isImap = protocol === 'imap'
@@ -126,9 +127,7 @@ function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixe
   // Choosing no encryption waits for an explicit confirmation.
   const [confirmPlaintext, setConfirmPlaintext] = useState(false)
   const securityItems = { implicit: 'TLS', startTls: 'STARTTLS', none: t('accounts:securityNone') }
-  return (
-    <SettingsGroup title={isImap ? t('accounts:incomingServer') : t('accounts:outgoingServer')} badge={<Badge variant="secondary">{name}</Badge>}
-      description={isImap ? t('accounts:incomingParametersHint') : t('accounts:separateServersHint')}>
+  const fields = <>
         <TextField id={`${protocol}.host`} label={t('accounts:serverHost', { name })} value={value.host} error={error} readOnly={fixedEndpoint}
           placeholder={isImap ? 'imap.example.com' : 'smtp.example.com'} onChange={(host) => { if (!fixedEndpoint) onChange('host', host) }} />
         <div className="grid grid-cols-2 gap-4">
@@ -162,8 +161,9 @@ function ConnectionFields({ protocol, value, emailAddress, onChange, error, fixe
         <TextField id={`${protocol}.username`} label={t('accounts:serverUsername', { name })} value={value.username}
           placeholder={emailAddress.trim() || t('accounts:usernameDefaultPlaceholder')} description={t('accounts:usernameDefaultHint')}
           error={error} onChange={(username) => onChange('username', username)} />
-    </SettingsGroup>
-  )
+    </>
+  return fieldsOnly ? fields : <SettingsGroup title={isImap ? t('accounts:incomingServer') : t('accounts:outgoingServer')} badge={<Badge variant="secondary">{name}</Badge>}
+    description={isImap ? t('accounts:incomingParametersHint') : t('accounts:separateServersHint')}>{fields}</SettingsGroup>
 }
 
 export function PasswordField({ id, label, value, onChange, canKeep, error, placeholder, description }: {

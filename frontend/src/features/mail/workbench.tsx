@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole } from '@/generated/accounts'
+import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
@@ -16,7 +16,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { identityKeys, mailKeys } from '@/lib/query-client'
+import { composeKeys, identityKeys, mailKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
@@ -297,8 +297,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Undoing a send reopens the draft where the setting says.
     onReopen: (draftId) => composeActions.current ? composeActions.current.openDraft(draftId) : client.openComposer(draftId),
   })
-  // A copy removed from this device: the same refetch, without a send result.
-  useEffect(() => client.onSentCopiesChanged(refetchSentLists), [client, refetchSentLists])
+  useEffect(() => client.onSentCopiesChanged(() => {
+    refetchSentLists()
+    void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+  }), [client, queryClient, refetchSentLists])
   useEffect(() => client.onIdentitiesChanged((next) => {
     queryClient.setQueryData(identityKeys.list(), next)
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
@@ -315,6 +317,11 @@ export function Workbench({ client }: { client: MailxClient }) {
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
       // The Now page's counts change with the same rounds.
       void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      // A synced server message can settle a pending or failed copy even if its writer is idle.
+      const outstanding = queryClient.getQueryData<OutboxItem[]>(composeKeys.outbox())
+      if (outstanding?.some((item) => item.state === 'accepted' && (item.copyStatus === 'pending' || item.copyStatus === 'failed'))) {
+        void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+      }
     }, TREE_RELOAD_DELAY_MS)
   }, [queryClient])
   useEffect(() => () => clearTimeout(treeReloadTimer.current), [])
@@ -1435,6 +1442,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 client={client}
                 item={selectedOutbox}
                 accounts={accounts}
+                onRetryCopy={client.retrySentCopy}
                 onEdit={(id, intent) => void compose.openDraft(id, intent)}
               />
             ) : selecting ? (
