@@ -21,7 +21,7 @@
 - 阅读优先：附加功能（引用折叠、日期与待办识别、日历邀请、验证码、翻译、AI 摘要、助手等）出错时只能自己消失或退回不处理，信头、正文、附件和基本操作必须照常可用，错误写入诊断日志。按[阅读优先](docs/architecture/reading-first.md)实现，并补一条“该功能出错时邮件仍可读”的测试。
 - `README.md` 与 `README.zh-CN.md` 必须同时更新，保持章节结构一致；`CONTRIBUTING`、`SECURITY`、`CODE_OF_CONDUCT` 同样规则，以英文版为准。用户指南在 `docs/guides/zh-CN/` 与 `docs/guides/en/` 中页面一一对应，以中文版为准。
 - 提交消息使用 Conventional Commits，例如 `docs(architecture): define mailbox sync lifecycle`。
-- 普通 PR **禁止修改** `CHANGELOG.md`（由 CI 拦截，以避免并发 PR 频繁冲突）。涉及用户可见改动时，可在 PR 描述的 `Release note` 一节中简要说明；更新日志会在发版 PR 中根据上一个版本标签以来的合并记录统一汇总。数据库升级和表结构细节记在[数据库迁移文档](docs/architecture/database-migrations.md)。升级或回退需要用户操作时，同步更新用户指南。版本号只通过 `bun run version:bump` 或 `bun run version:set` 修改。发版步骤见[发版流程](docs/development/release.md)。
+- 普通 PR **禁止修改** `CHANGELOG.md`（由 CI 拦截，以避免并发 PR 频繁冲突）；更新日志会在发版 PR 中根据上一个版本标签以来的合并记录统一汇总。数据库升级和表结构细节记在[数据库迁移文档](docs/architecture/database-migrations.md)。升级或回退需要用户操作时，同步更新用户指南。版本号只通过 `bun run version:bump` 或 `bun run version:set` 修改。发版步骤见[发版流程](docs/development/release.md)。
 
 PR 描述说明行为变化、验证结果和未解决限制。初始方案调整时更新对应文档即可；重大选型可通过 [ADR](docs/adr/README.md)保留取舍理由，不需要为了改变启动草案建立额外审批流程。
 

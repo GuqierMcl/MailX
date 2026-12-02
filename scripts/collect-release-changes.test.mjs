@@ -3,7 +3,6 @@ import {
   classifyAreas,
   extractPrNumber,
   extractPrSummary,
-  extractReleaseNote,
   formatCollectedMarkdown,
 } from "./lib/release-collect.mjs";
 
@@ -12,26 +11,6 @@ describe("release-collect helpers", () => {
     expect(extractPrNumber("feat(mail): add swipe actions (#281)")).toBe(281);
     expect(extractPrNumber("Merge pull request #42 from user/branch")).toBe(42);
     expect(extractPrNumber("chore: tweak formatting")).toBeNull();
-  });
-
-  test("extractReleaseNote reads optional section and ignores HTML comments", () => {
-    const body = [
-      "## What changed",
-      "",
-      "Added swipe actions.",
-      "",
-      "## Release note",
-      "",
-      "<!-- optional hint -->",
-      "Swipe inbox rows with a trackpad.",
-      "",
-      "## Verification",
-      "",
-      "- bun run check",
-    ].join("\n");
-    expect(extractReleaseNote(body)).toBe("Swipe inbox rows with a trackpad.");
-    expect(extractReleaseNote("## Release note\n\n<!-- only comment -->\n")).toBeNull();
-    expect(extractReleaseNote("## What changed\n\nNo note.")).toBeNull();
   });
 
   test("extractPrSummary prefers What changed and truncates long text", () => {
@@ -65,13 +44,12 @@ describe("release-collect helpers", () => {
           prUrl: "https://github.com/GuqierMcl/MailX/pull/281",
           labels: ["enhancement"],
           areas: ["frontend", "locales"],
-          releaseNote: "Swipe inbox messages.",
-          summary: null,
+          summary: "Swipe inbox messages.",
         },
       ],
     });
     expect(md).toContain("# Release changes (v0.6.0..HEAD)");
     expect(md).toContain("## [#281](https://github.com/GuqierMcl/MailX/pull/281) feat(mail): swipe");
-    expect(md).toContain("**Release note**: Swipe inbox messages.");
+    expect(md).toContain("**Summary**: Swipe inbox messages.");
   });
 });

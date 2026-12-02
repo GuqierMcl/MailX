@@ -3,7 +3,6 @@
 
 const PR_SUFFIX = /\(#(\d+)\)\s*$/;
 const MERGE_PR = /^Merge pull request #(\d+)\b/;
-const RELEASE_NOTE_HEADING = /^##\s+Release\s+note\s*$/im;
 const NEXT_HEADING = /^##\s+/m;
 const WHAT_CHANGED_HEADING = /^##\s+What\s+changed\s*$/im;
 
@@ -29,11 +28,6 @@ function extractSection(body, headingPattern) {
   const raw = next < 0 ? rest : rest.slice(0, next);
   const cleaned = stripComments(raw);
   return cleaned || null;
-}
-
-/** Extracts the optional `## Release note` section from a PR body. */
-export function extractReleaseNote(body) {
-  return extractSection(body, RELEASE_NOTE_HEADING);
 }
 
 /** Extracts a short summary from `## What changed` or the top of the PR body. */
@@ -82,9 +76,7 @@ export function formatCollectedMarkdown({ from, to, items }) {
     if (item.areas?.length) meta.push(`areas: ${item.areas.join(", ")}`);
     lines.push(`## ${ref} ${title}`);
     if (meta.length) lines.push(`- ${meta.join(" | ")}`);
-    if (item.releaseNote) {
-      lines.push(`- **Release note**: ${item.releaseNote.replace(/\n+/g, " ")}`);
-    } else if (item.summary) {
+    if (item.summary) {
       lines.push(`- **Summary**: ${item.summary.replace(/\n+/g, " ")}`);
     }
     lines.push("");
