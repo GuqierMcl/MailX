@@ -302,7 +302,7 @@ On Windows you can also turn on **Flash the tray icon** under **Settings → Not
 
 ## Background operation, launch at login and updates
 
-Closing the main window can keep MailX in the background or quit; it asks each time by default, and you can change that in General settings. On macOS, the MailX menu bar icon is on by default and can be turned off; the Dock remains a recovery entry when the main window is hidden. Launch at login and start silently are both off by default; start silently only applies when the app starts automatically at login. When the system or desktop environment has no usable background entry, the main window appears instead of running with no way to get back.
+Closing the main window can keep MailX in the background or quit; it asks each time by default, and you can change that in General settings. On macOS, the Dock and menu bar icons are available by default. If you enable **Hide from Dock in the background**, the menu bar icon shows the unread count and a click restores the main window. Launch at login and start silently are both off by default; start silently only applies when the app starts automatically at login. When the system or desktop environment has no usable background entry, the main window appears instead of running with no way to get back.
 
 Manage updates in **Settings → About**. MailX checks GitHub shortly after launch and periodically while running, even if you turn off automatic updates.
 

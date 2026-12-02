@@ -179,6 +179,9 @@ impl EmailSummarySettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AssistantSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning: Option<std::collections::BTreeMap<String, crate::ai::ThinkingLevel>>,
     /// Off: no run starts, whatever asks for it.
     pub enabled: bool,
     /// `None` follows `ai.defaultModel`.
@@ -211,6 +214,7 @@ pub struct AssistantSettings {
 impl Default for AssistantSettings {
     fn default() -> Self {
         Self {
+            reasoning: None,
             enabled: true,
             model: None,
             consented: None,
@@ -311,6 +315,10 @@ pub(super) fn repair_assistant(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
+        "reasoning" => serde_json::from_value::<
+            std::collections::BTreeMap<String, crate::ai::ThinkingLevel>,
+        >(v.clone())
+        .is_ok(),
         "enabled" | "saveHistory" | "readHtml" => v.is_boolean(),
         "model" => v.is_null() || serde_json::from_value::<AiModelRef>(v.clone()).is_ok(),
         "consented" => v.is_null() || serde_json::from_value::<AiConsent>(v.clone()).is_ok(),

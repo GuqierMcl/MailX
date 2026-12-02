@@ -12,11 +12,18 @@ use tauri::{
 
 use crate::{lifecycle, state::DesktopState, window_chrome};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{background, foreground, unread};
+
 const ID: &str = "mailx-tray";
 
 #[derive(Default)]
 pub(crate) struct TrayState {
     menu: Mutex<Option<TrayMenu>>,
+    #[cfg(target_os = "macos")]
+    mac: macos::Status,
     #[cfg(target_os = "linux")]
     host_available: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "linux")]
@@ -56,6 +63,8 @@ fn labels(locale: SupportedLocale) -> Labels {
 }
 
 pub(crate) fn setup(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::watch_control_click(app);
     refresh(app);
     #[cfg(target_os = "linux")]
     {
@@ -139,6 +148,11 @@ fn refresh_on_main(app: &AppHandle) {
         let _ = menu.sync.set_enabled(desktop_ready && !quitting);
         let _ = menu.quit.set_enabled(!quitting);
     }
+    #[cfg(target_os = "macos")]
+    let menu_visible = app
+        .tray_by_id(ID)
+        .is_some_and(|icon| icon.set_visible(wanted).is_ok() && wanted);
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.tray_by_id(ID) {
         let _ = icon.set_visible(wanted);
     }
@@ -159,7 +173,9 @@ fn refresh_on_main(app: &AppHandle) {
     let available = {
         let _ = created;
         true
-    }; // Dock is always retained.
+    }; // The Dock is restored whenever the menu bar cannot provide recovery.
+    #[cfg(target_os = "macos")]
+    macos::apply(app, &state.mac, menu_visible);
     lifecycle::set_background_available(app, available, checked);
 }
 
@@ -191,12 +207,16 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
     // areas; the menu bar uses the OS-tinted template instead.
     #[cfg(not(target_os = "macos"))]
     let image = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    #[cfg(target_os = "macos")]
+    let left_menu = macos::control_click(app);
+    #[cfg(not(target_os = "macos"))]
+    let left_menu = cfg!(target_os = "linux");
     TrayIconBuilder::with_id(ID)
         .icon(image)
         .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("MailX")
         .menu(&menu)
-        .show_menu_on_left_click(!cfg!(target_os = "windows"))
+        .show_menu_on_left_click(left_menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-open" => window_chrome::focus_main_window(app),
             "tray-quit" => crate::compose::request_quit(app),
@@ -206,7 +226,7 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
             _ => {}
         })
         .on_tray_icon_event(|icon, event| {
-            if cfg!(target_os = "windows")
+            if cfg!(any(target_os = "windows", target_os = "macos"))
                 && matches!(
                     event,
                     TrayIconEvent::Click {
@@ -216,6 +236,15 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
                     }
                 )
             {
+                #[cfg(target_os = "macos")]
+                if macos::control_click(icon.app_handle())
+                    || icon
+                        .app_handle()
+                        .get_webview_window(window_chrome::MAIN_WINDOW)
+                        .is_some_and(|w| w.is_focused().unwrap_or(false))
+                {
+                    return;
+                }
                 window_chrome::focus_main_window(icon.app_handle());
             }
         })

@@ -85,6 +85,7 @@ async fn run_with(
 ) -> Run {
     let base = format!("{}/v1", server.http.url());
     let endpoint = Endpoint {
+        thinking: None,
         protocol,
         base_url: &base,
         key: Some("sk-test"),
@@ -375,7 +376,7 @@ async fn openai_request_has_the_expected_shape() {
 }
 
 #[tokio::test]
-async fn no_thinking_switch_is_sent_on_either_protocol() {
+async fn default_requests_leave_thinking_to_both_protocols() {
     let server = serve(vec![oa_text("x"), oa_finish("stop"), done()]).await;
     let request = ChatRequest {
         model: "deepseek-chat",
@@ -907,6 +908,7 @@ async fn a_server_that_never_answers_times_out_at_first_byte() {
     let base = format!("http://127.0.0.1:{port}");
     let route = NetRoute::default();
     let endpoint = Endpoint {
+        thinking: None,
         protocol: OPENAI,
         base_url: &base,
         key: None,
@@ -957,6 +959,7 @@ async fn dropping_the_stream_mid_way_closes_the_connection() {
     let base = format!("{}/v1", server.http.url());
     let route = NetRoute::default();
     let endpoint = Endpoint {
+        thinking: None,
         protocol: OPENAI,
         base_url: &base,
         key: None,
@@ -1010,6 +1013,7 @@ async fn a_failed_proxy_is_an_error_not_a_direct_connection() {
 fn the_endpoint_debug_output_hides_the_key() {
     let route = NetRoute::default();
     let endpoint = Endpoint {
+        thinking: None,
         protocol: OPENAI,
         base_url: "http://x",
         key: Some("sk-secret"),

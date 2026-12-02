@@ -27,6 +27,7 @@ import type {
   EmailSummary,
   Folder,
   MailAddress,
+  AttachmentDisplay,
   ThreadOrder,
 } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -149,6 +150,7 @@ export type ConversationViewProps = {
   client: MailxClient
   downloadQueue: BodyDownloadQueue
   /** Which end of the conversation shows the newest message. */
+  attachmentDisplay?: AttachmentDisplay
   threadOrder: ThreadOrder
   hidden?: boolean
   backButton?: Ref<HTMLButtonElement>
@@ -184,6 +186,7 @@ export function ConversationView({
   folders,
   client,
   downloadQueue,
+  attachmentDisplay,
   threadOrder,
   hidden = false,
   backButton,
@@ -693,6 +696,7 @@ export function ConversationView({
                 )}
               >
                 <ExpandedCard
+                  attachmentDisplay={attachmentDisplay}
                   message={message}
                   mine={mine}
                   isActive={isActive}
@@ -820,6 +824,7 @@ function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: 
 }
 
 function ExpandedCard({
+  attachmentDisplay,
   message,
   mine,
   isActive,
@@ -853,6 +858,7 @@ function ExpandedCard({
   mine: boolean
   isActive: boolean
   activeBody: ActiveCardBody | null
+  attachmentDisplay?: AttachmentDisplay
   identity: string
   providerId: string | null
   folders: Folder[]
@@ -1194,7 +1200,7 @@ function ExpandedCard({
 
       {email && email.attachments.some((attachment) => !attachment.isInline) && (
         <div className="px-2 pb-1">
-          <AttachmentList client={client} emailId={summary.id} attachments={email.attachments} />
+          <AttachmentList mode={attachmentDisplay} client={client} emailId={summary.id} attachments={email.attachments} />
         </div>
       )}
 

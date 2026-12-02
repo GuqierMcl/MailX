@@ -68,6 +68,15 @@ pub enum FontSize {
     Large,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AttachmentDisplay {
+    #[default]
+    Full,
+    Compact,
+    Hover,
+}
+
 /// How tightly rows are spaced in message, draft and outbox lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -163,6 +172,7 @@ pub struct AppearanceSettings {
     pub mail_font: String,
     pub mail_theme: MailTheme,
     pub font_size: FontSize,
+    pub attachment_display: AttachmentDisplay,
     pub list_density: ListDensity,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
@@ -181,6 +191,7 @@ impl Default for AppearanceSettings {
             mail_font: String::new(),
             mail_theme: MailTheme::default(),
             font_size: FontSize::default(),
+            attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
@@ -664,6 +675,9 @@ const MAX_MICROSOFT_REGION_CHARS: usize = 40;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslationSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning: Option<std::collections::BTreeMap<String, crate::ai::ThinkingLevel>>,
     /// `None` means the user turned translation off; a missing field is the default.
     pub provider: Option<TranslationProviderId>,
     /// Azure resource region; `""` for a global resource.
@@ -687,6 +701,7 @@ pub struct TranslationSettings {
 impl Default for TranslationSettings {
     fn default() -> Self {
         Self {
+            reasoning: None,
             provider: Some(TranslationProviderId::MicrosoftFree),
             microsoft_region: String::new(),
             route: ServiceRoute::Direct,
@@ -782,6 +797,7 @@ impl TranslationSettings {
         let valid_target = self.target_language == "auto"
             || crate::translate::languages::is_target(&self.target_language);
         Self {
+            reasoning: self.reasoning,
             provider: self.provider,
             microsoft_region: if valid_region {
                 self.microsoft_region
@@ -824,6 +840,10 @@ fn repair_translation(value: &mut serde_json::Value) {
         route.remove("username");
     }
     section.retain(|key, v| match key.as_str() {
+        "reasoning" => serde_json::from_value::<
+            std::collections::BTreeMap<String, crate::ai::ThinkingLevel>,
+        >(v.clone())
+        .is_ok(),
         "provider" | "consentedProvider" => is_provider(v),
         "consentedAi" => v.is_null() || serde_json::from_value::<AiConsent>(v.clone()).is_ok(),
         "route" => serde_json::from_value::<ServiceRoute>(v.clone()).is_ok(),
@@ -938,8 +958,9 @@ pub struct GeneralSettings {
     /// Destroy the main window WebView when closing to background (or during
     /// silent login startup) to release UI memory; keep only the Rust core.
     pub release_ui_in_background: bool,
-    /// Optional macOS menu bar shortcut; the Dock remains available.
+    /// Optional macOS menu bar shortcut.
     pub show_menu_bar_icon: bool,
+    pub hide_dock_in_background: bool,
     /// Hide the main window only on a registered desktop login launch. The
     /// desktop host still requires an available Dock/tray recovery entry.
     pub silent_start: bool,
@@ -1072,6 +1093,7 @@ impl Default for GeneralSettings {
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
+            hide_dock_in_background: false,
             silent_start: false,
             single_key_shortcuts: true,
             startup_view: StartupView::Now,
@@ -1715,6 +1737,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             .and_then(serde_json::Value::as_object_mut)
         {
             if appearance
+                .get("attachmentDisplay")
+                .is_some_and(|v| serde_json::from_value::<AttachmentDisplay>(v.clone()).is_err())
+            {
+                appearance.remove("attachmentDisplay");
+            }
+            if appearance
                 .get("listDensity")
                 .is_some_and(|value| serde_json::from_value::<ListDensity>(value.clone()).is_err())
             {
@@ -1828,6 +1856,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         "autoUpdate",
                         "releaseUiInBackground",
                         "showMenuBarIcon",
+                        "hideDockInBackground",
                         "silentStart",
                         "singleKeyShortcuts",
                     ] {

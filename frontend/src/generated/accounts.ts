@@ -699,7 +699,7 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
  * Which end of a conversation shows the newest message.
  */
@@ -761,6 +761,8 @@ assistantWidth: number,
 accountOrder: Array<string>, };
 
 export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, accountOrder?: Array<string>, };
+
+export type AttachmentDisplay = "full" | "compact" | "hover";
 
 export type ListDensity = "compact" | "default" | "comfortable";
 
@@ -858,9 +860,9 @@ closeBehavior: CloseBehavior,
  */
 releaseUiInBackground: boolean,
 /**
- * Optional macOS menu bar shortcut; the Dock remains available.
+ * Optional macOS menu bar shortcut.
  */
-showMenuBarIcon: boolean,
+showMenuBarIcon: boolean, hideDockInBackground: boolean,
 /**
  * Hide the main window only on a registered desktop login launch. The
  * desktop host still requires an available Dock/tray recovery entry.
@@ -1456,7 +1458,7 @@ export type ServiceRoute = { "kind": "direct" } | { "kind": "proxy", proxyKind: 
 
 export type AiConsent = { connectionId: string, baseUrl: string, };
 
-export type TranslationSettings = {
+export type TranslationSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
  * `None` means the user turned translation off; a missing field is the default.
  */
@@ -1538,7 +1540,13 @@ baseUrl: string,
  */
 useProxy: boolean, };
 
-export type AiModelRef = { connectionId: string, modelId: string, name: string, contextLength: number | null, outputLength: number | null,
+export type ThinkingLevel = "default" | "none" | "enabled" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | { "budget": number };
+
+export type ThinkingCapabilities = { toggle: boolean, efforts: Array<ThinkingLevel>, minBudget: number | null, maxBudget: number | null, };
+
+export type ModelThinking = { scope: string, owner: string | null, capabilities: ThinkingCapabilities, };
+
+export type AiModelRef = { reasoning?: ModelThinking, connectionId: string, modelId: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
  * Whether the model supports tool calls, when the catalog knew. `None`
  * (unknown, and every older settings file) is treated as "try".
@@ -1616,7 +1624,7 @@ refreshError: ErrorCode | null, };
 
 export type AiModelSource = "provider" | "catalog";
 
-export type AiModel = { id: string, name: string, contextLength: number | null, outputLength: number | null,
+export type AiModel = { reasoning?: ModelThinking, id: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
  * `None` when nobody says.
  */
@@ -1676,7 +1684,7 @@ autoExtract: boolean,
  */
 promptDismissed: boolean, };
 
-export type AssistantSettings = {
+export type AssistantSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
  * Off: no run starts, whatever asks for it.
  */

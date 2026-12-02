@@ -28,7 +28,7 @@ Under **Settings → General**:
 - **When closing the main window**: asks by default whether to keep running in the background or quit, or you can set a fixed choice. Staying in the background keeps new-mail alerts and external AI tool connections working.
 - **Background power saving**: off by default. When enabled, the main window hides immediately and frees its memory once drafts are saved and pending work finishes. Reopening it in the meantime brings back the same window. If saving fails, your edits stay in the window for you to review when you return. A silent start loads the interface on demand.
 - **Launch at login**: off by default. When enabled, you can also turn on **Start silently** so MailX starts quietly in the background.
-- **Menu bar icon (macOS)**: on by default so you can reopen MailX from the top menu bar anytime.
+- **Menu bar icon (macOS)**: click to open MailX. Right-click or Control-click for the menu. With the menu bar icon enabled, you can also turn on **Hide from Dock while running in the background**. Closing the main window then removes MailX from the Dock and Cmd+Tab. The menu bar shows the configured unread count. Reopen MailX from its icon or by launching the app again.
 
 ## Keyboard shortcuts
 

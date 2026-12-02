@@ -452,5 +452,8 @@ fn part_bytes<'a>(part: &'a MessagePart<'a>) -> &'a [u8] {
     }
 }
 
+mod archive;
+pub(crate) use archive::attachment_archive;
+
 #[cfg(test)]
 mod tests;

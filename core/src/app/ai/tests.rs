@@ -76,6 +76,7 @@ fn model_ref(connection_id: &str) -> AiModelRef {
         name: "M".into(),
         context_length: Some(1000),
         output_length: None,
+        reasoning: Default::default(),
         tool_call: None,
     }
 }
@@ -504,6 +505,7 @@ async fn selecting_a_listed_model_uses_the_providers_window_for_chat() {
             name: model.name,
             context_length: model.context_length,
             output_length: model.output_length,
+            reasoning: Default::default(),
             tool_call: model.tool_call,
         };
         f.service.set_default_model(Some(selected)).await.unwrap();

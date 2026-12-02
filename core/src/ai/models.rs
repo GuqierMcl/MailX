@@ -21,6 +21,9 @@ pub enum AiModelSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning: Option<super::ModelThinking>,
     pub id: String,
     pub name: String,
     pub context_length: Option<u32>,
@@ -48,6 +51,7 @@ fn known<'a>(catalog: Option<&'a CatalogProvider>, id: &str) -> Option<&'a Catal
 /// the catalog says do not output text are dropped. The provider's name and
 /// context window take precedence when supplied.
 pub(crate) fn enrich(
+    connection: &super::AiConnection,
     listed: Vec<ProviderModel>,
     catalog: Option<&CatalogProvider>,
 ) -> Vec<AiModel> {
@@ -68,6 +72,17 @@ pub(crate) fn enrich(
                     .or_else(|| extra.and_then(|m| m.context)),
                 output_length: extra.and_then(|extra| extra.output),
                 tool_call: extra.and_then(|extra| extra.tool_call),
+                reasoning: model
+                    .reasoning
+                    .or_else(|| extra.map(|m| m.reasoning.clone()))
+                    .and_then(|caps| {
+                        super::ModelThinking::new(
+                            connection,
+                            &model.id,
+                            model.owned_by.clone(),
+                            caps,
+                        )
+                    }),
                 owned_by: model.owned_by,
                 source: AiModelSource::Provider,
                 id: model.id,
@@ -77,7 +92,10 @@ pub(crate) fn enrich(
 }
 
 /// Text-capable presets for this provider, if there are any in the catalog.
-pub(crate) fn from_catalog(catalog: Option<&CatalogProvider>) -> Vec<AiModel> {
+pub(crate) fn from_catalog(
+    connection: &super::AiConnection,
+    catalog: Option<&CatalogProvider>,
+) -> Vec<AiModel> {
     catalog
         .into_iter()
         .flat_map(|provider| &provider.models)
@@ -88,6 +106,12 @@ pub(crate) fn from_catalog(catalog: Option<&CatalogProvider>) -> Vec<AiModel> {
             context_length: model.context,
             output_length: model.output,
             tool_call: model.tool_call,
+            reasoning: super::ModelThinking::new(
+                connection,
+                &model.id,
+                None,
+                model.reasoning.clone(),
+            ),
             owned_by: None,
             source: AiModelSource::Catalog,
         })

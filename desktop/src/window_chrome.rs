@@ -96,6 +96,8 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
 }
 
 fn focus_main_on_ui_thread(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::tray::foreground(app);
     if crate::lifecycle::reopen_after_queued_destroy(app) {
         return;
     }
@@ -452,6 +454,8 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         // The main window in front: a tray flash has been seen, and on
         // Windows a taskbar button that came back needs its overlay again.
         if label == MAIN_WINDOW && focused == Some(true) {
+            #[cfg(target_os = "macos")]
+            crate::tray::foreground(&app);
             main_window_shown(&app);
         }
         let state = read_state(&window, focused);

@@ -26,6 +26,7 @@ fn endpoint<'a>(
     route: &'a NetRoute,
 ) -> Endpoint<'a> {
     Endpoint {
+        thinking: None,
         protocol,
         base_url: base,
         key,

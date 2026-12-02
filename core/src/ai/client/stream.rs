@@ -167,20 +167,32 @@ pub(crate) async fn stream_chat(
         ),
     };
     let url = url(endpoint, suffix)?;
-    let mut reply = http::send_streaming(
-        HttpRequest {
-            method: Method::POST,
-            url: &url,
-            route: endpoint.route,
-            headers: auth_headers(endpoint)?,
-            body: Some(serde_json::to_vec(&body).unwrap_or_default()),
-            timeout: limits.total,
-            max_response_bytes: limits.max_bytes,
-        },
-        limits,
-    )
-    .await
-    .map_err(http_error)?;
+    let send = |body: Vec<u8>| async {
+        http::send_streaming(
+            HttpRequest {
+                method: Method::POST,
+                url: &url,
+                route: endpoint.route,
+                headers: auth_headers(endpoint)?,
+                body: Some(body),
+                timeout: limits.total,
+                max_response_bytes: limits.max_bytes,
+            },
+            limits,
+        )
+        .await
+        .map_err(http_error)
+    };
+    let proposed = endpoint
+        .thinking
+        .and_then(|thinking| thinking.body(endpoint.protocol, &body));
+    let mut reply =
+        send(serde_json::to_vec(proposed.as_ref().unwrap_or(&body)).unwrap_or_default()).await?;
+    let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
+    if retry_plain {
+        drop(reply);
+        reply = send(serde_json::to_vec(&body).unwrap_or_default()).await?;
+    }
     if !(200..300).contains(&reply.status) {
         return Err(status_error(reply.status, true));
     }
@@ -204,6 +216,9 @@ pub(crate) async fn stream_chat(
         let ended = decoder.end(&mut out);
         out.drain(..).for_each(&mut on_event);
         ended?;
+    }
+    if retry_plain && let Some(thinking) = endpoint.thinking {
+        thinking.remember_rejection();
     }
     Ok(())
 }

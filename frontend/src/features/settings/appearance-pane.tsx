@@ -9,17 +9,39 @@ import { cn } from 'cn'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
+
+function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
+  const [open, setOpen] = useState(false)
+  const label = t('mail:showFiles')
+  const files = <div className="flex gap-2">{['report.pdf', 'photo.jpg'].map(name =>
+    <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>)}</div>
+  return <div className="rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
+    <div className="flex flex-wrap items-center gap-2">
+      <span>{t('mail:attachmentCount', { count: 2 })}</span>
+      {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}
+      {mode === 'compact' && <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? t('mail:hideFiles') : label}
+      </Button>}
+      {mode === 'hover' && <Popover>
+        <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{label}</PopoverTrigger>
+        <PopoverContent className="w-auto" aria-label={label}>{files}</PopoverContent>
+      </Popover>}
+    </div>
+    {(mode === 'full' || open) && <div className="mt-2">{files}</div>}
+  </div>
+}
 
 const FONT_PREVIEW = '敏捷的棕色狐狸跳过了懒狗 · The quick brown fox jumps over the lazy dog 0123456789'
 
@@ -153,6 +175,16 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         </SettingsRow>
         <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:readingPane')}>
+        <SettingsRow label={t('settings:attachmentDisplay')}>
+          <SettingsSegmentedControl ariaLabel={t('settings:attachmentDisplay')} value={appearance.attachmentDisplay}
+            options={(['full', 'compact', 'hover'] as const).map(value => ({value, label: t(`settings:attachment_${value}`)}))}
+            onChange={attachmentDisplay => change({ attachmentDisplay })} />
+        </SettingsRow>
+        <AttachmentDisplayPreview key={appearance.attachmentDisplay} mode={appearance.attachmentDisplay} />
+        <SettingsSaveError update={update} fields={['attachmentDisplay']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:conversation')}>

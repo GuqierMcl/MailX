@@ -1,4 +1,9 @@
 {
+  "attachmentsTotal": "{{size}} total",
+  "hideFiles": "Collapse",
+  "showFiles": "View all",
+  "chooseAttachments": "Select files…",
+  "saveZip": "Save ZIP",
   "calendarBack": "Back to search",
   "calendarPrevious": "Previous page",
   "calendarNext": "Next page",

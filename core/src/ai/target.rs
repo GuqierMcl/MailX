@@ -18,6 +18,7 @@ pub struct AiModelTarget {
     pub(crate) output_length: Option<u32>,
     /// The model's context window in tokens, when known.
     pub(crate) context_length: Option<u32>,
+    pub(crate) thinking: Option<super::thinking::RequestedThinking>,
     /// Whether the model supports tool calls; `None` when unknown.
     pub(crate) tool_call: Option<bool>,
     /// Empty for a connection without a key (local servers).
@@ -43,6 +44,14 @@ impl AiModelTarget {
         self
     }
 
+    pub(crate) fn with_thinking(
+        mut self,
+        thinking: Option<super::thinking::RequestedThinking>,
+    ) -> Self {
+        self.thinking = thinking;
+        self
+    }
+
     pub(crate) fn with_tool_call(mut self, tool_call: Option<bool>) -> Self {
         self.tool_call = tool_call;
         self
@@ -64,6 +73,7 @@ impl AiModelTarget {
             model_id,
             output_length,
             context_length: None,
+            thinking: None,
             tool_call: None,
             key: SecretValue::new(key),
             route,

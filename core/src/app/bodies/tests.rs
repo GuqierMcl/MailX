@@ -833,6 +833,46 @@ async fn attachments_are_read_from_the_local_copy_with_a_safe_name() {
 }
 
 #[tokio::test]
+async fn selected_zip_preserves_unicode_names_and_bytes_and_rejects_inline_parts() {
+    use std::io::{Cursor, Read};
+    let raw = String::from_utf8(mail_with_attachments())
+        .unwrap()
+        .replace("report.pdf", "报告.txt")
+        .replace("note.txt", "报告.txt");
+    let (_directory, core, ids, _db) = fixture(&[raw.as_bytes()]);
+    let files = core.get_email(&ids[0]).unwrap().attachments;
+    let ids_to_save: Vec<_> = files
+        .iter()
+        .filter(|part| !part.is_inline)
+        .map(|part| part.id.clone())
+        .collect();
+    let bytes = core
+        .attachment_archive(ids[0].clone(), ids_to_save.clone())
+        .await
+        .unwrap();
+    assert_ne!(u16::from_le_bytes([bytes[6], bytes[7]]) & (1 << 11), 0);
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(zip.len(), 2);
+    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "报告.txt");
+    let mut second = zip.by_name("报告 (2).txt").unwrap();
+    assert_eq!(second.compression(), zip::CompressionMethod::Stored);
+    let mut contents = String::new();
+    second.read_to_string(&mut contents).unwrap();
+    assert_eq!(contents, "正文");
+    let inline = files.iter().find(|part| part.is_inline).unwrap();
+    assert!(
+        core.attachment_archive(ids[0].clone(), vec![inline.id.clone()])
+            .await
+            .is_err()
+    );
+    let single = core
+        .attachment_archive(ids[0].clone(), vec![ids_to_save[1].clone()])
+        .await
+        .unwrap();
+    assert_eq!(zip::ZipArchive::new(Cursor::new(single)).unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn only_listed_attachments_of_the_named_message_can_be_read() {
     let raw = mail_with_attachments();
     let (_directory, core, ids, _db) = fixture(&[&raw, &raw]);

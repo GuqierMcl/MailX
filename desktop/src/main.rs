@@ -124,7 +124,7 @@ fn main() {
         builder.plugin(window_chrome::browser_defaults_plugin())
     };
     let builder = app_menu::register(builder);
-    body_protocol::register(builder)
+    let app = body_protocol::register(builder)
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             trackpad::macos::install(app.handle());
@@ -552,35 +552,46 @@ fn main() {
             mcp_clients::mcp_diagnose,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build the MailX desktop host")
-        .run(|_app, _event| {
-            // Explicit quit bypasses the main-window close preference and waits
-            // for UI persistence and active sending before committing exit.
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = &_event
-                && !compose::is_exiting(_app)
-            {
-                api.prevent_exit();
-                // Destroying the last window on purpose (releasing the UI to
-                // background) emits ExitRequested with `code: None`; keep the
-                // Rust core alive instead of quitting the application.
-                if !(code.is_none() && lifecycle::take_expected_window_empty_exit(_app)) {
-                    compose::request_quit(_app);
-                }
+        .expect("failed to build the MailX desktop host");
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        let policy = if autostart::is_login_launch(std::env::args()) {
+            tauri::ActivationPolicy::Accessory
+        } else {
+            tauri::ActivationPolicy::Regular
+        };
+        app.set_activation_policy(policy);
+        app
+    };
+    app.run(|_app, _event| {
+        // Explicit quit bypasses the main-window close preference and waits
+        // for UI persistence and active sending before committing exit.
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &_event
+            && !compose::is_exiting(_app)
+        {
+            api.prevent_exit();
+            // Destroying the last window on purpose (releasing the UI to
+            // background) emits ExitRequested with `code: None`; keep the
+            // Rust core alive instead of quitting the application.
+            if !(code.is_none() && lifecycle::take_expected_window_empty_exit(_app)) {
+                compose::request_quit(_app);
             }
-            #[cfg(target_os = "macos")]
-            if matches!(_event, tauri::RunEvent::Reopen { .. }) {
-                window_chrome::focus_main_window(_app);
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+            window_chrome::focus_main_window(_app);
+        }
+        // Every window is gone and every composer has saved: install a
+        // downloaded update now, and relaunch when the user asked to.
+        if matches!(_event, tauri::RunEvent::Exit) {
+            // Close the local MCP endpoint and remove its discovery file
+            // before an update installer or relaunch takes over.
+            mcp::shutdown(_app);
+            if let Some(logs) = _app.try_state::<diagnostics::Diagnostics>() {
+                logs.shutdown();
             }
-            // Every window is gone and every composer has saved: install a
-            // downloaded update now, and relaunch when the user asked to.
-            if matches!(_event, tauri::RunEvent::Exit) {
-                // Close the local MCP endpoint and remove its discovery file
-                // before an update installer or relaunch takes over.
-                mcp::shutdown(_app);
-                if let Some(logs) = _app.try_state::<diagnostics::Diagnostics>() {
-                    logs.shutdown();
-                }
-                updater::on_exit(_app);
-            }
-        });
+            updater::on_exit(_app);
+        }
+    });
 }

@@ -44,6 +44,9 @@ pub struct AiConnection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning: Option<super::ModelThinking>,
     pub connection_id: String,
     pub model_id: String,
     pub name: String,
@@ -223,6 +226,7 @@ mod tests {
                 name: "M".into(),
                 context_length: None,
                 output_length: None,
+                reasoning: Default::default(),
                 tool_call: None,
             }),
             translation_model: None,
@@ -289,6 +293,7 @@ mod tests {
                 name: "m".into(),
                 context_length: None,
                 output_length: None,
+                reasoning: Default::default(),
                 tool_call: None,
             }),
             ..AiSettings::default()

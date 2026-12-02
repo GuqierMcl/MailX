@@ -1481,6 +1481,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
             <ConversationView
+              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
               key={`thread:${threadSession.sessionId}`}
               page={threadPage}
               entryId={threadSession.entryId}
@@ -1532,6 +1533,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ translation, summary, verification }) => (
             <EmailView
+              attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
               verification={verification ?? undefined}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}

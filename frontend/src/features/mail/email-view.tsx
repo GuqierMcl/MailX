@@ -80,6 +80,7 @@ export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open:
 }
 
 type EmailViewProps = {
+  attachmentDisplay?: import('@/generated/accounts').AttachmentDisplay
   client: MailxClient
   /** Marks the open message read or starred; the list shows it at once. */
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -129,7 +130,7 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
+export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
   useTranslation()
   const showSkeleton = useDelayedFlag(loading)
   // Dates and to-dos run in their own component and boundary (see `ActionItemsSource`); the
@@ -156,7 +157,7 @@ export function EmailView({ email, providerId, loading, error, client, downloadi
     </Empty>
   ) : email ? (
     <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} />
+      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} />
     )}</AddonValue>
   ) : (
     <Empty>
@@ -287,7 +288,7 @@ function addressList(addresses: MailAddress[]) {
   return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
 }
 
-type ContentProps = Pick<EmailViewProps, 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
 
 function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, ...props }: ContentProps) {
   useTranslation()
@@ -302,9 +303,9 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
           <div className="flex items-start gap-3 text-sm">
             <SenderAvatar sender={summary.from} accountId={summary.accountId} size="lg" />
             <div className="grid min-w-0 flex-1 gap-0.5">
-              <div className="font-medium">
-                {displayName(summary.from)}
-                {summary.from.name && <span className="ml-1 font-normal text-muted-foreground">&lt;{summary.from.address}&gt;</span>}
+              <div className="flex min-w-0 items-baseline font-medium" title={summary.from.address}>
+                <span className="max-w-full shrink-0 truncate">{displayName(summary.from)}</span>
+                {summary.from.name && <span className="ml-1 min-w-0 truncate font-normal text-muted-foreground">&lt;{summary.from.address}&gt;</span>}
               </div>
               {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
               {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
@@ -327,7 +328,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
           <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
           <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
         </div>
-        {attachments.some((attachment) => !attachment.isInline) && <AttachmentList client={props.client} emailId={summary.id} attachments={attachments} />}
+        {attachments.some((attachment) => !attachment.isInline) && <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />}
     </article>
   )
 }

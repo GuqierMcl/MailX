@@ -11,6 +11,8 @@ AI in MailX is completely optional. If you don't add a provider, AI stays off an
 2. Pick a provider from the list (or choose **Custom** for a compatible endpoint), paste your key and click **Connect**.
 3. Choose your **Default model** and click **Test** to send one short test message (no mail content is sent).
 
+Under **Model reasoning**, choose separate preferences for translation and the assistant. Translation requests **Off** when the model offers it. Chat follows the provider default until you choose a level. The available options come from the selected model. If it was saved in an earlier version, reselect it to refresh those options. Your provider can adjust the requested level.
+
 If the assistant asks you to start a new conversation after only a few messages with a model you chose earlier, select the same model again from the provider’s model list to save its current context window. If you chose a separate model for the assistant, reselect it in the assistant settings.
 
 :::tip[Want to keep your mail completely on your own computer?]

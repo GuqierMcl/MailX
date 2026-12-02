@@ -100,10 +100,12 @@ mod imp {
         use objc2_foundation::{MainThreadMarker, NSString};
 
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
         let label = count.map(|value| value.to_string());
         if app
             .run_on_main_thread(move || {
                 let applied = MainThreadMarker::new().is_some_and(|mtm| {
+                    crate::tray::unread(&handle, count);
                     let tile = NSApplication::sharedApplication(mtm).dockTile();
                     let value = label.as_deref().map(NSString::from_str);
                     tile.setBadgeLabel(value.as_deref());

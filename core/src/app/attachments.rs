@@ -3,6 +3,7 @@
 //! on the desktop, an HTTP download on a server) is the host's business.
 use super::MailxCore;
 use crate::{AppError, ErrorCode, mail::filename::safe_file_name, mail::render};
+use std::collections::HashSet;
 
 /// Everything about an attachment a host needs before it asks for the bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +84,34 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))?
     }
 
+    /// Build the selected entries from one checked, size-limited local MIME snapshot.
+    pub async fn attachment_archive(
+        &self,
+        email_id: String,
+        ids: Vec<String>,
+    ) -> Result<Vec<u8>, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let selected = ids
+                .iter()
+                .map(|id| part_index(&email_id, id))
+                .collect::<Result<HashSet<_>, _>>()?;
+            if selected.is_empty() || selected.len() != ids.len() {
+                return Err(AppError::validation("attachmentIds"));
+            }
+            let (identity, raw, blobs) = {
+                let accounts = core.accounts()?;
+                let identity = accounts.body_identity(&email_id)?;
+                let (raw, _) = accounts.body_stamp(&identity)?.ok_or_else(missing)?;
+                (identity, raw, accounts.body_blobs())
+            };
+            let message = core.read_attachment_snapshot(&identity, &raw, &blobs)?;
+            render::attachment_archive(&message, selected)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+
     /// Synchronous equivalent for the shared blocking tool layer.
     pub(crate) fn attachment_content_blocking(
         &self,
@@ -98,18 +127,28 @@ impl MailxCore {
                 .ok_or_else(missing)?;
             (identity, raw, part, service.body_blobs())
         };
-        let message = blobs.read(&raw).map_err(|_| missing())?;
-        let unchanged = self
-            .accounts()?
-            .body_stamp(&identity)?
-            .is_some_and(|(current, _)| current == raw);
-        if !unchanged {
-            return Err(missing());
-        }
+        let message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
         let content = render::attachment_content(&message, index).map_err(|_| missing())?;
         Ok(AttachmentFile {
             info: info(&part),
             bytes: content.bytes,
         })
+    }
+
+    fn read_attachment_snapshot(
+        &self,
+        identity: &crate::storage::bodies::BodyIdentity,
+        raw: &crate::storage::bodies::StoredBlob,
+        blobs: &crate::storage::bodies::BlobStore,
+    ) -> Result<Vec<u8>, AppError> {
+        let message = blobs.read(raw).map_err(|_| missing())?;
+        let unchanged = self
+            .accounts()?
+            .body_stamp(identity)?
+            .is_some_and(|(current, _)| &current == raw);
+        if !unchanged {
+            return Err(missing());
+        }
+        Ok(message)
     }
 }
