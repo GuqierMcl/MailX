@@ -30,7 +30,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🩹 Fixed
 
-- In background power saving mode, the main window hides immediately while tasks finish and drafts are saved. / 开启后台节能模式后，关闭主窗口会立即隐藏，待任务结束并保存草稿后再释放内存。
+- In background power saving mode, the main window hides immediately while tasks finish and drafts are saved. / 开启后台节能模式后，关闭主窗口会立即隐藏，待任务结束并保存草稿后再释放内存。 ([#275](https://github.com/GuqierMcl/MailX/pull/275))
 - Text color in the signature and template editors now shows on the text and in the color picker. / 签名和模板编辑器中设置的文字颜色现在会显示在文字和取色板上。 ([#270](https://github.com/GuqierMcl/MailX/pull/270))
 - The assistant now uses the context window reported by the selected model, so it can continue longer conversations on providers with larger windows. Reselect a model you chose earlier to pick up its window. / 助手现在会使用所选模型报告的上下文长度，支持大窗口的服务商可以继续处理较长的对话。之前选好的模型需要重新选择一次才会生效。 ([#257](https://github.com/GuqierMcl/MailX/pull/257))
 - iCloud accounts no longer fail to sync with "The mail server returned an unrecognized response." when a folder has no matching mail, such as no flagged messages. / 修复 iCloud 账号在文件夹里没有符合条件的邮件（例如没有旗标邮件）时同步失败、提示“邮箱服务器返回了无法识别的回复。” ([#261](https://github.com/GuqierMcl/MailX/pull/261))
