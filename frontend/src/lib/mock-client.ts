@@ -1785,8 +1785,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (templateId && !template) throw notFound()
       const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
       const values = variableValues(draft.accountId, draft.senderAddress, draft.to, draft.sourceEmailId)
-      const previous = draft.templateId ? templates.get(draft.templateId) : undefined
-      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && previous && mockFillSubject(previous.subject, values) === draft.subject))) {
+      // An untouched draft's subject is still the one the app set (the fingerprint covers it), as in the core.
+      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && draft.templateId))) {
         draft.subject = template ? mockFillSubject(template.subject, values) : ''
       }
       const next = mockDraftBody(mockReplaceUserRegion(draft.bodyHtml, template ? mockFillVariables(template.bodyHtml, values) : null, draft.kind))

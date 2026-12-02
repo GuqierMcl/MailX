@@ -16,6 +16,11 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - Swipe on inbox messages with a trackpad and choose separate actions for each direction under Settings → Mail → Enhancements. / 收件箱邮件支持触摸板横滑，可在「设置 → 邮件 → 增强」中分别指定左右滑的操作。 ([#281](https://github.com/GuqierMcl/MailX/pull/281))
 
+### 🩹 Fixed
+
+- On macOS non-Retina (1x) displays, the message list no longer flickers in font weight when switching messages, and HTML message bodies match the interface text weight. / 修复 macOS 1x 非高分屏上切换邮件时邮件列表字体粗细偶发闪动，以及 HTML 邮件正文相比界面文字偏粗的问题。 ([#282](https://github.com/GuqierMcl/MailX/pull/282))
+- Until you change a message, switching the sender brings in that mailbox's default template, and changing the sender or recipients updates the values a template filled in. / 邮件还没改动时，切换发件人会换成该邮箱的默认模板，修改发件人或收件人会更新模板已填入的内容。 ([#280](https://github.com/GuqierMcl/MailX/pull/280))
+
 ## [0.6.0] - 2026-12-02
 
 ### 🚀 Feature

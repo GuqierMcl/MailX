@@ -574,13 +574,11 @@ impl AccountService {
             draft.kind,
         );
         let template_subject = prepared.as_ref().map(|t| t.subject.as_str()).unwrap_or("");
-        // The subject the previous template set, if the user has not changed it.
-        let subject_from_template = untouched
-            && draft.template_id.as_deref().is_some_and(|id| {
-                self.storage.get_template(id).is_ok_and(|(previous, _, _)| {
-                    fill_subject(&previous.subject, &values) == draft.subject
-                })
-            });
+        // The subject the previous template set, if the user has not changed
+        // it: the untouched fingerprint covers the subject, so an untouched
+        // draft's subject is still the app's. Its variables may have been
+        // filled for another sender, so it is not compared with a fresh fill.
+        let subject_from_template = untouched && draft.template_id.is_some();
         let subject = if draft.kind != DraftKind::New {
             draft.subject
         } else if draft.subject.trim().is_empty() || subject_from_template {
