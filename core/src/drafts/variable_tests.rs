@@ -390,3 +390,59 @@ async fn my_name_and_address_follow_the_alias_the_draft_sends_from() {
         primary.body_text
     );
 }
+
+#[tokio::test]
+async fn applying_again_refills_values_for_a_new_sender_and_new_recipients() {
+    let f = fixture(&[plain("x")]);
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({"senderName": "Sales Desk"}),
+    );
+    let body = format!(
+        "<p>{} / {}</p>",
+        var("recipientName", None),
+        var("myEmail", None)
+    );
+    let state = save_with(&f, request("Hello", "From {{myEmail}}", body));
+    let template_id = state.templates[0].id.clone();
+    let draft = start(&f, &template_id, vec![who(Some("Zhang"), "z@x.invalid")]);
+    assert_eq!(draft.subject, "From fixture@example.invalid");
+    assert!(draft.is_untouched());
+
+    // The composer saves the new sender and recipient first, then applies the
+    // same template again while nothing is written (sending.md 17.10).
+    let moved = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            sender_address: Some(Some("sales@example.invalid".into())),
+            expected_revision: draft.revision,
+            account_id: None,
+            to: vec![who(Some("Li"), "li@x.invalid")],
+            cc: vec![],
+            bcc: vec![],
+            subject: draft.subject.clone(),
+            body_html: draft.body_html.clone(),
+        })
+        .unwrap();
+    assert!(moved.is_untouched(), "a sender or recipient is not an edit");
+    let again = f
+        .core
+        .draft_apply_template(crate::ApplyDraftTemplateRequest {
+            draft_id: moved.id.clone(),
+            expected_revision: moved.revision,
+            template_id: Some(template_id),
+        })
+        .unwrap();
+    assert_eq!(
+        again.subject, "From sales@example.invalid",
+        "an untouched subject is the template's, even filled for another sender"
+    );
+    assert!(
+        again.body_text.contains("Li / sales@example.invalid"),
+        "{}",
+        again.body_text
+    );
+    assert!(again.is_untouched());
+}
