@@ -15,16 +15,8 @@ impl Storage {
         if !current_folder(&tx, account, source, folder)? {
             return Ok(None);
         }
-        let is_sent: bool = tx.query_row(
-            "SELECT role = 'sent' FROM folders WHERE id = ?1",
-            [folder],
-            |row| row.get(0),
-        )?;
-        let matched = if is_sent {
-            super::super::outbox::reconcile_sent_copies(&tx, account, Some(folder), &now())?
-        } else {
-            0
-        };
+        let matched =
+            super::super::outbox::reconcile_sent_copies(&tx, account, Some(folder), &now())?;
         tx.commit()?;
         Ok(Some(matched))
     }

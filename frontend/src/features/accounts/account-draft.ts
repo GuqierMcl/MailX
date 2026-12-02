@@ -3,7 +3,7 @@ import type { Account, AuthenticationMode, ConnectionConfig, ConnectionInput, Pr
 import { MailxClientError } from '@/lib/mailx-client'
 import { providerEmailRequired, type MailProvider } from './providers'
 
-export type ConnectionDraft = Omit<ConnectionConfig, 'port'> & { port: string }
+export type ConnectionDraft = Omit<ConnectionConfig, 'port'> & { port: string; plaintextApproval?: string }
 export type SecretDraft = { replace: boolean; value: string }
 type Protocol = 'imap' | 'smtp'
 type EndpointField = 'host' | 'port' | 'tls'
@@ -40,14 +40,29 @@ export type AccountDraft = {
   confirmImageProxyDns: boolean
 }
 
+function endpointKey(host: string, port: string) {
+  return JSON.stringify([host.trim().toLowerCase(), port.trim()])
+}
+
+export function savedEndpointDraft({ host, port, username, tls, trustedCertificate }: ConnectionConfig): ConnectionDraft {
+  return {
+    host, port: String(port), username, tls, trustedCertificate,
+    ...(tls === 'none' && { plaintextApproval: endpointKey(host, String(port)) }),
+  }
+}
+
+export function needsPlaintextApproval(endpoint: ConnectionDraft) {
+  return endpoint.tls === 'none' && endpoint.plaintextApproval !== endpointKey(endpoint.host, endpoint.port)
+}
+
 export function initialDraft(account: Account | null, provider?: MailProvider): AccountDraft {
   const password = account?.authentication.kind === 'password' ? account.authentication : null
   const proxy = account?.route.kind === 'custom' ? account.route : null
   const secret = (configured?: boolean): SecretDraft => ({ replace: !configured, value: '' })
   return {
     emailAddress: account?.emailAddress ?? '',
-    imap: account && 'imap' in account ? { ...account.imap, port: String(account.imap.port) } : { host: '', tls: 'implicit', ...provider?.preset?.imap, port: String(provider?.preset?.imap.port ?? 993), username: '' },
-    smtp: account && 'smtp' in account ? { ...account.smtp, port: String(account.smtp.port) } : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
+    imap: account && 'imap' in account ? savedEndpointDraft(account.imap) : { host: '', tls: 'implicit', ...provider?.preset?.imap, port: String(provider?.preset?.imap.port ?? 993), username: '' },
+    smtp: account && 'smtp' in account ? savedEndpointDraft(account.smtp) : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
     ...(!account && provider?.preset?.serversByDomain ? { endpointOverrides: {} } : {}),
     mode: password?.mode ?? 'shared',
     sharedPassword: secret(password?.imap.passwordConfigured),
@@ -78,9 +93,18 @@ export function changeDraft<K extends keyof AccountDraft>(draft: AccountDraft, k
 }
 
 /** A trusted certificate belongs to one server address and port, over TLS; changing any of them drops it. */
+export function changeEndpoint<K extends keyof ConnectionDraft>(previous: ConnectionDraft, field: K, value: ConnectionDraft[K]): ConnectionDraft {
+  const server: ConnectionDraft = { ...previous, [field]: value }
+  if (field === 'tls') {
+    if (value === 'none') server.plaintextApproval = endpointKey(server.host, server.port)
+    else delete server.plaintextApproval
+  }
+  if (field !== 'username' && field !== 'trustedCertificate' && value !== previous[field]) delete server.trustedCertificate
+  return server
+}
+
 export function changeDraftServer<K extends keyof ConnectionDraft>(draft: AccountDraft, protocol: Protocol, field: K, value: ConnectionDraft[K]): AccountDraft {
-  const server: ConnectionDraft = { ...draft[protocol], [field]: value }
-  if (field !== 'username' && field !== 'trustedCertificate' && value !== draft[protocol][field]) delete server.trustedCertificate
+  const server = changeEndpoint(draft[protocol], field, value)
   const next = { ...draft, [protocol]: server }
   if (draft.endpointOverrides && field !== 'username' && field !== 'trustedCertificate') {
     next.endpointOverrides = { ...draft.endpointOverrides, [protocol]: { ...draft.endpointOverrides[protocol], [field]: true } }
@@ -150,13 +174,16 @@ function host(value: string, field: string): string {
   return result
 }
 
-function connection(value: ConnectionDraft, protocol: Protocol, emailAddress: string): ConnectionConfig {
+export function connection(value: ConnectionDraft, protocol: Protocol, emailAddress: string): ConnectionConfig {
   // Use Unicode White_Space plus U+FEFF at both the JS and Rust input boundaries.
   const username = value.username.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '') || emailAddress
-  return { ...value, host: host(value.host, `${protocol}.host`), port: port(value.port, `${protocol}.port`), username }
+  const endpoint = { host: host(value.host, `${protocol}.host`), port: port(value.port, `${protocol}.port`), username,
+    tls: value.tls, ...(value.trustedCertificate && { trustedCertificate: value.trustedCertificate }) }
+  if (needsPlaintextApproval(value)) invalid(`${protocol}.tls`, t('accounts:plaintextWarning'))
+  return endpoint
 }
 
-function secret(value: SecretDraft, field: string): SecretUpdate {
+export function secret(value: SecretDraft, field: string): SecretUpdate {
   if (!value.replace) return { action: 'keep' }
   if (!value.value) invalid(field, t('accounts:passwordRequired'))
   return { action: 'replace', value: value.value }

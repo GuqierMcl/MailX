@@ -29,6 +29,7 @@ const REASONS: Record<string, string> = {
   get providerPolicy() { return t('composer:reason.providerPolicy') },
   get messageTooLarge() { return t('composer:reason.messageTooLarge') },
   get senderRejected() { return t('composer:reason.senderRejected') },
+  get sentFolderUnavailable() { return t('composer:sentCopy.reason.folderUnavailable') },
   get snapshotMissing() { return t('composer:reason.snapshotMissing') },
   get credentialUntrusted() { return t('composer:reason.credentialUntrusted') },
   get credentialMissing() { return t('composer:reason.credentialMissing') },
@@ -50,6 +51,15 @@ export function reasonText(reason: string | null | undefined): string {
 
 export function errorSummary(error: OutboxError | null): string {
   return reasonText(error?.reason)
+}
+
+export function copyStatusText(item: OutboxItem): string {
+  const status = item.serverCopyMessageId ? 'written' : item.copyStatus
+  return t(`composer:sentCopy.${status}`)
+}
+
+export function copyErrorText(reason: string | null): string {
+  return t(`composer:sentCopy.reason.${reason ?? 'unknown'}`, { defaultValue: t('composer:sentCopy.reason.unknown') })
 }
 
 /** "a@x.com、b@y.com 等 5 位" */

@@ -34,6 +34,8 @@ pub enum ImapSearchKind {
     Uids,
     /// Finding a moved message in its new folder by `Message-ID`.
     Moved,
+    /// Checking whether a previous APPEND already saved the message.
+    SentCopy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

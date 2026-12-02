@@ -167,6 +167,20 @@ frontend/src/features/startup/
 
 `0048_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。`sender_identities` 新增带 0/1 约束的 `is_wildcard INTEGER NOT NULL DEFAULT 0`。已有行的地址和默认设置照旧，含 `*` 的地址继续按字面匹配。保存通配别名时才将 `*@domain` 与标记 1 一并写入，地址唯一索引沿用 v46。发件箱的信封 JSON 可记录冻结时的发件人名称 `fromName`，并新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，显示收件人数、预览和统计时只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
 
+### 别名单独的 SMTP 服务器
+
+`0049_identity_smtp.sql` 新建 `identity_smtp`。每个别名至多一行，保存 `identity_id`、`account_id`、`host`、`port`、`tls`、`username`、可空的 `trusted_certificate` 和唯一的 `auth_profile_id`。组合外键保证别名和密码认证配置都属于同一账号。密码只在 SecretStore 中，`auth_profiles` 保存其引用与受信端点。已有别名没有对应行，继续使用账号服务器。
+
+原有 `credential_journal` 可记录账号配置快照或单个别名服务器的写入意图。更新账号连接只替换账号收发使用的认证配置。迁移保留 `secret_gc` 中的待清理项，并解除对账号移除收据的外键依赖，使仍存在的账号也可在移除别名服务器时登记待清理的密码。
+
+### 已发送副本的目标与写入进度
+
+`0050_sent_copy_targets.sql` 在 `accounts` 和 `sender_identities` 增加可空的 `sent_folder`。发件箱用 `copy_folder_id` 和 `copy_source_id` 记录入队时的目标和邮箱来源。目标没有删除时置空的外键，以免丢失用户原先的选择。`copy_status`、`copy_error`、`copy_attempts` 和 `copy_next_attempt_at` 保存独立于 SMTP 的写入状态与重试进度。`copy_uid_validity`、`copy_uid` 保存远端匹配凭据。部分索引覆盖已接受且待写入的行。旧地址沿用默认值，旧发件箱项为 `notNeeded`；升级不会补写历史邮件。
+
+### 已发送副本的目标文件夹身份
+
+`0051_sent_copy_generation.sql` 增加 `copy_remote_name` 和 `copy_target_uid_validity`。有待写入的 IMAP 副本在入队时记录已知目标名和 UIDVALIDITY，尚未知的世代在首次远端检查时固定。升级 v50 时用已有 APPENDUID 或目标文件夹的已知世代补齐；升级前从未记录过的历史世代无法追溯。v50 迁移及其校验和保持原样。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

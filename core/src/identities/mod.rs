@@ -4,6 +4,7 @@ mod pick;
 
 pub(crate) use pick::{delivery_addresses, is_own, pick, sender_identity, without_tag};
 
+use crate::{ConnectionConfig, CredentialTrust, SecretUpdate};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -62,6 +63,35 @@ pub struct SenderIdentity {
     pub is_primary: bool,
     /// The address new mail from this account starts with.
     pub is_default: bool,
+    /// The alias's own outgoing server. Primary addresses always use the account connection.
+    pub smtp: Option<IdentitySmtpSummary>,
+    /// Local folder ID for the server's sent copy. Null uses the default.
+    pub sent_folder: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentitySmtpSummary {
+    #[serde(flatten)]
+    pub connection: ConnectionConfig,
+    pub password_configured: bool,
+    pub trust: CredentialTrust,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveIdentitySmtpRequest {
+    pub account_id: String,
+    pub identity_id: String,
+    pub smtp: ConnectionConfig,
+    pub password: SecretUpdate,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentitySmtpTarget {
+    pub account_id: String,
+    pub identity_id: String,
 }
 
 impl SenderIdentity {
@@ -79,6 +109,9 @@ impl SenderIdentity {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveIdentityRequest {
     pub account_id: String,
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub sent_folder: Option<Option<String>>,
     #[serde(default)]
     #[ts(optional)]
     pub id: Option<String>,
@@ -105,6 +138,9 @@ pub struct SaveIdentityRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavePrimaryIdentityRequest {
     pub account_id: String,
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub sent_folder: Option<Option<String>>,
     /// Omit to keep the address, or use `null` to clear it.
     #[serde(default, deserialize_with = "crate::drafts::types::present")]
     #[ts(optional)]

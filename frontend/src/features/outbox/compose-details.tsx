@@ -26,7 +26,7 @@ import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
-import { errorSummary, recipientsPreview, STATE_LABELS } from './outbox-text'
+import { copyErrorText, copyStatusText, errorSummary, recipientsPreview, STATE_LABELS } from './outbox-text'
 import { DraftBodyPreview } from './draft-body-preview'
 import { DraftAttachmentList } from './draft-attachment-list'
 import { openIntent, type OpenIntent } from './use-compose'
@@ -172,15 +172,21 @@ type OutboxDetailProps = {
   accounts: Account[]
   /** Opens the draft's composer (failed items: the draft is editable again). */
   onEdit: (draftId: string, intent?: OpenIntent) => void
+  /** Only the main window supplies this action. */
+  onRetryCopy?: (id: string) => Promise<OutboxItem>
 }
 
 /** One unfinished send: status, who and what, why it stopped, and what can be done now. */
-export function OutboxDetail({ client, item, accounts, onEdit }: OutboxDetailProps) {
+export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: OutboxDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirmResend, setConfirmResend] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const refresh = () => void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+  const retryCopy = useMutation({
+    mutationFn: (retry: () => Promise<OutboxItem>) => retry(),
+    onSettled: refresh,
+  })
   const act = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
     onSuccess: refresh,
@@ -232,6 +238,16 @@ export function OutboxDetail({ client, item, accounts, onEdit }: OutboxDetailPro
           <div>{t('composer:detail.queuedAt')}{formatFullTime(item.firstQueuedAt)}</div>
           {item.attempts > 0 && <div>{t('composer:detail.attempts', { count: item.attempts })}</div>}
         </div>
+        {item.state === 'accepted' && (
+          <section aria-label={t('composer:sentCopy.label')} className="grid gap-1 text-sm">
+            <h3 className="font-medium">{t('composer:sentCopy.label')}</h3>
+            {item.copyStatus === 'failed' ? (
+              <ErrorNotice message={copyStatusText(item)} detail={retryCopy.isError ? errorText(retryCopy.error) : copyErrorText(item.copyError)}
+                actionLabel={t('composer:sentCopy.retry')} actionDisabled={retryCopy.isPending}
+                onAction={onRetryCopy && (() => retryCopy.mutate(() => onRetryCopy(item.id)))} />
+            ) : <p className="text-muted-foreground">{copyStatusText(item)}</p>}
+          </section>
+        )}
         {item.state === 'queued' && (
           <Alert role="status">
             <AlertTitle>{item.nextAttemptAt ? t('composer:detail.retryLater') : t('composer:detail.waiting')}</AlertTitle>

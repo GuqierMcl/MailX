@@ -82,6 +82,91 @@ fn pending(f: &Fixture, target: &SyncTarget) -> Vec<u32> {
 }
 
 #[test]
+fn explicit_target_reconciles_only_in_that_folder_and_retains_hidden_snapshot_until_match() {
+    for status in ["pending", "failed", "written"] {
+        let mut f = setup();
+        let local = copy(&f, 1);
+        f.db.execute(
+            "UPDATE outbox SET copy_status=?1, copy_folder_id=?2, copy_source_id=?3 WHERE id=?4",
+            params![
+                status,
+                f.target.folder_id,
+                f.target.mailbox_source_id,
+                local_id(1)
+            ],
+        )
+        .unwrap();
+        // A provider can file its own copy in Sent even when the user chose another folder.
+        put_sent(&mut f, &[sent_copy("local-1@mailx.test", 1)]);
+        assert!(!matched(&f, 1));
+        if status != "written" {
+            f.service
+                .remove_local_copy(&local, chrono::Utc::now())
+                .unwrap();
+            assert!(snapshot_of(&f, &local_id(1)).0.is_some());
+        }
+        put(&mut f, &[sent_copy("local-1@mailx.test", 2)]);
+        if status != "written" {
+            // Delivery back to this Inbox cannot confirm the requested APPEND.
+            assert!(!matched(&f, 1));
+            assert!(snapshot_of(&f, &local_id(1)).0.is_some());
+            if status == "failed" {
+                continue;
+            }
+            let crate::accounts::sent_copies::NextCopy::Job(job) = f
+                .service
+                .claim_sent_copy(&f.account.id, chrono::Utc::now())
+                .unwrap()
+            else {
+                panic!("incoming delivery must leave an APPEND due");
+            };
+            assert!(!job.search_first);
+            f.service
+                .finish_sent_copy(
+                    &job.id,
+                    job.attempt,
+                    crate::accounts::sent_copies::CopyResult::Written(None),
+                    chrono::Utc::now(),
+                )
+                .unwrap();
+            f.service
+                .reconcile_sent_folder(
+                    &f.account.id,
+                    &f.account.mailbox_source_id,
+                    &f.target.folder_id,
+                )
+                .unwrap();
+        }
+        assert!(matched(&f, 1));
+        assert!(snapshot_of(&f, &local_id(1)).0.is_none());
+        assert_eq!(
+            f.service.outbox_read(&local_id(1)).unwrap().copy_status,
+            crate::SentCopyStatus::Written
+        );
+    }
+}
+
+#[test]
+fn appenduid_matches_rewritten_header_only_in_the_recorded_uid_generation() {
+    let mut f = setup();
+    copy(&f, 1);
+    f.db.execute(
+        "UPDATE outbox SET copy_status='written',copy_folder_id=?1,copy_source_id=?2,
+         copy_uid_validity=11,copy_uid=3 WHERE id=?3",
+        params![f.target.folder_id, f.target.mailbox_source_id, local_id(1)],
+    )
+    .unwrap();
+    put(&mut f, &[sent_copy("server@rewritten.test", 3)]);
+    assert!(!matched(&f, 1));
+    f.target.uid_validity = 11;
+    f.service
+        .ensure_generation(&f.target, "2026-09-20")
+        .unwrap();
+    put(&mut f, &[sent_copy("server@rewritten.test", 3)]);
+    assert!(matched(&f, 1));
+}
+
+#[test]
 fn provider_original_id_replaces_the_local_copy_and_removes_its_search_entry() {
     let mut f = setup();
     qq_account(&f);

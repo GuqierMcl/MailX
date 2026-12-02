@@ -2,7 +2,11 @@
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
-use crate::secrets::SecretValue;
+use super::SmtpLogin;
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+};
 
 const MAX_LINE_BYTES: u64 = 2048;
 const MAX_LINES: usize = 100;
@@ -102,19 +106,58 @@ pub(crate) fn names_size_limit(text: &str) -> bool {
         .any(|word| matches!(enhanced_status(word), Some((5, 3, 4) | (5, 2, 3))))
 }
 
-/// Server text for storage and logs: control characters (CR and LF included)
-/// become spaces, whitespace is collapsed, the account password is masked if
-/// the server echoes it, and the result has at most 200 characters.
-pub(crate) fn sanitize(text: &str, password: &SecretValue) -> String {
-    let secret = password.expose_secret();
-    let masked;
-    let text = if secret.is_empty() {
-        text
-    } else {
-        masked = text.replace(secret, "[redacted]");
-        &masked
+/// Recognize longer base64 echoes even when a provider wraps a credential in
+/// its own payload. Process whole tokens before masking known substrings.
+fn mask_encoded_tokens(mut text: &str, user: &str, password: &str) -> String {
+    let alphabet = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_');
+    let mut masked = String::with_capacity(text.len());
+    while let Some(start) = text.find(alphabet) {
+        masked.push_str(&text[..start]);
+        text = &text[start..];
+        let end = text.find(|c| !alphabet(c)).unwrap_or(text.len());
+        let token = &text[..end];
+        let rest = text[end..].trim_start_matches('=');
+        let padded = &text[..text.len() - rest.len()];
+        let sensitive = padded.len() >= 16
+            && STANDARD_NO_PAD
+                .decode(token)
+                .or_else(|_| URL_SAFE_NO_PAD.decode(token))
+                .is_ok_and(|bytes| {
+                    [password, user].iter().any(|value| {
+                        !value.is_empty()
+                            && bytes
+                                .windows(value.len())
+                                .any(|window| window == value.as_bytes())
+                    })
+                });
+        masked.push_str(if sensitive { "[redacted]" } else { padded });
+        text = rest;
+    }
+    masked.push_str(text);
+    masked
+}
+
+/// Mask the credential and its SASL encodings before flattening and truncating
+/// the reply. No decoded token or provider-supplied credential enters storage.
+pub(crate) fn sanitize(text: &str, login: &SmtpLogin) -> String {
+    let Ok(credential) = login.credential.secret() else {
+        return "Server response".into();
     };
-    let flat: String = text
+    let password = credential.expose_secret();
+    let user = &login.username;
+    let mut masked = mask_encoded_tokens(text, user, password);
+    if !password.is_empty() {
+        for encoded in [
+            STANDARD.encode(format!("user={user}\x01auth=Bearer {password}\x01\x01")),
+            STANDARD.encode(format!("{user}\0{user}\0{password}")),
+            STANDARD.encode(format!("\0{user}\0{password}")),
+            STANDARD.encode(password),
+        ] {
+            masked = masked.replace(&encoded, "[redacted]");
+        }
+        masked = masked.replace(password, "[redacted]");
+    }
+    let flat: String = masked
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();

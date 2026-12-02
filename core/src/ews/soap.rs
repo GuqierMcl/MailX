@@ -191,7 +191,11 @@ pub(super) fn delete(id: &str, permanent: bool) -> String {
     ))
 }
 
-pub(super) fn send(mime: &[u8], envelope_to: &SmtpEnvelope) -> Result<String, EwsError> {
+pub(super) fn send(
+    mime: &[u8],
+    envelope_to: &SmtpEnvelope,
+    saved_folder: Option<&str>,
+) -> Result<String, EwsError> {
     if mime.is_empty() || mime.len() > 32 * 1024 * 1024 || envelope_to.recipients.is_empty() {
         return Err(EwsError::TooLarge);
     }
@@ -249,12 +253,16 @@ pub(super) fn send(mime: &[u8], envelope_to: &SmtpEnvelope) -> Result<String, Ew
     };
     Ok(envelope(format!(
         concat!(
-            "<m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:SavedItemFolderId><t:DistinguishedFolderId Id=\"sentitems\"/></m:SavedItemFolderId>",
+            "<m:CreateItem MessageDisposition=\"SendAndSaveCopy\"><m:SavedItemFolderId>{folder}</m:SavedItemFolderId>",
             "<m:Items><t:Message><t:MimeContent>{mime}</t:MimeContent>",
             "{to}{cc}{bcc}<t:From><t:Mailbox><t:EmailAddress>{from}</t:EmailAddress></t:Mailbox></t:From>",
             "</t:Message></m:Items></m:CreateItem>"
         ),
         mime = STANDARD.encode(mime),
+        folder = match saved_folder {
+            Some(id) => format!("<t:FolderId Id=\"{}\"/>", escape(id)),
+            None => "<t:DistinguishedFolderId Id=\"sentitems\"/>".to_owned(),
+        },
         from = escape(&envelope_to.from),
         to = recipients("ToRecipients", &to_final),
         cc = recipients("CcRecipients", &cc_final),

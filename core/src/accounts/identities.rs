@@ -63,7 +63,40 @@ impl AccountService {
     }
 
     pub fn identities_list(&self) -> Result<Vec<SenderIdentity>, AppError> {
-        self.storage.sender_identities(None)
+        self.identity_views(true)
+    }
+
+    pub(super) fn identities_after_change(&self) -> Result<Vec<SenderIdentity>, AppError> {
+        self.identity_views(false)
+    }
+
+    fn identity_views(&self, require_keychain: bool) -> Result<Vec<SenderIdentity>, AppError> {
+        let mut identities = self.storage.sender_identities(None)?;
+        let mut servers = std::collections::HashMap::new();
+        for (id, connection, profile) in self.storage.all_alias_smtp()? {
+            let endpoint = super::model::TrustEndpoint::mail("smtp", &connection);
+            let password_configured = match self.secrets.get(&profile.secret_ref) {
+                Ok(secret) => secret.is_some(),
+                Err(error) if require_keychain => return Err(error.into()),
+                // A temporary keychain failure cannot undo the mutation. Report the
+                // committed profile in the broadcast until a fresh read can check it.
+                Err(_) => true,
+            };
+            servers.insert(
+                id,
+                crate::IdentitySmtpSummary {
+                    connection,
+                    password_configured,
+                    trust: profile.trust(&endpoint),
+                },
+            );
+        }
+        for identity in &mut identities {
+            if let Some(id) = &identity.id {
+                identity.smtp = servers.remove(id);
+            }
+        }
+        Ok(identities)
     }
 
     /// Sending addresses of the given accounts only.
@@ -102,6 +135,7 @@ impl AccountService {
         let id = request.id.clone().unwrap_or_else(new_id);
         self.storage.save_sender_identity(
             &IdentityRow {
+                sent_folder: request.sent_folder.as_ref().map(Option::as_deref),
                 id: &id,
                 account_id: &request.account_id,
                 address: &address,
@@ -114,7 +148,7 @@ impl AccountService {
             },
             request.id.is_none(),
         )?;
-        self.identities_list()
+        self.identities_after_change()
     }
 
     pub fn identity_save_primary(
@@ -132,14 +166,16 @@ impl AccountService {
             &request.account_id,
             reply_to.as_ref().map(Option::as_deref),
             bcc.as_deref(),
+            request.sent_folder.as_ref().map(Option::as_deref),
         )?;
-        self.identities_list()
+        self.identities_after_change()
     }
 
     pub fn identity_delete(&mut self, id: &str) -> Result<Vec<SenderIdentity>, AppError> {
         validate_uuid(id, "id")?;
         self.storage.delete_sender_identity(id)?;
-        self.identities_list()
+        self.cleanup_removed_secrets().ok();
+        self.identities_after_change()
     }
 
     pub fn identity_set_default(
@@ -152,7 +188,7 @@ impl AccountService {
         }
         self.storage
             .set_default_sender_identity(&request.account_id, request.identity_id.as_deref())?;
-        self.identities_list()
+        self.identities_after_change()
     }
 
     /// The one account (of `among`, or of all when `None`) that has

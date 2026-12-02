@@ -51,6 +51,7 @@
     "invalidRecipients": "Some recipient addresses are invalid. Edit or remove the highlighted addresses.",
     "senderUnavailable": "The sending account is unavailable. Select another account.",
     "credentials": "Confirm this account’s sending credentials in the main window’s account settings first.",
+    "aliasCredentials": "Check this alias’s outgoing server password under Accounts → Sending addresses.",
     "unsaved": "The draft has not been saved successfully and cannot be sent yet.",
     "alreadyQueued": "This message is already queued for sending.",
     "invalidAddress": "Some recipient addresses are invalid"
@@ -227,6 +228,34 @@
     "failed": "Send failed",
     "unknown": "Needs confirmation",
     "canceled": "Canceled"
+  },
+  "sentCopy": {
+    "label": "Sent copy",
+    "notNeeded": "Not saved to the server by MailX",
+    "pending": "Saving",
+    "written": "Saved",
+    "failed": "Save failed",
+    "retry": "Retry",
+    "reason": {
+      "noFolder": "No Sent folder was found.",
+      "folderUnavailable": "The destination folder was removed or can no longer accept mail.",
+      "sourceChanged": "The account’s incoming mailbox has changed.",
+      "connectionChanged": "The account’s connection settings have changed.",
+      "credentialMissing": "The incoming login details are missing. Check your account settings.",
+      "credentialUntrusted": "Confirm the incoming login details in your account settings.",
+      "authentication": "The incoming server refused the login. Check your account settings.",
+      "certificate": "The incoming server’s certificate could not be verified.",
+      "tlsVerification": "A secure connection to the incoming server could not be established.",
+      "network": "The incoming server could not be reached.",
+      "proxy": "The proxy server could not be reached.",
+      "timeout": "The incoming server took too long to respond.",
+      "serverRejected": "The incoming server refused to save the copy.",
+      "protocol": "The incoming server returned an unexpected reply.",
+      "messageTooLarge": "The message exceeds the incoming server’s size limit.",
+      "snapshotMissing": "The local copy of this message could not be read.",
+      "storageUnavailable": "Local storage is temporarily unavailable.",
+      "unknown": "The cause is unknown."
+    }
   },
   "reason": {
     "connect": "Unable to connect to the sending server",

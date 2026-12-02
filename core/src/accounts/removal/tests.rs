@@ -12,6 +12,8 @@ use std::sync::{Arc, Barrier, Mutex};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+mod alias_smtp;
+
 #[derive(Default)]
 struct Secrets(Mutex<SecretState>);
 #[derive(Default)]
@@ -513,7 +515,7 @@ fn an_unapplied_creation_journal_is_tombstoned_and_cannot_restore_the_account() 
         .prepare(&crate::accounts::model::Journal {
             id: id(),
             expected_revision: None,
-            snapshot: journal,
+            snapshot: journal.into(),
             new_refs: vec![key.clone()],
             retired_refs: vec!["synthetic-retired-key".into()],
             create_request: Some((delayed_create_id.clone(), "synthetic".into())),
@@ -575,7 +577,7 @@ fn a_shared_historical_key_never_deletes_another_accounts_live_credential() {
         .prepare(&crate::accounts::model::Journal {
             id: id(),
             expected_revision: Some(f.account.revision),
-            snapshot,
+            snapshot: snapshot.into(),
             new_refs: vec![],
             retired_refs: other_snapshot.refs(),
             create_request: None,
@@ -611,7 +613,7 @@ fn concurrent_queue_claim_and_removal_have_one_serialized_winner() {
             let step = claimed_service
                 .lock()
                 .unwrap()
-                .outbox_step(&claimed_id, chrono::Utc::now())
+                .outbox_step(&claimed_id, chrono::Utc::now(), None)
                 .unwrap();
             matches!(step.next, crate::accounts::Next::Job { .. })
         });

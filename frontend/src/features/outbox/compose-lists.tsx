@@ -7,7 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { formatListTime } from '@/features/mail/format'
-import { recipientsPreview, STATE_LABELS } from './outbox-text'
+import { copyStatusText, recipientsPreview, STATE_LABELS } from './outbox-text'
 
 const LIST_DENSITY_STYLES: Record<ListDensity, { listGap: string; row: string }> = {
   compact: { listGap: 'gap-0.5', row: 'gap-0.5 py-1.5' },
@@ -158,7 +158,9 @@ export function OutboxList({ items, loading, error, accounts, selectedId, listDe
             <div className="flex w-full items-center gap-2">
               <span className="min-w-0 truncate font-semibold">{recipientsPreview(item) || t('composer:list.noRecipients')}</span>
               {account && <span className="min-w-0 shrink truncate text-xs text-muted-foreground">| {account}</span>}
-              <span className={cn('ml-auto shrink-0 text-xs font-medium', STATE_TONE[item.state] ?? 'text-muted-foreground')}>{STATE_LABELS[item.state]}</span>
+              <span className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', STATE_TONE[item.state] ?? 'text-muted-foreground')}>
+                {STATE_LABELS[item.state]}{item.state === 'accepted' && ` · ${copyStatusText(item)}`}
+              </span>
             </div>
             <span className="w-full truncate text-xs text-foreground/75">{item.subject || t('composer:list.noSubject')}</span>
           </Row>

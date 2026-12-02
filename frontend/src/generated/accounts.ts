@@ -199,6 +199,8 @@ export type VerifyAccountConnection = { accountId: string, expectedRevision: num
  */
 verificationId: string, };
 
+export type VerifyIdentitySmtp = { accountId: string, identityId: string, verificationId: string, };
+
 export type CancelConnectionVerification = { accountId: string, verificationId: string, };
 
 export type VerifyDraftConnection = { verificationId: string, connection: ConnectionInput, };
@@ -1238,13 +1240,33 @@ hidden: boolean, isPrimary: boolean,
 /**
  * The address new mail from this account starts with.
  */
-isDefault: boolean, };
+isDefault: boolean,
+/**
+ * The alias's own outgoing server. Primary addresses always use the account connection.
+ */
+smtp: IdentitySmtpSummary | null,
+/**
+ * Local folder ID for the server's sent copy. Null uses the default.
+ */
+sentFolder: string | null, };
+
+export type IdentitySmtpSummary = { passwordConfigured: boolean, trust: CredentialTrust, host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string, };
+
+export type SaveIdentitySmtpRequest = { accountId: string, identityId: string, smtp: ConnectionConfig, password: SecretUpdate, };
+
+export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
-export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
+export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
 
-export type SavePrimaryIdentityRequest = { accountId: string,
+export type SavePrimaryIdentityRequest = { accountId: string, sentFolder?: string | null,
 /**
  * Omit to keep the address, or use `null` to clear it.
  */
@@ -1332,6 +1354,8 @@ serverLimitMb: number | null, };
 
 export type OutboxState = "queued" | "sending" | "accepted" | "failed" | "unknown" | "canceled";
 
+export type SentCopyStatus = "notNeeded" | "pending" | "written" | "failed";
+
 export type OutboxResolution = "markedSent" | "resent";
 
 export type UnknownResolution = "markSent" | "resend";
@@ -1386,7 +1410,11 @@ attempts: number, nextAttemptAt: string | null, firstQueuedAt: string, error: Ou
 /**
  * The server's copy in a synced folder, once matched by Message-ID.
  */
-serverCopyMessageId: string | null,
+serverCopyMessageId: string | null, copyStatus: SentCopyStatus,
+/**
+ * Fixed reason for a failed or deferred server-copy write.
+ */
+copyError: string | null,
 /**
  * Set on an `unknown` item the user has settled; it is then not live.
  */

@@ -69,7 +69,7 @@ pub struct OutboxLookup {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListOutboxInput {
     pub account_id: Option<String>,
-    /// Omit for queued, sending, failed and unresolved unknown items.
+    /// Omit for active items, including accepted mail with pending or failed copy writes.
     pub states: Option<Vec<OutboxState>>,
     /// Defaults to 20, at most 100.
     pub limit: Option<u32>,
@@ -99,6 +99,9 @@ pub struct OutboxInfo {
     pub recipient_count: u32,
     /// accepted is not delivery confirmation; resolution records user overrides.
     pub state: OutboxState,
+    pub copy_status: crate::SentCopyStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_error: Option<String>,
     pub not_before: String,
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,7 +155,15 @@ fn safe_reason(reason: &str) -> &str {
         | "unknown"
         | "interrupted"
         | "accountChanged"
-        | "snapshotMissing" => reason,
+        | "snapshotMissing"
+        | "noFolder"
+        | "folderUnavailable"
+        | "sentFolderUnavailable"
+        | "connectionChanged"
+        | "sourceChanged"
+        | "authentication"
+        | "serverRejected"
+        | "storageUnavailable" => reason,
         _ => "other",
     }
 }
@@ -173,6 +184,11 @@ impl From<OutboxItem> for OutboxInfo {
                 .collect(),
             recipient_count: item.recipient_count,
             state: item.state,
+            copy_status: item.copy_status,
+            copy_error: item
+                .copy_error
+                .as_deref()
+                .map(|reason| safe_reason(reason).to_owned()),
             not_before: item.not_before,
             attempts: item.attempts,
             next_attempt_at: item.next_attempt_at,

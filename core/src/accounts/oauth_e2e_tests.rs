@@ -687,7 +687,7 @@ async fn a_reauthorization_accepts_only_the_accounts_own_address() {
 }
 
 /// One refresh-token grant returning `access`; yields the request body.
-async fn refresh_server(access: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+pub(super) async fn refresh_server(access: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {

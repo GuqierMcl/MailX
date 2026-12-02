@@ -1,6 +1,6 @@
 # 邮箱别名（发件地址）
 
-状态：**第一、二期已实现（仅自动测试）**（[#263](https://github.com/GuqierMcl/MailX/issues/263)），真实服务商发信待验，见[验证指引](../development/validation.md#发件地址)。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264) 包括核心、桌面设置与写信和阅读界面、本地 MCP 接口。第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 为规划。代码位于 `core/src/identities/`（类型与回复匹配）、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs`、`desktop/src/identities.rs`、`frontend/src/features/accounts/sender-addresses.tsx` 与 `frontend/src/features/composer/sender-picker.tsx`。
+状态：**第一至三期已实现（仅自动测试）**（[#263](https://github.com/GuqierMcl/MailX/issues/263)），真实服务商发信待验，见[验证指引](../development/validation.md#发件地址)。第二期 [#264](https://github.com/GuqierMcl/MailX/issues/264) 包括核心、桌面设置与写信和阅读界面、本地 MCP 接口。第三期 [#265](https://github.com/GuqierMcl/MailX/issues/265) 已实现（见第 10 节）。代码位于 `core/src/identities/`（类型与回复匹配）、`core/src/accounts/identities.rs`、`core/src/storage/identities.rs`、`desktop/src/identities.rs`、`frontend/src/features/accounts/sender-addresses.tsx` 与 `frontend/src/features/composer/sender-picker.tsx`。
 
 同一个邮箱往往有多个可以收发的地址：服务商提供的别名（iCloud、Outlook.com、QQ 英文 / Foxmail 地址）、自有域名的其他地址、Gmail 已验证的“用此地址发信”。MailX 把它们称为账号的**发件地址**：主地址就是账号的邮箱地址，其余是用户添加的别名。
 
@@ -23,7 +23,7 @@
 | --- | --- |
 | 第一期 | 手动添加具体地址的别名，每个别名可设发件人名称、回复地址、默认签名、在写信选择框中隐藏；账号的新邮件默认地址；写信选择；回复 / 转发自动匹配（含 `+` 子地址）；回复全部排除自己的全部地址；统一“自己的地址”；服务器拒绝发件地址的提示；MCP 只读与选用 |
 | 第二期 | `*@域名` 通配；自动密送；阅读区显示“发给：某别名”；从已发送邮件发现用过的地址并建议添加（见第 9 节） |
-| 第三期 | 每个地址单独 SMTP（外部地址）；从服务商导入（Gmail sendAs、Microsoft、JMAP）；每个地址单独的已发送文件夹 |
+| 第三期 | 别名单独的发信服务器（含写入服务器的已发送副本）；每个地址选择已发送副本的文件夹（见第 10 节）。从服务商导入别名不做 |
 
 不做：按别名筛选收件箱；在 MailX 里替用户到服务商开通别名。
 
@@ -115,6 +115,45 @@ MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `
 - `SenderIdentity` 增加 `bcc: string[]`、`isWildcard: boolean`；`SaveIdentityRequest` 增加可选 `bcc`。主地址的 `replyTo` 和 `bcc` 返回账号上保存的值，使用 `SavePrimaryIdentityRequest` 经 `identities_save_primary` 修改（见第 8 节）。`identities_suggestions`（主窗口）、`identities_dismiss_suggestion`（主窗口，返回最新建议列表）。
 - MCP：`accounts_list.senderAddresses` 原样列出 `*@domain`，并说明可用该域名下任意地址作为 `senderAddress`；不暴露自动密送地址列表（`draft_read.autoBcc` 返回当前所选发件地址的自动密送个数，包括主地址）。工具不能修改主地址设置，也不能新增或修改别名、建议或忽略记录。
 
-## 10. 验证
+## 10. 第三期（[#265](https://github.com/GuqierMcl/MailX/issues/265)，已实现，仅自动测试）
+
+### 10.1 调研（2026-12-02）
+
+| 客户端 | 单独发信服务器 | 已发送副本位置 | 从服务商导入 |
+| --- | --- | --- | --- |
+| Thunderbird | 支持：发信服务器是独立列表，身份用 `smtpServerKey` 选一台，凭证随服务器；找不到时**静默回退默认服务器**（`getServerByIdentity`） | 每个身份：是否保存（`doFcc`）、文件夹（`fccFolderURI`，可选其他账号或本地文件夹）、回复放原邮件文件夹（`fccReplyFollowsParent`，默认关）、额外副本（`fcc2`）；草稿、模板、归档也按身份 | 不支持（源码未见导入；`ProxyAddresses` 只出现在 Graph 类型定义中） |
+| Spark | 官方帮助未提及，未查证 | 未查证 | 只支持 Gmail：添加账号时自动导入，桌面可“从服务器同步” |
+
+来源：Thunderbird `nsIMsgIdentity.idl`、`OutgoingServerService.sys.mjs`、`MimeMessageUtils.sys.mjs`；Spark 帮助“Set up an email alias”。结论：沿用 Thunderbird 的“地址选择发信服务器 + 地址选择已发送文件夹”结构，但发信服务器失败时**不回退**到账号的发信服务器（改用别的服务器等于换了发信身份，可能造成 SPF / DMARC 失败）。从服务商导入投入大、成熟客户端也只做了 Gmail，本期不做。
+
+### 10.2 别名单独的发信服务器
+
+核心、桌面命令和设置界面已实现，目前仅经自动测试。写信时按具体地址或通配别名检查所选服务器的密码与端点信任。已确认不加密的主机或端口改变后，须再确认才能保存或测试。
+
+- 只有别名（具体或通配）可以设置；主地址的发信服务器就是账号的 SMTP，在“修改连接”里改。只支持 IMAP / SMTP 账号的别名；自建 Exchange（EWS）账号的别名暂不支持。
+- 设置项：主机、端口、加密方式（隐式 TLS / STARTTLS / 用户确认后的不加密）、登录用户名（空时用别名地址）、密码（应用专用密码 / 授权码同属密码类）、可选的受信证书摘要。只支持密码登录，不支持 OAuth。
+- 凭证由后端 SecretStore 保存，修改用 `keep` / `replace`，任何接口都不返回密码。不加密和信任证书等危险选项遵循[网络与安全](network-security.md#用户自定义服务器的危险选项)：只能由用户在界面上亲手开启，只作用于这一个端点，开启后持续显示标记；MCP、预设与失败回退都不能设置。
+- 连接走**账号的网络路由**（代理同账号）；代理失败不回退直连。可以“验证登录”（只登录，不发信），结果只在当前界面使用。
+- 每个别名使用独立的密码认证配置。保留密码并更改主机、端口、加密方式或用户名后，凭证只对原来确认过的端点有效。新端点显示 `needsConfirmation`，重新输入密码后可用于登录。证书指纹只适用于确认时的主机、端口和加密方式。验证遇到系统拒绝的证书时返回证书信息，由用户核对后决定是否保存指纹。
+- 发信：入队与冻结规则不变；发送时用别名当前的发信服务器配置。登录失败、证书、连接等失败按原有失败原因记录，**绝不改用账号的发信服务器**。别名被删除或其发信服务器被移除时，排队项的处理与第 4 节一致（删除 → `accountChanged`；移除单独服务器 → 之后按账号的发信服务器发送，这是用户的明确修改，不是失败回退）。
+
+### 10.3 已发送副本保存到哪里
+
+- 每个地址（主地址与别名）有“已发送副本”设置：
+  - **默认**：用账号的发信服务器时，沿用现在的行为（服务商自动保存 + 本机副本，见[写信与发送](sending.md#9-已发送副本)）；用单独发信服务器时，写入账号的已发送文件夹（因为账号的服务商不知道这封信）。
+  - **指定文件夹**：写入本账号的某个可写文件夹。界面用一句话提示：部分服务商还会在“已发送”里自动保留一份。
+- 写入方式：IMAP 账号在发信被接受后用 `APPEND` 写入（带 `\Seen`，用冻结的同一份 MIME），走账号的收信连接与网络路由；失败按退避重试，重试前先按 Message-ID 在目标文件夹查找，避免重复。EWS 账号把 `SavedItemFolderId` 改为所选文件夹，无需 APPEND。
+- 写入失败不影响“已发送”状态：发件箱该项显示“已发出，未能保存到服务器”，可手动重试；本机副本保留。写入成功后，对账在目标文件夹找到这封信即释放本机快照（扩展现有已发送对账，目标不再只限 Sent 角色文件夹）。
+- 主地址、具体别名和通配别名都可以设置 `sentFolder`。可选择本账号当前邮箱来源中能选中的邮件文件夹，排除垃圾箱与垃圾邮件。保存请求省略此字段会保留原设置，传 `null` 恢复默认。
+- 入队时确定是否写入，记下当时的邮箱来源和目标文件夹。之后改地址设置、移除别名服务器或删除别名都不会改变已接受邮件的目标。目标消失、变为不可选或账号改换来源时，写入失败。需要默认已发送文件夹但找不到时记为 `noFolder`，主窗口可在同一来源发现已发送文件夹后明确重试。
+
+### 10.4 接口与数据（迁移 v49–v51）
+
+- 主窗口用 `identities_save_smtp` 保存、`identities_remove_smtp` 移除、`identities_verify_smtp` 测试已保存的别名服务器。保存与移除后广播 `mailx://identities-changed`。请求与返回值见[应用契约](../contracts/app-api.md#发件地址)。
+- `SenderIdentity.smtp` 在主地址和未单独设置的别名上为 `null`。有配置时返回主机、端口、加密方式、用户名、可选的证书指纹，以及 `passwordConfigured` 和密码的端点信任状态 `trust`。MCP 只列出可用的发件地址，不能读取、修改或验证别名服务器。
+- v49 保存别名的 SMTP 端点及其认证配置引用。v50 保存地址的 `sentFolder` 与每封邮件的目标、写入状态及重试进度，见[数据库迁移](database-migrations.md)。发件箱返回 `copyStatus` 和 `copyError`；主窗口可用 `outbox_retry_sent_copy` 重试失败的副本。MCP 只读这些状态。
+- v51 为 IMAP 副本固定目标文件夹的远端名称和 UIDVALIDITY。写入前会再次核对；同名文件夹重建后报告 `folderUnavailable`。待写和失败的副本由写入任务处理，同标识的来信不能提前释放快照。
+
+## 11. 验证
 
 见[验证指引](../development/validation.md)中“发件地址”一节：自动测试覆盖存储约束、匹配顺序、回复全部排除、入队冻结的 `From` / `Reply-To` / `MAIL FROM`、别名删除后的 `senderUnavailable`、`MAIL FROM` 拒绝的分类与 MCP 授权；真实服务商发信需手测。

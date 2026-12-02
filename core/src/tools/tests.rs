@@ -2726,6 +2726,59 @@ async fn refresh_sync_is_scoped_and_reports_an_idle_worker_without_claiming_comp
 mod enhancements;
 
 #[tokio::test]
+async fn alias_smtp_configuration_is_private_to_desktop() {
+    let f = fx_real(0);
+    let identities = f
+        .core
+        .identity_save(
+            serde_json::from_value(json!({
+                "accountId": f.account, "address": "sales@example.invalid"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let id = identities
+        .iter()
+        .find_map(|identity| identity.id.as_ref())
+        .unwrap();
+    let before = f.call(&mcp(), "accounts_list", json!({})).unwrap();
+    let request = json!({
+        "accountId": f.account, "identityId": id,
+        "smtp": {"host":"private.invalid","port":465,"tls":"implicit","username":"private-login"},
+        "password":{"action":"replace","value":"private-password"}
+    });
+    let identities = f
+        .core
+        .identity_save_smtp(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let summary = serde_json::to_value(
+        identities
+            .iter()
+            .find(|x| x.id.as_ref() == Some(id))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary["smtp"],
+        json!({
+            "host":"private.invalid","port":465,"tls":"implicit","username":"private-login",
+            "passwordConfigured":true,"trust":"trusted"
+        })
+    );
+    assert_eq!(f.call(&mcp(), "accounts_list", json!({})).unwrap(), before);
+    for command in [
+        "identities_save_smtp",
+        "identities_remove_smtp",
+        "identities_verify_smtp",
+    ] {
+        assert_eq!(
+            code(f.call(&mcp(), command, request.clone())),
+            ToolErrorCode::UnknownTool
+        );
+    }
+}
+
+#[tokio::test]
 async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
     let f = fx();
     f.core

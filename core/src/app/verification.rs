@@ -46,6 +46,14 @@ pub struct VerifyAccountConnection {
 
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyIdentitySmtp {
+    pub account_id: String,
+    pub identity_id: String,
+    pub verification_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelConnectionVerification {
     pub account_id: String,
     pub verification_id: String,
@@ -164,6 +172,7 @@ enum VerificationControl {
 
 struct Flight {
     id: String,
+    identity_id: Option<String>,
     cancel: watch::Sender<VerificationControl>,
 }
 #[derive(Default)]
@@ -198,6 +207,7 @@ impl VerificationRegistry {
         self: &Arc<Self>,
         account: &str,
         id: &str,
+        identity_id: Option<&str>,
     ) -> Result<(Registration, watch::Receiver<VerificationControl>), AppError> {
         let mut state = self
             .0
@@ -226,6 +236,7 @@ impl VerificationRegistry {
             account.to_owned(),
             Flight {
                 id: id.to_owned(),
+                identity_id: identity_id.map(str::to_owned),
                 cancel,
             },
         );
@@ -273,6 +284,15 @@ impl VerificationRegistry {
             flight.cancel.send_replace(VerificationControl::Invalidated);
         }
     }
+    pub(super) fn invalidate_identity(&self, identity_id: &str) {
+        if let Ok(state) = self.0.lock() {
+            for flight in state.flights.values() {
+                if flight.identity_id.as_deref() == Some(identity_id) {
+                    flight.cancel.send_replace(VerificationControl::Invalidated);
+                }
+            }
+        }
+    }
 }
 
 enum SavedPlans {
@@ -292,10 +312,10 @@ impl MailxCore {
     ) -> Result<DraftConnectionVerification, AppError> {
         let deadline = tokio::time::Instant::now() + BUDGET;
         validate_uuid(&request.verification_id, "verificationId")?;
-        let (_registration, cancelled) = self
-            .draft_verification
-            .start(DRAFT_SLOT, &request.verification_id)?;
-        let mut result = bounded(deadline, cancelled.clone(), async {
+        let (_registration, cancelled) =
+            self.draft_verification
+                .start(DRAFT_SLOT, &request.verification_id, None)?;
+        let result = bounded(deadline, cancelled.clone(), async {
             let prepare_control = cancelled.clone();
             let plan = tokio::task::spawn_blocking(move || {
                 check_active(&prepare_control, deadline)?;
@@ -327,12 +347,6 @@ impl MailxCore {
             }
         })
         .await;
-        let final_control = *cancelled.borrow();
-        if final_control != VerificationControl::Active {
-            result = Err(final_control);
-        } else if tokio::time::Instant::now() >= deadline {
-            result = Err(VerificationControl::TimedOut);
-        }
         let (imap, smtp, ews) = match result {
             Ok(result) => result?,
             Err(reason) => {
@@ -364,15 +378,15 @@ impl MailxCore {
     ) -> Result<AccountConnectionVerification, AppError> {
         validate_uuid(&request.account_id, "accountId")?;
         validate_uuid(&request.verification_id, "verificationId")?;
-        let (_registration, cancelled) = self
-            .verification
-            .start(&request.account_id, &request.verification_id)?;
+        let (_registration, cancelled) =
+            self.verification
+                .start(&request.account_id, &request.verification_id, None)?;
         let deadline = tokio::time::Instant::now() + BUDGET;
         let revision = request.expected_revision;
         // One budget covers store/credential preparation, both network probes,
         // and final version validation. Dropping this future closes its sockets;
         // blocking store work also checks the control signal after taking a lock.
-        let mut result = bounded(deadline, cancelled.clone(), async {
+        let result = bounded(deadline, cancelled.clone(), async {
             let service = self.service.clone();
             let account_id = request.account_id.clone();
             let prepare_control = cancelled.clone();
@@ -451,14 +465,6 @@ impl MailxCore {
             Ok::<_, AppError>((imap, smtp, ews))
         })
         .await;
-        // Account updates and UI aborts may race a ready final metadata read.
-        // Re-observe control before exposing either protocol's completed result.
-        let final_control = *cancelled.borrow();
-        if final_control != VerificationControl::Active {
-            result = Err(final_control);
-        } else if tokio::time::Instant::now() >= deadline {
-            result = Err(VerificationControl::TimedOut);
-        }
         let (imap, smtp, ews) = match result {
             Ok(result) => result?,
             Err(VerificationControl::Invalidated) => {
@@ -486,6 +492,47 @@ impl MailxCore {
         validate_uuid(&request.verification_id, "verificationId")?;
         self.verification
             .cancel(&request.account_id, &request.verification_id)
+    }
+
+    /// Checks only the saved alias endpoint, sharing the account diagnostic's
+    /// cancellation command, budget, certificate details and failure codes.
+    pub async fn verify_identity_smtp(
+        &self,
+        request: VerifyIdentitySmtp,
+    ) -> Result<ProtocolVerification, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        validate_uuid(&request.identity_id, "identityId")?;
+        validate_uuid(&request.verification_id, "verificationId")?;
+        let (_registration, control) = self.verification.start(
+            &request.account_id,
+            &request.verification_id,
+            Some(&request.identity_id),
+        )?;
+        let deadline = tokio::time::Instant::now() + BUDGET;
+        let result = bounded(deadline, control.clone(), async {
+            let service = self.service.clone();
+            let plan = tokio::task::spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                check_active(&control, deadline)?;
+                service.validate_alias_smtp_target(&request.account_id, &request.identity_id)?;
+                let plan = service.alias_smtp_plan(&request.account_id, &request.identity_id);
+                check_active(&control, deadline)?;
+                Ok::<_, AppError>(plan)
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            match plan {
+                Ok(Some(plan)) => Ok(verify_smtp(&plan.route, &plan.login).await),
+                Ok(None) => Err(AppError::new(ErrorCode::NotFound)),
+                Err(error) => Ok(plan_failure(error)),
+            }
+        })
+        .await;
+        match result {
+            Ok(report) => report,
+            Err(VerificationControl::Invalidated) => Err(AppError::new(ErrorCode::Conflict)),
+            Err(reason) => Ok(interrupted(reason).1),
+        }
     }
 }
 
@@ -595,7 +642,18 @@ async fn bounded<T>(
             }
         } => Err(reason),
         _ = tokio::time::sleep_until(deadline) => Err(VerificationControl::TimedOut),
-        result = operation => Ok(result),
+        result = operation => {
+            // Edits and cancellation may race a ready probe. Recheck control
+            // before exposing a result for a superseded configuration.
+            let final_control = *control.borrow();
+            if final_control != VerificationControl::Active {
+                Err(final_control)
+            } else if tokio::time::Instant::now() >= deadline {
+                Err(VerificationControl::TimedOut)
+            } else {
+                Ok(result)
+            }
+        },
     }
 }
 

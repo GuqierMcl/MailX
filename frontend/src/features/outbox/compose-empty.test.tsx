@@ -70,7 +70,7 @@ describe('compose lists follow list density', () => {
     error: null,
     acceptedAt: null,
     serverReply: null,
-    serverCopyMessageId: null,
+    serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
     resolution: null,
     supersededBy: null,
     createdAt: '2026-12-01T08:00:00Z',

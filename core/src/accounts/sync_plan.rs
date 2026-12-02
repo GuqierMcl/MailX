@@ -2,8 +2,8 @@
 //! route, and with which credentials. Built inside core only; nothing here is
 //! ever returned to a frontend.
 
-use super::model::TrustEndpoint;
-use super::types::{CredentialTrust, RouteConfig};
+use super::model::{AuthRecord, TrustEndpoint};
+use super::types::{Account, ConnectionConfig, CredentialTrust, RouteConfig};
 use super::{AccountService, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
@@ -38,8 +38,14 @@ pub(crate) struct EwsPlan {
 
 #[derive(Debug)]
 pub(crate) enum SubmitPlan {
-    Smtp(SmtpPlan),
-    Ews { plan: EwsPlan },
+    Smtp {
+        plan: SmtpPlan,
+        account_server: bool,
+    },
+    Ews {
+        plan: EwsPlan,
+        saved_folder: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -108,11 +114,30 @@ impl AccountService {
         }))
     }
 
-    pub(crate) fn submit_plan(&self, account_id: &str) -> Result<SubmitPlan, PlanError> {
-        if let Some(plan) = self.ews_plan(account_id)? {
-            Ok(SubmitPlan::Ews { plan })
+    pub(crate) fn submit_plan(
+        &self,
+        account_id: &str,
+        from: &str,
+        item_id: &str,
+    ) -> Result<SubmitPlan, PlanError> {
+        let identities = self.storage.identities_of_account(account_id)?;
+        let sender = crate::identities::sender_identity(&identities, from)
+            .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
+        if let Some(id) = sender.id.as_deref()
+            && let Some(plan) = self.alias_smtp_plan(account_id, id)?
+        {
+            Ok(SubmitPlan::Smtp {
+                plan,
+                account_server: false,
+            })
+        } else if let Some(plan) = self.ews_plan(account_id)? {
+            let saved_folder = self.storage.ews_saved_folder(account_id, item_id)?;
+            Ok(SubmitPlan::Ews { plan, saved_folder })
         } else {
-            self.smtp_plan(account_id).map(SubmitPlan::Smtp)
+            Ok(SubmitPlan::Smtp {
+                plan: self.smtp_plan(account_id)?,
+                account_server: true,
+            })
         }
     }
 
@@ -159,17 +184,40 @@ impl AccountService {
         let account = &snapshot.account;
 
         let smtp = account.connection.smtp()?;
-        let endpoint = TrustEndpoint::mail("smtp", smtp);
         let profile = snapshot
-            .profiles
-            .iter()
-            .find(|profile| profile.id == account.authentication.submit().id)
+            .profile(&account.authentication.submit().id)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        self.smtp_endpoint_plan(account, smtp, profile)
+    }
+
+    pub(crate) fn alias_smtp_plan(
+        &self,
+        account_id: &str,
+        identity_id: &str,
+    ) -> Result<Option<SmtpPlan>, PlanError> {
+        let Some((smtp, profile)) = self.storage.alias_smtp(identity_id)? else {
+            return Ok(None);
+        };
+        self.validate_alias_smtp_target(account_id, identity_id)?;
+        let account = self.storage.load(account_id)?.account;
+        if profile.oauth.is_some() {
+            return Err(AppError::new(ErrorCode::Unsupported).into());
+        }
+        self.smtp_endpoint_plan(&account, &smtp, &profile).map(Some)
+    }
+
+    fn smtp_endpoint_plan(
+        &self,
+        account: &Account,
+        smtp: &ConnectionConfig,
+        profile: &AuthRecord,
+    ) -> Result<SmtpPlan, PlanError> {
+        let endpoint = TrustEndpoint::mail("smtp", smtp);
         if profile.trust(&endpoint) != CredentialTrust::Trusted {
             return Err(PlanError::CredentialUntrusted);
         }
         let credential = self.protocol_credential(profile, account)?;
-        let mut route = self.image_route(account_id)?;
+        let mut route = self.image_route(&account.id)?;
         route.image_proxy_dns = false;
 
         Ok(SmtpPlan {
