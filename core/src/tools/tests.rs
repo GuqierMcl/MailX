@@ -1211,6 +1211,26 @@ async fn mcp_move_checks_scope_and_source_before_queuing_and_reports_pending() {
         .find(|email| email["id"] == f.emails[0])
         .unwrap();
     assert_eq!(email["pendingChanges"], true);
+    // The desktop only treats queued read/star writes as pending, so opening
+    // a moved message there still marks it read.
+    let detail = f.core.get_email(&f.emails[0]).unwrap().summary;
+    assert!(detail.pending_move && !detail.pending_changes);
+    let listed = f
+        .core
+        .list_emails(&crate::mail::EmailListQuery {
+            folder_id: Some(archive.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.id == f.emails[0])
+        .unwrap();
+    assert!(listed.pending_move && !listed.pending_changes);
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["pendingChanges"], false);
+    assert!(wire.get("pendingMove").is_none());
     f.core
         .undo_move(queued["batchId"].as_str().unwrap())
         .unwrap();
@@ -1220,6 +1240,45 @@ async fn mcp_move_checks_scope_and_source_before_queuing_and_reports_pending() {
     let restored = &restored["emails"][0];
     assert_eq!(restored["folderId"], inbox);
     assert_eq!(restored["pendingChanges"], false);
+}
+
+#[tokio::test]
+async fn queued_move_is_pending_for_mcp_but_not_for_the_desktop() {
+    let f = fx();
+    f.db.execute(
+        "INSERT INTO message_moves (message_id, batch_id, account_id, mailbox_source_id, folder_id,
+             uid_validity, uid, target_folder_id, due_at, created_at)
+         SELECT m.id, 'batch-1', m.account_id, m.mailbox_source_id, m.folder_id,
+             m.uid_validity, m.uid, m.folder_id, '2999-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z'
+         FROM messages m WHERE m.id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    let read = f.read(&mcp(), 0, json!({})).unwrap();
+    assert_eq!(read["pendingChanges"], true);
+    let found = f.call(&mcp(), "mail_search", json!({})).unwrap();
+    let hit = found["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|email| email["id"] == f.emails[0])
+        .unwrap();
+    assert_eq!(hit["pendingChanges"], true);
+    let detail = f.core.get_email(&f.emails[0]).unwrap().summary;
+    assert!(detail.pending_move && !detail.pending_changes);
+    let listed = f
+        .core
+        .list_emails(&crate::mail::EmailListQuery::default())
+        .unwrap();
+    let listed = listed
+        .items
+        .iter()
+        .find(|item| item.id == f.emails[0])
+        .unwrap();
+    assert!(listed.pending_move && !listed.pending_changes);
+    let wire = serde_json::to_value(&detail).unwrap();
+    assert_eq!(wire["pendingChanges"], false);
+    assert!(wire.get("pendingMove").is_none());
 }
 
 fn hit_ids(out: &Value) -> Vec<String> {

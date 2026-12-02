@@ -140,12 +140,20 @@ pub struct EmailSummary {
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
-    /// Local changes (read, star, move) not yet confirmed by the server.
+    /// Local read or star changes not yet confirmed by the server. A queued
+    /// folder move is not included, so the desktop still auto-marks a moved
+    /// message read when it is opened.
     pub pending_changes: bool,
     /// A copy of an accepted send kept only on this device (`local-sent:` ids).
     pub local_only: bool,
     /// Archived on this device only (inbox messages; the server still has it in INBOX).
     pub archived: bool,
+    /// A server folder move of this message is queued and not yet confirmed.
+    /// Internal only: never sent to the frontend; MCP folds it into its own
+    /// `pendingChanges`.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) pending_move: bool,
     /// Plain-text excerpt around a full-text hit in the body or attachment
     /// names; `None` when there is no text search or the hit is only in the
     /// subject or people.
