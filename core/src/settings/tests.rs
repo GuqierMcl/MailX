@@ -600,6 +600,8 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     let default = mail_body_css(&AppearanceSettings::default());
     assert!(default.contains("font-family:-apple-system"), "{default}");
     assert!(default.contains("font-size:14px"));
+    assert!(default.contains("-webkit-font-smoothing:antialiased"));
+    assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
     assert!(!default.contains("anywhere"));
 

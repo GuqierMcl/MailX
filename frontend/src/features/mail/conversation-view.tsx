@@ -413,7 +413,7 @@ export function ConversationView({
   const subjectText = threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted/40 dark:bg-background">
+    <div className="flex h-full min-h-0 flex-col bg-mail-list dark:bg-background">
       {/* Unified fixed top toolbar — acts on the active card, matching single-message muscle memory. */}
       <div className="flex h-12 shrink-0 items-center gap-1 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
         {backButton && (

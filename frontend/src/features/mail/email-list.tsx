@@ -585,7 +585,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
           aria-busy={stale || undefined}
           style={{ height: virtualizer.getTotalSize() }}
           className={cn(
-            'relative animate-in px-3 duration-150 fade-in-0 transition-opacity',
+            'relative px-3 transition-opacity duration-150',
             stale && 'pointer-events-none opacity-50',
           )}
           onFocus={(event) => {
@@ -613,7 +613,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
         >
           {virtualItems.map((item) => {
             const row = rows[item.index]
-            const style = { transform: `translateY(${item.start}px)` }
+            const style = { transform: `translateY(${Math.round(item.start)}px)` }
             if ('heading' in row) {
               const group = row.heading
               const label = t(DATE_GROUP_LABELS[group])
