@@ -47,6 +47,19 @@ describe('template variables', () => {
     expect(picked).toHaveLength(2)
   })
 
+  it('keeps a filled value as text with its key, not as a chip', () => {
+    const html = editor('<p><span data-mailx-var="recipientName" data-mailx-value="张三" data-fallback="各位">张三</span>，您好</p>').getHTML()
+    expect(html).toContain('data-mailx-var="recipientName"')
+    expect(html).toContain('data-mailx-value="张三"')
+    expect(html).toContain('data-fallback="各位"')
+    expect(html).not.toContain('data-mode="draft"')
+    // Editable text, so typing inside it produces a different value the core then treats as the user's.
+    const made = editor('<p><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span></p>')
+    made.commands.setTextSelection(2)
+    made.view.dispatch(made.state.tr.insertText('张'))
+    expect(made.getHTML()).toContain('data-mailx-value="张三"')
+  })
+
   it('keeps a filled value as text and its highlight as a mark', () => {
     const html = editor('<p><span data-mailx-filled="">张三</span>，您好</p>').getHTML()
     expect(html).toBe('<p><span data-mailx-filled="" class="mail-filled-variable">张三</span>，您好</p>')
@@ -61,6 +74,8 @@ describe('template variables', () => {
     expect(templatePreviewText('<p><span data-mailx-var="recipientName">x</span>您好</p><p>第二行</p>')).toBe('[收件人姓名]您好 第二行')
     const draft = '<p><span data-mailx-var="recipientName">x</span></p><div data-mailx-signature=""><p><span data-mailx-var="myName">y</span></p></div><blockquote><span data-mailx-var="today">z</span></blockquote>'
     expect(pendingVariableCount(draft)).toBe(1)
+    // A filled value is not waiting for anything.
+    expect(pendingVariableCount('<p><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span><span data-mailx-var="recipientEmail">收件人邮箱</span></p>')).toBe(1)
     expect(cleanFallback('a'.repeat(200)).length).toBe(100)
   })
 

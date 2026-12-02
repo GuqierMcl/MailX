@@ -1,5 +1,5 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
-import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'system',
@@ -11,6 +11,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   listDensity: 'default',
   previewLines: 'one',
   mailboxLabel: 'name',
+  threadOrder: 'oldestFirst',
   groupByDate: true,
   weekStartsOn: 'monday',
 }
@@ -161,6 +162,7 @@ const MAIL_THEMES: readonly string[] = ['follow', 'light'] satisfies MailTheme[]
 const FONT_SIZES: readonly string[] = ['small', 'default', 'large'] satisfies FontSize[]
 const LIST_DENSITIES: readonly string[] = ['compact', 'default', 'comfortable'] satisfies ListDensity[]
 const MAILBOX_LABELS: readonly string[] = ['name', 'icon'] satisfies MailboxLabel[]
+const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfies ThreadOrder[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
 const WEEK_STARTS: readonly string[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] satisfies WeekStartsOn[]
 
@@ -183,6 +185,7 @@ export function cachedAppearance(): AppearanceSettings {
         listDensity: LIST_DENSITIES.includes(cached.listDensity as string) ? (cached.listDensity as ListDensity) : 'default',
         previewLines: PREVIEW_LINES.includes(cached.previewLines as string) ? (cached.previewLines as PreviewLines) : 'one',
         mailboxLabel: MAILBOX_LABELS.includes(cached.mailboxLabel as string) ? (cached.mailboxLabel as MailboxLabel) : 'name',
+        threadOrder: THREAD_ORDERS.includes(cached.threadOrder as string) ? (cached.threadOrder as ThreadOrder) : DEFAULT_APPEARANCE.threadOrder,
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,
         weekStartsOn: WEEK_STARTS.includes(cached.weekStartsOn as string) ? (cached.weekStartsOn as WeekStartsOn) : DEFAULT_APPEARANCE.weekStartsOn,
       }

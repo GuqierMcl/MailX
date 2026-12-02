@@ -14,8 +14,15 @@ export const SUBJECT_VARIABLES: readonly TemplateVariable[] = ['today', 'myName'
 
 const KEYS: ReadonlySet<string> = new Set(VARIABLE_GROUPS.flatMap((group) => group.keys))
 
+/** Values that follow the recipients or the sender; the core fills them again when either changes. */
+export const REFRESH_VARIABLES: readonly TemplateVariable[] = ['recipientName', 'recipientEmail', 'myName', 'myEmail']
+
 export function isTemplateVariable(value: unknown): value is TemplateVariable {
   return typeof value === 'string' && KEYS.has(value)
+}
+
+export function isRefreshVariable(value: unknown): value is TemplateVariable {
+  return isTemplateVariable(value) && REFRESH_VARIABLES.includes(value)
 }
 
 export function variableLabel(key: TemplateVariable): string {
@@ -80,5 +87,5 @@ export function pendingVariableCount(html: string): number {
   const template = document.createElement('template')
   template.innerHTML = html
   return Array.from(template.content.querySelectorAll('span[data-mailx-var]'))
-    .filter((node) => !node.closest('div[data-mailx-signature], blockquote')).length
+    .filter((node) => !node.hasAttribute('data-mailx-value') && !node.closest('div[data-mailx-signature], blockquote')).length
 }

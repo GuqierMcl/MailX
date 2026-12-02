@@ -454,6 +454,8 @@
       "originalSender": "Jordan",
       "originalSubject": "Project update",
       "originalDate": "2026-12-01 09:30"
-    }
+    },
+    "followsRecipient": "Follows the recipient; stops updating once edited",
+    "followsSender": "Follows the sender; stops updating once edited"
   }
 }

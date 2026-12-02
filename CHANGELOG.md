@@ -15,6 +15,22 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 ### 🚀 Feature
 
 - Give an alias its own outgoing server, choose where each address saves sent mail, and retry a failed copy from the Outbox. / 可为别名单独设置发信服务器，为每个发件地址选择已发送副本的文件夹，并在发件箱中重试保存失败的副本。 ([#278](https://github.com/GuqierMcl/MailX/pull/278))
+- Swipe on inbox messages with a trackpad and choose separate actions for each direction under Settings → Mail → Enhancements. / 收件箱邮件支持触摸板横滑，可在「设置 → 邮件 → 增强」中分别指定左右滑的操作。 ([#281](https://github.com/GuqierMcl/MailX/pull/281))
+- Choose whether a conversation shows the newest message at the bottom (the default) or at the top, under Settings → Appearance → Conversations. / 可在“设置 → 外观 → 对话”中选择对话里的最新邮件显示在最下方（默认）还是最上方。 ([#286](https://github.com/GuqierMcl/MailX/pull/286))
+### ✨ Optimization
+
+- Values a template filled in now follow new recipients or a new sender even after you edit the message, shown with a faint dotted underline; a value you edit stays yours. Saving a message as a template turns untouched values back into variables. / 模板填入的内容在修改正文后仍会随新的收件人或发件人更新，并带一条淡下划线；你改过的值保持原样。存为模板时，没改过的内容会还原成变量。 ([#287](https://github.com/GuqierMcl/MailX/pull/287))
+- Conversations now open at the first unread message, or at the newest one when everything is read, instead of leaving the latest reply below the fold. / 对话形式下打开会话时停在第一封未读邮件，都已读过时停在最新一封，不再停在最旧一封、还要滚到底。 ([#284](https://github.com/GuqierMcl/MailX/pull/284))
+
+### 🩹 Fixed
+
+- On macOS non-Retina (1x) displays, the message list no longer flickers in font weight when switching messages, and HTML message bodies match the interface text weight. / 修复 macOS 1x 非高分屏上切换邮件时邮件列表字体粗细偶发闪动，以及 HTML 邮件正文相比界面文字偏粗的问题。 ([#282](https://github.com/GuqierMcl/MailX/pull/282))
+- Until you change a message, switching the sender brings in that mailbox's default template, and changing the sender or recipients updates the values a template filled in. / 邮件还没改动时，切换发件人会换成该邮箱的默认模板，修改发件人或收件人会更新模板已填入的内容。 ([#280](https://github.com/GuqierMcl/MailX/pull/280))
+
+## [0.6.0] - 2026-12-02
+
+### 🚀 Feature
+
 - Send from any address at a configured domain, set reply-to and automatic Bcc per sending address, see which alias received a message, and add aliases suggested by Sent mail. / 可使用已配置域名下的任意地址发信，为每个发件地址设置回复地址和自动密送，查看邮件发给了哪个别名，并从已发送邮件的建议中添加别名。 ([#273](https://github.com/GuqierMcl/MailX/pull/273))
 - Send from your mailbox's aliases: add them under Accounts → Sending addresses, each with its own sender name, reply-to address and signature, and replies automatically use the address the message was sent to. / 支持用邮箱别名发信：在“账号 → 发件地址”中添加，每个别名可以有自己的发件人名称、回复地址和签名，回复时自动使用对方写信给的地址。 ([#266](https://github.com/GuqierMcl/MailX/pull/266))
 - Use MCP to move mail between server folders in the same IMAP account, including its Archive folder. / 可通过 MCP 将邮件移到同一 IMAP 账号的服务器文件夹，包括该账号的归档文件夹。 ([#238](https://github.com/GuqierMcl/MailX/pull/238))
@@ -22,13 +38,14 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - Templates can use variables such as the recipient's name and today's date, filled in as you write, and can carry attachments. / 模板支持收件人姓名、今天日期等变量，写信时自动填入，还可以带附件。 ([#272](https://github.com/GuqierMcl/MailX/pull/272))
 - Email templates: save content you write often, apply it in one click while composing, and set a default for new mail, replies and forwards, per mailbox if you like. / 新增发信模板：把常用内容存成模板，写信时一键套用，新邮件、回复和转发可以分别设置默认模板，也可以按邮箱单独设置。 ([#253](https://github.com/GuqierMcl/MailX/pull/253))
-- Adjust message, draft, and outbox list spacing with Compact, Default, and Comfortable density modes under Settings → Appearance → Message list. / 在「设置 → 外观 → 邮件列表」新增「列表密度」（紧凑 / 标准 / 宽松），可调节邮件、草稿与发件箱列表的行间距与留白。
+- Adjust message, draft, and outbox list spacing with Compact, Default, and Comfortable density modes under Settings → Appearance → Message list. / 在「设置 → 外观 → 邮件列表」新增「列表密度」（紧凑 / 标准 / 宽松），可调节邮件、草稿与发件箱列表的行间距与留白。 ([#251](https://github.com/GuqierMcl/MailX/pull/251))
 - Self-hosted Exchange can trust a server certificate the system refuses, and can use an http:// address after confirming. / 自建 Exchange 可以信任系统无法验证的服务器证书，也可以在确认后使用 http:// 地址。 ([#244](https://github.com/GuqierMcl/MailX/pull/244))
 - When the system can't verify a mail server's certificate, you can view it and trust it for that account only; you'll be asked again if it changes. / 邮件服务器的证书无法验证时，可以查看证书并只为这个账号信任它；证书变化后会再次询问。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
 - Incoming and outgoing servers can be set to no encryption after confirming, for servers that don't support it. / 收发服务器可以在确认后设为不加密，用于不支持加密的服务器。 ([#242](https://github.com/GuqierMcl/MailX/pull/242))
 
 ### ✨ Optimization
 
+- Enrich the upper sky of the Sea horizon ambient scene on the Now page with sky rays, high clouds, daytime gulls and nighttime stars. / 丰富「此刻」页「海面天光」氛围场景的天空构图，新增天光射线、高空流云以及昼间海鸥与夜间星光。 ([#254](https://github.com/GuqierMcl/MailX/pull/254))
 - Settings and account windows have a cleaner card layout with visual previews; About opens from the version at the bottom of the sidebar, Signatures moved into Sending, and Security is now Privacy & Security. / 设置与账号窗口改为更清爽的卡片式布局并加入可视化预览；“关于”改从侧栏底部的版本号进入，“签名”并入“发信”，“安全性”改名为“隐私与安全”。 ([#248](https://github.com/GuqierMcl/MailX/pull/248))
 - Button hints now appear only after you rest the pointer on a button for a moment, and then show right away as you move along nearby buttons. / 按钮提示改为鼠标停留片刻后才出现，之后移到相邻按钮会立即显示。 ([#252](https://github.com/GuqierMcl/MailX/pull/252))
 
@@ -402,7 +419,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/GuqierMcl/MailX/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/GuqierMcl/MailX/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/GuqierMcl/MailX/compare/v0.5.2...v0.5.3

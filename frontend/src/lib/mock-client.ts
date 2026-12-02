@@ -1,3 +1,4 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import type {
   AiCatalogProvider,
   AiConnectionState,
@@ -61,7 +62,7 @@ import { SHOWCASE_DATASET } from '@/lib/mock-showcase'
 import type { McpClientConfig, McpStatus } from '@/features/mcp/types'
 import { mockMcpAgents } from '@/features/mcp/mock-agents'
 import { mockDraftBody, mockPlainToHtml } from './mock-draft-body'
-import { mockFillSubject, mockFillVariables, mockReplaceUserRegion, mockTemplateVariables, mockUserRegion, type MockVariableValues } from './mock-templates'
+import { mockFillSubject, mockFillVariables, mockReplaceUserRegion, mockTemplateVariables, mockToTemplate, mockUserRegion, type MockVariableValues } from './mock-templates'
 import { draftIsUntouched, untouchedFingerprint } from '@/features/composer/draft-html'
 import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
@@ -141,7 +142,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -152,7 +153,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read' }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -1536,7 +1537,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ? draftSender(nextAccount, requested)
           : draft.senderAddress
       const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
-      const bodyHtml = request.to.length > 0 ? mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId)) : request.bodyHtml
+      const bodyHtml = mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId))
       Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
       if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
@@ -1797,7 +1798,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const id = crypto.randomUUID()
       const nowIso = new Date().toISOString()
-      const body = mockDraftBody(mockUserRegion(draft.bodyHtml, draft.kind))
+      const body = mockDraftBody(mockToTemplate(mockUserRegion(draft.bodyHtml, draft.kind)))
       templates.set(id, {
         id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
         attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],
@@ -1846,8 +1847,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (templateId && !template) throw notFound()
       const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
       const values = variableValues(draft.accountId, draft.senderAddress, draft.to, draft.sourceEmailId)
-      const previous = draft.templateId ? templates.get(draft.templateId) : undefined
-      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && previous && mockFillSubject(previous.subject, values) === draft.subject))) {
+      // An untouched draft's subject is still the one the app set (the fingerprint covers it), as in the core.
+      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && draft.templateId))) {
         draft.subject = template ? mockFillSubject(template.subject, values) : ''
       }
       const next = mockDraftBody(mockReplaceUserRegion(draft.bodyHtml, template ? mockFillVariables(template.bodyHtml, values) : null, draft.kind))
@@ -2002,7 +2003,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read' }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

@@ -48,6 +48,8 @@ import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
 import { TemplateMenu } from './template-menu'
+import { useTemplateFollow } from './use-template-follow'
+import { useTemplates } from '@/features/settings/template-queries'
 import { pendingVariableCount } from './template-variables'
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
@@ -295,6 +297,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       }
     })
   }, [applySignature, editor, identities, runAttachment, signaturesState])
+
+  // An untouched draft's template follows its sender and recipients (sending.md section 17.10).
+  const templatesState = useTemplates(client).data
+  useTemplateFollow(editor, templatesState, !editor.readOnly)
 
   // Signatures and templates share the Compose page of the settings.
   const openManageSignatures = useCallback(() => {

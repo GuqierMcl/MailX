@@ -1,4 +1,12 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let source = "src/trackpad/contacts.c";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).compile("mailx_touchpad");
+        for lib in ["hid", "comctl32", "user32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "app_get_startup_status",

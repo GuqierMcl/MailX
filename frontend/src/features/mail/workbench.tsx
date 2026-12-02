@@ -18,6 +18,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys, identityKeys, mailKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
@@ -25,7 +26,7 @@ import { MailSearch } from './mail-search'
 import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
 import { useLocalDate } from './use-local-date'
 import { ConversationView, SingleModeThreadBar } from './conversation-view'
-import type { SavedThreadUiState, ThreadMode } from './conversation-state'
+import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
 import { EmailView, RemoveLocalCopyDialog } from './email-view'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
@@ -96,7 +97,7 @@ const NO_IDS: string[] = []
 const CONTACT_EXCLUDED_ROLES: FolderRole[] = ['junk', 'trash']
 
 /** What was opened, and which server of its account it came from at that moment. */
-type OpenedState = OpenedEmail & { source: string | null }
+type OpenedState = OpenedEmail & { source: string | null; swipeAction?: SwipeReaderAction }
 
 /**
  * One sender's mail, drilled into from a list. It sits on top of the mailbox
@@ -201,6 +202,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const listWidth = clampListWidth(settingsQuery.data?.settings.layout.listWidth ?? LIST_DEFAULT)
@@ -592,10 +594,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
   useEffect(() => { openedRef.current = openedState }, [openedState])
-  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts })
+  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts })
   useEffect(() => {
-    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts }
-  }, [rawThreadPage, threadSession, threaded, threadMode, entryMessage, accounts])
+    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts }
+  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
     const {
@@ -603,6 +605,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       threadSession: currentSession,
       threaded: isThreaded,
       threadMode: currentMode,
+      threadOrder: currentOrder,
       entryLocalOnly,
       accounts: currentAccounts,
     } = threadStateRef.current
@@ -617,8 +620,14 @@ export function Workbench({ client }: { client: MailxClient }) {
       )
       if (remaining.length > 0) {
         if (advanceAfter.current?.id === email.id) advanceAfter.current = null
-        const index = currentPage.messages.findIndex((message) => message.id === email.id)
-        const neighbor = index >= 0 ? (remaining[index] ?? remaining[remaining.length - 1]) : remaining[remaining.length - 1]
+        // Focus the card that follows the removed one in the reader, whichever end is newest.
+        const neighbor = neighborAfterRemoval(
+          currentPage.messages,
+          email.id,
+          (messageId) => lostInSession.current.has(messageId),
+          currentOrder,
+        )
+        if (!neighbor) return
         const nextPage = { ...currentPage, messages: remaining }
         if (currentSession.anchorId === email.id) {
           // Migrate conversation anchor to a surviving sibling without changing sessionId.
@@ -905,10 +914,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setThreadSession(null)
   }, [])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: { id: string; accountId: string }) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
     leaveInlineFor()
     keepListed(email.id)
-    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId) })
+    setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
@@ -1278,7 +1287,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           )}</ReaderAddons>
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
-          <div className="min-h-0 flex-1 bg-muted/40" />
+          <div className="min-h-0 flex-1 bg-mail-list" />
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
@@ -1296,7 +1305,9 @@ export function Workbench({ client }: { client: MailxClient }) {
             panelRef={listPanel}
             defaultSize={listWidth}
             minSize={LIST_MIN}
-            className="bg-muted/40"
+            // Dedicated opaque compositing layer so reader mount/iframe/animation
+            // churn inside the shared Island does not flip list font smoothing on 1x macOS displays.
+            className="isolate bg-mail-list [contain:layout_paint] [transform:translateZ(0)]"
             tabIndex={singlePane ? -1 : undefined}
             inert={listHidden || undefined}
             aria-hidden={listHidden || undefined}
@@ -1365,6 +1376,19 @@ export function Workbench({ client }: { client: MailxClient }) {
               weekStartsOn={weekStartsOn}
               onFilterChange={setFilter}
               onSelect={openEmail}
+              swipe={inboxView && settingsQuery.data ? {
+                swipeLeft: settingsQuery.data.settings.mail.swipeLeft,
+                swipeRight: settingsQuery.data.settings.mail.swipeRight,
+                onReaderAction: (email, action) => {
+                  if (action === 'aiTranslate' && settingsQuery.data.settings.translation.provider !== 'ai') {
+                    toast.info(t('mail:swipeAiProvider'))
+                    openTranslationSettings()
+                  } else if (action === 'summary' && (!assistant.usable || settingsQuery.data.settings.assistant.excludedAccounts.includes(email.accountId))) {
+                    toast.info(t('mail:swipeSummarySetup'))
+                    setSettings({ section: 'ai' })
+                  } else openEmail(email, action)
+                },
+              } : undefined}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onArchive={(email, archive) => void archiveEmail(email, archive)}
               onDelete={deleteEmail.request}
@@ -1414,6 +1438,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
+            className="isolate bg-background [contain:layout_paint]"
             onResize={() => {
               if (singlePane) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
@@ -1474,6 +1499,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               folders={folders}
               client={client}
               downloadQueue={bodyDownloadQueue}
+              threadOrder={threadOrder}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               savedState={savedThreadStates.current.get(threadSession.sessionId)}
@@ -1552,6 +1578,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         slots={addons}
         client={client}
         email={opened ? body.email : null}
+        swipeRequest={mailView && !readerHidden && !selecting && !inlineShown && opened?.id === body.email?.summary.id ? opened : null}
         codesReader={opened && !readerHidden && !selecting && mailView ? body.email?.summary ?? null : null}
         sourceIdentity={sourceIdentity}
         onCodeHidden={letGo}

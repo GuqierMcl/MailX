@@ -244,6 +244,8 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             }),
     );
     let window = builder.build()?;
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    crate::trackpad::attach(&window);
     watch_state(&window);
     crate::compose::watch_close(&window);
     crate::lifecycle::mark_main_created(app);

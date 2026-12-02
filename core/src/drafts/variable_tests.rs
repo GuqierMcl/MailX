@@ -91,15 +91,16 @@ async fn known_values_fill_in_and_recipients_wait_for_a_recipient() {
         draft.body_html.contains("data-mailx-var=\"recipientName\""),
         "still pending"
     );
-    assert!(draft.body_html.contains("data-mailx-filled"));
+    assert!(draft.body_html.contains("data-mailx-value=\"上次那封\""));
     assert!(draft.is_untouched());
     assert!(draft.is_blank());
 
     // Adding a recipient fills it in; the draft still counts as untouched.
     let draft = with_to(&f, &draft, vec![who(Some("张三"), "zhang@example.org")]);
-    assert!(
-        !draft.body_html.contains("data-mailx-var"),
-        "{}",
+    assert_eq!(
+        draft.body_html.matches("data-mailx-var=").count(),
+        draft.body_html.matches("data-mailx-value=").count(),
+        "nothing waits any more: {}",
         draft.body_html
     );
     assert!(
@@ -176,7 +177,12 @@ async fn replies_fill_the_original_message() {
         "{}",
         reply.body_html
     );
-    assert!(!reply.body_html.contains("data-mailx-var"));
+    assert_eq!(
+        reply.body_html.matches("data-mailx-var=").count(),
+        reply.body_html.matches("data-mailx-value=").count(),
+        "{}",
+        reply.body_html
+    );
 }
 
 fn stage(f: &Fixture, name: &str, bytes: &[u8]) -> crate::StagedTemplateAttachment {
@@ -389,4 +395,329 @@ async fn my_name_and_address_follow_the_alias_the_draft_sends_from() {
         "{}",
         primary.body_text
     );
+}
+
+#[tokio::test]
+async fn applying_again_refills_values_for_a_new_sender_and_new_recipients() {
+    let f = fixture(&[plain("x")]);
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({"senderName": "Sales Desk"}),
+    );
+    let body = format!(
+        "<p>{} / {}</p>",
+        var("recipientName", None),
+        var("myEmail", None)
+    );
+    let state = save_with(&f, request("Hello", "From {{myEmail}}", body));
+    let template_id = state.templates[0].id.clone();
+    let draft = start(&f, &template_id, vec![who(Some("Zhang"), "z@x.invalid")]);
+    assert_eq!(draft.subject, "From fixture@example.invalid");
+    assert!(draft.is_untouched());
+
+    // The composer saves the new sender and recipient first, then applies the
+    // same template again while nothing is written (sending.md 17.10).
+    let moved = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            sender_address: Some(Some("sales@example.invalid".into())),
+            expected_revision: draft.revision,
+            account_id: None,
+            to: vec![who(Some("Li"), "li@x.invalid")],
+            cc: vec![],
+            bcc: vec![],
+            subject: draft.subject.clone(),
+            body_html: draft.body_html.clone(),
+        })
+        .unwrap();
+    assert!(moved.is_untouched(), "a sender or recipient is not an edit");
+    let again = f
+        .core
+        .draft_apply_template(crate::ApplyDraftTemplateRequest {
+            draft_id: moved.id.clone(),
+            expected_revision: moved.revision,
+            template_id: Some(template_id),
+        })
+        .unwrap();
+    assert_eq!(
+        again.subject, "From sales@example.invalid",
+        "an untouched subject is the template's, even filled for another sender"
+    );
+    assert!(
+        again.body_text.contains("Li / sales@example.invalid"),
+        "{}",
+        again.body_text
+    );
+    assert!(again.is_untouched());
+}
+
+fn edit_body(f: &Fixture, draft: &Draft, body_html: String) -> Draft {
+    f.core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            sender_address: None,
+            expected_revision: draft.revision,
+            account_id: None,
+            to: draft.to.clone(),
+            cc: vec![],
+            bcc: vec![],
+            subject: draft.subject.clone(),
+            body_html,
+        })
+        .unwrap()
+}
+
+fn switch_sender(f: &Fixture, draft: &Draft, address: &str) -> Draft {
+    f.core
+        .draft_update(UpdateDraftRequest {
+            id: draft.id.clone(),
+            sender_address: Some(Some(address.into())),
+            expected_revision: draft.revision,
+            account_id: None,
+            to: draft.to.clone(),
+            cc: vec![],
+            bcc: vec![],
+            subject: draft.subject.clone(),
+            body_html: draft.body_html.clone(),
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_filled_value_follows_new_recipients_until_the_user_edits_it() {
+    let f = fixture(&[plain("x")]);
+    let body = format!("<p>{}，您好</p>", var("recipientName", Some("各位")));
+    let state = save_with(&f, request("Hi", "", body));
+    let template_id = state.templates[0].id.clone();
+    let draft = start(
+        &f,
+        &template_id,
+        vec![who(Some("张三"), "z@example.invalid")],
+    );
+    assert!(
+        draft.body_html.contains("data-mailx-value=\"张三\""),
+        "{}",
+        draft.body_html
+    );
+    assert!(draft.is_untouched());
+
+    // A new recipient: the value follows, and the draft is still the app's.
+    let draft = with_to(&f, &draft, vec![who(Some("李四"), "li@example.invalid")]);
+    assert!(
+        draft.body_html.contains("data-mailx-value=\"李四\""),
+        "{}",
+        draft.body_html
+    );
+    assert!(!draft.body_html.contains("张三"), "{}", draft.body_html);
+    assert!(draft.is_untouched(), "the app filled it, not the user");
+
+    // Once the user edits the value, it is theirs.
+    let edited = edit_body(&f, &draft, draft.body_html.replace(">李四<", ">李总<"));
+    assert!(edited.body_html.contains("李总"), "{}", edited.body_html);
+    assert!(
+        !edited.body_html.contains("data-mailx-value"),
+        "{}",
+        edited.body_html
+    );
+    assert!(!edited.is_untouched());
+    let draft = with_to(&f, &edited, vec![who(Some("王五"), "w@example.invalid")]);
+    assert!(
+        draft.body_html.contains("李总"),
+        "the user's value stays: {}",
+        draft.body_html
+    );
+    assert!(!draft.body_html.contains("王五"), "{}", draft.body_html);
+}
+
+#[tokio::test]
+async fn my_name_and_address_follow_a_new_sender_in_an_edited_draft() {
+    let f = fixture(&[plain("x")]);
+    save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({"senderName": "Sales Desk"}),
+    );
+    let body = format!(
+        "<p>{}</p><p>{}</p>",
+        var("myName", None),
+        var("myEmail", None)
+    );
+    let state = save_with(&f, request("Hi", "", body));
+    let draft = start(&f, &state.templates[0].id, vec![]);
+    assert!(
+        draft
+            .body_html
+            .contains("data-mailx-value=\"fixture@example.invalid\""),
+        "{}",
+        draft.body_html
+    );
+
+    // The user writes something, so the template no longer replaces the draft.
+    let draft = edit_body(&f, &draft, format!("<p>我写的</p>{}", draft.body_html));
+    assert!(!draft.is_untouched());
+
+    // The filled values still follow the sender.
+    let draft = switch_sender(&f, &draft, "sales@example.invalid");
+    assert!(
+        draft
+            .body_html
+            .contains("data-mailx-value=\"sales@example.invalid\""),
+        "{}",
+        draft.body_html
+    );
+    assert!(
+        draft.body_html.contains("Sales Desk"),
+        "{}",
+        draft.body_html
+    );
+    assert!(!draft.body_html.contains("fixture@example.invalid"));
+    assert!(draft.body_html.contains("我写的"));
+    assert!(
+        draft.body_text.contains("Sales Desk") && draft.body_text.contains("sales@example.invalid"),
+        "{}",
+        draft.body_text
+    );
+}
+
+#[tokio::test]
+async fn clearing_the_recipients_returns_the_value_to_a_chip() {
+    let f = fixture(&[plain("x")]);
+    let body = format!("<p>{}，您好</p>", var("recipientName", Some("各位")));
+    let state = save_with(&f, request("Hi", "", body));
+    let draft = start(
+        &f,
+        &state.templates[0].id,
+        vec![who(Some("张三"), "z@example.invalid")],
+    );
+    assert!(draft.body_html.contains("data-mailx-value=\"张三\""));
+
+    let draft = with_to(&f, &draft, vec![]);
+    assert!(
+        draft.body_html.contains("data-mailx-var=\"recipientName\"")
+            && !draft.body_html.contains("data-mailx-value"),
+        "{}",
+        draft.body_html
+    );
+    assert!(
+        draft.body_html.contains("data-fallback=\"各位\""),
+        "{}",
+        draft.body_html
+    );
+    assert!(
+        draft.body_text.contains("各位，您好"),
+        "{}",
+        draft.body_text
+    );
+}
+
+#[tokio::test]
+async fn today_keeps_what_it_was_given() {
+    let f = fixture(&[plain("x")]);
+    let body = format!("<p>{}</p>", var("today", None));
+    let state = save_with(&f, request("Hi", "", body));
+    let draft = start(
+        &f,
+        &state.templates[0].id,
+        vec![who(Some("张三"), "z@example.invalid")],
+    );
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    assert!(
+        draft
+            .body_html
+            .contains(&format!("data-mailx-value=\"{today}\"")),
+        "{}",
+        draft.body_html
+    );
+    let draft = with_to(&f, &draft, vec![who(Some("李四"), "li@example.invalid")]);
+    assert!(
+        draft
+            .body_html
+            .contains(&format!("data-mailx-value=\"{today}\"")),
+        "{}",
+        draft.body_html
+    );
+}
+
+#[tokio::test]
+async fn sent_mail_carries_only_the_values() {
+    let f = fixture(&[plain("x")]);
+    let body = format!(
+        "<p>{}，您好</p><p>{}</p>",
+        var("recipientName", Some("各位")),
+        var("today", None)
+    );
+    let state = save_with(&f, request("Hi", "", body));
+    let draft = start(
+        &f,
+        &state.templates[0].id,
+        vec![who(Some("张三"), "z@example.invalid")],
+    );
+    let html = crate::drafts::body::email_document(&draft.body_html);
+    assert!(html.contains("张三，您好"), "{html}");
+    assert!(!html.contains("data-mailx"), "{html}");
+    assert!(!html.contains("data-fallback"), "{html}");
+    assert!(
+        draft.body_text.contains("张三，您好"),
+        "{}",
+        draft.body_text
+    );
+}
+
+#[tokio::test]
+async fn saving_a_draft_as_a_template_keeps_its_variables() {
+    let f = fixture(&[plain("x")]);
+    let body = format!(
+        "<p>{}，您好，我是 {}。</p>",
+        var("recipientName", Some("各位")),
+        var("myName", None)
+    );
+    let state = save_with(&f, request("Hi", "", body));
+    let draft = start(
+        &f,
+        &state.templates[0].id,
+        vec![who(Some("张三"), "z@example.invalid")],
+    );
+    let saved = f
+        .core
+        .save_template_from_draft(SaveTemplateFromDraftRequest {
+            draft_id: draft.id.clone(),
+            name: "Saved".into(),
+            include_attachments: false,
+        })
+        .unwrap();
+    let template = saved.templates.iter().find(|t| t.name == "Saved").unwrap();
+    assert!(
+        template
+            .body_html
+            .contains("data-mailx-var=\"recipientName\""),
+        "{}",
+        template.body_html
+    );
+    assert!(
+        !template.body_html.contains("data-mailx-value"),
+        "{}",
+        template.body_html
+    );
+    assert!(
+        !template.body_html.contains("张三"),
+        "{}",
+        template.body_html
+    );
+    let keys: Vec<&str> = template.variables.iter().map(|v| v.key()).collect();
+    assert_eq!(keys, ["recipientName", "myName"]);
+
+    // The new template asks again when it is applied.
+    let next = start(
+        &f,
+        &template.id,
+        vec![who(Some("王五"), "w@example.invalid")],
+    );
+    assert!(
+        next.body_html.contains("data-mailx-value=\"王五\""),
+        "{}",
+        next.body_html
+    );
+    assert!(!next.body_html.contains("张三"));
 }

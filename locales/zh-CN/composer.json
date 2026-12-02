@@ -443,6 +443,8 @@
       "originalSender": "王五",
       "originalSubject": "项目进展",
       "originalDate": "2026-12-01 09:30"
-    }
+    },
+    "followsRecipient": "随收件人更新，改过之后不再自动更新",
+    "followsSender": "随发件人更新，改过之后不再自动更新"
   }
 }

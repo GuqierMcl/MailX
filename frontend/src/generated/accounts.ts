@@ -685,6 +685,8 @@ export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
+export type ThreadOrder = "oldestFirst" | "newestFirst";
+
 export type AppearanceSettings = { theme: ThemeMode,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -697,7 +699,11 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+/**
+ * Which end of a conversation shows the newest message.
+ */
+threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type RemoteImagePolicy = "ask" | "automatic" | "never";
 
@@ -872,6 +878,8 @@ singleKeyShortcuts: boolean,
  */
 startupView: StartupView, };
 
+export type SwipeAction = "none" | "read" | "archive" | "delete" | "star" | "summary" | "aiTranslate";
+
 export type MailSettings = {
 /**
  * Copy newly arrived, unambiguous verification codes to the system clipboard.
@@ -890,7 +898,15 @@ syncWindow: SyncWindow,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */
-detectActionItems: boolean, };
+detectActionItems: boolean,
+/**
+ * Action for a left swipe on an inbox message. Defaults to archive.
+ */
+swipeLeft: SwipeAction,
+/**
+ * Action for a right swipe on an inbox message. Defaults to toggling read status.
+ */
+swipeRight: SwipeAction, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 

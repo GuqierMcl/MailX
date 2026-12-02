@@ -69,6 +69,16 @@ impl TemplateVariable {
     pub(crate) fn allowed_in_subject(self) -> bool {
         matches!(self, Self::MyName | Self::MyEmail | Self::Today)
     }
+
+    /// Whether the value follows the recipients or the sender, so a draft
+    /// fills it again when they change. The rest (today, the original
+    /// message) are fixed once set.
+    pub(crate) fn refreshes(self) -> bool {
+        matches!(
+            self,
+            Self::RecipientName | Self::RecipientEmail | Self::MyName | Self::MyEmail
+        )
+    }
 }
 
 /// A fallback as stored: one line, trimmed, at most `MAX_FALLBACK_CHARS`.
@@ -209,13 +219,29 @@ pub(crate) fn is_filled_span(element: ElementRef<'_>) -> bool {
     element.value().name() == "span" && element.value().attr("data-mailx-filled").is_some()
 }
 
-/// Whether `html` holds a variable that is still waiting for its value.
-pub(crate) fn has_variables(html: &str) -> bool {
-    html.contains("data-mailx-var")
-        && Html::parse_fragment(html)
-            .tree
-            .nodes()
-            .any(|node| ElementRef::wrap(node).and_then(variable_of).is_some())
+/// A variable span whose value the app filled in:
+/// `<span data-mailx-var="key" data-mailx-value="…">value</span>`. Its text is
+/// the recorded value. An edit makes the two differ, and normalization then
+/// turns the span back into ordinary text.
+pub(crate) fn filled_value_of(element: ElementRef<'_>) -> Option<(TemplateVariable, String)> {
+    if element.value().name() != "span" {
+        return None;
+    }
+    let variable = TemplateVariable::parse(element.value().attr("data-mailx-var")?)?;
+    let value = element.value().attr("data-mailx-value")?.to_owned();
+    Some((variable, value))
+}
+
+/// Whether `element` is a variable span the app still owns: a chip waiting for
+/// its value, or a filled value whose text is unchanged.
+pub(crate) fn app_variable(element: ElementRef<'_>) -> bool {
+    match variable_of(element) {
+        Some(_) => match filled_value_of(element) {
+            Some((_, value)) => element.text().collect::<String>() == value,
+            None => true,
+        },
+        None => false,
+    }
 }
 
 /// The variables `html` uses, each once, in order.
@@ -234,9 +260,31 @@ pub(crate) fn variables_in(html: &str) -> Vec<TemplateVariable> {
     found
 }
 
-/// Replaces every variable whose value is known. The input is normalized
-/// draft HTML; the caller normalizes the result again.
+/// Applies variables to normalized draft or template HTML. A variable whose
+/// value is known becomes `<span data-mailx-var="key" data-mailx-value="…">`;
+/// one still unknown stays a chip. A value that follows the recipient or the
+/// sender is filled again with the new value, and goes back to a chip when it
+/// has none (the recipients were cleared). Other values keep what they were
+/// given. The caller normalizes the result again.
 pub(crate) fn fill(html: &str, values: &VariableValues) -> String {
+    transform(html, Mode::Fill(values))
+}
+
+/// Turns the values a draft carries back into variables, for "save as
+/// template": applying that template asks for them again.
+pub(crate) fn to_template(html: &str) -> String {
+    if !html.contains("data-mailx-value") {
+        return html.to_owned();
+    }
+    transform(html, Mode::Template)
+}
+
+enum Mode<'a> {
+    Fill(&'a VariableValues),
+    Template,
+}
+
+fn transform(html: &str, mode: Mode<'_>) -> String {
     if !html.contains("data-mailx-var") {
         return html.to_owned();
     }
@@ -248,10 +296,10 @@ pub(crate) fn fill(html: &str, values: &VariableValues) -> String {
         match ElementRef::wrap(child) {
             Some(element) if element.value().name() == "html" => {
                 for inner in child.children() {
-                    write(inner, values, &mut out);
+                    write(inner, &mode, &mut out);
                 }
             }
-            _ => write(child, values, &mut out),
+            _ => write(child, &mode, &mut out),
         }
     }
     out
@@ -259,44 +307,119 @@ pub(crate) fn fill(html: &str, values: &VariableValues) -> String {
 
 const VOID: &[&str] = &["br", "img"];
 
-fn write(node: NodeRef<'_, Node>, values: &VariableValues, out: &mut String) {
+fn write(node: NodeRef<'_, Node>, mode: &Mode<'_>, out: &mut String) {
     match node.value() {
         Node::Text(text) => escape(&text.text, out),
-        Node::Element(element) => {
-            let Some(element_ref) = ElementRef::wrap(node) else {
+        Node::Element(_) => {
+            let Some(element) = ElementRef::wrap(node) else {
                 return;
             };
-            if let Some((variable, fallback)) = variable_of(element_ref)
-                && let Resolution::Text(text) = resolve(variable, fallback.as_deref(), values)
-            {
-                if !text.is_empty() {
-                    out.push_str("<span data-mailx-filled=\"\">");
-                    escape(&text, out);
-                    out.push_str("</span>");
+            match variable_of(element) {
+                Some((variable, fallback)) => {
+                    write_variable(element, node, variable, fallback, mode, out)
                 }
-                return;
+                None => write_element(element, node, mode, out),
             }
-            out.push('<');
-            out.push_str(element.name());
-            for (name, value) in element.attrs() {
-                out.push(' ');
-                out.push_str(name);
-                out.push_str("=\"");
-                escape(value, out);
-                out.push('"');
-            }
-            out.push('>');
-            if VOID.contains(&element.name()) {
-                return;
-            }
-            for child in node.children() {
-                write(child, values, out);
-            }
-            out.push_str("</");
-            out.push_str(element.name());
-            out.push('>');
         }
         _ => {}
+    }
+}
+
+fn write_element(
+    element: ElementRef<'_>,
+    node: NodeRef<'_, Node>,
+    mode: &Mode<'_>,
+    out: &mut String,
+) {
+    let name = element.value().name();
+    out.push('<');
+    out.push_str(name);
+    for (attribute, value) in element.value().attrs() {
+        out.push(' ');
+        out.push_str(attribute);
+        out.push_str("=\"");
+        escape(value, out);
+        out.push('"');
+    }
+    out.push('>');
+    if VOID.contains(&name) {
+        return;
+    }
+    for child in node.children() {
+        write(child, mode, out);
+    }
+    out.push_str("</");
+    out.push_str(name);
+    out.push('>');
+}
+
+fn write_variable(
+    element: ElementRef<'_>,
+    node: NodeRef<'_, Node>,
+    variable: TemplateVariable,
+    fallback: Option<String>,
+    mode: &Mode<'_>,
+    out: &mut String,
+) {
+    let recorded = element.value().attr("data-mailx-value");
+    let Mode::Fill(values) = mode else {
+        // A template asks for its values again when it is applied.
+        match recorded {
+            Some(_) => emit_pending(variable, fallback.as_deref(), out),
+            None => write_element(element, node, mode, out),
+        }
+        return;
+    };
+    // A value that follows nothing keeps what it was given, formatting and all.
+    if recorded.is_some() && !variable.refreshes() {
+        write_element(element, node, mode, out);
+        return;
+    }
+    match resolve(variable, fallback.as_deref(), values) {
+        Resolution::Pending => {
+            if recorded.is_some() {
+                // The recipients are gone: the value waits again.
+                emit_pending(variable, fallback.as_deref(), out);
+            } else {
+                write_element(element, node, mode, out);
+            }
+        }
+        Resolution::Text(text) if text.is_empty() => {}
+        Resolution::Text(text) => {
+            if recorded == Some(text.as_str()) {
+                write_element(element, node, mode, out);
+            } else {
+                emit_filled(variable, fallback.as_deref(), &text, out);
+            }
+        }
+    }
+}
+
+fn emit_filled(variable: TemplateVariable, fallback: Option<&str>, text: &str, out: &mut String) {
+    out.push_str("<span data-mailx-var=\"");
+    out.push_str(variable.key());
+    out.push_str("\" data-mailx-value=\"");
+    escape(text, out);
+    out.push('"');
+    emit_fallback(fallback, out);
+    out.push('>');
+    escape(text, out);
+    out.push_str("</span>");
+}
+
+fn emit_pending(variable: TemplateVariable, fallback: Option<&str>, out: &mut String) {
+    out.push_str("<span data-mailx-var=\"");
+    out.push_str(variable.key());
+    out.push('"');
+    emit_fallback(fallback, out);
+    out.push_str("></span>");
+}
+
+fn emit_fallback(fallback: Option<&str>, out: &mut String) {
+    if let Some(fallback) = fallback {
+        out.push_str(" data-fallback=\"");
+        escape(fallback, out);
+        out.push('"');
     }
 }
 
@@ -394,7 +517,10 @@ mod tests {
             "{pending}"
         );
         let one = fill(&html, &values(vec![who(Some("张三"), "z@x.cn")]));
-        assert_eq!(one, "<p><span data-mailx-filled=\"\">张三</span></p>");
+        assert_eq!(
+            one,
+            "<p><span data-mailx-var=\"recipientName\" data-mailx-value=\"张三\" data-fallback=\"各位\">张三</span></p>"
+        );
         let three = fill(
             &html,
             &values(vec![
@@ -429,7 +555,7 @@ mod tests {
         let mut v = values(vec![]);
         assert_eq!(
             fill(&html, &v),
-            "<p><span data-mailx-filled=\"\">那封邮件</span></p>"
+            "<p><span data-mailx-var=\"originalSubject\" data-mailx-value=\"那封邮件\" data-fallback=\"那封邮件\">那封邮件</span></p>"
         );
         v.original = Some(OriginalValues {
             sender: "Bo".into(),
