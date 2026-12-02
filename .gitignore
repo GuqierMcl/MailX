@@ -55,7 +55,10 @@
 .kilo/
 .windsurf/
 .continue/
-.agents/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/release/
 .cursor/
 .zcode/
 .codegraph/
