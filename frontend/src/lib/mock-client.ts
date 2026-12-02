@@ -53,7 +53,7 @@ import { createMockAssistant } from '@/lib/mock-assistant'
 import { createMockConversations } from '@/lib/mock-conversations'
 import { matchEmail, parseSearchTerms } from '@/lib/mock-search'
 import { isValidAddress } from '@/features/composer/address-parse'
-import { isValidIdentityAddress, pickRecipientIdentity, resolveSenderIdentity, withoutSenderTag } from '@/lib/sender-identities'
+import { aliasCredentialIssue, isValidIdentityAddress, pickRecipientIdentity, resolveSenderIdentity, withoutSenderTag } from '@/lib/sender-identities'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -166,7 +166,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const notFound = () => new MailxClientError(missing)
   const sendStepMs = options.sendStepMs ?? 600
   const defaultSentFolder = (accountId: string) => folders.find((folder) => folder.accountId === accountId && folder.role === 'sent' && folder.selectable)?.id ?? null
-  const outbox = createMockOutbox(sendStepMs, (item) => !!resolveSenderIdentity(currentIdentities(), item.accountId, item.senderEmailAddress),
+  const outbox = createMockOutbox(sendStepMs, (item) => {
+    const identity = resolveSenderIdentity(currentIdentities(), item.accountId, item.senderEmailAddress)
+    if (!identity) return 'accountChanged'
+    return identity.smtp ? aliasCredentialIssue(identity.smtp) : null
+  },
     defaultSentFolder, (accountId) => sentCopiesListeners.forEach((listener) => listener({ accountId })))
   const drafts = new Map<string, Draft>()
   // Aliases (identities.md); the primary address is each account's own.
@@ -2913,7 +2917,7 @@ type QueueInput = {
  * imitates the core's state machine for designing the UI. Nothing is sent, and
  * the replies and message ids are visibly synthetic.
  */
-function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => boolean,
+function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => string | null,
   defaultSentFolder: (accountId: string) => string | null, copyChanged: (accountId: string) => void) {
   const items = new Map<string, OutboxItem>()
   const byMutation = new Map<string, string>()
@@ -3072,8 +3076,9 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
   function begin(id: string) {
     const item = items.get(id)
     if (!item || item.state !== 'queued') return
-    if (!ownsSender(item)) {
-      item.error = { reason: 'accountChanged', smtpCode: null, text: null, rejected: [] }
+    const reason = senderIssue(item)
+    if (reason) {
+      item.error = { reason, smtpCode: null, text: null, rejected: [] }
       set(item, 'failed')
       api.onFailed?.(item)
       return

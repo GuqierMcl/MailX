@@ -39,6 +39,7 @@ pub(crate) struct Script {
     /// Mechanisms advertised in EHLO; empty advertises no AUTH at all.
     pub auth: Vec<&'static str>,
     pub password: &'static str,
+    pub reject_with_auth_echo: bool,
     pub size: Option<u64>,
     /// Canned replies replacing the normal answer at a stage.
     pub replies: HashMap<Stage, &'static str>,
@@ -66,6 +67,7 @@ impl Script {
             offer_starttls: true,
             auth: vec!["PLAIN", "LOGIN"],
             password: "hunter2",
+            reject_with_auth_echo: false,
             size: None,
             replies: HashMap::new(),
             reject_rcpt: Vec::new(),
@@ -287,6 +289,22 @@ async fn run(socket: Box<dyn Duplex>, script: Script, seen: Seen) -> std::io::Re
         } else if upper.starts_with("AUTH") {
             if script.stall == Some(Stage::Auth) {
                 stall().await;
+            }
+            if script.reject_with_auth_echo {
+                let encoded = if upper == "AUTH LOGIN" {
+                    say(&mut socket, "334 VXNlcm5hbWU6\r\n").await?;
+                    let _ = read_line(&mut socket).await?;
+                    say(&mut socket, "334 UGFzc3dvcmQ6\r\n").await?;
+                    read_line(&mut socket).await?.unwrap_or_default()
+                } else {
+                    command.split_whitespace().nth(2).unwrap_or_default().into()
+                };
+                say(
+                    &mut socket,
+                    &format!("454 4.7.0 rejected [{}]\r\n", encoded.trim()),
+                )
+                .await?;
+                continue;
             }
             let credentials = if upper.starts_with("AUTH PLAIN ") {
                 let token = command["AUTH PLAIN ".len()..].trim();

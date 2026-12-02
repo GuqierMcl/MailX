@@ -136,7 +136,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `accounts_refresh_sync` 只唤醒正常任务，不重启因服务商策略或认证 / 凭据问题停止的账号，不涉及发送重试；accepted 为 false 时不表示邮箱没有新邮件。`show_in_app` 给 `draftId` 时复用宿主写信窗口并固定为已有草稿模式，先检查范围，打开失败返回 unavailable。
 
-`mailx_outbox_read` 及其他返回发件箱项的工具提供 `copyStatus`（`notNeeded`、`pending`、`written`、`failed`）和可选的固定原因 `copyError`。待写或写入失败的已接受邮件也会出现在默认列表中，发送状态仍是 `accepted`。工具只能读取副本进度；重试由用户在主窗口发起。
+`mailx_outbox_read` 及其他返回发件箱项的工具提供 `copyStatus`（`notNeeded`、`pending`、`written`、`failed`）和可选的固定原因 `copyError`。待写或写入失败的已接受邮件也会出现在默认列表中，发送状态仍是 `accepted`。工具只能读取副本进度；重试由用户在主窗口发起。同名文件夹重建会返回 `folderUnavailable`。同步收到相同 Message-ID 的来信不会改变待写或失败的副本状态。
 
 直接发信统一使用 `mailx_outbox_send`，以 `action` 区分首次发送和已有任务重试。无需逐封 UI 确认，也不接受 `confirmed` 或调用方身份参数。首次发送必须带草稿版本与 UUID 幂等键，宿主提供撤销窗口；`unknown` 不自动重发。发件箱分页、附件路径与完整规则见[发送与附件工具](../architecture/mail-send-tools.md)。
 

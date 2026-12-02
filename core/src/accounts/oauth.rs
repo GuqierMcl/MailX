@@ -630,7 +630,7 @@ pub(crate) fn authorization_route(route: &RouteInput) -> Result<crate::net::NetR
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::secrets::test_support::MemorySecrets;
     use serde_json::json;
@@ -701,6 +701,28 @@ mod tests {
             .create_oauth(request(), verified("stable-subject"), registration())
             .unwrap();
         (dir, service, account, secrets)
+    }
+
+    pub(crate) async fn account_for_smtp(
+        core: &crate::MailxCore,
+        port: u16,
+        token: &'static str,
+    ) -> Account {
+        let (token_port, _server) = super::super::oauth_e2e_tests::refresh_server(token).await;
+        let mut registration = registration();
+        registration.token_endpoint = format!("http://127.0.0.1:{token_port}/token")
+            .parse()
+            .unwrap();
+        registration.mail_policy.smtp.host = "localhost".into();
+        registration.mail_policy.smtp.port = port;
+        let authorization = verified("stable-subject");
+        let mut request = request();
+        let (imap, smtp) = registration.mail_connections(&authorization.binding.mailbox);
+        request.config.connection = MailConnection::ImapSmtp { imap, smtp };
+        core.accounts()
+            .unwrap()
+            .create_oauth(request, authorization, registration)
+            .unwrap()
     }
     fn route_input(route: serde_json::Value) -> RouteInput {
         serde_json::from_value(route).unwrap()
@@ -1117,11 +1139,13 @@ mod tests {
             })
             .unwrap();
         let later = now + chrono::Duration::seconds(1);
-        let independent = queued(&mut service, &account, later);
         let grant_key = service.storage.load(&account.id).unwrap().profiles[0]
             .secret_ref
             .clone();
         secrets.delete(&grant_key).unwrap();
+        // A new draft using the alias can still enter the queue after the
+        // account's OAuth credential has become unavailable.
+        let independent = queued(&mut service, &account, later);
         assert!(matches!(
             service.oauth_send_admission(&account.id, later).unwrap(),
             SendAdmission::Blocked("authorizationRequired")

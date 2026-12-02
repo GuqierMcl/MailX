@@ -242,7 +242,7 @@ pub(super) fn reconcile_sent_copies(
 ) -> Result<usize, AppError> {
     let pending: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM outbox WHERE account_id = ?1 AND state = 'accepted'
-         AND server_copy_message_id IS NULL AND (?2 IS NULL OR copy_folder_id = ?2
+         AND copy_status IN ('notNeeded','written') AND server_copy_message_id IS NULL AND (?2 IS NULL OR copy_folder_id = ?2
              OR (copy_folder_id IS NULL AND copy_status = 'notNeeded'
                  AND EXISTS(SELECT 1 FROM folders WHERE id = ?2 AND role = 'sent'))))",
         params![account_id, folder_id],
@@ -264,6 +264,7 @@ pub(super) fn reconcile_sent_copies(
         let mut select = tx.prepare_cached(
             "SELECT o.id FROM outbox o
              WHERE o.account_id = ?1 AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
+             AND o.copy_status IN ('notNeeded','written')
              AND EXISTS (
                SELECT 1 FROM messages m
                JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
@@ -272,7 +273,10 @@ pub(super) fn reconcile_sent_copies(
                JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                WHERE m.account_id = o.account_id AND (?3 IS NULL OR m.folder_id = ?3)
                  AND f.selectable = 1 AND f.role NOT IN ('junk','trash')
-                 AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id)
+                 AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
+                      OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND a.mail_backend='ews'))
+                 AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
+                 AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
                  AND (f.id = o.copy_folder_id OR
                       (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
                  AND m.remote_state = 'present'
@@ -565,6 +569,9 @@ impl Storage {
                 target.folder, target.source, super::enum_name(&target.status)?, target.error,
             ],
         )?;
+        if target.status == crate::SentCopyStatus::Pending {
+            Self::freeze_copy_mailbox(&tx, new.id)?;
+        }
         if let Some(draft_id) = new.draft_id {
             // A re-queue supersedes this draft's earlier failed or canceled tries.
             release_snapshots(&tx, draft_id, &now)?;
@@ -572,6 +579,20 @@ impl Storage {
         let item = item_in(&tx, new.id)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Called inside the transaction that assigned the local destination ID.
+    pub(crate) fn freeze_copy_mailbox(db: &rusqlite::Connection, id: &str) -> Result<(), AppError> {
+        db.execute(
+            "UPDATE outbox SET (copy_remote_name, copy_target_uid_validity) = (
+               SELECT f.remote_name, COALESCE(NULLIF(f.uid_validity,0), NULLIF(c.uid_validity,0))
+               FROM folders f LEFT JOIN folder_sync_cursors c ON c.folder_id=f.id
+               WHERE f.id=outbox.copy_folder_id AND f.account_id=outbox.account_id
+                 AND f.mailbox_source_id=outbox.copy_source_id)
+             WHERE id=?1 AND copy_remote_name IS NULL",
+            [id],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn outbox_read(&self, id: &str) -> Result<OutboxItem, AppError> {
@@ -596,7 +617,7 @@ impl Storage {
             params![account_id, item_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        if !same_source {
+        if selected && !same_source {
             return Err(AppError::new(ErrorCode::SenderUnavailable));
         }
         if selected && remote.is_none() {
@@ -1093,11 +1114,13 @@ impl Storage {
             "INSERT INTO outbox (id, draft_id, account_id, client_mutation_id, queue_canonical,
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
                 recipient_count, state, not_before, attempts, first_queued_at, created_at,
-                updated_at, copy_folder_id, copy_source_id, copy_status, copy_error)
+                updated_at, copy_folder_id, copy_source_id, copy_status, copy_error,
+                copy_remote_name, copy_target_uid_validity)
              SELECT ?2, draft_id, account_id, ?3, ?4, message_id, snapshot_hash, snapshot_size,
                     envelope, subject,
                     recipients_preview, recipient_count, 'queued', ?5, 0, ?5, ?5, ?5,
-                    copy_folder_id, copy_source_id, copy_status, copy_error
+                    copy_folder_id, copy_source_id, copy_status, copy_error,
+                    copy_remote_name, copy_target_uid_validity
              FROM outbox WHERE id = ?1",
             params![id, new_id, mutation_id, canonical, stamp_now],
         )?;

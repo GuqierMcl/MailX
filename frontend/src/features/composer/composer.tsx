@@ -53,7 +53,7 @@ import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
 import { SenderPicker, type SenderChoice } from './sender-picker'
 import { useIdentities } from '@/features/accounts/identity-queries'
-import { resolveSenderIdentity } from '@/lib/sender-identities'
+import { aliasCredentialIssue, resolveSenderIdentity } from '@/lib/sender-identities'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FileDropOverlay } from './file-drop-overlay'
 import { useFileDrop, type FileDrop } from './use-file-drop'
@@ -102,7 +102,7 @@ type ComposerProps = {
   onAskAi?: () => void
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -416,11 +416,16 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       return null
     }
     const authentication = sender.authentication
-    const usable = authentication.kind === 'ewsNtlm'
+    const identity = resolveSenderIdentity(identities ?? [], sender.id, latest.senderAddress)
+    if (latest.senderAddress && !identity) {
+      setError({ key: 'composer:validation.senderUnavailable' })
+      return null
+    }
+    const usable = identity?.smtp ? aliasCredentialIssue(identity.smtp) === null : authentication.kind === 'ewsNtlm'
       ? authentication.credential.trust === 'trusted' && authentication.credential.passwordConfigured
       : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
     if (!usable) {
-      setError({ key: 'composer:validation.credentials' })
+      setError({ key: identity?.smtp ? 'composer:validation.aliasCredentials' : 'composer:validation.credentials' })
       return null
     }
     if (!skipAttachmentCheck && regularAttachments === 0

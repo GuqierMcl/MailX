@@ -1,5 +1,10 @@
 import { isValidAddress } from '@/features/composer/address-parse'
-import type { SenderIdentity } from '@/generated/accounts'
+import type { IdentitySmtpSummary, SenderIdentity } from '@/generated/accounts'
+
+export function aliasCredentialIssue(server: IdentitySmtpSummary) {
+  if (server.trust !== 'trusted') return 'credentialUntrusted'
+  return server.passwordConfigured ? null : 'credentialMissing'
+}
 
 export function isValidSenderAddress(address: string): boolean {
   return !address.includes('*') && isValidAddress(address)

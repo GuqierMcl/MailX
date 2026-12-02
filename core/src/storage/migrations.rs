@@ -336,6 +336,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["accounts", "sender_identities", "outbox"],
         sql: include_str!("migrations/0050_sent_copy_targets.sql"),
     },
+    Migration {
+        version: 51,
+        description: "freeze IMAP folder generations for sent copies",
+        required_tables: &["folders", "outbox"],
+        sql: include_str!("migrations/0051_sent_copy_generation.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -780,6 +786,28 @@ mod tests {
     }
 
     #[test]
+    fn v51_binds_existing_pending_copies_to_their_known_folder_generation() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(50)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,attributes,unread_count,total_count,synced_at,uid_validity)
+             VALUES ('f','a','src','Filed','Filed','other',1,'[]',0,0,'t',31);
+             INSERT INTO outbox(id,account_id,client_mutation_id,queue_canonical,message_id,envelope,
+                subject,recipients_preview,recipient_count,state,not_before,first_queued_at,accepted_at,created_at,updated_at,
+                copy_status,copy_folder_id,copy_source_id)
+             VALUES ('11111111-1111-1111-1111-111111111111','a','22222222-2222-2222-2222-222222222222','{}',
+                '<msg@local>','{}','','[]',1,'accepted','t','t','t','t','t','pending','f','src');",
+        ).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(db.query_row(
+            "SELECT copy_remote_name='Filed' AND copy_target_uid_validity=31 AND copy_status='pending'
+            AND copy_attempts=0 FROM outbox",[], |r| r.get::<_,bool>(0)
+        ).unwrap());
+    }
+
+    #[test]
     fn v50_preserves_earlier_sent_copies_without_scheduling_an_upload() {
         let (directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(49)).unwrap();
@@ -903,7 +931,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 50);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 51);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1819,7 +1847,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            50
+            51
         );
     }
 

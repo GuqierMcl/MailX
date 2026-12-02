@@ -12,6 +12,7 @@ use crate::accounts::types::ProxyKind;
 use crate::drafts::types::{Draft, DraftKind, DraftOrigin};
 use crate::mail::MailAddress;
 use crate::net::test_support::{TestTls, dead_port, fake_http_connect, fake_socks5, proxy_route};
+use crate::secrets::SecretValue;
 
 const PASSWORD: &str = "hunter2";
 
@@ -408,15 +409,36 @@ async fn no_advertised_auth_is_a_distinct_permanent_failure() {
 
 #[test]
 fn server_text_is_sanitized_limited_and_masked() {
-    let secret = SecretValue::new("hunter2".into());
+    let login = login(465, TlsMode::Implicit);
     let long = format!("550 line1\r\nline2\t\u{7}hunter2 {}", "x".repeat(500));
-    let clean = sanitize(&long, &secret);
+    let clean = sanitize(&long, &login);
     assert!(clean.chars().count() <= 200);
     assert!(!clean.contains(['\r', '\n', '\t', '\u{7}']));
     assert!(!clean.contains("hunter2"));
 }
 
 // Pre-data protocol outcomes
+
+#[test]
+fn wrapped_and_short_sasl_credentials_are_redacted_before_truncation() {
+    let mut login = login(465, TlsMode::Implicit);
+    login.username = "x".into();
+    login.credential = ProtocolCredential::Password(SecretValue::new("y".into()));
+    for bytes in [
+        "y",
+        "\0x\0y",
+        "x\0x\0y",
+        "user=x\x01auth=Bearer y\x01\x01",
+        "metadata:password=y:end",
+        "metadata:login=x:end",
+    ] {
+        let payload = STANDARD.encode(bytes);
+        let reply = format!("code mode=[{payload}] preserved");
+        assert_eq!(sanitize(&reply, &login), "code mode=[[redacted]] preserved");
+    }
+    let unchanged = STANDARD.encode("abcdefghijkl");
+    assert_eq!(sanitize(&unchanged, &login), unchanged);
+}
 
 #[tokio::test]
 async fn size_over_the_advertised_limit_stops_before_mail_from() {
@@ -954,13 +976,7 @@ async fn xoauth2_masks_encoded_credentials_in_all_later_replies() {
     ] {
         let reply = conn.command(command, Duration::from_secs(1)).await.unwrap();
         assert_eq!(reply.text(), "Server response");
-        assert!(
-            !format!(
-                "{:?}",
-                unexpected(&reply, login.credential.secret().unwrap())
-            )
-            .contains("oauth-test-token")
-        );
+        assert!(!format!("{:?}", unexpected(&reply, &login)).contains("oauth-test-token"));
     }
     peer.await.unwrap();
 }

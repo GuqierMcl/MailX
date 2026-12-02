@@ -34,7 +34,6 @@ use tokio::time::timeout;
 use crate::accounts::types::TlsMode;
 use crate::auth::credential::ProtocolCredential;
 use crate::net::{self, BoxedStream, NetError, NetRoute};
-use crate::secrets::SecretValue;
 use message::SmtpEnvelope;
 pub(crate) use plan::{SmtpPlan, plan_failure};
 pub(crate) use reply::names_size_limit;
@@ -459,11 +458,11 @@ fn io_outcome(error: IoFail) -> SmtpOutcome {
 /// `MAIL FROM` or `DATA` stage whose text names a size limit becomes
 /// `messageTooLarge`; a bare `552` stays `server`, because it can also mean a
 /// full mailbox (sending.md section 16.4).
-fn refusal(reply: &Reply, secret: &SecretValue, size_verdict: bool) -> SmtpOutcome {
+fn refusal(reply: &Reply, login: &SmtpLogin, size_verdict: bool) -> SmtpOutcome {
     let failure = PreDataFailure {
         reason: FailureReason::Server,
         code: Some(reply.code),
-        text: Some(sanitize(&reply.text(), secret)),
+        text: Some(sanitize(&reply.text(), login)),
         certificate: None,
     };
     match reply.code / 100 {
@@ -501,8 +500,8 @@ fn sender_refusal(outcome: SmtpOutcome) -> SmtpOutcome {
 }
 
 /// An unexpected reply at any other stage; the size vocabulary means nothing there.
-fn unexpected(reply: &Reply, secret: &SecretValue) -> SmtpOutcome {
-    refusal(reply, secret, false)
+fn unexpected(reply: &Reply, login: &SmtpLogin) -> SmtpOutcome {
+    refusal(reply, login, false)
 }
 
 /// The last `EHLO`-advertised `SIZE` is recorded here so the account keeps it
@@ -555,14 +554,14 @@ fn capabilities(reply: &Reply) -> Capabilities {
 async fn ehlo(
     conn: &mut Conn,
     budget: Duration,
-    secret: &SecretValue,
+    login: &SmtpLogin,
 ) -> Result<Capabilities, SmtpOutcome> {
     let reply = conn
         .command(&format!("EHLO {EHLO_NAME}"), budget)
         .await
         .map_err(io_outcome)?;
     if reply.code / 100 != 2 {
-        return Err(unexpected(&reply, secret));
+        return Err(unexpected(&reply, login));
     }
     Ok(capabilities(&reply))
 }
@@ -587,7 +586,7 @@ async fn authenticate(
                 let failure = PreDataFailure {
                     reason: FailureReason::AuthRejected,
                     code: Some(code),
-                    text: Some(sanitize(&reply.text(), secret)),
+                    text: Some(sanitize(&reply.text(), login)),
                     certificate: None,
                 };
                 // 454 and friends are temporary; everything else is a verdict on the credentials.
@@ -600,7 +599,7 @@ async fn authenticate(
                     SmtpOutcome::Permanent(failure)
                 })
             }
-            _ => Err(unexpected(&reply, secret)),
+            _ => Err(unexpected(&reply, login)),
         }
     };
     if login.credential.is_oauth() {
@@ -759,14 +758,14 @@ async fn connect_and_authenticate(
     timeouts: &Timeouts,
     tls: &TlsSource,
 ) -> Result<(Conn, Capabilities), SmtpOutcome> {
-    let secret = login
+    login
         .credential
         .secret()
         .map_err(|_| permanent(FailureReason::CredentialMissing))?;
     let (mut conn, caps) = net::with_tls_fallback(
         &login.host,
         login.port,
-        |stack| connect_and_ehlo_on(route, login, secret, timeouts, tls, stack),
+        |stack| connect_and_ehlo_on(route, login, timeouts, tls, stack),
         |failure: &SetupFailure| failure.tls_incompatible,
     )
     .await
@@ -778,7 +777,6 @@ async fn connect_and_authenticate(
 async fn connect_and_ehlo_on(
     route: &NetRoute,
     login: &SmtpLogin,
-    secret: &SecretValue,
     timeouts: &Timeouts,
     tls: &TlsSource,
     stack: net::TlsStack,
@@ -801,9 +799,9 @@ async fn connect_and_ehlo_on(
         .await
         .map_err(io_outcome)?;
     if greeting.code != 220 {
-        return Err(unexpected(&greeting, secret).into());
+        return Err(unexpected(&greeting, login).into());
     }
-    let mut caps = ehlo(&mut conn, timeouts.command, secret).await?;
+    let mut caps = ehlo(&mut conn, timeouts.command, login).await?;
 
     if login.tls == TlsMode::StartTls {
         if !caps.starttls {
@@ -815,7 +813,7 @@ async fn connect_and_ehlo_on(
             .await
             .map_err(io_outcome)?;
         if reply.code != 220 {
-            return Err(unexpected(&reply, secret).into());
+            return Err(unexpected(&reply, login).into());
         }
         // Nothing may follow the 220 until our handshake: bytes already in the
         // read buffer were sent in the clear by whoever controls the stream
@@ -831,7 +829,7 @@ async fn connect_and_ehlo_on(
             .map_err(tls_setup_failure)?;
         conn = Conn::new(secured);
         // Capabilities learned before TLS are discarded, not trusted.
-        caps = ehlo(&mut conn, timeouts.command, secret).await?;
+        caps = ehlo(&mut conn, timeouts.command, login).await?;
     }
 
     Ok((conn, caps))
@@ -915,7 +913,7 @@ async fn session(
     let (mut conn, caps, login) = authenticated_connection(route, login, timeouts, tls)
         .await
         .map_err(bare)?;
-    let secret = login
+    login
         .credential
         .secret()
         .map_err(|_| bare(permanent(FailureReason::CredentialMissing)))?;
@@ -930,7 +928,7 @@ async fn session(
         envelope,
         mime,
         timeouts,
-        secret,
+        &login,
         on_data_started,
     )
     .await
@@ -944,7 +942,7 @@ async fn run_transaction(
     envelope: &SmtpEnvelope,
     mime: &[u8],
     timeouts: &Timeouts,
-    secret: &SecretValue,
+    login: &SmtpLogin,
     on_data_started: DataStarted,
 ) -> Result<SmtpOutcome, SmtpOutcome> {
     let payload = data_payload(mime);
@@ -965,7 +963,7 @@ async fn run_transaction(
         .await
         .map_err(io_outcome)?;
     if reply.code / 100 != 2 {
-        return Err(sender_refusal(refusal(&reply, secret, true)));
+        return Err(sender_refusal(refusal(&reply, login, true)));
     }
 
     let mut rejected = Vec::new();
@@ -978,7 +976,7 @@ async fn run_transaction(
             rejected.push(RejectedRecipient {
                 address: recipient.clone(),
                 code: reply.code,
-                text: sanitize(&reply.text(), secret),
+                text: sanitize(&reply.text(), login),
             });
         }
     }
@@ -993,7 +991,7 @@ async fn run_transaction(
         .await
         .map_err(io_outcome)?;
     if reply.code != 354 {
-        return Err(refusal(&reply, secret, true));
+        return Err(refusal(&reply, login, true));
     }
 
     // The server now waits for the body. Record the mark first; if that fails,
@@ -1013,7 +1011,7 @@ async fn run_transaction(
         Ok(Ok(reply)) => {
             let summary = ServerReply {
                 code: reply.code,
-                text: sanitize(&reply.text(), secret),
+                text: sanitize(&reply.text(), login),
             };
             match reply.code / 100 {
                 2 => SmtpOutcome::Accepted(summary),

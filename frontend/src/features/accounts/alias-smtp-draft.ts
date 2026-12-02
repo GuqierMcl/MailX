@@ -1,5 +1,5 @@
 import type { IdentitySmtpSummary } from '@/generated/accounts'
-import { connection, secret, type ConnectionDraft, type SecretDraft } from './account-draft'
+import { connection, savedEndpointDraft, secret, type ConnectionDraft, type SecretDraft } from './account-draft'
 
 export interface AliasSmtpDraft {
   custom: boolean
@@ -11,10 +11,7 @@ export interface AliasSmtpDraft {
 export function aliasSmtpDraft(saved?: IdentitySmtpSummary | null): AliasSmtpDraft {
   return {
     custom: !!saved, changed: false,
-    endpoint: saved ? {
-      host: saved.host, port: String(saved.port), tls: saved.tls, username: saved.username,
-      ...(saved.trustedCertificate ? { trustedCertificate: saved.trustedCertificate } : {}),
-    } : { host: '', port: '465', tls: 'implicit', username: '' },
+    endpoint: saved ? savedEndpointDraft(saved) : { host: '', port: '465', tls: 'implicit', username: '' },
     password: { replace: !saved?.passwordConfigured, value: '' },
   }
 }

@@ -69,6 +69,24 @@ describe('mock alias server and sent copies', () => {
     await expect(client.verifyIdentitySmtp(target)).rejects.toMatchObject({ failure: { code: 'notFound' } })
   })
 
+  it('fails a queued send if a kept alias password no longer trusts the server', async () => {
+    vi.useFakeTimers()
+    try {
+      const client = createMockClient({ sendStepMs: 10 })
+      const [{ id: accountId }] = await client.listAccounts()
+      const address = 'billing@company.test'
+      const rows = await client.saveIdentity({ accountId, address })
+      const identityId = rows.find((i) => i.address === address)!.id!
+      const smtp = { host: 'relay.example.test', port: 465, tls: 'implicit' as const, username: address }
+      await client.saveIdentitySmtp({ accountId, identityId, smtp, password: { action: 'replace', value: 'demo' } })
+      const draft = await client.createDraft({ accountId, senderAddress: address, to: [{ address: 'a@example.test', name: null }], cc: [], bcc: [], subject: '', bodyHtml: '', clientMutationId: 'draft' })
+      const item = await client.queueSend({ draftId: draft.id, expectedRevision: draft.revision, clientMutationId: 'send' })
+      await client.saveIdentitySmtp({ accountId, identityId, smtp: { ...smtp, port: 587 }, password: { action: 'keep' } })
+      vi.runAllTimers()
+      expect(await client.getOutbox(item.id)).toMatchObject({ state: 'failed', error: { reason: 'credentialUntrusted' }, dataStartedAt: null })
+    } finally { vi.useRealTimers() }
+  })
+
   it('validates both identity folder settings and distinguishes omitted from null', async () => {
     const client = createMockClient()
     const [{ id: accountId }, other] = await client.listAccounts()

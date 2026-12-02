@@ -76,7 +76,7 @@ async fn write(
     let target_id = job.id.clone();
     let plan_account = account.clone();
     let (folder, revision, plan) = blocking(service, move |s| {
-        let folder = s.sent_copy_target(&target_id)?;
+        let folder = s.sent_copy_target(&target_id, None)?;
         let revision = s.revision(&plan_account)?;
         Ok(folder.map(|name| (name, revision, s.sync_plan(&plan_account))))
     })
@@ -85,9 +85,10 @@ async fn write(
     let plan = plan?;
     let mut session = imap::open_body_session(&plan.route, &plan.login).await?;
     if job.search_first {
-        check_target(service, &job.id, &folder, &account, revision).await?;
+        let info =
+            check_target(&mut session, service, &job.id, &folder, &account, revision).await?;
         if let imap::SentCopySearch::Found(found) =
-            session.find_sent_copy(&folder, &job.message_id).await?
+            session.find_sent_copy(info, &job.message_id).await?
         {
             return Ok(found);
         }
@@ -97,7 +98,7 @@ async fn write(
         .await
         .map_err(|_| Failure::Transient("storageUnavailable"))?
         .map_err(|_| Failure::Permanent("snapshotMissing"))?;
-    check_target(service, &job.id, &folder, &account, revision).await?;
+    check_target(&mut session, service, &job.id, &folder, &account, revision).await?;
     let result = session
         .append_sent_copy(&folder, job.accepted_at, &mime)
         .await?;
@@ -107,15 +108,26 @@ async fn write(
 }
 
 async fn check_target(
+    session: &mut imap::Session,
     service: &Arc<Mutex<AccountService>>,
     id: &str,
     folder: &str,
     account: &str,
     revision: u32,
-) -> Result<(), Failure> {
+) -> Result<imap::MailboxInfo, Failure> {
+    let info = session.examine(folder).await.map_err(|e| match e {
+        ImapError::Rejected => Failure::Permanent("folderUnavailable"),
+        other => other.into(),
+    })?;
+    if info.uid_validity == 0 {
+        return Err(Failure::Transient("protocol"));
+    }
     let (id, account) = (id.to_owned(), account.to_owned());
     let (current, current_revision) = blocking(service, move |s| {
-        Ok((s.sent_copy_target(&id)?, s.revision(&account)?))
+        Ok((
+            s.sent_copy_target(&id, Some(info.uid_validity))?,
+            s.revision(&account)?,
+        ))
     })
     .await?;
     if current.map_err(Failure::Permanent)? != folder {
@@ -124,7 +136,7 @@ async fn check_target(
     if current_revision != revision {
         return Err(Failure::Transient("connectionChanged"));
     }
-    Ok(())
+    Ok(info)
 }
 
 pub(super) async fn run(shared: Arc<Shared>, account: String, wake: Arc<Notify>) {

@@ -93,6 +93,25 @@ where
     F: FnOnce(TestPeer) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    scripted(capabilities, script, false).await
+}
+
+pub(super) async fn scripted_copy_session<F, Fut>(
+    capabilities: &str,
+    script: F,
+) -> (Session, JoinHandle<()>)
+where
+    F: FnOnce(TestPeer) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    scripted(capabilities, script, true).await
+}
+
+async fn scripted<F, Fut>(capabilities: &str, script: F, bounded: bool) -> (Session, JoinHandle<()>)
+where
+    F: FnOnce(TestPeer) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     let (client, server) = tokio::io::duplex(64 * 1024);
     let capabilities = capabilities.to_owned();
     let task = tokio::spawn(async move {
@@ -113,6 +132,11 @@ where
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new("secret".into())),
         trusted_certificate: None,
     };
-    let session = test_session(Box::new(client), &login).await.unwrap();
+    let session = if bounded {
+        super::test_body_session(Box::new(client), &login).await
+    } else {
+        test_session(Box::new(client), &login).await
+    }
+    .unwrap();
     (session, task)
 }

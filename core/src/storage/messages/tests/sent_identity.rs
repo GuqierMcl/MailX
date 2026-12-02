@@ -106,6 +106,37 @@ fn explicit_target_reconciles_only_in_that_folder_and_retains_hidden_snapshot_un
             assert!(snapshot_of(&f, &local_id(1)).0.is_some());
         }
         put(&mut f, &[sent_copy("local-1@mailx.test", 2)]);
+        if status != "written" {
+            // Delivery back to this Inbox cannot confirm the requested APPEND.
+            assert!(!matched(&f, 1));
+            assert!(snapshot_of(&f, &local_id(1)).0.is_some());
+            if status == "failed" {
+                continue;
+            }
+            let crate::accounts::sent_copies::NextCopy::Job(job) = f
+                .service
+                .claim_sent_copy(&f.account.id, chrono::Utc::now())
+                .unwrap()
+            else {
+                panic!("incoming delivery must leave an APPEND due");
+            };
+            assert!(!job.search_first);
+            f.service
+                .finish_sent_copy(
+                    &job.id,
+                    job.attempt,
+                    crate::accounts::sent_copies::CopyResult::Written(None),
+                    chrono::Utc::now(),
+                )
+                .unwrap();
+            f.service
+                .reconcile_sent_folder(
+                    &f.account.id,
+                    &f.account.mailbox_source_id,
+                    &f.target.folder_id,
+                )
+                .unwrap();
+        }
         assert!(matched(&f, 1));
         assert!(snapshot_of(&f, &local_id(1)).0.is_none());
         assert_eq!(

@@ -408,7 +408,7 @@ Web OAuth、附件上传和后续设置细分接口在对应实现任务中补�
 
 每个地址的 `SenderIdentity.sentFolder` 为同账号当前来源的文件夹 ID，或为 `null`（默认）。`identities_save` 与 `identities_save_primary` 均接受可选的 `sentFolder`，省略保留原值，传 `null` 清除。文件夹必须可选，不能是垃圾箱或垃圾邮件；无效选择返回 `validation`，字段为 `sentFolder`。
 
-发件箱项的 `copyStatus` 为 `notNeeded | pending | written | failed`，`copyError` 为固定原因码或 `null`。例如 `noFolder` 表示默认目标尚未找到，`sourceChanged` 表示来源已变更，`folderUnavailable` 表示原目标已失效。已接受邮件可通过主窗口命令 `outbox_retry_sent_copy { id }` 重试失败的 IMAP 写入，返回更新后的 `OutboxItem`。它不会再次提交邮件。
+发件箱项的 `copyStatus` 为 `notNeeded | pending | written | failed`，`copyError` 为固定原因码或 `null`。例如 `noFolder` 表示默认目标尚未找到，`sourceChanged` 表示来源已变更，`folderUnavailable` 表示原目标已失效。已接受邮件可通过主窗口命令 `outbox_retry_sent_copy { id }` 重试失败的 IMAP 写入，返回更新后的 `OutboxItem`。它不会再次提交邮件。IMAP 写入前核对目标的远端名称与 UIDVALIDITY，同名文件夹重建后报 `folderUnavailable`。待写入或写入失败的副本保留快照；写入任务确认成功后才参与后台对账。Exchange 默认 `sentitems` 可跨来源变更使用，指定文件夹时仍须核对来源。
 
 主窗口可以为 IMAP / SMTP 账号的具体别名或通配别名设置单独的发信服务器。Exchange 账号返回 `unsupported`。主地址仍通过账号连接设置修改。`SenderIdentity.smtp` 在主地址和未设置服务器的别名上为 `null`，有配置时为 `{ host, port, tls, username, trustedCertificate?, passwordConfigured, trust }`。`trust` 表示密码是否可用于当前端点，证书指纹另存于 `trustedCertificate`。
 
@@ -418,7 +418,7 @@ Web OAuth、附件上传和后续设置细分接口在对应实现任务中补�
 | `identities_remove_smtp` | `{ request: { accountId, identityId } }`。移除服务器与对应凭证，返回完整列表并广播同一事件。仍在队列中的邮件下次尝试使用账号服务器。 |
 | `identities_verify_smtp` | `{ request: { accountId, identityId, verificationId } }`。按账号路由测试已保存的 SMTP 登录后退出，返回账号连接诊断使用的 `ProtocolVerification`（含失败阶段、原因和可用的证书信息）。取消使用 `accounts_cancel_verification`。 |
 
-每次投递按当前发件地址归属选择服务器。有单独配置时，连接、代理、证书或登录失败都记录到该次投递，不能改用账号服务器。MCP 的 `accounts_list` 只返回地址，以上三个命令均不对 MCP 开放。
+每次投递按当前发件地址归属选择服务器。有单独配置时，连接、代理、证书或登录失败都记录到该次投递，不能改用账号服务器。MCP 的 `accounts_list` 只返回地址，以上三个命令均不对 MCP 开放。写信确认发送时，有独立服务器的别名只检查该服务器的密码与端点信任。账号和别名更换明文端点的主机或端口后，界面要求重新确认。SMTP 错误文本保存前清除凭证及其认证编码。
 
 `identities_list` 从凭据库核对 `passwordConfigured`，条目已丢失时返回 `false`，凭据库暂不可读时返回错误。修改已经提交后仍会广播最新列表。如果此时凭据库暂不可读，返回值和广播中的 `passwordConfigured` 按已保存的凭证配置填写。实际验证与投递始终检查凭证是否存在且可用于当前端点。
 

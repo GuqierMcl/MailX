@@ -178,6 +178,7 @@
   "senderBcc": "Automatic Bcc",
   "sentFolder": "Sent copy",
   "sentFolderDefault": "Default",
+  "sentFolderProviderCopy": "Some providers also keep a copy in Sent.",
   "sentFolderUnavailable": "Folder unavailable",
   "sentFoldersLoadFailed": "Couldn’t load folders",
   "senderBccHint": "Separate up to five addresses with commas or line breaks.",

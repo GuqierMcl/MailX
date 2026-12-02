@@ -178,6 +178,7 @@
   "senderBcc": "自动密送",
   "sentFolder": "已发送副本",
   "sentFolderDefault": "默认",
+  "sentFolderProviderCopy": "部分服务商还会在「已发送」中保留一份。",
   "sentFolderUnavailable": "文件夹已不可用",
   "sentFoldersLoadFailed": "无法加载文件夹",
   "senderBccHint": "最多填写 5 个地址，用逗号或换行分隔。",

@@ -314,6 +314,49 @@ fn data_count(seen: &Seen) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn echoed_auth_payloads_never_enter_persisted_outbox_errors() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for mechanism in ["LOGIN", "PLAIN", "XOAUTH2"] {
+        let fx = fixture();
+        let (port, _) = fx
+            .server(|script| {
+                script.auth = vec![mechanism];
+                script.reject_with_auth_echo = true;
+            })
+            .await;
+        let account = if mechanism == "XOAUTH2" {
+            crate::accounts::oauth::tests::account_for_smtp(&fx.core, port, PASSWORD).await
+        } else {
+            fx.account("lin@example.com", port)
+        };
+        let item = fx.queue(&fx.draft(&account), 0);
+        let pending = fx
+            .until(&item.id, "auth refusal", |row| row.error.is_some())
+            .await;
+        let error = pending.error.unwrap();
+        assert_eq!(error.smtp_code, Some(454), "{mechanism}: {}", error.reason);
+        let stored: String = store_connection(&fx)
+            .query_row(
+                "SELECT last_error FROM outbox WHERE id=?1",
+                [&item.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        for leaked in [
+            PASSWORD.to_owned(),
+            STANDARD.encode(PASSWORD),
+            STANDARD.encode(format!("\0lin\0{PASSWORD}")),
+            STANDARD.encode(format!("user=lin\x01auth=Bearer {PASSWORD}\x01\x01")),
+        ] {
+            assert!(!stored.contains(&leaked), "{mechanism}");
+        }
+        if mechanism != "XOAUTH2" {
+            assert!(stored.contains("rejected [[redacted]]"), "{mechanism}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn queueing_is_idempotent_checks_the_revision_and_the_caller() {
     let fx = fixture();
     let (port, seen) = fx.server(|_| {}).await;

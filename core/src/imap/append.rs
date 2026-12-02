@@ -29,16 +29,12 @@ impl Session {
     /// Only a completed search of the frozen mailbox can authorize another APPEND.
     pub(crate) async fn find_sent_copy(
         &mut self,
-        mailbox: &str,
+        mut info: super::MailboxInfo,
         message_id: &str,
     ) -> Result<SentCopySearch, ImapError> {
         if message_id.is_empty() || !message_id.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ImapError::Rejected);
         }
-        let mut info = self.examine(mailbox).await.map_err(|error| match error {
-            ImapError::Rejected => ImapError::Mailbox("APPEND target unavailable".into()),
-            other => other,
-        })?;
         let quoted = message_id.replace('\\', "\\\\").replace('"', "\\\"");
         let query = format!("UID SEARCH HEADER Message-ID \"{quoted}\"");
         let found = self
@@ -67,17 +63,18 @@ impl Session {
         // IMAP literal lengths are unsigned 32-bit numbers. Servers may set
         // a lower global APPENDLIMIT or enforce a per-mailbox limit themselves.
         let len = u32::try_from(mime.len()).map_err(|_| ImapError::TooLarge)?;
-        if self
+        let limit = self
             .capabilities
             .iter()
             .filter_map(|cap| cap.strip_prefix("APPENDLIMIT="))
             .filter_map(|value| value.parse::<u64>().ok())
-            .any(|limit| u64::from(len) > limit)
-        {
+            .min();
+        if limit.is_some_and(|limit| u64::from(len) > limit) {
             return Err(ImapError::TooLarge);
         }
-        let non_sync = self.supports("LITERAL+")
-            || (len <= 4096 && (self.supports("LITERAL-") || self.supports("IMAP4rev2")));
+        let non_sync = limit.is_some()
+            && !self.supports("APPENDLIMIT")
+            && (self.supports("LITERAL+") || (len <= 4096 && self.supports("LITERAL-")));
         let marker = if non_sync { "+" } else { "" };
         let date = accepted_at.format("%d-%b-%Y %H:%M:%S +0000");
         let command = format!("APPEND {target} (\\Seen) \"{date}\" {{{len}{marker}}}");
@@ -124,7 +121,7 @@ impl Session {
         if found.is_empty() {
             return Ok(Vec::new());
         }
-        if found.len() > 32 {
+        if found.len() > super::esearch::MAX_COPY_CANDIDATES {
             return Err(ImapError::Protocol(
                 "too many APPEND search candidates".into(),
             ));
@@ -303,7 +300,7 @@ fn append_rejection(outcome: &async_imap::imap_proto::Outcome<'_>) -> ImapError 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::imap::{TestPeer, scripted_session};
+    use crate::imap::{TestPeer, peer::scripted_copy_session as scripted_session};
 
     const ID: &str = "<123@example.test>";
     const CONTENT: &[u8] = b"Message-ID: <123@example.test>\r\n\r\ncontent\r\n";
@@ -317,8 +314,11 @@ mod tests {
             mime: &[u8],
             retry: bool,
         ) -> Result<Option<AppendUid>, ImapError> {
-            if retry && let SentCopySearch::Found(uid) = self.find_sent_copy(mailbox, id).await? {
-                return Ok(uid);
+            if retry {
+                let info = self.examine(mailbox).await?;
+                if let SentCopySearch::Found(uid) = self.find_sent_copy(info, id).await? {
+                    return Ok(uid);
+                }
             }
             self.append_sent_copy(mailbox, at, mime).await
         }
@@ -330,15 +330,15 @@ mod tests {
 
     #[tokio::test]
     async fn append_literal_and_uidplus_use_exact_snapshot_date_and_flags() {
-        for capability in [
-            "IMAP4rev1",
-            "IMAP4rev1 LITERAL+",
-            "IMAP4rev1 LITERAL-",
-            "IMAP4rev1 IMAP4rev2",
+        for (capability, plus) in [
+            ("IMAP4rev1", ""),
+            ("IMAP4rev1 LITERAL+", ""),
+            ("IMAP4rev1 LITERAL+ APPENDLIMIT=4096", "+"),
+            ("IMAP4rev1 LITERAL- APPENDLIMIT=4096", "+"),
+            ("IMAP4rev2 APPENDLIMIT=4096", ""),
         ] {
             let (mut session, peer) = scripted_session(capability, move |mut peer| async move {
                 let (tag, cmd) = peer.line().await.unwrap();
-                let plus = if capability == "IMAP4rev1" { "" } else { "+" };
                 assert_eq!(cmd, format!(
                     "APPEND \"folder\\\"name\" (\\Seen) \"02-Dec-2026 03:04:05 +0000\" {{{}{plus}}}",
                     CONTENT.len()
@@ -360,18 +360,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mailbox_specific_appendlimit_can_refuse_before_receiving_the_literal() {
+        let (mut session, peer) =
+            scripted_session("IMAP4rev1 LITERAL+ APPENDLIMIT", |mut peer| async move {
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert!(cmd.ends_with(&format!("{{{}}}", CONTENT.len())));
+                peer.send(&format!("{tag} NO [TOOBIG] exceeds mailbox limit\r\n"))
+                    .await;
+                peer.logout().await; // The next client line must be LOGOUT.
+            })
+            .await;
+        assert_eq!(
+            session
+                .append_sent_copy("Sent", timestamp(), CONTENT)
+                .await
+                .unwrap_err(),
+            ImapError::TooLarge
+        );
+        session.logout().await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rev2_esearch_checks_tag_and_expands_uid_ranges_before_deduplication() {
+        for tagged in [true, false] {
+            let (mut session, peer) = scripted_session("IMAP4rev2", move |mut peer| async move {
+                peer.examine().await;
+                let tag = peer.expect("UID SEARCH HEADER Message-ID").await;
+                let correlator = if tagged { format!(" (TAG \"{tag}\")") } else { String::new() };
+                peer.send(&format!("* ESEARCH{correlator} UID COUNT 3 ALL 42:41,47\r\n{tag} OK done\r\n")).await;
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert!(cmd.starts_with("UID FETCH 41:42,47 "));
+                for (uid,id) in [(41, "<other@a.example>"), (42, ID), (47, "<other@b.example>")] {
+                    let header = format!("Message-ID: {id}\r\n\r\n");
+                    peer.send(&format!("* 1 FETCH (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)]<0> {{{}}}\r\n{header})\r\n",header.len())).await;
+                }
+                peer.send(&format!("{tag} OK complete\r\n")).await;
+                peer.logout().await;
+            }).await;
+            assert_eq!(
+                session
+                    .write_sent_copy("Sent", ID, timestamp(), CONTENT, true)
+                    .await
+                    .unwrap(),
+                Some((7, 42))
+            );
+            session.logout().await.unwrap();
+            peer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn only_complete_uid_esearch_can_authorize_another_append() {
+        for (reply, append) in [
+            ("(TAG \"tag\") UID", true),
+            ("UID COUNT 0", true),
+            ("(TAG \"wrong\") UID COUNT 0", false),
+            ("ALL 42", false),
+            ("UID ALL 1:4294967295", false),
+            ("UID COUNT 1", false),
+        ] {
+            let (mut session, peer) = scripted_session("IMAP4rev2", move |mut peer| async move {
+                peer.examine().await;
+                let tag = peer.expect("UID SEARCH HEADER Message-ID").await;
+                let result = reply.replace("\"tag\"", &format!("\"{tag}\""));
+                peer.send(&format!("* ESEARCH {result}\r\n{tag} OK done\r\n"))
+                    .await;
+                if append {
+                    let (tag, cmd) = peer.line().await.unwrap();
+                    assert!(
+                        cmd.starts_with("APPEND ")
+                            && cmd.ends_with(&format!("{{{}}}", CONTENT.len()))
+                    );
+                    peer.send("+ ready\r\n").await;
+                    peer.expect_literal(CONTENT).await;
+                    peer.send(&format!("{tag} OK saved\r\n")).await;
+                } else {
+                    assert!(
+                        peer.line().await.is_none(),
+                        "ambiguous search must stop the write"
+                    );
+                }
+            })
+            .await;
+            assert_eq!(
+                session
+                    .write_sent_copy("Sent", ID, timestamp(), CONTENT, true)
+                    .await
+                    .is_ok(),
+                append
+            );
+            drop(session);
+            peer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn literal_minus_uses_continuation_above_4096() {
         let content = vec![b'x'; 4097];
         let expected = content.clone();
-        let (mut session, peer) =
-            scripted_session("IMAP4rev1 LITERAL-", move |mut peer| async move {
+        let (mut session, peer) = scripted_session(
+            "IMAP4rev1 LITERAL- APPENDLIMIT=5000",
+            move |mut peer| async move {
                 let (tag, cmd) = peer.line().await.unwrap();
                 assert!(cmd.ends_with("{4097}"));
                 peer.send("+ continue\r\n").await;
                 peer.expect_literal(&expected).await;
                 peer.send(&format!("{tag} OK saved\r\n")).await;
-            })
-            .await;
+            },
+        )
+        .await;
         assert_eq!(
             session
                 .write_sent_copy("Sent", ID, timestamp(), &content, false)
@@ -402,10 +500,13 @@ mod tests {
 
     #[tokio::test]
     async fn retry_search_finds_copy_after_lost_append_reply() {
-        let (mut session, first) = scripted_session("IMAP4rev1 LITERAL+", |mut peer| async move {
-            peer.expect("APPEND").await;
-            peer.expect_literal(CONTENT).await;
-        })
+        let (mut session, first) = scripted_session(
+            "IMAP4rev1 LITERAL+ APPENDLIMIT=4096",
+            |mut peer| async move {
+                peer.expect("APPEND").await;
+                peer.expect_literal(CONTENT).await;
+            },
+        )
         .await;
         assert!(matches!(
             session
@@ -437,8 +538,9 @@ mod tests {
             ("<123@EXAMPLE.TEST>", true),
             ("<other@example.test> (<123@example.test>)", false),
         ] {
-            let (mut session, retry) =
-                scripted_session("IMAP4rev1 LITERAL+", move |mut peer| async move {
+            let (mut session, retry) = scripted_session(
+                "IMAP4rev1 LITERAL+ APPENDLIMIT=4096",
+                move |mut peer| async move {
                     answer_search(&mut peer, "* SEARCH 42\r\n").await;
                     answer_id(&mut peer, value).await;
                     if append {
@@ -447,8 +549,9 @@ mod tests {
                         peer.send(&format!("{tag} OK done\r\n")).await;
                     }
                     peer.logout().await;
-                })
-                .await;
+                },
+            )
+            .await;
             let result = session
                 .write_sent_copy("Sent", ID, timestamp(), CONTENT, true)
                 .await;
@@ -465,8 +568,9 @@ mod tests {
     #[tokio::test]
     async fn retry_requires_completed_enumeration_before_appending_again() {
         for (answer, append) in [("", false), ("* SEARCH\r\n", true)] {
-            let (mut session, retry) =
-                scripted_session("IMAP4rev1 LITERAL+", move |mut peer| async move {
+            let (mut session, retry) = scripted_session(
+                "IMAP4rev1 LITERAL+ APPENDLIMIT=4096",
+                move |mut peer| async move {
                     answer_search(&mut peer, answer).await;
                     if append {
                         let tag = peer.expect("APPEND").await;
@@ -474,8 +578,9 @@ mod tests {
                         peer.send(&format!("{tag} OK done\r\n")).await;
                     }
                     peer.logout().await;
-                })
-                .await;
+                },
+            )
+            .await;
             assert_eq!(
                 session
                     .write_sent_copy("Sent", ID, timestamp(), CONTENT, true)

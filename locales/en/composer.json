@@ -51,6 +51,7 @@
     "invalidRecipients": "Some recipient addresses are invalid. Edit or remove the highlighted addresses.",
     "senderUnavailable": "The sending account is unavailable. Select another account.",
     "credentials": "Confirm this account’s sending credentials in the main window’s account settings first.",
+    "aliasCredentials": "Check this alias’s outgoing server password under Accounts → Sending addresses.",
     "unsaved": "The draft has not been saved successfully and cannot be sent yet.",
     "alreadyQueued": "This message is already queued for sending.",
     "invalidAddress": "Some recipient addresses are invalid"

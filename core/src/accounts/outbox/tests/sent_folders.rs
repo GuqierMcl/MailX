@@ -148,10 +148,24 @@ fn queue_freezes_imap_target_and_preserves_it_after_alias_deletion() {
     assert_eq!(implicit.copy_status, SentCopyStatus::NotNeeded);
     assert!(target(&s, &implicit).is_none());
     let custom = folder(&s, &a, "Receipts", "other", true);
+    s.storage
+        .db
+        .execute("UPDATE folders SET uid_validity=123 WHERE id=?1", [&custom])
+        .unwrap();
     set_primary(&mut s, &a, json!({"sentFolder":custom})).unwrap();
     let explicit = queue_from(&mut s, &a, None);
     assert_eq!(explicit.copy_status, SentCopyStatus::Pending);
     assert_eq!(target(&s, &explicit).as_deref(), Some(custom.as_str()));
+    let frozen: (String, u32) = s
+        .storage
+        .db
+        .query_row(
+            "SELECT copy_remote_name, copy_target_uid_validity FROM outbox WHERE id=?1",
+            [&explicit.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(frozen, ("Receipts".to_owned(), 123));
 
     let mut alias_request = json!({"accountId":a,"address":"*@work.test"});
     let alias = s
@@ -244,5 +258,28 @@ fn ews_send_plan_uses_remote_id_of_frozen_folder_and_refuses_a_lost_target() {
         .unwrap();
     assert!(
         matches!(s.submit_plan(&a,&chosen.sender_email_address,&chosen.id), Err(PlanError::Account(e)) if e == AppError::validation("sentFolder"))
+    );
+
+    let before = s.get(&a).unwrap();
+    let updated = s.update_connection(serde_json::from_value(json!({
+        "accountId":a, "expectedRevision":before.revision, "connection":{
+            "emailAddress":"me@example.test","providerId":"exchange-self-hosted","backend":"ews",
+            "ews":{"url":"https://mail.example.com/EWS/Exchange.asmx","username":"me",
+                   "trustedCertificate":"ab".repeat(32)},
+            "authentication":{"kind":"password","mode":"shared","password":{"action":"keep"}},
+            "route":{"kind":"direct"}
+        }
+    })).unwrap()).unwrap();
+    assert_ne!(updated.mailbox_source_id, before.mailbox_source_id);
+    assert!(matches!(
+        s.submit_plan(&a, &default.sender_email_address, &default.id),
+        Ok(SubmitPlan::Ews {
+            saved_folder: None,
+            ..
+        })
+    ));
+    assert!(
+        matches!(s.submit_plan(&a,&chosen.sender_email_address,&chosen.id),
+        Err(PlanError::Account(e)) if e.code == ErrorCode::SenderUnavailable)
     );
 }

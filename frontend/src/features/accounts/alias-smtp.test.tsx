@@ -121,6 +121,26 @@ it('verifies the saved endpoint and requires explicit certificate trust', async 
   expect(await screen.findByText('已通过')).toBeVisible()
 })
 
+it.each(['host', 'port'] as const)('requires fresh plaintext approval when the saved %s changes', async (field) => {
+  const smtp = { ...configured, tls: 'none' as const }
+  const client = setup([primary, { ...alias, smtp }])
+  await click('编辑 sales@example.com')
+  const next = field === 'host' ? { host: 'new.example.com' } : { port: 2525 }
+  changeInput(field === 'host' ? 'SMTP 主机' : 'SMTP 端口', String(next.host ?? next.port))
+  await click('保存')
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(confirm.getByText(`${next.host ?? smtp.host}:${next.port ?? smtp.port}`)).toBeVisible()
+  await userEvent.click(confirm.getByRole('button', { name: '取消' }))
+  expect(client.saveIdentitySmtp).not.toHaveBeenCalled()
+  await click('保存')
+  await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '不加密' }))
+  await click('保存')
+  await waitFor(() => expect(client.saveIdentitySmtp).toHaveBeenCalledWith({
+    ...target, password: { action: 'keep' },
+    smtp: { host: smtp.host, port: smtp.port, tls: 'none', username: smtp.username, ...next },
+  }))
+})
+
 it('only enables plaintext after confirmation', async () => {
   setup()
   await click('编辑 sales@example.com')

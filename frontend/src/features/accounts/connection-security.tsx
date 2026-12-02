@@ -16,8 +16,9 @@ import { fullFingerprint } from './connection-trust'
  * Choosing no encryption must be confirmed here; cancelling or dismissing the
  * dialog keeps the previous choice.
  */
-export function PlaintextConfirmDialog({ name, open, onConfirm, onCancel }: {
+export function PlaintextConfirmDialog({ name, endpoint, open, onConfirm, onCancel }: {
   name: string
+  endpoint?: string
   open: boolean
   onConfirm(): void
   onCancel(): void
@@ -28,7 +29,7 @@ export function PlaintextConfirmDialog({ name, open, onConfirm, onCancel }: {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('accounts:plaintextConfirmTitle', { name })}</AlertDialogTitle>
-          <AlertDialogDescription>{t('accounts:plaintextConfirmDescription')}</AlertDialogDescription>
+          <AlertDialogDescription>{endpoint && <><bdi>{endpoint}</bdi><br /></>}{t('accounts:plaintextConfirmDescription')}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('accounts:securityCancel')}</AlertDialogCancel>

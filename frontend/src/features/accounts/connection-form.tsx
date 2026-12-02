@@ -18,7 +18,7 @@ import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx
 import { cn } from '@/lib/utils'
 import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsPage } from '@/features/settings/settings-layout'
 import { providerCredentialText, providerEmailRequired, providerOf, type MailProvider } from './providers'
-import { changeDraft, changeDraftServer, clearSecrets, draftServer, draftToConnection, initialDraft, type AccountDraft, type ConnectionDraft, type SecretDraft } from './account-draft'
+import { changeDraft, changeDraftServer, clearSecrets, draftServer, draftToConnection, initialDraft, needsPlaintextApproval, type AccountDraft, type ConnectionDraft, type SecretDraft } from './account-draft'
 import { ConnectionVerificationReport } from './connection-verification'
 import { PlaintextConfirmDialog } from './connection-security'
 import { shortFingerprint } from './connection-trust'
@@ -126,6 +126,8 @@ export function ConnectionFields({ protocol, value, emailAddress, onChange, erro
   const name = protocol.toUpperCase()
   // Choosing no encryption waits for an explicit confirmation.
   const [confirmPlaintext, setConfirmPlaintext] = useState(false)
+  const [dismissed, setDismissed] = useState<ClientFailure | null>(null)
+  const awaitingApproval = needsPlaintextApproval(value)
   const securityItems = { implicit: 'TLS', startTls: 'STARTTLS', none: t('accounts:securityNone') }
   const fields = <>
         <TextField id={`${protocol}.host`} label={t('accounts:serverHost', { name })} value={value.host} error={error} readOnly={fixedEndpoint}
@@ -155,8 +157,12 @@ export function ConnectionFields({ protocol, value, emailAddress, onChange, erro
           <span>{t('accounts:trustedCertificateNote', { fingerprint: shortFingerprint(value.trustedCertificate) })}</span>
           <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => onChange('trustedCertificate', undefined)}>{t('accounts:untrustCertificate')}</Button>
         </div>}
-        <PlaintextConfirmDialog name={name} open={confirmPlaintext}
-          onCancel={() => setConfirmPlaintext(false)}
+        {awaitingApproval && <Button type="button" size="sm" variant="outline" onClick={() => setConfirmPlaintext(true)}>
+          {t('accounts:plaintextConfirm')}
+        </Button>}
+        <PlaintextConfirmDialog name={name} endpoint={`${value.host}:${value.port}`}
+          open={confirmPlaintext || (awaitingApproval && error?.field === `${protocol}.tls` && error !== dismissed)}
+          onCancel={() => { setConfirmPlaintext(false); setDismissed(error) }}
           onConfirm={() => { setConfirmPlaintext(false); onChange('tls', 'none') }} />
         <TextField id={`${protocol}.username`} label={t('accounts:serverUsername', { name })} value={value.username}
           placeholder={emailAddress.trim() || t('accounts:usernameDefaultPlaceholder')} description={t('accounts:usernameDefaultHint')}

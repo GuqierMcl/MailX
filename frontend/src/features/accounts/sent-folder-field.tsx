@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ErrorNotice } from '@/components/error-notice'
-import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { folderLabel } from '@/features/mail/mailbox'
 import type { Account, Folder } from '@/generated/accounts'
@@ -42,6 +42,7 @@ export function SentFolderField({ client, account, value, onChange, error }: {
           {folders.map((folder) => <SelectItem key={folder.id} value={folder.id}>{items[folder.id]}</SelectItem>)}
         </SelectContent>
       </Select>
+      {value !== null && <FieldDescription>{t('accounts:sentFolderProviderCopy')}</FieldDescription>}
       {error && <FieldError>{error}</FieldError>}
       {query.isError && <ErrorNotice message={t('accounts:sentFoldersLoadFailed')} detail={errorText(query.error)}
         actionLabel={t('accounts:retryLoad')} onAction={() => void query.refetch()} />}

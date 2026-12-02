@@ -609,6 +609,23 @@ describe('sender picker', () => {
   })
   const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
 
+  it.each(['untrusted account', 'signed-out account', 'untrusted alias', 'missing alias password'])(
+    'checks the resolved wildcard alias server before sending (%s)', async (scenario) => {
+      const auth = exampleAccount().authentication
+      const oauth = { id: 'grant', generation: 1, trust: 'trusted' as const, credentialConfigured: false }
+      const owner: Account = { ...account, authentication: scenario === 'signed-out account' ? {
+        kind: 'oauth2', state: 'needsReauthorization', imap: oauth, smtp: oauth,
+        configuration: { providerId: 'test', issuer: 'issuer', clientRegistrationId: 'client', authorizationSubject: null, targetMailboxResource: null },
+      } : { ...auth, smtp: { ...auth.smtp, trust: scenario === 'untrusted account' ? 'needsConfirmation' : 'trusted' } } }
+      const identity = alias('*@relay.test', { isWildcard: true, smtp: { ...account.smtp,
+        trust: scenario === 'untrusted alias' ? 'needsConfirmation' : 'trusted', passwordConfigured: scenario !== 'missing alias password' } })
+      setup(draft({ senderAddress: 'desk@relay.test', subject: 'Project', to: [li] }), [owner], { identities: [primary, identity] })
+      await body()
+      await userEvent.click(screen.getByRole('button', { name: '发送' }))
+      if (scenario.endsWith('account')) expect(await screen.findByRole('button', { name: '确认发送' })).toBeVisible()
+      else expect(await screen.findByRole('alert')).toHaveTextContent('这个别名的发信服务器密码')
+    })
+
   it('lists an account\'s aliases under its name and saves the chosen address', async () => {
     const { client } = setup(draft(), [account], {
       identities: [primary, alias('sales@example.com', { senderName: '销售部' }), alias('secret@example.com', { hidden: true })],
