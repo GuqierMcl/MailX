@@ -34,7 +34,11 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
     const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
-    const fallback = variable ? node.getAttribute('data-fallback') : null
+    const recorded = variable ? node.getAttribute('data-mailx-value') : null
+    // An edited value is ordinary text again; a chip with no value waits.
+    const value = recorded !== null && recorded === (node.textContent ?? '') ? recorded : null
+    const keepsVariable = variable !== null && (recorded === null || value !== null)
+    const fallback = keepsVariable ? node.getAttribute('data-fallback') : null
     const filled = node.tagName === 'SPAN' && node.hasAttribute('data-mailx-filled')
     for (const attribute of Array.from(node.attributes)) {
       node.removeAttribute(attribute.name)
@@ -47,10 +51,11 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
     if (isMailHighlight(highlight)) node.setAttribute('data-highlight', highlight)
-    if (variable) node.setAttribute('data-mailx-var', variable)
+    if (keepsVariable) node.setAttribute('data-mailx-var', variable)
+    if (value !== null) node.setAttribute('data-mailx-value', value)
     if (fallback) node.setAttribute('data-fallback', fallback)
     if (filled) node.setAttribute('data-mailx-filled', '')
-    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !variable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }
@@ -59,7 +64,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const inside = Array.from(node.childNodes).map(text).join('')
     if (!(node instanceof HTMLElement)) return inside
     if (node.tagName === 'BR') return '\n'
-    if (node.tagName === 'SPAN' && node.hasAttribute('data-mailx-var')) return node.getAttribute('data-fallback') ?? ''
+    if (node.tagName === 'SPAN' && node.hasAttribute('data-mailx-var') && !node.hasAttribute('data-mailx-value')) return node.getAttribute('data-fallback') ?? ''
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')
       return href && inside !== href ? `${inside} <${href}>` : inside

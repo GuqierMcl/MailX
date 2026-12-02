@@ -338,7 +338,12 @@ impl AccountService {
         } else {
             String::new()
         };
-        let body = normalize_template(&user_region_html(&draft.body_html, draft.kind))?;
+        // Values the draft filled from a template become variables again, so
+        // the new template asks for them when it is applied.
+        let body = normalize_template(&crate::drafts::variables::to_template(&user_region_html(
+            &draft.body_html,
+            draft.kind,
+        )))?;
         let mut by_cid = HashMap::new();
         let mut files = Vec::new();
         for file in self.storage.attachment_files(&request.draft_id)? {

@@ -14,7 +14,9 @@ use crate::SupportedLocale;
 use crate::drafts::signatures::MAX_SIGNATURE_HTML_BYTES;
 use crate::drafts::templates::MAX_TEMPLATE_HTML_BYTES;
 use crate::drafts::types::DraftKind;
-use crate::drafts::variables::{TemplateVariable, clean_fallback, is_filled_span, variable_of};
+use crate::drafts::variables::{
+    TemplateVariable, app_variable, clean_fallback, filled_value_of, is_filled_span, variable_of,
+};
 use crate::error::AppError;
 use uuid::Uuid;
 
@@ -404,8 +406,9 @@ pub(crate) fn untouched_fingerprint(
                     .is_none_or(|parent| {
                         !is_signature_div(parent)
                             && !inside_signature(parent)
-                            // A chip's label is display text in the UI language.
-                            && variable_of(parent).is_none()
+                            // A chip's label is display text in the UI language, and a
+                            // value the app filled stays out until the user edits it.
+                            && !app_variable(parent)
                     });
                 if outside {
                     canonical.extend(text.text.chars().filter(|c| !fingerprint_ignored(*c)));
@@ -569,6 +572,7 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             HashSet::from([
                 "data-color",
                 "data-mailx-var",
+                "data-mailx-value",
                 "data-fallback",
                 "data-mailx-filled",
             ]),
@@ -605,6 +609,7 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
                 Some(Cow::Borrowed(value))
             }
             ("span", "data-fallback") => clean_fallback(value).map(Cow::Owned),
+            ("span", "data-mailx-value") => Some(Cow::Borrowed(value)),
             ("span", "data-mailx-filled") => Some(Cow::Borrowed("")),
             ("mark", "data-highlight") if palette_color(HIGHLIGHT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
@@ -980,8 +985,17 @@ fn serialize(
             let variable = (!quoting && tag == "span")
                 .then(|| variable_of(element))
                 .flatten();
-            let filled = !quoting && mode == Mode::Draft && is_filled_span(element);
-            if let Some((_, fallback)) = &variable
+            // A variable whose value the app filled in. Once the user edits the
+            // text it is ordinary text again (sending.md 17.11).
+            let value_marked = (!quoting && tag == "span")
+                .then(|| filled_value_of(element))
+                .flatten();
+            let filled_value = value_marked
+                .clone()
+                .filter(|(_, value)| *value == element.text().collect::<String>());
+            let pending = variable.clone().filter(|_| value_marked.is_none());
+            let legacy_filled = !quoting && mode == Mode::Draft && is_filled_span(element);
+            if let Some((_, fallback)) = &pending
                 && mode == Mode::Email
             {
                 // A value that never arrived: its fallback, or nothing.
@@ -1000,7 +1014,10 @@ fn serialize(
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
                 && (tag != "div" || signature_attr.is_some())
-                && (tag != "span" || color.is_some() || variable.is_some() || filled)
+                && (tag != "span"
+                    || color.is_some()
+                    || pending.is_some()
+                    || (mode == Mode::Draft && (filled_value.is_some() || legacy_filled)))
                 && (tag != "mark" || highlight.is_some())
             {
                 open.push('<');
@@ -1069,20 +1086,32 @@ fn serialize(
                         }
                     }
                 }
-                if mode == Mode::Draft
-                    && let Some((key, fallback)) = &variable
-                {
-                    open.push_str(" data-mailx-var=\"");
-                    open.push_str(key.key());
-                    open.push('"');
-                    if let Some(fallback) = fallback {
-                        open.push_str(" data-fallback=\"");
-                        escape_into(fallback, &mut open, usize::MAX);
+                if mode == Mode::Draft && tag == "span" {
+                    if let Some((key, fallback)) = &pending {
+                        open.push_str(" data-mailx-var=\"");
+                        open.push_str(key.key());
                         open.push('"');
+                        if let Some(fallback) = fallback {
+                            open.push_str(" data-fallback=\"");
+                            escape_into(fallback, &mut open, usize::MAX);
+                            open.push('"');
+                        }
                     }
-                }
-                if filled {
-                    open.push_str(" data-mailx-filled=\"\"");
+                    if let Some((key, value)) = &filled_value {
+                        open.push_str(" data-mailx-var=\"");
+                        open.push_str(key.key());
+                        open.push_str("\" data-mailx-value=\"");
+                        escape_into(value, &mut open, usize::MAX);
+                        open.push('"');
+                        if let Some((_, Some(fallback))) = &variable {
+                            open.push_str(" data-fallback=\"");
+                            escape_into(fallback, &mut open, usize::MAX);
+                            open.push('"');
+                        }
+                    }
+                    if legacy_filled {
+                        open.push_str(" data-mailx-filled=\"\"");
+                    }
                 }
                 if mode == Mode::Draft {
                     for (attribute, value) in [
@@ -1317,7 +1346,9 @@ fn plain_text(
             }
             continue;
         }
-        if let Some((_, fallback)) = variable_of(element) {
+        if filled_value_of(element).is_none()
+            && let Some((_, fallback)) = variable_of(element)
+        {
             // The text a message would carry: the fallback, or nothing.
             if let Some(fallback) = fallback {
                 writer.text(&fallback)?;
