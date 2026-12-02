@@ -12,7 +12,7 @@ use crate::{
         compose::{self, Composed, SourceHeaders},
         types::*,
         validate::{self, DraftContent},
-        variables::{fill, has_variables},
+        variables::fill,
     },
     mail::{BodyState, EmailDetail},
     storage::{
@@ -594,7 +594,14 @@ impl AccountService {
                     )
             });
         let mut refreshed_fingerprint = None;
-        let content = if !content.to.is_empty() && has_variables(&content.body_html) {
+        // Variables follow the draft: a chip gets its value once there is a
+        // recipient, and a filled value the user has not edited follows the
+        // new recipients or sender (sending.md 17.11). Unchanged fields need
+        // no lookups, which keeps every autosave cheap.
+        let sender_changed = sender.is_some() || account_changed;
+        let follows = (sender_changed || content.to != current.to || !unchanged_body)
+            && content.body_html.contains("data-mailx-var");
+        let content = if follows {
             let sender_address = match &sender {
                 Some(next) => next.as_deref(),
                 None => current.sender_address.as_deref(),
@@ -611,18 +618,22 @@ impl AccountService {
                 original.as_ref(),
             )?;
             let filled = fill(&content.body_html, &values);
-            let content = validate::normalize(DraftContent {
-                body_html: filled,
-                ..content
-            })?;
-            if was_untouched {
-                refreshed_fingerprint = Some(crate::drafts::body::untouched_fingerprint(
-                    &content.subject,
-                    &content.body_html,
-                    template_files,
-                ));
+            if filled == content.body_html {
+                content
+            } else {
+                let content = validate::normalize(DraftContent {
+                    body_html: filled,
+                    ..content
+                })?;
+                if was_untouched {
+                    refreshed_fingerprint = Some(crate::drafts::body::untouched_fingerprint(
+                        &content.subject,
+                        &content.body_html,
+                        template_files,
+                    ));
+                }
+                content
             }
-            content
         } else {
             content
         };

@@ -73,18 +73,49 @@ function mockResolve(key: string, fallback: string, values: MockVariableValues):
   }
 }
 
+/** Values that follow the recipients or the sender (sending.md 17.11). */
+const REFRESH: ReadonlySet<string> = new Set(['recipientName', 'recipientEmail', 'myName', 'myEmail'])
+
+function variableSpan(key: string, fallback: string | null, value: string | null): HTMLSpanElement {
+  const span = document.createElement('span')
+  span.setAttribute('data-mailx-var', key)
+  if (value !== null) span.setAttribute('data-mailx-value', value)
+  if (fallback) span.setAttribute('data-fallback', fallback)
+  return span
+}
+
 export function mockFillVariables(html: string, values: MockVariableValues): string {
   if (!html.includes('data-mailx-var')) return html
   const template = document.createElement('template')
   template.innerHTML = html
   template.content.querySelectorAll('span[data-mailx-var]').forEach((node) => {
-    const value = mockResolve(node.getAttribute('data-mailx-var') ?? '', node.getAttribute('data-fallback') ?? '', values)
-    if (value === null) return
+    const key = node.getAttribute('data-mailx-var') ?? ''
+    const recorded = node.getAttribute('data-mailx-value')
+    // A value that follows nothing keeps what it was given.
+    if (recorded !== null && !REFRESH.has(key)) return
+    const fallback = node.getAttribute('data-fallback')
+    const value = mockResolve(key, fallback ?? '', values)
+    if (value === null) {
+      if (recorded !== null) node.replaceWith(variableSpan(key, fallback, null))
+      return
+    }
     if (!value) { node.remove(); return }
-    const filled = document.createElement('span')
-    filled.setAttribute('data-mailx-filled', '')
+    if (value === recorded) return
+    const filled = variableSpan(key, fallback, value)
     filled.innerHTML = escapeHtml(value)
     node.replaceWith(filled)
+  })
+  return template.innerHTML
+}
+
+/** Turns a draft's filled values back into variables, for "save as template". */
+export function mockToTemplate(html: string): string {
+  if (!html.includes('data-mailx-value')) return html
+  const template = document.createElement('template')
+  template.innerHTML = html
+  template.content.querySelectorAll('span[data-mailx-var][data-mailx-value]').forEach((node) => {
+    node.removeAttribute('data-mailx-value')
+    node.textContent = ''
   })
   return template.innerHTML
 }

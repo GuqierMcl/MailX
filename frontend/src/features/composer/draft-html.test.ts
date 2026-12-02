@@ -22,6 +22,12 @@ describe('untouchedFingerprint', () => {
       .toBe(untouchedFingerprint('', '<p><span data-mailx-var="today">Today\'s date</span>好</p>'))
   })
 
+  it('ignores a filled value while its text is unchanged, and counts an edited one', () => {
+    const filled = untouchedFingerprint('', '<p><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</p>')
+    expect(untouchedFingerprint('', '<p><span data-mailx-var="recipientName" data-mailx-value="李四">李四</span>，您好</p>')).toBe(filled)
+    expect(untouchedFingerprint('', '<p><span data-mailx-var="recipientName" data-mailx-value="张三">张总</span>，您好</p>')).not.toBe(filled)
+  })
+
   it('treats a missing fingerprint as touched', () => {
     expect(draftIsUntouched('', '<p></p>', null)).toBe(false)
     expect(draftIsUntouched('', '<p>Hi</p>', untouchedFingerprint('', '<p>Hi</p>'))).toBe(true)

@@ -5,7 +5,7 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
 import { t } from '@/i18n'
 import type { TemplateVariable } from '@/generated/accounts'
-import { cleanFallback, isTemplateVariable, variableLabel } from './template-variables'
+import { cleanFallback, isRefreshVariable, isTemplateVariable, variableLabel } from './template-variables'
 
 /**
  * Where a variable chip lives:
@@ -88,7 +88,9 @@ export const TemplateVariableNode = Node.create<{ host: VariableHost | null }>({
   },
 
   parseHTML() {
-    return [{ tag: 'span[data-mailx-var]', getAttrs: (element) => (isTemplateVariable(element.getAttribute('data-mailx-var')) ? null : false) }]
+    // A filled value carries `data-mailx-value` and is ordinary text (LinkedVariableMark), not a chip.
+    return [{ tag: 'span[data-mailx-var]', getAttrs: (element) => (
+      !element.hasAttribute('data-mailx-value') && isTemplateVariable(element.getAttribute('data-mailx-var')) ? null : false) }]
   },
 
   renderHTML({ node, HTMLAttributes }) {
@@ -227,8 +229,51 @@ export const TemplateVariableNode = Node.create<{ host: VariableHost | null }>({
 })
 
 /**
+ * `<span data-mailx-var data-mailx-value>`: a value the app filled in. It stays marked while its text is unchanged,
+ * so the core can fill it again when the recipients or the sender change; editing it turns it back into ordinary
+ * text. Values that follow nothing (today, the original message) keep a plain look.
+ */
+export const LinkedVariableMark = Mark.create({
+  name: 'linkedVariable',
+  inclusive: false,
+  addAttributes() {
+    return {
+      key: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-mailx-var'),
+        renderHTML: (attributes) => ({ 'data-mailx-var': attributes.key }),
+      },
+      value: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-mailx-value') ?? '',
+        renderHTML: (attributes) => ({ 'data-mailx-value': attributes.value }),
+      },
+      fallback: {
+        default: '',
+        parseHTML: (element) => cleanFallback(element.getAttribute('data-fallback') ?? ''),
+        renderHTML: (attributes) => (attributes.fallback ? { 'data-fallback': attributes.fallback } : {}),
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-mailx-var][data-mailx-value]', getAttrs: (element) => (
+      isTemplateVariable(element.getAttribute('data-mailx-var')) ? null : false) }]
+  },
+  renderHTML({ mark, HTMLAttributes }) {
+    const key = mark.attrs.key
+    const refreshable = isRefreshVariable(key)
+    const followsSender = key === 'myName' || key === 'myEmail'
+    return ['span', mergeAttributes(HTMLAttributes, {
+      class: refreshable ? 'mail-linked-value mail-linked-value-follows' : 'mail-linked-value',
+      ...(refreshable ? { title: t(followsSender ? 'composer:variable.followsSender' : 'composer:variable.followsRecipient') } : {}),
+    }), 0]
+  },
+})
+
+/**
  * `<span data-mailx-filled>`: a value the core just filled in. The composer shows it with a short highlight and
- * then drops the mark again; it never reaches a sent message.
+ * then drops the mark again; it never reaches a sent message. Drafts saved before filled values kept their key
+ * still carry it.
  */
 export const FilledVariableMark = Mark.create({
   name: 'filledVariable',

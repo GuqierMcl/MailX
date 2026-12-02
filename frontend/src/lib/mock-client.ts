@@ -59,7 +59,7 @@ import { SHOWCASE_DATASET } from '@/lib/mock-showcase'
 import type { McpClientConfig, McpStatus } from '@/features/mcp/types'
 import { mockMcpAgents } from '@/features/mcp/mock-agents'
 import { mockDraftBody, mockPlainToHtml } from './mock-draft-body'
-import { mockFillSubject, mockFillVariables, mockReplaceUserRegion, mockTemplateVariables, mockUserRegion, type MockVariableValues } from './mock-templates'
+import { mockFillSubject, mockFillVariables, mockReplaceUserRegion, mockTemplateVariables, mockToTemplate, mockUserRegion, type MockVariableValues } from './mock-templates'
 import { draftIsUntouched, untouchedFingerprint } from '@/features/composer/draft-html'
 import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
@@ -1512,7 +1512,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ? draftSender(nextAccount, requested)
           : draft.senderAddress
       const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft))
-      const bodyHtml = request.to.length > 0 ? mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId)) : request.bodyHtml
+      const bodyHtml = mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId))
       Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
       if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft))
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
@@ -1735,7 +1735,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const id = crypto.randomUUID()
       const nowIso = new Date().toISOString()
-      const body = mockDraftBody(mockUserRegion(draft.bodyHtml, draft.kind))
+      const body = mockDraftBody(mockToTemplate(mockUserRegion(draft.bodyHtml, draft.kind)))
       templates.set(id, {
         id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
         attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],

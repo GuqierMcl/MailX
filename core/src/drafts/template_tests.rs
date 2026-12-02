@@ -557,6 +557,30 @@ fn user_region_and_fingerprint_rules() {
     );
     assert_eq!(base.len(), 16);
 
+    // A value the app filled stays out while its text is unchanged; an edited
+    // one counts (sending.md 17.11).
+    let filled = untouched_fingerprint(
+        "",
+        r#"<p><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</p>"#,
+        0,
+    );
+    assert_eq!(
+        filled,
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-mailx-var="recipientName" data-mailx-value="李四">李四</span>，您好</p>"#,
+            0
+        )
+    );
+    assert_ne!(
+        filled,
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-mailx-var="recipientName" data-mailx-value="张三">张总</span>，您好</p>"#,
+            0
+        )
+    );
+
     // Shared vector with frontend/src/features/composer/draft-html.test.ts.
     assert_eq!(
         untouched_fingerprint(

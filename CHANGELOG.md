@@ -12,7 +12,9 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
-### 🩹 Fixed
+### ✨ Optimization
+
+- Values a template filled in now follow new recipients or a new sender even after you edit the message, shown with a faint dotted underline; a value you edit stays yours. Saving a message as a template turns untouched values back into variables. / 模板填入的内容在修改正文后仍会随新的收件人或发件人更新，并带一条淡下划线；你改过的值保持原样。存为模板时，没改过的内容会还原成变量。 ([#277](https://github.com/GuqierMcl/MailX/issues/277))
 
 - Until you change a message, switching the sender brings in that mailbox's default template, and changing the sender or recipients updates the values a template filled in. / 邮件还没改动时，切换发件人会换成该邮箱的默认模板，修改发件人或收件人会更新模板已填入的内容。 ([#280](https://github.com/GuqierMcl/MailX/pull/280))
 

@@ -65,8 +65,12 @@ export function untouchedFingerprint(subject: string, html: string, templateFile
   const template = document.createElement('template')
   template.innerHTML = html
   template.content.querySelectorAll('div[data-mailx-signature]').forEach((node) => node.remove())
-  // A variable chip's label follows the UI language; only its presence is content.
-  template.content.querySelectorAll('span[data-mailx-var]').forEach((node) => { node.textContent = '' })
+  // A variable chip's label follows the UI language, and a filled value is the app's while its text is unchanged;
+  // only their presence is content. An edited value counts as text (the core demotes it on the next save).
+  template.content.querySelectorAll('span[data-mailx-var]').forEach((node) => {
+    const value = node.getAttribute('data-mailx-value')
+    if (value === null || node.textContent === value) node.textContent = ''
+  })
   const text = template.content.textContent ?? ''
   const images = template.content.querySelectorAll('img[src^="cid:"]').length
   const canonical = `${subject.replace(FINGERPRINT_IGNORED, '')}\u001f${text.replace(FINGERPRINT_IGNORED, '')}\u001f${images}${templateFiles > 0 ? `\u001f${templateFiles}` : ''}`

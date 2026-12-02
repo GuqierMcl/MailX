@@ -336,3 +336,10 @@
 @media (prefers-reduced-motion: reduce) {
   .mail-body-content .mail-filled-variable { animation: none; }
 }
+
+/* A value that follows the recipients or the sender: a faint dotted underline,
+   so it reads as text but says it may change. */
+.mail-body-content .mail-linked-value-follows {
+  border-bottom: 1px dotted color-mix(in oklab, var(--muted-foreground) 45%, transparent);
+  cursor: help;
+}
