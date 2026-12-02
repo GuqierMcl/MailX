@@ -1,6 +1,7 @@
 ---
 name: Feature request / 功能建议
 about: Suggest a new feature or an improvement / 提出新功能或改进建议
+labels: ["enhancement"]
 ---
 
 **Language:** please write in English or Chinese. / 可使用中英文填写。

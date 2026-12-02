@@ -1,0 +1,35 @@
+name: Issue Triage Labels
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  label:
+    name: Auto-label issue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: ${{ !github.event.issue.pull_request && github.event.issue.user.type != 'Bot' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            package.json
+            scripts/label-issue.mjs
+            scripts/lib/issue-labels.mjs
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Apply triage labels
+        run: bun scripts/label-issue.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
