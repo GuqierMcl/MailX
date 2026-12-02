@@ -2890,7 +2890,14 @@ async fn an_alias_can_start_with_its_own_signature() {
     // Deleting the signature puts the alias back on the account's.
     f.core.delete_signature(&sales).unwrap();
     let list = f.core.identities_list().unwrap();
-    assert_eq!(list[1].signature, crate::IdentitySignature::FollowAccount);
+    let sales_alias = list
+        .iter()
+        .find(|identity| identity.address == "sales@example.invalid")
+        .unwrap();
+    assert_eq!(
+        sales_alias.signature,
+        crate::IdentitySignature::FollowAccount
+    );
 }
 
 #[tokio::test]
@@ -3005,4 +3012,34 @@ async fn an_alias_the_primary_became_is_not_listed_twice() {
     let list = f.core.identities_list().unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].is_primary);
+}
+
+#[tokio::test]
+async fn aliases_keep_the_order_they_were_added_in_even_within_one_millisecond() {
+    let f = fixture(&[plain("hi")]);
+    for n in 0..20 {
+        save_alias(
+            &f,
+            &format!("a{n:02}@example.invalid"),
+            serde_json::json!({}),
+        );
+    }
+    // Same timestamp for all: only the insertion order is left to sort by.
+    f.db.execute(
+        "UPDATE sender_identities SET created_at = '2026-01-01T00:00:00.000Z'",
+        [],
+    )
+    .unwrap();
+    let addresses: Vec<String> = f
+        .core
+        .identities_list()
+        .unwrap()
+        .into_iter()
+        .skip(1)
+        .map(|identity| identity.address)
+        .collect();
+    let expected: Vec<String> = (0..20)
+        .map(|n| format!("a{n:02}@example.invalid"))
+        .collect();
+    assert_eq!(addresses, expected);
 }

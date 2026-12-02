@@ -65,7 +65,7 @@ impl Storage {
              FROM sender_identities s
              LEFT JOIN identity_signatures g ON g.identity_id = s.id
              WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
-             ORDER BY s.created_at, s.id",
+             ORDER BY s.created_at, s.rowid",
         )?;
         let aliases = aliases
             .query_map([&filter], |row| {
