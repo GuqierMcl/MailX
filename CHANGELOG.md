@@ -16,7 +16,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 - On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
-- Templates can use variables such as the recipient's name and today's date, filled in as you write, and can carry attachments. / 模板支持收件人姓名、今天日期等变量，写信时自动填入，还可以带附件。
+- Templates can use variables such as the recipient's name and today's date, filled in as you write, and can carry attachments. / 模板支持收件人姓名、今天日期等变量，写信时自动填入，还可以带附件。 ([#272](https://github.com/GuqierMcl/MailX/pull/272))
 - Email templates: save content you write often, apply it in one click while composing, and set a default for new mail, replies and forwards, per mailbox if you like. / 新增发信模板：把常用内容存成模板，写信时一键套用，新邮件、回复和转发可以分别设置默认模板，也可以按邮箱单独设置。 ([#253](https://github.com/GuqierMcl/MailX/pull/253))
 - Adjust message, draft, and outbox list spacing with Compact, Default, and Comfortable density modes under Settings → Appearance → Message list. / 在「设置 → 外观 → 邮件列表」新增「列表密度」（紧凑 / 标准 / 宽松），可调节邮件、草稿与发件箱列表的行间距与留白。
 - Self-hosted Exchange can trust a server certificate the system refuses, and can use an http:// address after confirming. / 自建 Exchange 可以信任系统无法验证的服务器证书，也可以在确认后使用 http:// 地址。 ([#244](https://github.com/GuqierMcl/MailX/pull/244))
