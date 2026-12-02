@@ -3,14 +3,15 @@
 //! `MailxCore` both go through here, under the store lock, in short
 //! transactions; no network I/O happens in this file.
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 
 use super::{AccountService, new_id, validate_uuid};
 use crate::mail::render::{preview, render};
 use crate::{
     AppError, Draft, ErrorCode,
-    accounts::sync_plan::{PlanError, SubmitPlan},
+    accounts::sync_plan::PlanError,
     drafts::body::{outgoing_body, referenced_cids},
-    identities::ResolvedSender,
+    identities::{ResolvedSender, SenderIdentity, sender_identity},
     send::types::*,
     smtp::{
         attachment::{AttachmentData, InlineImageData},
@@ -29,17 +30,16 @@ pub(crate) enum Next {
     Gone,
     /// Nothing is due now; look again at this time, if anything is queued.
     Wait(Option<DateTime<Utc>>),
-    /// An item moved to `sending`; attempt it with this plan.
-    Job {
-        job: Box<ClaimedJob>,
-        plan: Box<Result<SubmitPlan, PlanError>>,
-    },
+    /// An item moved to `sending`; resolve its plan after reading the snapshot.
+    Job { job: Box<ClaimedJob> },
 }
 
 /// Outcome of [`AccountService::oauth_send_admission`].
 pub(crate) enum SendAdmission {
     /// Password account, or nothing due: claim without an OAuth precheck.
     NotRequired,
+    /// This particular item can proceed independently of the account grant.
+    Independent(String),
     /// Resolve this plan's credential before claiming at this account revision.
     Ready {
         revision: u32,
@@ -55,6 +55,21 @@ pub(crate) struct Step {
     /// State changes made while looking, for the host.
     pub changed: Vec<Changed>,
     pub next: Next,
+}
+
+// An unowned sender must reach the accountChanged check even when OAuth
+// needs reauthorization. Only owned senders without an override use the grant.
+fn uses_account_server(
+    identities: &[SenderIdentity],
+    overrides: &HashSet<String>,
+    from: &str,
+) -> bool {
+    sender_identity(identities, from).is_some_and(|identity| {
+        !identity
+            .id
+            .as_ref()
+            .is_some_and(|id| overrides.contains(id))
+    })
 }
 
 fn canonical(request: &QueueSendRequest) -> Result<String, AppError> {
@@ -474,6 +489,26 @@ impl AccountService {
         if self.oauth_shutdown {
             return Ok(SendAdmission::Paused);
         }
+        let identities = self.storage.identities_of_account(id)?;
+        let overrides = self.storage.alias_smtp_ids(id)?;
+        let mut due = self.storage.db.prepare(
+            "SELECT id, json_extract(envelope, '$.from'), authorization_blocked_at IS NOT NULL FROM outbox
+             WHERE account_id = ?1 AND state = 'queued' AND not_before <= ?2
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
+             ORDER BY authorization_blocked_at IS NOT NULL, COALESCE(next_attempt_at, not_before), created_at, id",
+        )?;
+        let mut rows = due.query(rusqlite::params![id, crate::send::clock::stamp(now)])?;
+        while let Some(row) = rows.next()? {
+            let from: String = row.get(1)?;
+            if !uses_account_server(&identities, &overrides, &from) {
+                return Ok(SendAdmission::Independent(row.get(0)?));
+            }
+            if !row.get::<_, bool>(2)? {
+                // Preserve due order while authorization is healthy. If the
+                // grant fails, dependent items are marked and wait their turn.
+                break;
+            }
+        }
         match self.smtp_plan(id) {
             Ok(plan) => Ok(SendAdmission::Ready {
                 revision: account.revision,
@@ -503,7 +538,18 @@ impl AccountService {
         reason: &str,
         now: DateTime<Utc>,
     ) -> Result<Vec<Changed>, AppError> {
-        let affected = self.storage.db.execute("UPDATE outbox SET last_error=?2, updated_at=?3, authorization_blocked_at=COALESCE(authorization_blocked_at,?3) WHERE account_id=?1 AND state='queued' AND (last_error IS NULL OR json_extract(last_error,'$.reason') != ?4)", rusqlite::params![account_id, crate::storage::encode(&OutboxError::reason(reason))?, now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true), reason])?;
+        let identities = self.storage.identities_of_account(account_id)?;
+        let overrides = self.storage.alias_smtp_ids(account_id)?;
+        let queued = self.storage.list_outbox(Some(account_id), false)?;
+        let dependent: Vec<_> = queued
+            .iter()
+            .filter(|item| {
+                item.state == OutboxState::Queued
+                    && uses_account_server(&identities, &overrides, &item.sender_email_address)
+            })
+            .map(|item| &item.id)
+            .collect();
+        let affected = self.storage.db.execute("UPDATE outbox SET last_error=?2, updated_at=?3, authorization_blocked_at=COALESCE(authorization_blocked_at,?3) WHERE id IN (SELECT value FROM json_each(?1)) AND state='queued' AND (last_error IS NULL OR json_extract(last_error,'$.reason') != ?4)", rusqlite::params![crate::storage::encode(&dependent)?, crate::storage::encode(&OutboxError::reason(reason))?, now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true), reason])?;
         if affected == 0 {
             return Ok(Vec::new());
         }
@@ -511,7 +557,10 @@ impl AccountService {
             .storage
             .list_outbox(Some(account_id), false)?
             .into_iter()
-            .filter(|item| item.state == OutboxState::Queued)
+            .filter(|item| {
+                item.state == OutboxState::Queued
+                    && uses_account_server(&identities, &overrides, &item.sender_email_address)
+            })
             .map(|item| Changed { item, draft: None })
             .collect())
     }
@@ -520,10 +569,11 @@ impl AccountService {
         &self,
         account_id: &str,
         now: DateTime<Utc>,
+        only_item: Option<&str>,
     ) -> Result<Vec<Changed>, AppError> {
-        let mut statement = self.storage.db.prepare("SELECT id,authorization_blocked_at,retry_started_at FROM outbox WHERE account_id=?1 AND state='queued' AND authorization_blocked_at IS NOT NULL")?;
+        let mut statement = self.storage.db.prepare("SELECT id,authorization_blocked_at,retry_started_at FROM outbox WHERE account_id=?1 AND state='queued' AND authorization_blocked_at IS NOT NULL AND (?2 IS NULL OR id=?2)")?;
         let rows = statement
-            .query_map([account_id], |row| {
+            .query_map(rusqlite::params![account_id, only_item], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -568,11 +618,12 @@ impl AccountService {
     }
 
     /// One look at an account's queue: fail items whose sender changed, then
-    /// take the next due one and resolve its login plan.
+    /// take the next due one admitted by the worker.
     pub(crate) fn outbox_step(
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
+        independent_item: Option<&str>,
     ) -> Result<Step, AppError> {
         let identities = match self.storage.identities_of_account(account_id) {
             Ok(identities) => identities,
@@ -587,17 +638,25 @@ impl AccountService {
         let mut changed = self
             .storage
             .fail_changed_sender(account_id, &identities, now)?;
-        let (claim, claimed) = self.storage.claim_next(account_id, now)?;
+        if let Some(id) = independent_item
+            && uses_account_server(
+                &identities,
+                &self.storage.alias_smtp_ids(account_id)?,
+                &self.storage.outbox_read(id)?.sender_email_address,
+            )
+        {
+            // An alias's settings changed during admission. Re-run the check
+            // before consuming an attempt on the account server.
+            return Ok(Step {
+                changed,
+                next: Next::Wait(Some(now)),
+            });
+        }
+        let (claim, claimed) = self.storage.claim_next(account_id, now, independent_item)?;
         changed.extend(claimed);
         let next = match claim {
             Claim::Wait(at) => Next::Wait(at),
-            Claim::Job(job) => {
-                let plan = self.submit_plan(account_id);
-                Next::Job {
-                    job,
-                    plan: Box::new(plan),
-                }
-            }
+            Claim::Job(job) => Next::Job { job },
         };
         Ok(Step { changed, next })
     }
@@ -794,7 +853,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(service.get_draft(&draft.id).unwrap(), draft);
-        let Next::Job { job, .. } = service.outbox_step(&account_id, t0()).unwrap().next else {
+        let Next::Job { job, .. } = service.outbox_step(&account_id, t0(), None).unwrap().next
+        else {
             panic!("the primary sender must be claimable")
         };
         assert_eq!(job.envelope.from, "primary@example.net");
@@ -862,7 +922,8 @@ mod tests {
                     .unwrap(),
                 )
                 .unwrap();
-            let Next::Job { job, .. } = service.outbox_step(&account_id, t0()).unwrap().next else {
+            let Next::Job { job, .. } = service.outbox_step(&account_id, t0(), None).unwrap().next
+            else {
                 panic!("the configured sender must be claimable")
             };
             assert_eq!(job.envelope.from, sender);
@@ -945,7 +1006,9 @@ mod tests {
             assert_eq!(pending_item.recipient_count, 3);
             service.identity_delete(alias_id).unwrap();
             assert_eq!(owned(&service).contains(&sender.to_lowercase()), wildcard);
-            let step = service.outbox_step(&account_id, t0() + secs(30)).unwrap();
+            let step = service
+                .outbox_step(&account_id, t0() + secs(30), None)
+                .unwrap();
             assert!(matches!(step.next, Next::Wait(None)));
             assert_eq!(step.changed.len(), 1);
             let failed = &step.changed[0].item;
@@ -965,7 +1028,9 @@ mod tests {
         // The worker claims first: cancel loses.
         let first = draft(&mut service, &account_id);
         let (item, _) = service.queue_send(&request(&first), 0, t0()).unwrap();
-        assert!(is_job(&service.outbox_step(&account_id, t0()).unwrap()));
+        assert!(is_job(
+            &service.outbox_step(&account_id, t0(), None).unwrap()
+        ));
         assert_eq!(
             service.outbox_cancel(&item.id, t0()).unwrap_err().code,
             ErrorCode::AlreadySending
@@ -990,7 +1055,7 @@ mod tests {
         let changed = service.outbox_cancel(&item.id, t0()).unwrap();
         assert_eq!(changed.item.state, OutboxState::Canceled);
         assert!(matches!(
-            service.outbox_step(&account_id, t0()).unwrap().next,
+            service.outbox_step(&account_id, t0(), None).unwrap().next,
             Next::Wait(None)
         ));
         // Canceling again, or retrying a canceled item, is a conflict.
@@ -1049,7 +1114,9 @@ mod tests {
         let (started, _) = service.queue_send(&request(&b), 0, t0() + secs(1)).unwrap();
         for _ in 0..2 {
             assert!(is_job(
-                &service.outbox_step(&account_id, t0() + secs(2)).unwrap()
+                &service
+                    .outbox_step(&account_id, t0() + secs(2), None)
+                    .unwrap()
             ));
         }
         service
@@ -1105,7 +1172,7 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
         assert!(matches!(
-            service.outbox_step(&account_id, t0()).unwrap().next,
+            service.outbox_step(&account_id, t0(), None).unwrap().next,
             Next::Gone
         ));
     }
@@ -1117,7 +1184,9 @@ mod tests {
         let account_id = account(&mut service, "lin@example.com");
         let draft = draft(&mut service, &account_id);
         let (item, _) = service.queue_send(&request(&draft), 0, t0()).unwrap();
-        assert!(is_job(&service.outbox_step(&account_id, t0()).unwrap()));
+        assert!(is_job(
+            &service.outbox_step(&account_id, t0(), None).unwrap()
+        ));
         let reply = ServerReplyInfo {
             code: Some(250),
             text: "ok".into(),

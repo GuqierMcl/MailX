@@ -324,6 +324,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_identities", "identity_suggestion_dismissals"],
         sql: include_str!("migrations/0048_identity_bcc_and_suggestions.sql"),
     },
+    Migration {
+        version: 49,
+        description: "per-alias SMTP connections and credential cleanup for live accounts",
+        required_tables: &["identity_smtp", "secret_gc"],
+        sql: include_str!("migrations/0049_identity_smtp.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -768,6 +774,31 @@ mod tests {
     }
 
     #[test]
+    fn v49_preserves_pending_credential_cleanup_for_removed_accounts() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(48)).unwrap();
+        db.execute_batch(
+            "INSERT INTO account_removals VALUES ('old-account', 2, '[]');
+             INSERT INTO secret_gc(secret_ref, account_id) VALUES ('retired-key','old-account');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let key: String = db
+            .query_row(
+                "SELECT secret_ref FROM secret_gc WHERE account_id='old-account'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, "retired-key");
+        db.execute(
+            "INSERT INTO secret_gc(secret_ref, account_id) VALUES ('alias-key','live-account')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn v48_preserves_existing_identities_with_empty_primary_settings_and_auto_bcc() {
         let (directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(46)).unwrap();
@@ -832,7 +863,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 48);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 49);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1748,7 +1779,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            48
+            49
         );
     }
 

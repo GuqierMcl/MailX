@@ -285,6 +285,18 @@ pub(super) fn reconcile_sent_copies(
 }
 
 impl Storage {
+    pub(crate) fn alias_smtp_ids(
+        &self,
+        account_id: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT identity_id FROM identity_smtp WHERE account_id=?1")?;
+        Ok(stmt
+            .query_map([account_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Accounts that have sent, the most recent first; a send that was undone
     /// does not count. Used to pick the sender of a new mail when the user has
     /// not fixed one. Rows go with their account, so every id names an
@@ -625,6 +637,7 @@ impl Storage {
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
+        only_item: Option<&str>,
     ) -> Result<(Claim, Option<Changed>), AppError> {
         let tx = self.db.transaction()?;
         let stamp_now = stamp(now);
@@ -633,9 +646,9 @@ impl Storage {
                 .query_row(
                     "SELECT id FROM outbox
                      WHERE account_id = ?1 AND state = 'queued' AND not_before <= ?2
-                       AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
+                       AND (next_attempt_at IS NULL OR next_attempt_at <= ?2) AND (?3 IS NULL OR id=?3)
                      ORDER BY COALESCE(next_attempt_at, not_before), created_at, id LIMIT 1",
-                    params![account_id, stamp_now],
+                    params![account_id, stamp_now, only_item],
                     |row| row.get(0),
                 )
                 .optional()?;

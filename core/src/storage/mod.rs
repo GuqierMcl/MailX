@@ -11,6 +11,7 @@ use std::{
 };
 
 pub(crate) mod action_items;
+mod alias_smtp;
 pub(crate) mod archives;
 pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
@@ -145,7 +146,7 @@ impl Storage {
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
             })
             .transpose()?;
-        let mut profile_statement = self.db.prepare("SELECT id,generation,secret_ref,trusted_endpoints_json,oauth_binding_json FROM auth_profiles WHERE account_id=?1")?;
+        let mut profile_statement = self.db.prepare("SELECT id,generation,secret_ref,trusted_endpoints_json,oauth_binding_json FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)")?;
         let records = profile_statement
             .query_map([id], |r| {
                 Ok((
@@ -320,7 +321,7 @@ impl Storage {
     }
 
     pub fn prepare(&self, journal: &Journal) -> Result<(), AppError> {
-        self.db.execute("INSERT INTO credential_journal(id,account_id,expected_revision,snapshot_json,new_refs_json,retired_refs_json,create_request_json,applied) VALUES (?1,?2,?3,?4,?5,?6,?7,0)", params![journal.id,journal.snapshot.account.id,journal.expected_revision,encode(&journal.snapshot)?,encode(&journal.new_refs)?,encode(&journal.retired_refs)?,journal.create_request.as_ref().map(encode).transpose()?])?;
+        self.db.execute("INSERT INTO credential_journal(id,account_id,expected_revision,snapshot_json,new_refs_json,retired_refs_json,create_request_json,applied) VALUES (?1,?2,?3,?4,?5,?6,?7,0)", params![journal.id,journal.snapshot.account_id(),journal.expected_revision,encode(&journal.snapshot)?,encode(&journal.new_refs)?,encode(&journal.retired_refs)?,journal.create_request.as_ref().map(encode).transpose()?])?;
         Ok(())
     }
 
@@ -395,7 +396,10 @@ impl Storage {
     }
 
     pub fn apply(&mut self, journal: &Journal) -> Result<(), AppError> {
-        let snapshot = &journal.snapshot;
+        let snapshot = match &journal.snapshot {
+            CredentialSnapshot::Alias(alias) => return self.apply_alias_smtp(journal, alias),
+            CredentialSnapshot::Account(account) => account,
+        };
         let account = &snapshot.account;
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -438,7 +442,7 @@ impl Storage {
             ],
         )?;
         tx.execute(
-            "DELETE FROM auth_profiles WHERE account_id=?1",
+            "DELETE FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)",
             [&account.id],
         )?;
         for profile in &snapshot.profiles {

@@ -123,10 +123,14 @@ impl Fx {
     }
 
     fn draft(&self, account: &Account) -> Draft {
+        self.draft_from(account, None)
+    }
+
+    fn draft_from(&self, account: &Account, from: Option<&str>) -> Draft {
         self.core
             .draft_create(
                 serde_json::from_value(json!({
-                    "accountId": account.id,
+                    "accountId": account.id, "senderAddress": from,
                     "to": [{"name": null, "address": "li@example.org"}],
                     "cc": [], "bcc": [], "subject": "hi", "bodyHtml": "hello",
                     "clientMutationId": id(),
@@ -135,6 +139,48 @@ impl Fx {
                 "",
             )
             .unwrap()
+    }
+
+    fn smtp_alias(&self, account: &Account, address: &str) -> String {
+        self.core
+            .identity_save(
+                serde_json::from_value(json!({
+                    "accountId":account.id,"address":address
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+            .into_iter()
+            .find(|i| i.address == address)
+            .unwrap()
+            .id
+            .unwrap()
+    }
+
+    fn set_alias_smtp(
+        &self,
+        account: &Account,
+        alias: &str,
+        port: u16,
+        password: serde_json::Value,
+    ) {
+        self.core.identity_save_smtp(serde_json::from_value(json!({
+            "accountId": account.id, "identityId": alias,
+            "smtp":{"host":"localhost","port":port,"tls":"implicit","username":"alias-login"},
+            "password": password
+        })).unwrap()).unwrap();
+    }
+
+    fn set_socks_route(&self, account: &Account, proxy: u16) {
+        let mut value = Self::account_config(
+            &account.email_address,
+            account.connection.smtp().unwrap().port,
+            account.connection.imap().unwrap().port,
+        );
+        value["route"] = json!({"kind":"custom","proxyKind":"socks5","host":"127.0.0.1","port":proxy,"dns":"proxy","authentication":null});
+        self.core
+            .update_account_connection(connection_update(&account.id, account.revision, value))
+            .unwrap();
     }
 
     fn request(draft: &Draft) -> QueueSendRequest {
@@ -1508,9 +1554,16 @@ async fn authorized_tool_callers_send_and_replay_after_the_draft_is_consumed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
     let fx = fixture();
-    let (port, seen) = fx.server(|_| {}).await;
+    let (port, account_seen) = fx.server(|_| {}).await;
+    let (own_port, seen) = fx
+        .server(|s| {
+            s.password = "alias-password";
+            s.size = Some(8_000_000);
+        })
+        .await;
     let account = fx.account("lin@example.com", port);
-    fx.core
+    let identities = fx
+        .core
         .identity_save(
             serde_json::from_value(json!({
                 "accountId": account.id, "address": "Sales@Example.net",
@@ -1534,9 +1587,35 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
         )
         .unwrap();
     assert_eq!(draft.sender_address.as_deref(), Some("Sales@Example.net"));
-    let item = fx.queue(&draft, 0);
+    let item = fx.queue(&draft, 30);
+    let alias = identities
+        .iter()
+        .find(|i| !i.is_primary)
+        .unwrap()
+        .id
+        .as_deref()
+        .unwrap();
+    fx.set_alias_smtp(
+        &account,
+        alias,
+        own_port,
+        json!({"action":"replace","value":"alias-password"}),
+    );
+    fx.clock.advance(Duration::from_secs(31));
     assert_eq!(item.recipients, ["li@example.org"]);
     let done = fx.reaches(&item.id, OutboxState::Accepted).await;
+    assert_eq!(connections(&account_seen), 0);
+    assert_eq!(
+        seen.lock().unwrap().auth_username.as_deref(),
+        Some("alias-login")
+    );
+    assert_eq!(
+        fx.core
+            .attachment_policy(&account.id)
+            .unwrap()
+            .server_limit_mb,
+        None
+    );
     assert!(
         done.message_id.ends_with("@Example.net>"),
         "{}",
@@ -1567,6 +1646,7 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
     let item = fx.queue(&primary, 0);
     assert_eq!(item.recipient_count, 1);
     fx.reaches(&item.id, OutboxState::Accepted).await;
+    assert_eq!(connections(&account_seen), 1);
     let mime = fx.core.outbox_mime_for_tests(&item.id);
     let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
     assert!(parsed.reply_to().is_none());
@@ -1574,6 +1654,123 @@ async fn an_alias_sends_with_its_own_from_reply_to_and_envelope() {
         parsed.from().unwrap().first().unwrap().address(),
         Some("lin@example.com")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wildcard_smtp_uses_the_account_proxy_and_its_removal_applies_to_queued_mail() {
+    let fx = fixture();
+    let (port, account_seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let (alias_port, alias_seen) = fx.server(|s| s.password = "alias-password").await;
+    let wildcard = fx.smtp_alias(&account, "*@example.net");
+    fx.set_alias_smtp(
+        &account,
+        &wildcard,
+        alias_port,
+        json!({"action":"replace","value":"alias-password"}),
+    );
+    let draft = fx.draft_from(&account, Some("orders@example.net"));
+    let (proxy, targets) = crate::net::test_support::fake_socks5(alias_port).await;
+    fx.set_socks_route(&account, proxy);
+    let item = fx.queue(&draft, 0);
+    fx.reaches(&item.id, OutboxState::Accepted).await;
+    assert!(
+        targets
+            .lock()
+            .unwrap()
+            .contains(&format!("localhost:{alias_port}"))
+    );
+    assert!(fake_server::saw(
+        &alias_seen,
+        "MAIL FROM:<orders@example.net>"
+    ));
+    assert_eq!(connections(&account_seen), 0);
+
+    let queued = fx.queue(&fx.draft_from(&account, Some("billing@example.net")), 30);
+    fx.core
+        .identity_remove_smtp(crate::IdentitySmtpTarget {
+            account_id: account.id.clone(),
+            identity_id: wildcard,
+        })
+        .unwrap();
+    let (proxy, targets) = crate::net::test_support::fake_socks5(port).await;
+    fx.set_socks_route(&fx.core.get_account(&account.id).unwrap(), proxy);
+    fx.clock.advance(Duration::from_secs(31));
+    fx.reaches(&queued.id, OutboxState::Accepted).await;
+    assert!(
+        targets
+            .lock()
+            .unwrap()
+            .contains(&format!("localhost:{port}"))
+    );
+    assert!(fake_server::saw(
+        &account_seen,
+        "MAIL FROM:<billing@example.net>"
+    ));
+    assert_eq!(data_count(&alias_seen), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alias_smtp_failures_never_connect_to_the_account_server() {
+    use crate::secrets::SecretStore;
+    for reason in [
+        "authRejected",
+        "connect",
+        "credentialMissing",
+        "credentialUntrusted",
+        "tlsVerification",
+        "proxy",
+    ] {
+        let fx = fixture();
+        let (port, account_seen) = fx.server(|_| {}).await;
+        let account = fx.account("lin@example.com", port);
+        let alias = fx.smtp_alias(&account, "a@example.net");
+        let (alias_port, alias_seen) = fx
+            .server(|s| {
+                if reason == "tlsVerification" {
+                    s.mode = Mode::Implicit(TestTls::for_names(&["localhost"]).server);
+                }
+            })
+            .await;
+        let target = if reason == "connect" {
+            dead_port().await
+        } else {
+            alias_port
+        };
+        fx.set_alias_smtp(
+            &account,
+            &alias,
+            target,
+            json!({"action":"replace","value":"alias-password"}),
+        );
+        match reason {
+            "credentialMissing" => {
+                let key: String = store_connection(&fx).query_row(
+                    "SELECT p.secret_ref FROM identity_smtp s JOIN auth_profiles p ON p.id=s.auth_profile_id WHERE s.identity_id=?1",
+                    [&alias], |row| row.get(0)).unwrap();
+                fx.secrets.delete(&key).unwrap();
+            }
+            "credentialUntrusted" => fx.set_alias_smtp(
+                &account,
+                &alias,
+                dead_port().await,
+                json!({"action":"keep"}),
+            ),
+            "proxy" => fx.set_socks_route(&account, dead_port().await),
+            _ => {}
+        }
+        let item = fx.queue(&fx.draft_from(&account, Some("a@example.net")), 0);
+        let settled = fx.until(&item.id, reason, |i| i.error.is_some()).await;
+        let error = settled.error.unwrap().reason;
+        assert_eq!(error, reason);
+        assert_eq!(connections(&account_seen), 0, "{reason}");
+        if matches!(
+            reason,
+            "credentialUntrusted" | "credentialMissing" | "proxy"
+        ) {
+            assert_eq!(connections(&alias_seen), 0, "{reason}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

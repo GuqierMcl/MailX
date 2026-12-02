@@ -285,10 +285,11 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
         })
         .await;
         let blocked = match admission {
-            Ok(SendAdmission::NotRequired) => Ok(None),
+            Ok(SendAdmission::NotRequired) => Ok((None, None)),
+            Ok(SendAdmission::Independent(id)) => Ok((None, Some(id))),
             Ok(SendAdmission::Ready { revision, plan }) => {
                 match plan.login.credential.resolve(&plan.route).await {
-                    Ok(_) => Ok(Some(revision)),
+                    Ok(_) => Ok((Some(revision), None)),
                     Err(
                         crate::auth::OAuthError::ReauthenticationRequired
                         | crate::auth::OAuthError::AuthorizationDenied,
@@ -305,8 +306,8 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
             Err(error) if error.code == ErrorCode::NotFound => return,
             Err(_) => Err("authorizationUnavailable"),
         };
-        let admission_revision = match blocked {
-            Ok(revision) => revision,
+        let (admission_revision, independent_item) = match blocked {
+            Ok(admission) => admission,
             Err(reason) => {
                 let id = account_id.clone();
                 let now = clock.now();
@@ -315,7 +316,13 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                 })
                 .await
                 {
+                    let newly_blocked = !changed.is_empty();
                     shared.announce(changed);
+                    if newly_blocked {
+                        // Check for password-routed alias jobs behind the
+                        // newly blocked items before waiting for a wakeup.
+                        continue;
+                    }
                 }
                 drop(service);
                 tokio::select! { () = tokio::time::sleep(Duration::from_secs(60)) => {}, () = wake.notified() => {} }
@@ -332,12 +339,12 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                 {
                     return Err(AppError::new(ErrorCode::Conflict));
                 }
-                let mut resumed = if admission_revision.is_some() {
-                    service.clear_oauth_send_blocked(&id, now)?
+                let mut resumed = if admission_revision.is_some() || independent_item.is_some() {
+                    service.clear_oauth_send_blocked(&id, now, independent_item.as_deref())?
                 } else {
                     Vec::new()
                 };
-                let mut step = service.outbox_step(&id, now)?;
+                let mut step = service.outbox_step(&id, now, independent_item.as_deref())?;
                 resumed.append(&mut step.changed);
                 step.changed = resumed;
                 let sending = matches!(&step.next, Next::Job { .. });
@@ -376,12 +383,9 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                     () = wake.notified() => {}
                 }
             }
-            Next::Job { job, plan } => {
+            Next::Job { job } => {
                 let item_id = job.item.id.clone();
-                let outcome = match *plan {
-                    Err(error) => Ok(SubmitOutcome::Smtp(plan_failure(&error))),
-                    Ok(plan) => send_claimed(&shared, &service, &job, plan).await,
-                };
+                let outcome = send_claimed(&shared, &service, &job).await;
                 let first_queued = job.retry_started_at;
                 record(
                     &shared,
@@ -410,32 +414,37 @@ async fn send_claimed(
     shared: &Arc<Shared>,
     service: &Arc<Mutex<AccountService>>,
     job: &ClaimedJob,
-    plan: SubmitPlan,
 ) -> Result<SubmitOutcome, OutboxError> {
     let mime = read_snapshot(job)
         .await
         .ok_or_else(|| OutboxError::reason("snapshotMissing"))?;
     let id = job.item.account_id.clone();
     let from = job.envelope.from.clone();
-    // Identity edits can commit during the snapshot read.
-    if let Err(error) = blocking(service, move |service| {
-        service.resolve_sender(&id, Some(&from)).map(|_| ())
-    })
-    .await
+    // Resolve ownership and its current endpoint together. An alias edit can
+    // commit while the frozen message is being read.
+    let plan = match blocking(service, move |service| Ok(service.submit_plan(&id, &from)))
+        .await
+        .map_err(PlanError::from)
+        .and_then(std::convert::identity)
     {
-        return match error.code {
-            ErrorCode::SenderUnavailable | ErrorCode::NotFound => {
-                Err(OutboxError::reason("accountChanged"))
-            }
-            _ => Ok(SubmitOutcome::Smtp(plan_failure(&PlanError::Account(
-                error,
-            )))),
-        };
-    }
+        Ok(plan) => plan,
+        Err(PlanError::Account(error))
+            if matches!(
+                error.code,
+                ErrorCode::SenderUnavailable | ErrorCode::NotFound
+            ) =>
+        {
+            return Err(OutboxError::reason("accountChanged"));
+        }
+        Err(error) => return Ok(SubmitOutcome::Smtp(plan_failure(&error))),
+    };
     let hook = data_started(shared, service, job.item.id.clone());
     match plan {
         SubmitPlan::Ews { plan, .. } => Ok(send_via_ews(&plan, &mime, &job.envelope, hook).await),
-        SubmitPlan::Smtp(plan) => {
+        SubmitPlan::Smtp {
+            plan,
+            account_server,
+        } => {
             let attempt = smtp::send_with_tls(
                 &plan.route,
                 &plan.login,
@@ -446,14 +455,16 @@ async fn send_claimed(
                 hook,
             )
             .await;
-            let account_id = job.item.account_id.clone();
-            let size = attempt.advertised_size;
-            blocking(service, move |service| {
-                service.record_smtp_size(&account_id, size);
-                Ok(())
-            })
-            .await
-            .ok();
+            if account_server {
+                let account_id = job.item.account_id.clone();
+                let size = attempt.advertised_size;
+                blocking(service, move |service| {
+                    service.record_smtp_size(&account_id, size);
+                    Ok(())
+                })
+                .await
+                .ok();
+            }
             Ok(SubmitOutcome::Smtp(attempt.outcome))
         }
     }

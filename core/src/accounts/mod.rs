@@ -3,6 +3,7 @@ mod archives;
 mod assistant_chats;
 mod attachments;
 pub(crate) use attachments::inline_image_supported;
+mod alias_smtp;
 pub(crate) mod bodies;
 mod contacts;
 mod deletions;
@@ -210,7 +211,7 @@ impl AccountService {
             expected_revision: None,
             new_refs: writes.iter().map(|w| w.0.clone()).collect(),
             retired_refs: vec![],
-            snapshot,
+            snapshot: snapshot.into(),
             create_request: Some((request.request_id, canonical)),
             applied: false,
         };
@@ -254,7 +255,7 @@ impl AccountService {
                 .into_iter()
                 .filter(|key| !current_refs.contains(key))
                 .collect(),
-            snapshot,
+            snapshot: snapshot.into(),
             create_request: None,
             applied: false,
         };
@@ -279,11 +280,23 @@ impl AccountService {
 
     fn commit(
         &mut self,
-        mut journal: Journal,
+        journal: Journal,
         writes: Vec<(String, SecretValue)>,
     ) -> Result<Account, AppError> {
+        self.commit_credentials(&journal, writes)?;
+        match journal.snapshot {
+            CredentialSnapshot::Account(snapshot) => Ok(snapshot.account),
+            CredentialSnapshot::Alias(_) => Err(AppError::new(ErrorCode::Internal)),
+        }
+    }
+
+    fn commit_credentials(
+        &mut self,
+        journal: &Journal,
+        writes: Vec<(String, SecretValue)>,
+    ) -> Result<(), AppError> {
         // The intent is durable before a new credential can become orphaned.
-        self.storage.prepare(&journal)?;
+        self.storage.prepare(journal)?;
         for (key, value) in writes {
             self.secrets.set(&key, &value)?;
         }
@@ -293,13 +306,12 @@ impl AccountService {
                 return Err(AppError::new(ErrorCode::SecretMissing));
             }
         }
-        self.storage.apply(&journal)?;
+        self.storage.apply(journal)?;
         self.invalidate_oauth_refs(&journal.retired_refs);
-        journal.applied = true;
         // Cleanup failures are safe to defer: the committed new configuration is
         // already durable and a retained journal will retry old, unreferenced keys.
-        self.cleanup(&journal).ok();
-        Ok(journal.snapshot.account)
+        self.cleanup(journal).ok();
+        Ok(())
     }
 
     fn recover(&mut self) -> Result<(), AppError> {
@@ -311,11 +323,12 @@ impl AccountService {
                 self.cleanup(&journal).ok();
                 continue;
             }
-            let current_revision = match self.storage.load(&journal.snapshot.account.id) {
-                Ok(snapshot) => Some(snapshot.account.revision),
-                Err(error) if error.code == ErrorCode::NotFound => None,
-                Err(error) => return Err(error),
-            };
+            let current_revision =
+                match self.storage.account_revision(journal.snapshot.account_id()) {
+                    Ok(revision) => Some(revision),
+                    Err(error) if error.code == ErrorCode::NotFound => None,
+                    Err(error) => return Err(error),
+                };
             // Collect availability before deciding anything: errors must not be
             // mistaken for absent secrets or lead to destructive cleanup.
             let mut complete = true;
@@ -842,6 +855,37 @@ pub(crate) fn normalize_email_address(email: &str) -> Result<String, AppError> {
     Ok(email)
 }
 
+fn validate_mail_endpoint(
+    connection: &mut ConnectionConfig,
+    name: &str,
+    default_username: &str,
+) -> Result<(), AppError> {
+    validate_host(&mut connection.host, &format!("{name}.host"))?;
+    if connection.port == 0 {
+        return Err(AppError::validation(&format!("{name}.port")));
+    }
+    // A trusted certificate means nothing without TLS, and only the
+    // stored fingerprint form is accepted.
+    if let Some(fingerprint) = &connection.trusted_certificate
+        && (connection.tls == TlsMode::Plaintext
+            || crate::net::CertificatePin::parse(fingerprint).is_none())
+    {
+        return Err(AppError::validation(&format!("{name}.trustedCertificate")));
+    }
+    // Match the frontend: Unicode White_Space plus the JavaScript BOM whitespace.
+    connection.username = connection
+        .username
+        .trim_matches(|character: char| character.is_whitespace() || character == '\u{feff}')
+        .to_owned();
+    if connection.username.is_empty() {
+        connection.username = default_username.to_owned();
+    }
+    if !valid_text(&connection.username, 320) {
+        return Err(AppError::validation(&format!("{name}.username")));
+    }
+    Ok(())
+}
+
 fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
     config.email_address = config.email_address.trim().to_owned();
     if !valid_text(&config.email_address, 320)
@@ -866,31 +910,7 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
     }
     if let MailConnection::ImapSmtp { imap, smtp } = &mut config.connection {
         for (name, connection) in [("imap", imap), ("smtp", smtp)] {
-            validate_host(&mut connection.host, &format!("{name}.host"))?;
-            if connection.port == 0 {
-                return Err(AppError::validation(&format!("{name}.port")));
-            }
-            // A trusted certificate means nothing without TLS, and only the
-            // stored fingerprint form is accepted.
-            if let Some(fingerprint) = &connection.trusted_certificate
-                && (connection.tls == TlsMode::Plaintext
-                    || crate::net::CertificatePin::parse(fingerprint).is_none())
-            {
-                return Err(AppError::validation(&format!("{name}.trustedCertificate")));
-            }
-            // Match the frontend: Unicode White_Space plus the JavaScript BOM whitespace.
-            connection.username = connection
-                .username
-                .trim_matches(|character: char| {
-                    character.is_whitespace() || character == '\u{feff}'
-                })
-                .to_owned();
-            if connection.username.is_empty() {
-                connection.username = config.email_address.clone();
-            }
-            if !valid_text(&connection.username, 320) {
-                return Err(AppError::validation(&format!("{name}.username")));
-            }
+            validate_mail_endpoint(connection, name, &config.email_address)?;
         }
     }
     // Reviewed OAuth providers are always encrypted with publicly trusted

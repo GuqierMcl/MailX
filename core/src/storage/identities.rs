@@ -51,6 +51,7 @@ impl Storage {
         while let Some(row) = rows.next()? {
             primaries.push(SenderIdentity {
                 id: None,
+                smtp: None,
                 account_id: row.get(0)?,
                 address: row.get(1)?,
                 sender_name: row.get(2)?,
@@ -77,6 +78,7 @@ impl Storage {
             let address: String = row.get(2)?;
             aliases.push(SenderIdentity {
                 id: Some(row.get(0)?),
+                smtp: None,
                 account_id: row.get(1)?,
                 is_wildcard: row.get(10)?,
                 address,
@@ -262,12 +264,13 @@ impl Storage {
     }
 
     pub(crate) fn delete_sender_identity(&mut self, id: &str) -> Result<(), AppError> {
-        let removed = self
-            .db
-            .execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
+        let tx = self.db.transaction()?;
+        Self::retire_alias_smtp(&tx, id)?;
+        let removed = tx.execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
         if removed == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        tx.commit()?;
         Ok(())
     }
 

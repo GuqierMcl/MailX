@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{Storage, decode, encode};
 use crate::{
     AppError, ErrorCode,
-    accounts::{model::Snapshot, types::RemoveAccountRequest},
+    accounts::{model::CredentialSnapshot, types::RemoveAccountRequest},
 };
 
 impl Storage {
@@ -100,8 +100,8 @@ impl Storage {
             })?;
             for journal in journals {
                 let (snapshot, new, retired, create) = journal?;
-                let snapshot: Snapshot = decode(&snapshot)?;
-                if snapshot.account.id != *id {
+                let snapshot: CredentialSnapshot = decode(&snapshot)?;
+                if snapshot.account_id() != id {
                     return Err(AppError::new(ErrorCode::StorageIncompatible));
                 }
                 secret_refs.extend(snapshot.refs());
@@ -133,6 +133,7 @@ impl Storage {
         // applying any obsolete snapshot or losing its key-cleanup intent.
         for table in [
             "credential_journal",
+            "identity_smtp",
             "create_requests",
             "mail_connections",
             "ews_connections",

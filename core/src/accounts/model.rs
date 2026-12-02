@@ -98,10 +98,48 @@ impl Snapshot {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct AliasSmtpSnapshot {
+    pub account_id: String,
+    pub identity_id: String,
+    pub smtp: ConnectionConfig,
+    pub profile: AuthRecord,
+}
+
+// Existing on-disk journal rows contain an unwrapped account snapshot.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum CredentialSnapshot {
+    Account(Box<Snapshot>),
+    Alias(Box<AliasSmtpSnapshot>),
+}
+
+impl From<Snapshot> for CredentialSnapshot {
+    fn from(value: Snapshot) -> Self {
+        Self::Account(Box::new(value))
+    }
+}
+
+impl CredentialSnapshot {
+    pub fn account_id(&self) -> &str {
+        match self {
+            Self::Account(s) => &s.account.id,
+            Self::Alias(s) => &s.account_id,
+        }
+    }
+
+    pub fn refs(&self) -> Vec<String> {
+        match self {
+            Self::Account(s) => s.refs(),
+            Self::Alias(s) => vec![s.profile.secret_ref.clone()],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Journal {
     pub id: String,
     pub expected_revision: Option<u32>,
-    pub snapshot: Snapshot,
+    pub snapshot: CredentialSnapshot,
     pub new_refs: Vec<String>,
     pub retired_refs: Vec<String>,
     pub create_request: Option<(String, String)>,

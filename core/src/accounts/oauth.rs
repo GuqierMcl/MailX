@@ -421,7 +421,7 @@ impl AccountService {
                 .into_iter()
                 .filter(|key| !retained.contains(key))
                 .collect(),
-            snapshot,
+            snapshot: snapshot.into(),
             create_request: None,
             applied: false,
         };
@@ -532,7 +532,8 @@ impl AccountService {
                 account,
                 profiles: vec![auth],
                 proxy_secret,
-            },
+            }
+            .into(),
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),
             applied: false,
         };
@@ -1085,6 +1086,81 @@ mod tests {
         ));
     }
     #[test]
+    fn password_alias_jobs_proceed_while_an_earlier_oauth_job_waits_for_a_grant() {
+        use crate::accounts::{Next, SendAdmission, sync_plan::SubmitPlan};
+        let (_dir, mut service, account, secrets) = fixture();
+        let now = chrono::Utc::now();
+        let primary = queued(&mut service, &account, now);
+        let identities = service
+            .identity_save(
+                serde_json::from_value(json!({
+                    "accountId":account.id,"address":"sales@example.net"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let alias = identities
+            .into_iter()
+            .find(|identity| !identity.is_primary)
+            .unwrap()
+            .id
+            .unwrap();
+        service.identity_save_smtp(serde_json::from_value(json!({
+            "accountId":account.id,"identityId":alias,
+            "smtp":{"host":"smtp.example.net","port":465,"tls":"implicit","username":"sales"},
+            "password":{"action":"replace","value":"alias-secret"}
+        })).unwrap()).unwrap();
+        service
+            .identity_set_default(crate::SetDefaultIdentityRequest {
+                account_id: account.id.clone(),
+                identity_id: Some(alias),
+            })
+            .unwrap();
+        let later = now + chrono::Duration::seconds(1);
+        let independent = queued(&mut service, &account, later);
+        let grant_key = service.storage.load(&account.id).unwrap().profiles[0]
+            .secret_ref
+            .clone();
+        secrets.delete(&grant_key).unwrap();
+        assert!(matches!(
+            service.oauth_send_admission(&account.id, later).unwrap(),
+            SendAdmission::Blocked("authorizationRequired")
+        ));
+        let blocked = service
+            .record_oauth_send_blocked(&account.id, "authorizationRequired", later)
+            .unwrap();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].item.id, primary.id);
+        let SendAdmission::Independent(id) =
+            service.oauth_send_admission(&account.id, later).unwrap()
+        else {
+            panic!("alias must not require the account grant")
+        };
+        assert_eq!(id, independent.id);
+        let Next::Job { job } = service
+            .outbox_step(&account.id, later, Some(&id))
+            .unwrap()
+            .next
+        else {
+            panic!("alias must be claimable")
+        };
+        assert_eq!(job.item.id, independent.id);
+        let SubmitPlan::Smtp {
+            plan,
+            account_server: false,
+        } = service
+            .submit_plan(&account.id, &job.envelope.from)
+            .unwrap()
+        else {
+            panic!("expected alias SMTP")
+        };
+        assert_eq!(
+            plan.login.credential.secret().unwrap().expose_secret(),
+            "alias-secret"
+        );
+        assert_eq!(service.outbox_read(&primary.id).unwrap().attempts, 0);
+    }
+    #[test]
     fn retired_managers_are_released_once_drained() {
         let (_dir, service, account, _) = fixture();
         let key = service.storage.load(&account.id).unwrap().profiles[0]
@@ -1114,10 +1190,10 @@ mod tests {
         assert_eq!(blocked.error.unwrap().reason, "authorizationRequired");
         let resume = start + chrono::Duration::days(3);
         service
-            .clear_oauth_send_blocked(&account.id, resume)
+            .clear_oauth_send_blocked(&account.id, resume, None)
             .unwrap();
         let super::super::Next::Job { job, .. } =
-            service.outbox_step(&account.id, resume).unwrap().next
+            service.outbox_step(&account.id, resume, None).unwrap().next
         else {
             panic!()
         };
@@ -1130,10 +1206,12 @@ mod tests {
             .unwrap();
         let next_resume = resume + chrono::Duration::days(4);
         service
-            .clear_oauth_send_blocked(&account.id, next_resume)
+            .clear_oauth_send_blocked(&account.id, next_resume, None)
             .unwrap();
-        let super::super::Next::Job { job, .. } =
-            service.outbox_step(&account.id, next_resume).unwrap().next
+        let super::super::Next::Job { job, .. } = service
+            .outbox_step(&account.id, next_resume, None)
+            .unwrap()
+            .next
         else {
             panic!()
         };
@@ -1242,7 +1320,8 @@ mod tests {
         let (_dir, mut service, account, _) = fixture();
         let now = chrono::Utc::now();
         let item = queued(&mut service, &account, now);
-        let super::super::Next::Job { .. } = service.outbox_step(&account.id, now).unwrap().next
+        let super::super::Next::Job { .. } =
+            service.outbox_step(&account.id, now, None).unwrap().next
         else {
             panic!()
         };
@@ -1260,12 +1339,12 @@ mod tests {
             .unwrap();
         service.storage.retry_now(&item.id, later).unwrap();
         let changed = service
-            .clear_oauth_send_blocked(&account.id, later)
+            .clear_oauth_send_blocked(&account.id, later, None)
             .unwrap();
         assert_eq!(changed.len(), 1);
         assert!(changed[0].item.error.is_none());
         let super::super::Next::Job { job, .. } =
-            service.outbox_step(&account.id, later).unwrap().next
+            service.outbox_step(&account.id, later, None).unwrap().next
         else {
             panic!()
         };

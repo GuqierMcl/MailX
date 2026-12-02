@@ -146,6 +146,7 @@ mod tests {
     fn identity(address: &str) -> SenderIdentity {
         SenderIdentity {
             id: None,
+            smtp: None,
             account_id: String::new(),
             address: address.into(),
             sender_name: None,

@@ -4,6 +4,7 @@ mod pick;
 
 pub(crate) use pick::{delivery_addresses, is_own, pick, sender_identity, without_tag};
 
+use crate::{ConnectionConfig, CredentialTrust, SecretUpdate};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -62,6 +63,33 @@ pub struct SenderIdentity {
     pub is_primary: bool,
     /// The address new mail from this account starts with.
     pub is_default: bool,
+    /// The alias's own outgoing server. Primary addresses always use the account connection.
+    pub smtp: Option<IdentitySmtpSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentitySmtpSummary {
+    #[serde(flatten)]
+    pub connection: ConnectionConfig,
+    pub password_configured: bool,
+    pub trust: CredentialTrust,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveIdentitySmtpRequest {
+    pub account_id: String,
+    pub identity_id: String,
+    pub smtp: ConnectionConfig,
+    pub password: SecretUpdate,
+}
+
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentitySmtpTarget {
+    pub account_id: String,
+    pub identity_id: String,
 }
 
 impl SenderIdentity {

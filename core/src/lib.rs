@@ -54,6 +54,7 @@ pub use app::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -99,7 +100,8 @@ pub use events::{
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
 pub use identities::{
-    IdentitySignature, IdentitySuggestion, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
+    MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest, SaveIdentitySmtpRequest,
     SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};

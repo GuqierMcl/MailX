@@ -91,6 +91,7 @@ pub(crate) struct SeenInner {
     pub log: Vec<String>,
     /// The body after dot un-stuffing, without the terminator line.
     pub body: Vec<u8>,
+    pub auth_username: Option<String>,
     pub connections: usize,
     pub tls_handshakes_failed: usize,
     pub tls_handshakes_refused: usize,
@@ -293,10 +294,19 @@ async fn run(socket: Box<dyn Duplex>, script: Script, seen: Seen) -> std::io::Re
                     .decode(token)
                     .ok()
                     .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .and_then(|text| text.split('\0').nth(2).map(str::to_owned))
+                    .and_then(|text| {
+                        let (_, credentials) = text.split_once('\0')?;
+                        let (user, password) = credentials.split_once('\0')?;
+                        seen.lock().unwrap().auth_username = Some(user.to_owned());
+                        Some(password.to_owned())
+                    })
             } else if upper.starts_with("AUTH LOGIN") {
                 say(&mut socket, "334 VXNlcm5hbWU6\r\n").await?;
-                read_line(&mut socket).await?;
+                let username = read_line(&mut socket).await?.unwrap_or_default();
+                seen.lock().unwrap().auth_username = STANDARD
+                    .decode(username.trim())
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
                 say(&mut socket, "334 UGFzc3dvcmQ6\r\n").await?;
                 let password = read_line(&mut socket).await?.unwrap_or_default();
                 STANDARD

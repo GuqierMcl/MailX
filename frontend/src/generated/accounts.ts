@@ -199,6 +199,8 @@ export type VerifyAccountConnection = { accountId: string, expectedRevision: num
  */
 verificationId: string, };
 
+export type VerifyIdentitySmtp = { accountId: string, identityId: string, verificationId: string, };
+
 export type CancelConnectionVerification = { accountId: string, verificationId: string, };
 
 export type VerifyDraftConnection = { verificationId: string, connection: ConnectionInput, };
@@ -1222,7 +1224,23 @@ hidden: boolean, isPrimary: boolean,
 /**
  * The address new mail from this account starts with.
  */
-isDefault: boolean, };
+isDefault: boolean,
+/**
+ * The alias's own outgoing server. Primary addresses always use the account connection.
+ */
+smtp: IdentitySmtpSummary | null, };
+
+export type IdentitySmtpSummary = { passwordConfigured: boolean, trust: CredentialTrust, host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string, };
+
+export type SaveIdentitySmtpRequest = { accountId: string, identityId: string, smtp: ConnectionConfig, password: SecretUpdate, };
+
+export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
