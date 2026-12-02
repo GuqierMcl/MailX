@@ -362,6 +362,7 @@ impl Storage {
     }
 
     /// Compare-and-swap on `revision`, in one transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draft_update(
         &mut self,
         id: &str,
