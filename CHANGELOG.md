@@ -14,6 +14,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
+- Send from your mailbox's aliases: add them under Accounts → Sending addresses, each with its own sender name, reply-to address and signature, and replies automatically use the address the message was sent to. / 支持用邮箱别名发信：在“账号 → 发件地址”中添加，每个别名可以有自己的发件人名称、回复地址和签名，回复时自动使用对方写信给的地址。 ([#266](https://github.com/GuqierMcl/MailX/pull/266))
 - Use MCP to move mail between server folders in the same IMAP account, including its Archive folder. / 可通过 MCP 将邮件移到同一 IMAP 账号的服务器文件夹，包括该账号的归档文件夹。 ([#238](https://github.com/GuqierMcl/MailX/pull/238))
 - On Windows, the unread count shows on the taskbar button and the tray icon gets a blue dot, following the app icon badge settings. / Windows 上未读数显示在任务栏图标上，托盘图标同时显示蓝点，沿用“应用图标角标”设置。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
 - On Windows, the tray icon can flash when new mail arrives while MailX is in the background; turn it on under Settings → Notifications. / Windows 上可以让 MailX 在后台收到新邮件时托盘图标闪烁，在“设置 → 通知”中开启。 ([#258](https://github.com/GuqierMcl/MailX/pull/258))
@@ -30,6 +31,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🩹 Fixed
 
+- Text color in the signature and template editors now shows on the text and in the color picker. / 签名和模板编辑器中设置的文字颜色现在会显示在文字和取色板上。 ([#270](https://github.com/GuqierMcl/MailX/pull/270))
 - The assistant now uses the context window reported by the selected model, so it can continue longer conversations on providers with larger windows. Reselect a model you chose earlier to pick up its window. / 助手现在会使用所选模型报告的上下文长度，支持大窗口的服务商可以继续处理较长的对话。之前选好的模型需要重新选择一次才会生效。 ([#257](https://github.com/GuqierMcl/MailX/pull/257))
 - iCloud accounts no longer fail to sync with "The mail server returned an unrecognized response." when a folder has no matching mail, such as no flagged messages. / 修复 iCloud 账号在文件夹里没有符合条件的邮件（例如没有旗标邮件）时同步失败、提示“邮箱服务器返回了无法识别的回复。” ([#261](https://github.com/GuqierMcl/MailX/pull/261))
 

@@ -376,16 +376,20 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                     () = wake.notified() => {}
                 }
             }
-            Next::Job { job, plan } => {
+            Next::Job {
+                job,
+                plan,
+                own_addresses,
+            } => {
                 let item_id = job.item.id.clone();
                 let outcome = match *plan {
                     Err(error) => Ok(SubmitOutcome::Smtp(plan_failure(&error))),
                     // The address changed between claiming and planning: the
-                    // snapshot's sender no longer matches the account.
-                    Ok(plan)
-                        if !plan
-                            .sender_address()
-                            .eq_ignore_ascii_case(&job.envelope.from) =>
+                    // snapshot's sender is no longer one of the account's.
+                    Ok(_)
+                        if !own_addresses
+                            .iter()
+                            .any(|own| own.eq_ignore_ascii_case(&job.envelope.from)) =>
                     {
                         Err(OutboxError::reason("accountChanged"))
                     }

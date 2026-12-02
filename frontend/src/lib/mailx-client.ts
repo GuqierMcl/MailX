@@ -62,6 +62,9 @@ import type {
   SignaturesState,
   StagedSignatureImage,
   SaveSignatureRequest,
+  SaveIdentityRequest,
+  SenderIdentity,
+  SetDefaultIdentityRequest,
   SetDefaultSignatureRequest,
   SetAccountSignatureRequest,
   ApplyDraftSignatureRequest,
@@ -427,6 +430,16 @@ export interface MailxClient {
   addInlineImageBytes(draftId: string, expectedRevision: number, fileName: string, bytes: Uint8Array): Promise<{ draft: Draft; inserted: InlineImage[] }>
   /** Composer window. A displayable copy of an inline image (PNG / JPEG ...); `notFound` when the attachment is gone. */
   inlineImagePreview(draftId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Both windows. Every account's sending addresses: the primary, then its aliases. */
+  listIdentities(): Promise<SenderIdentity[]>
+  /** Main window. Adds (no `id`) or changes an alias and returns the full list. */
+  saveIdentity(request: SaveIdentityRequest): Promise<SenderIdentity[]>
+  /** Main window. Removes an alias and returns the full list. */
+  deleteIdentity(id: string): Promise<SenderIdentity[]>
+  /** Main window. Makes an alias (or, with `null`, the primary) the account's default address. */
+  setDefaultIdentity(request: SetDefaultIdentityRequest): Promise<SenderIdentity[]>
+  /** Both windows. Fires with the full list whenever aliases change. */
+  onIdentitiesChanged(listener: (list: SenderIdentity[]) => void): () => void
   /** Both windows. Lists all saved signatures and each account's default signature binding. */
   listSignatures(): Promise<SignaturesState>
   /** Main window. Creates or updates a signature and returns the updated state. */
@@ -630,6 +643,7 @@ export const HOST_EVENTS = {
   filesDropped: 'composer://files-dropped',
   settingsChanged: 'mailx://settings-changed',
   signaturesChanged: 'mailx://signatures-changed',
+  identitiesChanged: 'mailx://identities-changed',
   templatesChanged: 'mailx://templates-changed',
   updater: 'mailx://updater-state',
   mcp: 'mailx://mcp-status-changed',
@@ -927,6 +941,11 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    listIdentities: () => call<SenderIdentity[]>('identities_list'),
+    saveIdentity: (request) => call<SenderIdentity[]>('identities_save', { request }),
+    deleteIdentity: (id) => call<SenderIdentity[]>('identities_delete', { id }),
+    setDefaultIdentity: (request) => call<SenderIdentity[]>('identities_set_default', { request }),
+    onIdentitiesChanged: (listener) => subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),
     listSignatures: () => call<SignaturesState>('signatures_list'),
     saveSignature: (request) => call<SignaturesState>('signatures_save', { request }),
     deleteSignature: (id) => call<SignaturesState>('signatures_delete', { id }),

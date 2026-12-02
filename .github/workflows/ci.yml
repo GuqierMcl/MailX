@@ -32,9 +32,9 @@ jobs:
   #   - code:    everything else.
   # `platform` decides how much of the Rust suite a code change runs off Linux.
   # Pushes to main always run all of it on every platform. A pull request runs it
-  # all on Linux; elsewhere it only compiles (clippy) and Windows x64 also runs
-  # the platform-specific tests, unless it touches platform code (see `PLATFORM`
-  # in scripts/lib/change-scope.mjs), when it runs everything everywhere.
+  # all on Linux and only compiles (clippy) elsewhere, unless it touches platform
+  # code (see `PLATFORM` in scripts/lib/change-scope.mjs), when it runs
+  # everything everywhere.
   # `website` is separate: the website is checked whenever something it is built
   # from changed. A push to main is `release` or `site` only on top of a commit
   # whose CI result already passed: the application is then identical to a fully
@@ -209,11 +209,11 @@ jobs:
         # The macOS runner matches the release build's, so tests use the same SDK.
         # windows-11-arm is a Windows 11 client on ARM64, ahead of ARM64 installers.
         # `pr` is what a pull request that touches no platform code runs there:
-        # `all` tests, the `platform` tests only, or `none` (clippy only).
+        # `all` tests, or `none` (clippy only).
         include:
           - { os: ubuntu-24.04, pr: all }
           - { os: macos-26, pr: none }
-          - { os: windows-2025, pr: platform }
+          - { os: windows-2025, pr: none }
           - { os: windows-11-arm, pr: none }
     runs-on: ${{ matrix.os }}
     # A cold Rust cache (new build settings) took 43 minutes on Windows x64;
@@ -283,15 +283,12 @@ jobs:
       # prints the slowest ones; the workspace has no doctests to run separately.
       - run: bun run rust:test:ci
         if: steps.plan.outputs.tests == 'all'
-        env: &test-env
+        env:
           # Tests create many SQLite databases in the temporary directory. On
           # Windows it sits on the system disk, which syncs writes far slower
           # than the disk holding the workspace and runner.temp.
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
-      - run: bun run rust:test:platform
-        if: steps.plan.outputs.tests == 'platform'
-        env: *test-env
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three

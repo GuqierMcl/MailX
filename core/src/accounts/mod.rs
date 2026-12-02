@@ -9,6 +9,7 @@ mod deletions;
 pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
+mod identities;
 mod moves;
 pub(crate) mod oauth;
 pub(crate) mod oauth_sessions;
@@ -778,7 +779,7 @@ fn validate_profile(profile: &mut AccountProfileInput) -> Result<(), AppError> {
 }
 /// Trimmed; an empty value clears the name. Control characters (CR and LF
 /// included) are rejected because the name is written into the `From` header.
-fn normalize_sender_name(value: &str) -> Option<Option<String>> {
+pub(super) fn normalize_sender_name(value: &str) -> Option<Option<String>> {
     let value = value.trim();
     if value.is_empty() {
         return Some(None);

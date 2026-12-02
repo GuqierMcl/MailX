@@ -325,6 +325,59 @@ impl MailxCore {
         self.accounts()?.email_address(id)
     }
 
+    /// The address a draft is sent from: its alias, else the account's.
+    pub(crate) fn draft_sender_email_address(
+        &self,
+        account_id: &str,
+        sender_address: Option<&str>,
+    ) -> Result<String, AppError> {
+        match sender_address {
+            Some(address) => Ok(address.to_owned()),
+            None => self.account_email_address(account_id),
+        }
+    }
+
+    /// Every account's sending addresses (identities.md).
+    pub fn identities_list(&self) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identities_list()
+    }
+
+    /// The one account among `account_ids` that has `address`.
+    pub(crate) fn account_of_address(
+        &self,
+        address: &str,
+        account_ids: &[String],
+    ) -> Result<String, AppError> {
+        self.accounts()?
+            .account_of_address(address, Some(account_ids))
+    }
+
+    /// Sending addresses of the given accounts only.
+    pub(crate) fn identities_of(
+        &self,
+        account_ids: &[String],
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identities_of(account_ids)
+    }
+
+    pub fn identity_save(
+        &self,
+        request: crate::SaveIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_save(request)
+    }
+
+    pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_delete(id)
+    }
+
+    pub fn identity_set_default(
+        &self,
+        request: crate::SetDefaultIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_set_default(request)
+    }
+
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
         self.accounts()?.get(id)
     }
@@ -810,7 +863,6 @@ impl MailxCore {
             &request,
             &crate::accounts::SourceMessage {
                 detail: &detail,
-                account_address: &account_address,
                 headers: &headers,
                 forwarded: &forwarded,
             },
@@ -1423,6 +1475,7 @@ mod tests {
         let draft = core
             .draft_create(
                 CreateDraftRequest {
+                    sender_address: None,
                     account_id: Some(account.id.clone()),
                     to: vec![],
                     cc: vec![],

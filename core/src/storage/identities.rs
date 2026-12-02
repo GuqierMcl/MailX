@@ -1,0 +1,309 @@
+//! Sender identities (aliases) and their signature overrides.
+use rusqlite::{OptionalExtension, params};
+
+use super::{Storage, encode};
+use crate::{
+    AppError, ErrorCode,
+    identities::{IdentitySignature, MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity},
+};
+
+/// A validated alias to insert or update.
+pub(crate) struct IdentityRow<'a> {
+    pub id: &'a str,
+    pub account_id: &'a str,
+    pub address: &'a str,
+    pub sender_name: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    pub signature: &'a IdentitySignature,
+    pub hidden: bool,
+    pub now: &'a str,
+}
+
+fn signature(mode: Option<String>, signature_id: Option<String>) -> IdentitySignature {
+    match (mode.as_deref(), signature_id) {
+        (Some("none"), _) => IdentitySignature::None,
+        (Some("specific"), Some(signature_id)) => IdentitySignature::Specific { signature_id },
+        _ => IdentitySignature::FollowAccount,
+    }
+}
+
+impl Storage {
+    /// Every sending address of the given accounts (all when `None`): per
+    /// account the primary address, then its aliases in the order added.
+    /// Accounts come in the order they were added.
+    pub(crate) fn sender_identities(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<SenderIdentity>, AppError> {
+        let filter = account_ids.map(|ids| encode(&ids)).transpose()?;
+        let mut accounts = self.db.prepare(
+            "SELECT a.id, a.email_address, a.sender_name,
+                    NOT EXISTS(SELECT 1 FROM sender_identities s
+                               WHERE s.account_id = a.id AND s.is_default = 1)
+             FROM accounts a
+             WHERE ?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1))
+             ORDER BY a.created_at, a.id",
+        )?;
+        let primaries = accounts
+            .query_map([&filter], |row| {
+                Ok(SenderIdentity {
+                    id: None,
+                    account_id: row.get(0)?,
+                    address: row.get(1)?,
+                    sender_name: row.get(2)?,
+                    reply_to: None,
+                    signature: IdentitySignature::FollowAccount,
+                    hidden: false,
+                    is_primary: true,
+                    is_default: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut aliases = self.db.prepare(
+            "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
+                    s.is_default, g.mode, g.signature_id
+             FROM sender_identities s
+             LEFT JOIN identity_signatures g ON g.identity_id = s.id
+             WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
+             ORDER BY s.created_at, s.rowid",
+        )?;
+        let aliases = aliases
+            .query_map([&filter], |row| {
+                Ok(SenderIdentity {
+                    id: Some(row.get(0)?),
+                    account_id: row.get(1)?,
+                    address: row.get(2)?,
+                    sender_name: row.get(3)?,
+                    reply_to: row.get(4)?,
+                    hidden: row.get(5)?,
+                    is_default: row.get(6)?,
+                    signature: signature(row.get(7)?, row.get(8)?),
+                    is_primary: false,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut all = Vec::with_capacity(primaries.len() + aliases.len());
+        for primary in primaries {
+            let account_id = primary.account_id.clone();
+            let address = primary.address.clone();
+            all.push(primary);
+            // An alias the primary address was later changed to is the
+            // primary now; it is not offered twice.
+            all.extend(
+                aliases
+                    .iter()
+                    .filter(|alias| {
+                        alias.account_id == account_id
+                            && !alias.address.eq_ignore_ascii_case(&address)
+                    })
+                    .cloned(),
+            );
+        }
+        Ok(all)
+    }
+
+    /// One account's sending addresses, primary first. `NotFound` if the
+    /// account does not exist.
+    pub(crate) fn identities_of_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<SenderIdentity>, AppError> {
+        let all = self.sender_identities(Some(&[account_id.to_owned()]))?;
+        if all.is_empty() {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        Ok(all)
+    }
+
+    /// Inserts or updates an alias, with its signature override, in one
+    /// transaction. The unique index rejects a second alias with the same
+    /// address as `conflict`.
+    pub(crate) fn save_sender_identity(
+        &mut self,
+        row: &IdentityRow<'_>,
+        is_new: bool,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        let account_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
+            [row.account_id],
+            |r| r.get(0),
+        )?;
+        if !account_exists {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sender_identities
+                           WHERE account_id = ?1 AND lower(address) = lower(?2) AND id <> ?3)",
+            params![row.account_id, row.address, row.id],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Err(AppError::validation("address"));
+        }
+        if is_new {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sender_identities WHERE account_id = ?1",
+                [row.account_id],
+                |r| r.get(0),
+            )?;
+            if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_IDENTITIES_PER_ACCOUNT {
+                return Err(AppError::validation("address"));
+            }
+            tx.execute(
+                "INSERT INTO sender_identities
+                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    row.id,
+                    row.account_id,
+                    row.address,
+                    row.sender_name,
+                    row.reply_to,
+                    row.hidden,
+                    row.now
+                ],
+            )?;
+        } else {
+            let changed = tx.execute(
+                "UPDATE sender_identities
+                 SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7
+                 WHERE id = ?1 AND account_id = ?2",
+                params![
+                    row.id,
+                    row.account_id,
+                    row.address,
+                    row.sender_name,
+                    row.reply_to,
+                    row.hidden,
+                    row.now
+                ],
+            )?;
+            if changed == 0 {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        }
+        match row.signature {
+            IdentitySignature::FollowAccount => {
+                tx.execute(
+                    "DELETE FROM identity_signatures WHERE identity_id = ?1",
+                    [row.id],
+                )?;
+            }
+            IdentitySignature::None => {
+                tx.execute(
+                    "INSERT INTO identity_signatures (identity_id, mode, signature_id)
+                     VALUES (?1, 'none', NULL)
+                     ON CONFLICT(identity_id) DO UPDATE SET mode = 'none', signature_id = NULL",
+                    [row.id],
+                )?;
+            }
+            IdentitySignature::Specific { signature_id } => {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                    [signature_id],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                tx.execute(
+                    "INSERT INTO identity_signatures (identity_id, mode, signature_id)
+                     VALUES (?1, 'specific', ?2)
+                     ON CONFLICT(identity_id) DO UPDATE
+                     SET mode = 'specific', signature_id = excluded.signature_id",
+                    params![row.id, signature_id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_sender_identity(&mut self, id: &str) -> Result<(), AppError> {
+        let removed = self
+            .db
+            .execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
+        if removed == 0 {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        Ok(())
+    }
+
+    /// Marks `identity_id` as the account's default (`None`: the primary).
+    pub(crate) fn set_default_sender_identity(
+        &mut self,
+        account_id: &str,
+        identity_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        let account_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
+            [account_id],
+            |r| r.get(0),
+        )?;
+        if !account_exists {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        tx.execute(
+            "UPDATE sender_identities SET is_default = 0 WHERE account_id = ?1 AND is_default = 1",
+            [account_id],
+        )?;
+        if let Some(identity_id) = identity_id {
+            let changed = tx.execute(
+                "UPDATE sender_identities SET is_default = 1 WHERE id = ?1 AND account_id = ?2",
+                params![identity_id, account_id],
+            )?;
+            if changed == 0 {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The signature override of the alias `address` of `account_id`:
+    /// `None` follows the account.
+    pub(crate) fn identity_signature(
+        &self,
+        account_id: &str,
+        address: &str,
+    ) -> Result<IdentitySignature, AppError> {
+        let found: Option<(Option<String>, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT g.mode, g.signature_id
+                 FROM sender_identities s
+                 LEFT JOIN identity_signatures g ON g.identity_id = s.id
+                 WHERE s.account_id = ?1 AND lower(s.address) = lower(?2)",
+                params![account_id, address],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(
+            found.map_or(IdentitySignature::FollowAccount, |(mode, id)| {
+                signature(mode, id)
+            }),
+        )
+    }
+
+    /// Every own address of the given accounts (all when `None`): primary
+    /// addresses and aliases, lowercased and deduplicated.
+    pub(crate) fn own_addresses(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<String>, AppError> {
+        let filter = account_ids.map(|ids| encode(&ids)).transpose()?;
+        let mut statement = self.db.prepare(
+            "SELECT lower(email_address) FROM accounts
+             WHERE ?1 IS NULL OR id IN (SELECT value FROM json_each(?1))
+             UNION
+             SELECT lower(address) FROM sender_identities
+             WHERE ?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = statement
+            .query_map([&filter], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+}

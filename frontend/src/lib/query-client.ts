@@ -49,6 +49,11 @@ export const signatureKeys = {
   state: () => [...signatureKeys.all, 'state'] as const,
 }
 
+export const identityKeys = {
+  all: ['identities'] as const,
+  list: () => [...identityKeys.all, 'list'] as const,
+}
+
 export const templateKeys = {
   all: ['templates'] as const,
   state: () => [...templateKeys.all, 'state'] as const,

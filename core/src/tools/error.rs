@@ -117,6 +117,10 @@ impl From<AppError> for ToolError {
         match error.code {
             ErrorCode::Conflict => Self::new(ToolErrorCode::Conflict),
             ErrorCode::DraftLocked => Self::new(ToolErrorCode::DraftLocked),
+            ErrorCode::SenderUnavailable => Self::invalid(
+                "senderAddress",
+                "not one of the account's sending addresses; list them with accounts_list",
+            ),
             ErrorCode::AlreadySending => Self::new(ToolErrorCode::AlreadySending),
             ErrorCode::AttachmentTooLarge => Self::new(ToolErrorCode::AttachmentTooLarge),
             ErrorCode::TooManyAttachments => Self::new(ToolErrorCode::TooManyAttachments),

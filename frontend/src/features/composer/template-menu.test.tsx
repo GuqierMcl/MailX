@@ -31,7 +31,7 @@ const state: TemplatesState = { templates: [weekly, thanks], defaults: [], accou
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   const base: Draft = {
-    id: DRAFT_ID, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: '', bodyHtml: '<p></p>',
+    id: DRAFT_ID, accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyText: '', bodyHtml: '<p></p>',
     inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: 't', updatedAt: 't', revision: 1, attachments: [], ...overrides,
   }
   return { ...base, untouchedFingerprint: overrides.untouchedFingerprint ?? untouchedFingerprint(base.subject, base.bodyHtml) }

@@ -124,10 +124,10 @@ CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-de
 - 官网：构建所用的文件有变化时运行 `version:check`、`site:check` 与 `site:build`，计入 `CI result`；没有变化时跳过。只改官网时不运行下面的应用检查。
 - Ubuntu：`version:check`、`i18n:check`、`typecheck`、`lint`、`frontend:test` 与前端 `build`。
 - Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：运行 `rust:clippy`（`-D warnings`）；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接。
-- Rust 测试：推送到 main 时四个平台都在前端构建后运行完整的 `rust:test:ci`。PR 上 Ubuntu 运行完整测试，Windows（x64）只运行平台相关测试（`rust:test:platform`），macOS 与 Windows 11（ARM64）只运行 clippy，用占位前端目录省去前端安装和构建。PR 改到平台相关代码时四个平台都运行完整测试：`desktop`、`mcp-server`、`mcp-bridge`，core 的 `settings`、`storage`、`tools/attachments`，依赖、工具链、nextest 配置、`package.json` 与 CI 配置，以及改动前后含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 文件。判定由基准提交上的 `scripts/check-change-scope.mjs` 完成，出错时按需要完整测试处理。
+- Rust 测试：推送到 main 时四个平台都在前端构建后运行完整的 `rust:test:ci`。PR 上只有 Ubuntu 运行完整测试，macOS、Windows（x64）与 Windows 11（ARM64）只运行 clippy，用占位前端目录省去前端安装和构建。PR 改到以下内容时四个平台都运行完整测试：`Cargo.lock`、工具链、`.cargo/` 构建设置、nextest 配置、根 `package.json`、CI 配置与 Linux 构建依赖脚本，以及改动处或其前后五行含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 代码。判定由基准提交上的 `scripts/check-change-scope.mjs` 完成，出错时按需要完整测试处理。
 - 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
 
-PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。`rust:test:platform` 的范围定义在 `.config/nextest.toml` 的 `ci-platform` 档，与 `scripts/lib/change-scope.mjs` 的 `PLATFORM` 路径同步维护：发现只在某个平台失败的测试不在其中时，把相应模块加进两处。
+PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。修复时优先让测试不依赖真实时间与平台计时精度（如使用 tokio 的暂停时钟）；如果某类改动反复只在某个平台失败，把相应路径加进 `scripts/lib/change-scope.mjs` 的 `PLATFORM`。
 
 `rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。依赖在开发与测试构建中也按 `opt-level = 2` 编译（`.cargo/config.toml`），工作区自身的 crate 不优化。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上要 40 多分钟，任务上限为 60 分钟。
 
@@ -405,6 +405,9 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 富文本在真实邮件客户端中的呈现：空段、嵌套列表、引用、链接、标题、对齐、颜色与高亮；跨应用粘贴与长正文滚动。
 - 写草稿：断网编辑、进程退出、磁盘满时可恢复或明确未保存；`draftLocked` 只读；冲突重载并提示。
 - 发信模板：自动测试覆盖按类型的默认模板（回复全部跟随回复）与账号覆盖、建草稿时套用、切换时只替换签名与引用以上的内容、新邮件主题跟随规则、模板图片按草稿复制、只套了模板未改动的新草稿视为空白、存为模板，以及前端与核心未改动指纹的共享向量。实机另需确认：新建 / 回复 / 回复全部 / 转发各自带入正确模板；改过正文后切换模板先弹确认；签名与引用原文位置不变；含图片的模板发出后收件端显示正常；只套了模板就关闭不留草稿。
+
+<a id="发件地址"></a>
+- 发件地址（别名，见[邮箱别名](../architecture/identities.md)）：自动测试覆盖别名的存储约束（同账号不分大小写唯一、不能与主地址相同、单个默认、随账号删除）、新邮件默认地址与按地址推出账号、回复匹配顺序（自己发出的信、To、Cc、投递头，`+` 子地址，隐藏别名参与匹配）、回复全部排除自己的全部地址、别名签名覆盖与签名删除后回到跟随账号、`From` / `Reply-To` / `MAIL FROM` / `Message-ID` 域名取自所选地址、入队前删除别名返回 `senderUnavailable`、排队中删除别名按 `accountChanged` 失败、`MAIL FROM` 的 5xx（`552` 除外）记为 `senderRejected`、MCP 只能列出与选用授权范围内账号的地址，以及写信区选择与账号设置的前端交互。实机另需确认：各服务商用已开通的别名实际发出，收件端看到正确的发件人与回复地址；未开通的别名被拒时提示清楚；Gmail 等改写发件人的服务商行为；自建 Exchange 用代理地址发信的结果；回复发到别名的邮件时自动选中该别名。
 
 ## 15. 删除、归档与批量处理
 

@@ -35,6 +35,9 @@ pub(crate) struct SourceHeaders {
     pub message_id: Option<String>,
     /// Ids from the original `References` / `In-Reply-To`, without brackets.
     pub references: Vec<String>,
+    /// Addresses from `Delivered-To`, `X-Original-To` and `Envelope-To`, used
+    /// to tell which of the account's addresses the message reached.
+    pub delivered_to: Vec<String>,
 }
 
 /// Reads `References` (falling back to `In-Reply-To`) from the raw message.
@@ -66,6 +69,7 @@ pub(crate) fn parse_headers(raw: &[u8], cached_message_id: Option<String>) -> So
         .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
         .filter(|id| !id.is_empty());
     SourceHeaders {
+        delivered_to: crate::identities::delivery_addresses(raw),
         has_html: parsed.as_ref().is_some_and(|message| {
             message.html_body.iter().any(|id| {
                 message
@@ -144,15 +148,21 @@ fn format_date(received_at: &str, offset: FixedOffset) -> String {
         .unwrap_or_else(|_| received_at.to_owned())
 }
 
-/// Adds entries whose address is neither `own` nor already present
-/// (case-insensitively). Unusable entries are dropped.
-fn add_recipients(into: &mut Vec<MailAddress>, taken: &mut Vec<String>, from: &[MailAddress]) {
+/// Adds entries whose address is neither one of `own` (also as a `+tag`
+/// sub-address) nor already present (case-insensitively). Unusable entries
+/// are dropped.
+fn add_recipients(
+    into: &mut Vec<MailAddress>,
+    taken: &mut Vec<String>,
+    own: &[String],
+    from: &[MailAddress],
+) {
     for entry in from {
         let Some(entry) = clean_address(entry) else {
             continue;
         };
         let key = entry.address.to_ascii_lowercase();
-        if !taken.contains(&key) {
+        if !taken.contains(&key) && !crate::identities::is_own(own, &entry.address) {
             taken.push(key);
             into.push(entry);
         }
@@ -167,7 +177,7 @@ pub(crate) fn compose(
     source: &EmailDetail,
     original: &str,
     kind: DraftKind,
-    own_address: &str,
+    own_addresses: &[String],
     headers: &SourceHeaders,
     offset: FixedOffset,
     locale: crate::SupportedLocale,
@@ -186,19 +196,19 @@ pub(crate) fn compose(
         );
         format!("{}{original}", plain_text_to_html(&header))
     } else {
-        let mut taken = vec![own_address.to_ascii_lowercase()];
+        let mut taken = Vec::new();
         let primary = if source.reply_to.is_empty() {
             std::slice::from_ref(&summary.from)
         } else {
             &source.reply_to[..]
         };
-        add_recipients(&mut to, &mut taken, primary);
+        add_recipients(&mut to, &mut taken, own_addresses, primary);
         if kind == DraftKind::ReplyAll {
-            add_recipients(&mut to, &mut taken, &source.to);
-            add_recipients(&mut cc, &mut taken, &source.cc);
+            add_recipients(&mut to, &mut taken, own_addresses, &source.to);
+            add_recipients(&mut cc, &mut taken, own_addresses, &source.cc);
         } else if to.is_empty() {
             // Answering a message the account sent itself goes to its recipients.
-            add_recipients(&mut to, &mut taken, &source.to);
+            add_recipients(&mut to, &mut taken, own_addresses, &source.to);
         }
         format!(
             "{}<blockquote>{original}</blockquote>",

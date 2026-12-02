@@ -14,6 +14,7 @@ mod compose_assist;
 mod compose_files;
 mod diagnostics;
 mod eventkit;
+mod identities;
 mod lifecycle;
 mod locale;
 mod mcp;
@@ -490,6 +491,10 @@ fn main() {
             compose_files::inline_images_add,
             compose_files::inline_images_add_bytes,
             compose_files::inline_image_preview,
+            identities::identities_list,
+            identities::identities_save,
+            identities::identities_delete,
+            identities::identities_set_default,
             signatures::signatures_list,
             signatures::signatures_save,
             signatures::signatures_delete,

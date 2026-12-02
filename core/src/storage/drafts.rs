@@ -13,12 +13,13 @@ use crate::{
 
 const COLUMNS: &str = "id, account_id, kind, source_email_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body_text, in_reply_to, references_header, created_at,
-    updated_at, revision, body_html, origin, template_id, untouched_fingerprint";
+    updated_at, revision, body_html, origin, template_id, untouched_fingerprint, sender_address";
 
 /// Everything a new row needs besides the content.
 pub(crate) struct NewDraft<'a> {
     pub id: &'a str,
     pub account_id: &'a str,
+    pub sender_address: Option<&'a str>,
     pub kind: DraftKind,
     pub origin: DraftOrigin,
     pub source_email_id: Option<&'a str>,
@@ -53,10 +54,12 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
     let origin: String = row.get(15)?;
     let template_id: Option<String> = row.get(16)?;
     let untouched_fingerprint: Option<String> = row.get(17)?;
+    let sender_address: Option<String> = row.get(18)?;
     Ok((|| {
         Ok(Draft {
             id,
             account_id,
+            sender_address,
             kind: DraftKind::parse(&kind)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
             source_email_id: source,
@@ -149,9 +152,10 @@ impl Storage {
             "INSERT INTO drafts (id, account_id, kind, source_email_id, to_addresses,
                 cc_addresses, bcc_addresses, subject, body_text, in_reply_to,
                 references_header, created_at, updated_at, revision, client_mutation_id,
-                create_canonical, body_html, origin, template_id, untouched_fingerprint)
+                create_canonical, body_html, origin, template_id, untouched_fingerprint,
+                sender_address)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16,
-                ?17, ?18)",
+                ?17, ?18, ?19)",
             params![
                 draft.id,
                 draft.account_id,
@@ -171,6 +175,7 @@ impl Storage {
                 draft.origin.as_str(),
                 draft.template_id,
                 draft.untouched_fingerprint,
+                draft.sender_address,
             ],
         )?;
         for attachment in attachments {
@@ -214,7 +219,7 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(18)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>(19)?)),
             )
             .optional()?;
         found
@@ -255,6 +260,7 @@ impl Storage {
                     preview: preview(&draft.body_text),
                     id: draft.id,
                     account_id: draft.account_id,
+                    sender_address: draft.sender_address,
                     kind: draft.kind,
                     source_email_id: draft.source_email_id,
                     to: draft.to,
@@ -317,6 +323,7 @@ impl Storage {
                         preview: preview(&draft.body_text),
                         id: draft.id,
                         account_id: draft.account_id,
+                        sender_address: draft.sender_address,
                         kind: draft.kind,
                         source_email_id: draft.source_email_id,
                         to: draft.to,
@@ -359,6 +366,7 @@ impl Storage {
         id: &str,
         expected_revision: u32,
         account_id: Option<&str>,
+        sender_address: Option<Option<&str>>,
         content: &DraftContent,
         now: &str,
     ) -> Result<Draft, AppError> {
@@ -378,7 +386,8 @@ impl Storage {
         tx.execute(
             "UPDATE drafts SET account_id = COALESCE(?2, account_id), to_addresses = ?3,
                 cc_addresses = ?4, bcc_addresses = ?5, subject = ?6, body_text = ?7,
-                updated_at = ?8, revision = ?9, body_html = ?10
+                updated_at = ?8, revision = ?9, body_html = ?10,
+                sender_address = CASE WHEN ?11 THEN ?12 ELSE sender_address END
              WHERE id = ?1",
             params![
                 id,
@@ -391,6 +400,8 @@ impl Storage {
                 now,
                 next,
                 content.body_html,
+                sender_address.is_some(),
+                sender_address.flatten(),
             ],
         )?;
         tx.commit()?;

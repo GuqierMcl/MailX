@@ -33,6 +33,7 @@ import { ConnectionDetails } from './connection-details'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
 import { ProfileFields } from './profile-fields'
+import { SenderAddresses } from './sender-addresses'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
@@ -284,6 +285,7 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           onSaved()
         }}
       /></fieldset>
+      <fieldset disabled={removing} className="contents"><SenderAddresses client={client} account={account} /></fieldset>
       <SettingsGroup title={t('accounts:connection')}>
         <SettingsRow
           label={t('accounts:connectionMethod')}
