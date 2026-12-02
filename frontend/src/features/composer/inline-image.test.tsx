@@ -16,7 +16,7 @@ beforeAll(() => {
 afterEach(() => { editors.splice(0).forEach((editor) => editor.destroy()) })
 
 function inlineAttachment(id: string, contentId: string): DraftAttachmentSummary {
-  return { id, fileName: `${id}.png`, mediaType: 'image/png', size: 4, origin: 'user', inline: true, contentId }
+  return { id, fileName: `${id}.png`, mediaType: 'image/png', size: 4, origin: 'user', inline: true, contentId, fromTemplate: false }
 }
 
 describe('inline image node', () => {

@@ -632,5 +632,9 @@
   "templatesNameRequired": "请输入模板名称。",
   "templatesNameInvalid": "模板名称不能超过 120 个字节，也不能含控制字符。",
   "templatesSubjectInvalid": "主题太长或含有控制字符。",
-  "templatesLimit": "模板已经达到 100 个，先删掉不用的再新建。"
+  "templatesLimit": "模板已经达到 100 个，先删掉不用的再新建。",
+  "templatesAddAttachment": "添加附件",
+  "templatesAttachmentLimit": "模板最多带 20 个附件，合计不超过 20 MB。",
+  "templatesAttachments": "模板附件",
+  "templatesAttachmentCount_other": "{{count}} 个附件"
 }

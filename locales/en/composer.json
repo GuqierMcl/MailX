@@ -27,7 +27,10 @@
     "foldersSkipped_one": "Folders can't be attached. Skipped {{count}} folder.",
     "foldersSkipped_other": "Folders can't be attached. Skipped {{count}} folders.",
     "imagesAttachedInstead_one": "{{count}} image couldn't go in the message, so it was attached instead.",
-    "imagesAttachedInstead_other": "{{count}} images couldn't go in the message, so they were attached instead."
+    "imagesAttachedInstead_other": "{{count}} images couldn't go in the message, so they were attached instead.",
+    "pendingVariables_one": "{{count}} variable is still empty",
+    "pendingVariables_other": "{{count}} variables are still empty",
+    "fillNow": "Fill in"
   },
   "draft": {
     "createdViaMcp": "Created via MCP",
@@ -282,7 +285,8 @@
     "overCount_other": "Up to {{count}} attachments are allowed. Remove some before sending.",
     "serverHint": "The sending server may reject messages over about {{limit}} MB.",
     "dropHere": "Drop to attach",
-    "dropInline": "Drop to add to the message"
+    "dropInline": "Drop to add to the message",
+    "fromTemplate": "Template"
   },
   "signature": {
     "button": "Signature",
@@ -314,7 +318,11 @@
     "saving": "Saving…",
     "cancel": "Cancel",
     "saved": "Saved as template “{{name}}”",
-    "nameRequired": "Enter a template name."
+    "nameRequired": "Enter a template name.",
+    "replaceDescriptionWithFiles": "Applying “{{name}}” replaces the text you wrote and the template’s attachments. Your signature and the quoted message stay.",
+    "clearDescriptionWithFiles": "The text you wrote and the template’s attachments are cleared. Your signature and the quoted message stay.",
+    "includeAttachments_one": "Include the attachment ({{count}})",
+    "includeAttachments_other": "Include attachments ({{count}})"
   },
   "ai": {
     "button": "AI writing",
@@ -369,7 +377,49 @@
     "consent": "Writing help sends this draft and the email it answers to {{service}}.",
     "failed": "Couldn't finish",
     "blockedImage": "The selection includes a picture, and pictures aren't sent for rewriting. Select text only.",
+    "blockedVariable": "The selection includes variables still to fill, and a rewrite would drop them. Fill them in first, or select only the other text.",
     "blockedQuote": "The quoted original isn't sent for rewriting. Select only what you wrote.",
     "blockedEmpty": "There's nothing to rewrite yet."
+  },
+  "variable": {
+    "insert": "Insert variable",
+    "menu": "Variables",
+    "pending": "to fill",
+    "pendingLabel": "{{name}}, to fill",
+    "label": "Variable: {{name}}",
+    "labelWithFallback": "Variable: {{name}}, or “{{fallback}}” when unknown",
+    "fallbackHint": "When unknown: {{fallback}}",
+    "fallbackTitle": "Default text for {{name}}",
+    "fillTitle": "Fill in {{name}}",
+    "fallbackLabel": "When unknown, use",
+    "fallbackPlaceholder": "For example: Hello",
+    "fallbackHelp": "Used until the value is known, for example before you add a recipient. Leave empty to leave it out.",
+    "fillLabel": "Fill in {{name}}",
+    "fill": "Fill in",
+    "name": {
+      "recipientName": "Recipient name",
+      "recipientEmail": "Recipient email",
+      "myName": "My name",
+      "myEmail": "My email",
+      "today": "Today's date",
+      "originalSender": "Original sender",
+      "originalSubject": "Original subject",
+      "originalDate": "Original date"
+    },
+    "group": {
+      "recipient": "Recipient",
+      "me": "Me",
+      "original": "Original message",
+      "date": "Date"
+    },
+    "example": {
+      "recipientName": "Alex",
+      "recipientEmail": "alex@example.com",
+      "myName": "Sam",
+      "myEmail": "sam@example.com",
+      "originalSender": "Jordan",
+      "originalSubject": "Project update",
+      "originalDate": "2026-12-01 09:30"
+    }
   }
 }

@@ -3043,3 +3043,6 @@ async fn aliases_keep_the_order_they_were_added_in_even_within_one_millisecond()
         .collect();
     assert_eq!(addresses, expected);
 }
+
+#[path = "variable_tests.rs"]
+mod variable_tests;

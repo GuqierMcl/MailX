@@ -74,6 +74,7 @@ import type {
   SetDefaultTemplateRequest,
   SetAccountTemplateRequest,
   ApplyDraftTemplateRequest,
+  StagedTemplateAttachment,
   OutboxChanged,
   SentCopiesChanged,
   OutboxItem,
@@ -472,6 +473,8 @@ export interface MailxClient {
   setDefaultTemplate(request: SetDefaultTemplateRequest): Promise<TemplatesState>
   /** Main window. Sets an account's template for one kind of draft. */
   setAccountDefaultTemplate(request: SetAccountTemplateRequest): Promise<TemplatesState>
+  /** Main window. Opens the file picker for the template editor; the files join the template when it is saved. `null` when cancelled. */
+  addTemplateAttachments(): Promise<StagedTemplateAttachment[] | null>
   /** Main window. Validated preview bytes for a saved template image, or a staged one (`templateId` `null`). */
   templateImagePreview(templateId: string | null, imageId: string): Promise<ArrayBuffer>
   /** Both windows. Fires whenever templates or their defaults change. */
@@ -980,6 +983,7 @@ export function createDesktopClient(): MailxClient {
     listTemplates: () => call<TemplatesState>('templates_list'),
     saveTemplate: (request) => call<TemplatesState>('templates_save', { request }),
     saveTemplateFromDraft: (request) => call<TemplatesState>('templates_save_from_draft', { request }),
+    addTemplateAttachments: () => call<StagedTemplateAttachment[] | null>('templates_add_attachments'),
     deleteTemplate: (id) => call<TemplatesState>('templates_delete', { id }),
     setDefaultTemplate: (request) => call<TemplatesState>('templates_set_default', { request }),
     setAccountDefaultTemplate: (request) => call<TemplatesState>('templates_set_account_default', { request }),

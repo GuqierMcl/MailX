@@ -8,8 +8,8 @@ use crate::{
     AppError, ErrorCode,
     drafts::{
         templates::{
-            AccountTemplateDefault, AccountTemplateMode, MAX_TEMPLATES, Template, TemplateDefault,
-            TemplateImage, TemplatesState,
+            AccountTemplateDefault, AccountTemplateMode, MAX_TEMPLATES, Template,
+            TemplateAttachment, TemplateDefault, TemplateImage, TemplatesState,
         },
         types::DraftKind,
     },
@@ -18,6 +18,19 @@ use crate::{
 pub(crate) struct TemplateImageRow {
     pub summary: TemplateImage,
     pub blob: StoredBlob,
+}
+
+pub(crate) struct TemplateAttachmentRow {
+    pub summary: TemplateAttachment,
+    pub blob: StoredBlob,
+}
+
+/// A regular attachment to store with a template.
+pub(crate) struct NewTemplateAttachment<'a> {
+    pub id: &'a str,
+    pub file_name: &'a str,
+    pub media_type: &'a str,
+    pub blob: &'a StoredBlob,
 }
 
 pub(crate) struct NewTemplateImage<'a> {
@@ -36,6 +49,7 @@ pub(crate) struct SaveTemplateRow<'a> {
     pub body_html: &'a str,
     pub body_text: &'a str,
     pub images: &'a [NewTemplateImage<'a>],
+    pub attachments: &'a [NewTemplateAttachment<'a>],
     pub now: &'a str,
 }
 
@@ -49,6 +63,8 @@ fn parse_template(row: &Row<'_>) -> rusqlite::Result<Template> {
         body_html: row.get(3)?,
         body_text: row.get(4)?,
         images: Vec::new(),
+        attachments: Vec::new(),
+        variables: Vec::new(),
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
     })
@@ -82,6 +98,58 @@ fn images_for(db: &Connection, template_id: &str) -> Result<Vec<TemplateImageRow
         })?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
+}
+
+fn attachments_for(
+    db: &Connection,
+    template_id: &str,
+) -> Result<Vec<TemplateAttachmentRow>, AppError> {
+    let mut statement = db.prepare(
+        "SELECT id, file_name, media_type, size, blob_hash
+         FROM template_files WHERE template_id = ?1 AND inline = 0 ORDER BY rowid",
+    )?;
+    statement
+        .query_map([template_id], |row| {
+            let size = size_of(row.get(3)?)?;
+            Ok(TemplateAttachmentRow {
+                summary: TemplateAttachment {
+                    id: row.get(0)?,
+                    file_name: row.get(1)?,
+                    media_type: row.get(2)?,
+                    size,
+                },
+                blob: StoredBlob {
+                    sha256: row.get(4)?,
+                    size,
+                },
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
+}
+
+fn all_attachments(db: &Connection) -> Result<HashMap<String, Vec<TemplateAttachment>>, AppError> {
+    let mut statement = db.prepare(
+        "SELECT template_id, id, file_name, media_type, size
+         FROM template_files WHERE inline = 0 ORDER BY rowid",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            TemplateAttachment {
+                id: row.get(1)?,
+                file_name: row.get(2)?,
+                media_type: row.get(3)?,
+                size: size_of(row.get(4)?)?,
+            },
+        ))
+    })?;
+    let mut grouped: HashMap<String, Vec<TemplateAttachment>> = HashMap::new();
+    for row in rows {
+        let (id, file) = row.map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+        grouped.entry(id).or_default().push(file);
+    }
+    Ok(grouped)
 }
 
 fn all_images(db: &Connection) -> Result<HashMap<String, Vec<TemplateImage>>, AppError> {
@@ -124,6 +192,7 @@ fn template_exists(db: &Connection, id: &str) -> Result<bool, AppError> {
 impl Storage {
     pub(crate) fn templates_state(&self) -> Result<TemplatesState, AppError> {
         let mut images = all_images(&self.db)?;
+        let mut attachments = all_attachments(&self.db)?;
         let templates = self
             .db
             .prepare(&format!(
@@ -135,6 +204,8 @@ impl Storage {
             .into_iter()
             .map(|mut template| {
                 template.images = images.remove(&template.id).unwrap_or_default();
+                template.attachments = attachments.remove(&template.id).unwrap_or_default();
+                template.fill_variables();
                 template
             })
             .collect();
@@ -182,7 +253,7 @@ impl Storage {
     pub(crate) fn get_template(
         &self,
         id: &str,
-    ) -> Result<(Template, Vec<TemplateImageRow>), AppError> {
+    ) -> Result<(Template, Vec<TemplateImageRow>, Vec<TemplateAttachmentRow>), AppError> {
         let mut template = self
             .db
             .query_row(
@@ -193,8 +264,11 @@ impl Storage {
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let rows = images_for(&self.db, id)?;
+        let files = attachments_for(&self.db, id)?;
         template.images = rows.iter().map(|row| row.summary.clone()).collect();
-        Ok((template, rows))
+        template.attachments = files.iter().map(|row| row.summary.clone()).collect();
+        template.fill_variables();
+        Ok((template, rows, files))
     }
 
     /// The template `account_id` uses for `kind`: its own override, else (for
@@ -274,7 +348,7 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
             tx.execute(
-                "DELETE FROM template_files WHERE template_id = ?1 AND inline = 1",
+                "DELETE FROM template_files WHERE template_id = ?1",
                 [row.id],
             )?;
         }
@@ -294,6 +368,25 @@ impl Storage {
                     size,
                     image.blob.sha256,
                     image.content_id,
+                    row.now,
+                ],
+            )?;
+        }
+        for file in row.attachments {
+            let size = i64::try_from(file.blob.size)
+                .map_err(|_| AppError::new(ErrorCode::AttachmentTooLarge))?;
+            tx.execute(
+                "INSERT INTO template_files
+                    (template_id, id, file_name, media_type, size, blob_hash, inline, content_id,
+                     created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, NULL, ?7)",
+                params![
+                    row.id,
+                    file.id,
+                    file.file_name,
+                    file.media_type,
+                    size,
+                    file.blob.sha256,
                     row.now,
                 ],
             )?;

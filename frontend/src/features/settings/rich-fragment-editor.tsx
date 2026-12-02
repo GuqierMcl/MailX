@@ -1,9 +1,9 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Image01Icon, Link01Icon, RedoIcon, TextAlignCenterIcon, TextAlignLeftIcon,
+  BracesIcon, Image01Icon, Link01Icon, RedoIcon, TextAlignCenterIcon, TextAlignLeftIcon,
   TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, UndoIcon,
 } from '@hugeicons/core-free-icons'
@@ -18,6 +18,8 @@ import { InlineImageController } from '@/features/composer/inline-image'
 import { allowedMailLink, mailEditorOptions } from '@/features/composer/mail-body-editor-schema'
 import { MAIL_COLORS, type MailColor, type MailTextAlign } from '@/features/composer/mail-body-format'
 import '@/features/composer/mail-body-editor.css'
+import type { ActiveVariable, VariableHost } from '@/features/composer/template-variable-node'
+import { VariableMenu, VariablePopover } from '@/features/composer/variable-ui'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 
@@ -42,6 +44,10 @@ type RichFragmentEditorProps = {
   heightClassName?: string
   onProblem: (message: string | null) => void
   handleRef: Ref<FragmentEditorHandle>
+  /** Templates: offer variables (toolbar button and typing `{{`). */
+  variables?: boolean
+  /** More toolbar buttons, after the image button. */
+  extraTools?: ReactNode
 }
 
 const ALIGN_ITEMS: { value: MailTextAlign; readonly label: string; icon: typeof TextAlignLeftIcon }[] = [
@@ -50,13 +56,13 @@ const ALIGN_ITEMS: { value: MailTextAlign; readonly label: string; icon: typeof 
   { value: 'right', get label() { return t('composer:toolbar.alignRight') }, icon: TextAlignRightIcon },
 ]
 
-const toSummary = (img: FragmentImage): DraftAttachmentSummary => ({ ...img, origin: 'user', inline: true })
+const toSummary = (img: FragmentImage): DraftAttachmentSummary => ({ ...img, origin: 'user', inline: true, fromTemplate: false })
 
 /**
  * The composer's rich-text whitelist with a compact single-row toolbar, for short reusable fragments
  * (signatures and templates). Images are staged through the signature image commands.
  */
-export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage, ariaLabel, heightClassName, onProblem, handleRef }: RichFragmentEditorProps) {
+export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage, ariaLabel, heightClassName, onProblem, handleRef, variables = false, extraTools }: RichFragmentEditorProps) {
   useTranslation('composer')
   const [stagedImages, setStagedImages] = useState<StagedSignatureImage[]>([])
   const [linkOpen, setLinkOpen] = useState(false)
@@ -66,6 +72,14 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   const [alignOpen, setAlignOpen] = useState(false)
   const [pickingImage, setPickingImage] = useState(false)
   const [images] = useState(() => new InlineImageController())
+  const [activeVariable, setActiveVariable] = useState<ActiveVariable | null>(null)
+  const [variableMenu, setVariableMenu] = useState<{ anchor: Element | { getBoundingClientRect: () => DOMRect } } | null>(null)
+  // Handed to the editor once; its handlers read the latest state setters.
+  const [variableHost] = useState<VariableHost | null>(() => (variables ? {
+    mode: 'template',
+    onActivate: (active) => setActiveVariable(active),
+    onTrigger: (caret) => setVariableMenu({ anchor: { getBoundingClientRect: () => caret } }),
+  } : null))
 
   const attachmentSummaries = useMemo(
     () => [...savedImages.map(toSummary), ...stagedImages.map(({ id, fileName, mediaType, size, contentId }) => toSummary({ id, fileName, mediaType, size, contentId }))],
@@ -80,7 +94,7 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
 
   const pasteRef = useRef<(files: File[]) => void>(() => undefined)
   const editor = useEditor({
-    ...mailEditorOptions(images),
+    ...mailEditorOptions(images, variableHost),
     content: initialHtml || '<p></p>',
     editorProps: {
       attributes: {
@@ -284,6 +298,13 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
         <IconButton label={t('composer:toolbar.insertImage')} disabled={pickingImage} onClick={() => void pickImages()}>
           <HugeiconsIcon icon={Image01Icon} aria-hidden />
         </IconButton>
+        {variables && (
+          <IconButton label={t('composer:variable.insert')} aria-haspopup="menu"
+            onClick={(event) => setVariableMenu({ anchor: event.currentTarget })}>
+            <HugeiconsIcon icon={BracesIcon} aria-hidden />
+          </IconButton>
+        )}
+        {extraTools}
         <IconButton
           label={t('composer:toolbar.clearFormatting')}
           onClick={() => editor?.chain().focus().unsetAllMarks().unsetMailTextAlign().run()}
@@ -300,6 +321,26 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
         </span>
       </div>
       <EditorContent editor={editor} />
+      {variables && (
+        <>
+          <VariableMenu
+            open={variableMenu !== null}
+            anchor={variableMenu?.anchor ?? null}
+            onOpenChange={(open) => { if (!open) setVariableMenu(null) }}
+            onPick={(key) => {
+              setVariableMenu(null)
+              editor?.chain().focus().insertTemplateVariable(key).run()
+            }}
+          />
+          <VariablePopover
+            active={activeVariable}
+            mode="template"
+            onClose={() => { setActiveVariable(null); editor?.commands.focus() }}
+            onFallback={(pos, fallback) => editor?.commands.setVariableFallback(pos, fallback)}
+            onFill={() => undefined}
+          />
+        </>
+      )}
     </div>
   )
 }

@@ -161,6 +161,10 @@ frontend/src/features/startup/
 
 ## 4. 版本与执行规则
 
+
+### 模板带来的草稿附件
+
+`0047_template_files.sql` 给 `draft_attachments` 增加 `from_template`（`0` / `1`，默认 `0`），标记模板套用时复制进草稿的普通附件，切换模板时只替换这些附件。表是 STRICT 表，用 `ADD COLUMN` 加带 CHECK 的列即可，不需要重建；已有附件都是 `0`。模板自己的普通附件存在 `0045` 建的 `template_files` 里（`inline = 0`）。旧版本忽略这一列，能正常读取。
 ### 4.1 沿用 v1 记录格式
 
 继续使用当前两处记录：

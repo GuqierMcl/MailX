@@ -7,7 +7,7 @@ import { SettingsDialog } from './settings-dialog'
 
 const weekly: Template = {
   id: '11111111-1111-4111-8111-111111111111', name: '周报', subject: '本周进展', bodyHtml: '<p>本周完成：</p>', bodyText: '本周完成：',
-  images: [], createdAt: 't', updatedAt: 't',
+  images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't',
 }
 
 function renderCompose(state: TemplatesState, accounts: Account[] = [exampleAccount()]) {

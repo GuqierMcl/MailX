@@ -637,5 +637,10 @@
   "templatesNameRequired": "Enter a template name.",
   "templatesNameInvalid": "The name can be at most 120 bytes and can't contain control characters.",
   "templatesSubjectInvalid": "The subject is too long or contains control characters.",
-  "templatesLimit": "You have 100 templates. Delete one you no longer use to add another."
+  "templatesLimit": "You have 100 templates. Delete one you no longer use to add another.",
+  "templatesAddAttachment": "Add attachment",
+  "templatesAttachmentLimit": "A template can have up to 20 attachments, 20 MB in total.",
+  "templatesAttachments": "Template attachments",
+  "templatesAttachmentCount_one": "{{count}} attachment",
+  "templatesAttachmentCount_other": "{{count}} attachments"
 }

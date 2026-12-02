@@ -266,6 +266,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - `SaveTemplateFromDraftRequest { draftId, name }` 保存签名与引用以上的内容和其中的图片；新邮件同时保存主题。调用前前端先保存正文。
 - `Draft` 增加 `templateId` 与 `untouchedFingerprint`。应用生成内容（无自带正文的创建、套用模板）时核心写入指纹，普通保存不改它。草稿与指纹一致即“未改动”：无收件人、无普通附件的未改动草稿算空白（不进草稿列表，关闭时直接删除，启动时清理），写信区切换模板也无需确认。前端 `untouchedFingerprint`（`draft-html.ts`）与核心 `untouched_fingerprint` 用同一规则和共享测试向量。
 - 错误字段：`template.name`、`template.subject`、`template.bodyHtml`、`templates.limit`（最多 100 个模板）。
+- 变量与附件（[发信设计](../architecture/sending.md) 17.11）：`Template` 增加 `attachments: TemplateAttachment[]` 与 `variables: TemplateVariable[]`。`SaveTemplateRequest` 增加 `keptAttachments`（要保留的现有附件 id；省略表示全部保留）和 `stagedAttachments`；后者由仅主窗口可用的 `templates_add_attachments` 选取文件并暂存（取消时返回 `null`），文件类型以内容为准。`SaveTemplateFromDraftRequest` 增加 `includeAttachments`。`DraftAttachmentSummary` 增加 `fromTemplate`。`drafts_update` 保存时，如果“收件人”一栏有人，核心会填上还在等收件人的变量，所以返回的 `bodyHtml` 可能与请求不同；前端按已有规则接受规范化后的正文。未改动指纹在有模板附件时会多算一项附件数（没有模板附件时与之前相同），前后端共用测试向量。
 
 `composer://files-dropped` 在系统文件拖到 main 或写信窗口上时发给该窗口，载荷 `FileDragEvent { dropId, phase, position, files, folders, images }`：`phase` 为 `enter` / `over` / `drop` / `leave`；`position` 是窗口内的 CSS 像素坐标（`leave` 时为 `null`）；`files` 是可添加的普通文件数，`folders` 是被略过的文件夹等条目数，`images` 表示全部文件按扩展名看都是正文可显示的图片。载荷不含路径。同一次拖动从进入到松手沿用一个 `dropId`，新的拖动替换窗口里未认领的上一次。
 

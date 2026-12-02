@@ -8,6 +8,7 @@ pub mod signatures;
 pub mod templates;
 pub mod types;
 pub(crate) mod validate;
+pub mod variables;
 
 #[cfg(test)]
 mod tests;

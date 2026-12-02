@@ -54,9 +54,10 @@ export type TemplateStamp = { templateId: string | null; fingerprint: string | n
  * No recipients, and nothing written: empty, or (new mail only, as in the core) still exactly what the app put
  * there, such as an untouched template.
  */
-export function fieldsAreBlank(fields: EditorFields, stamp: TemplateStamp, kind: DraftKind) {
-  return fieldsAreEmpty(fields) || (
-    kind === 'new' && fields.to.length + fields.cc.length + fields.bcc.length === 0 && draftIsUntouched(fields.subject, fields.bodyHtml, stamp.fingerprint)
+export function fieldsAreBlank(fields: EditorFields, stamp: TemplateStamp, kind: DraftKind, templateFiles = 0) {
+  return (fieldsAreEmpty(fields) && templateFiles === 0) || (
+    kind === 'new' && fields.to.length + fields.cc.length + fields.bcc.length === 0
+    && draftIsUntouched(fields.subject, fields.bodyHtml, stamp.fingerprint, templateFiles)
   )
 }
 
@@ -92,7 +93,9 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   // Attachments change through their own commands (each bumps the revision), so they stay out of `EditorFields`
   // and autosave: an add or remove must never overwrite text typed meanwhile.
   const [attachments, setAttachments] = useState<DraftAttachmentSummary[]>([])
+  // Files the user added; files a template brought count only once the draft changes (see `fieldsAreBlank`).
   const attachmentCount = useRef(0)
+  const templateFileCount = useRef(0)
   const [attaching, setAttaching] = useState(false)
   // User edits and reloads withdraw send confirmation; an acknowledgement that
   // merely canonicalizes HTML must not invalidate the save it just confirmed.
@@ -121,7 +124,8 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const lockedRef = useRef(false)
   // An attachment command in flight; saves wait for it so two writers never name the same revision.
   const applyAttachments = useCallback((list: DraftAttachmentSummary[]) => {
-    attachmentCount.current = list.filter((item) => !item.inline).length
+    attachmentCount.current = list.filter((item) => !item.inline && !item.fromTemplate).length
+    templateFileCount.current = list.filter((item) => !item.inline && item.fromTemplate).length
     setAttachments(list)
   }, [])
   const mutating = useRef<Promise<unknown> | null>(null)
@@ -235,6 +239,8 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
             if (!alive.current || detached.current) return
             revision.current = saved.revision
             failed.current = false
+            // The core may have filled variables and moved the "nothing written yet" mark along.
+            applyStamp(saved)
             if (alive.current && !dirty.current) {
               // Only accept canonical content when no newer typing would be replaced.
               if (saved.bodyHtml !== snapshot.bodyHtml) {
@@ -243,7 +249,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
                 setFields(canonical)
               }
               const empty = saved.to.length + saved.cc.length + saved.bcc.length === 0 && !saved.subject.trim() && !saved.bodyText.trim()
-              setStatus(empty || fieldsAreBlank(latest.current ?? snapshot, stamp.current, kindRef.current) ? 'idle' : 'saved')
+              setStatus(empty || fieldsAreBlank(latest.current ?? snapshot, stamp.current, kindRef.current, templateFileCount.current) ? 'idle' : 'saved')
             }
           } catch (cause) {
             clearTimeout(slow)
@@ -276,7 +282,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     })()
     saving.current = round
     return round
-  }, [client, draftId, reload, setLocked])
+  }, [applyStamp, client, draftId, reload, setLocked])
 
   const update = useCallback((patch: Partial<EditorFields>) => {
     if (detached.current || !alive.current || lockedRef.current || !latest.current) return
@@ -287,7 +293,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     setFields(next)
     setChangeToken((value) => value + 1)
     // A blank draft is not kept, so don't leave "已保存" up while it waits to save.
-    if (fieldsAreBlank(next, stamp.current, kindRef.current)) setStatus('idle')
+    if (fieldsAreBlank(next, stamp.current, kindRef.current, templateFileCount.current)) setStatus('idle')
     clearTimeout(timer.current)
     timer.current = setTimeout(() => { void runSave() }, AUTOSAVE_DELAY_MS)
   }, [runSave])
@@ -517,7 +523,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     applyTemplate,
     templateStamp,
     /** Whether the draft still holds only what the app made, so a template switch needs no confirmation. */
-    isUntouched: () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint) : false),
+    isUntouched: () => (latest.current ? draftIsUntouched(latest.current.subject, latest.current.bodyHtml, stamp.current.fingerprint, templateFileCount.current) : false),
     changeToken,
     update,
     flush,
@@ -528,7 +534,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     restoreBaseline,
     markLocked: () => setLocked(true),
     revision: () => revision.current,
-    isEmpty: () => (latest.current ? fieldsAreBlank(latest.current, stamp.current, kindRef.current) && attachmentCount.current === 0 : false),
+    isEmpty: () => (latest.current ? fieldsAreBlank(latest.current, stamp.current, kindRef.current, templateFileCount.current) && attachmentCount.current === 0 : false),
     latest: () => latest.current,
     isAvailable: () => alive.current && !detached.current,
   }

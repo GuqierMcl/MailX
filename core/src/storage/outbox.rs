@@ -389,6 +389,21 @@ impl Storage {
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))
     }
 
+    /// The name the user gave an account in MailX.
+    pub(crate) fn account_display_name(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT display_name FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// The item a mutation id queued, with the canonical form of its request.
     pub(crate) fn outbox_by_mutation(
         &self,
