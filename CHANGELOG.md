@@ -12,6 +12,10 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🩹 Fixed
+
+- On macOS non-Retina (1x) displays, the message list no longer flickers in font weight when switching messages, and HTML message bodies match the interface text weight. / 修复 macOS 1x 非高分屏上切换邮件时邮件列表字体粗细偶发闪动，以及 HTML 邮件正文相比界面文字偏粗的问题。
+
 ## [0.6.0] - 2026-12-02
 
 ### 🚀 Feature
