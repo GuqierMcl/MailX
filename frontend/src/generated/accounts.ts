@@ -1197,6 +1197,8 @@ export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" }
 
 export type IdentitySignature = { "mode": "followAccount" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
+export type IdentityTemplateDefault = { kind: DraftKind, selection: AccountTemplateMode, };
+
 export type SenderIdentity = {
 /**
  * `null` for the account's primary address, which has no row of its own.

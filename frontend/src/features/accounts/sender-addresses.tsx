@@ -19,7 +19,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { SettingsGroup } from '@/features/settings/settings-layout'
 import { useSignatures } from '@/features/settings/signature-queries'
-import type { Account, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity } from '@/generated/accounts'
+import { useTemplates } from '@/features/settings/template-queries'
+import { ALL_TEMPLATE_KINDS } from '@/features/settings/template-defaults'
+import type {
+  Account, AccountTemplateMode, DraftKind, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity,
+} from '@/generated/accounts'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { isValidIdentityAddress } from '@/lib/sender-identities'
 import { isValidAddress, mergeRecipients, parseRecipients } from '@/features/composer/address-parse'
@@ -49,7 +53,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
   const own = (identities.data ?? []).filter((identity) => identity.accountId === account.id)
   const primary: SenderIdentity = own.find((identity) => identity.isPrimary) ?? {
     id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null, bcc: [],
-    isWildcard: false, signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
+    isWildcard: false, signature: { mode: 'followAccount' }, template: [], hidden: false, isPrimary: true, isDefault: true,
   }
   const aliases = own.filter((identity) => !identity.isPrimary)
   const busy = !client.available || setDefault.isPending || remove.isPending
@@ -175,6 +179,21 @@ function signatureValue(signature: IdentitySignature) {
   return signature.mode === 'followAccount' ? FOLLOW : signature.mode === 'none' ? NONE : signature.signatureId
 }
 
+function templateValue(selection: AccountTemplateMode | undefined) {
+  if (!selection || selection.mode === 'followDefault') return FOLLOW
+  return selection.mode === 'none' ? NONE : selection.templateId
+}
+
+/** The four kinds of mail, named as the template settings name them. */
+function kindLabel(kind: DraftKind): string {
+  switch (kind) {
+    case 'new': return t('settings:templatesKindNew')
+    case 'reply': return t('settings:templatesKindReply')
+    case 'replyAll': return t('settings:templatesKindReplyAll')
+    case 'forward': return t('settings:templatesKindForward')
+  }
+}
+
 function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   client: MailxClient
   account: Account
@@ -188,11 +207,19 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   const primary = editing?.isPrimary === true
   const saving = save.isPending || savePrimary.isPending
   const signatures = useSignatures(client).data?.signatures ?? []
+  const templateList = useTemplates(client).data?.templates ?? []
   const [address, setAddress] = useState(editing?.address ?? initialAddress ?? '')
   const [senderName, setSenderName] = useState(editing?.senderName ?? '')
   const [replyTo, setReplyTo] = useState(editing?.replyTo ?? '')
   const [bccText, setBccText] = useState(editing?.bcc.join(', ') ?? '')
   const [signature, setSignature] = useState(signatureValue(editing?.signature ?? { mode: 'followAccount' }))
+  const [templateByKind, setTemplateByKind] = useState<Record<DraftKind, string>>(() => {
+    const initial = {} as Record<DraftKind, string>
+    for (const kind of ALL_TEMPLATE_KINDS) {
+      initial[kind] = templateValue(editing?.template?.find((item) => item.kind === kind)?.selection)
+    }
+    return initial
+  })
   const [hidden, setHidden] = useState(editing?.hidden ?? false)
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null)
 
@@ -234,6 +261,15 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
           replyTo: replyTo.trim() || undefined,
           bcc,
           signature: signature === FOLLOW ? { mode: 'followAccount' } : signature === NONE ? { mode: 'none' } : { mode: 'specific', signatureId: signature },
+          template: ALL_TEMPLATE_KINDS.map((kind) => {
+            const choice = templateChoice(kind)
+            return {
+              kind,
+              selection: (choice === FOLLOW
+                ? { mode: 'followDefault' }
+                : choice === NONE ? { mode: 'none' } : { mode: 'specific', templateId: choice }) as AccountTemplateMode,
+            }
+          }),
           hidden,
         })
       }
@@ -252,6 +288,13 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
     [NONE]: t('accounts:senderSignatureNone'),
     ...Object.fromEntries(signatures.map((item) => [item.id, item.name])),
   }
+  const templateItems: Record<string, string> = {
+    [FOLLOW]: t('accounts:senderTemplateFollow'),
+    [NONE]: t('accounts:senderTemplateNone'),
+    ...Object.fromEntries(templateList.map((item) => [item.id, item.name])),
+  }
+  // A template deleted since it was chosen falls back to following the account.
+  const templateChoice = (kind: DraftKind) => (templateByKind[kind] in templateItems ? templateByKind[kind] : FOLLOW)
 
   return (
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
@@ -312,6 +355,29 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
                 </SelectContent>
               </Select>
             </Field>
+            <div className="flex flex-col gap-2">
+              <span className="text-sm font-medium">{t('accounts:senderTemplates')}</span>
+              <div className="grid grid-cols-2 gap-2">
+                {ALL_TEMPLATE_KINDS.map((kind) => (
+                  <Field key={kind}>
+                    <FieldLabel className="text-xs font-normal" htmlFor={`identity.template.${kind}`}>{kindLabel(kind)}</FieldLabel>
+                    <Select
+                      value={templateChoice(kind)}
+                      items={templateItems}
+                      onValueChange={(next: string | null) => next && setTemplateByKind((current) => ({ ...current, [kind]: next }))}
+                    >
+                      <SelectTrigger id={`identity.template.${kind}`} className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(templateItems).map(([value, label]) => (
+                          <SelectItem key={value} value={value}>{label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">{t('accounts:senderTemplatesHint')}</p>
+            </div>
             <Field orientation="horizontal">
               <Switch id="identity.hidden" checked={hidden} onCheckedChange={setHidden} />
               <FieldLabel htmlFor="identity.hidden" className="font-normal">{t('accounts:senderHidden')}</FieldLabel>

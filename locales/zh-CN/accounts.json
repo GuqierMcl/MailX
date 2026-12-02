@@ -40,7 +40,7 @@
   "connection": "连接",
   "connectionCheck": "连接检查",
   "connectionDescription": "服务器、凭证与网络路由。修改后 MailX 会立即重新连接。",
-  "removeAccountDescription": "从本机移除此账号及本地草稿，不会删除服务器上的邮件。",
+  "removeAccountDescription": "将移除此设备上的账号配置、凭证和本地邮件记录。服务器上的邮件不会被删除，再次添加后可以重新同步。",
   "emailAddress": "邮箱地址",
   "incomingServer": "收信服务器",
   "outgoingServer": "发信服务器",
@@ -320,7 +320,6 @@
   "verificationStale": "配置已改变，请重新验证当前连接。",
   "removeAccount": "移除账号",
   "removeAccountTitle": "移除“{{name}}”？",
-  "removeAccountDescription": "将移除此设备上的账号配置、凭证和本地邮件记录。服务器上的邮件不会被删除，再次添加后可以重新同步。",
   "removeAccountComposerHint": "该账号的写信窗口将关闭，未保存内容、所有本地草稿和发件记录将一并移除。",
   "removeAccountDeliveryHint": "已提交或结果不确定的邮件可能已经送达，移除账号不会撤回这些邮件。",
   "removeAccountSummary": "本地草稿：{{drafts}} 封 · 等待发送：{{queued}} 封。",
@@ -421,5 +420,9 @@
   "syncWindow": "同步范围",
   "syncWindowHint": "新邮件与星标邮件始终自动同步；调小范围时会保留本机已同步的旧邮件。",
   "syncWindowFollow": "跟随全局默认",
-  "syncWindowFollowGlobal": "跟随全局默认（{{value}}）"
+  "syncWindowFollowGlobal": "跟随全局默认（{{value}}）",
+  "senderTemplates": "默认模板",
+  "senderTemplatesHint": "每种邮件可以单独选择，不设置则跟随账号。",
+  "senderTemplateFollow": "跟随账号",
+  "senderTemplateNone": "不使用模板"
 }

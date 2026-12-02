@@ -194,6 +194,7 @@ fn main() {
         ApplyDraftSignatureRequest,
         DraftSignatureSelection,
         IdentitySignature,
+        IdentityTemplateDefault,
         SenderIdentity,
         IdentitySuggestion,
         SaveIdentityRequest,
