@@ -468,11 +468,14 @@ fn account_of_sender(call: &ToolCall<'_>, address: &str) -> Result<String, ToolE
         .filter(|id| call.ctx.grant.accounts.permits(id))
         .collect();
     call.core
-        .identities_of(&permitted)?
-        .into_iter()
-        .find(|identity| identity.address.eq_ignore_ascii_case(address.trim()))
-        .map(|identity| identity.account_id)
-        .ok_or_else(|| ToolError::from(crate::AppError::new(ErrorCode::SenderUnavailable)))
+        .account_of_address(address, &permitted)
+        .map_err(|error| match error.code {
+            ErrorCode::Validation => ToolError::invalid(
+                "senderAddress",
+                "several accounts have this address; pass accountId as well",
+            ),
+            _ => ToolError::from(error),
+        })
 }
 
 fn signature_selection(

@@ -54,6 +54,12 @@ fn content_json(content: &DraftContent) -> serde_json::Value {
     })
 }
 
+/// A requested sending address as it takes part in idempotency: addresses
+/// are matched without case or surrounding space, so the canonical form is too.
+fn canonical_address(address: &str) -> String {
+    address.trim().to_ascii_lowercase()
+}
+
 /// Whether the caller supplied body text or images of its own.
 fn has_written_body(content: &DraftContent) -> bool {
     !content.body_text.trim().is_empty()
@@ -136,7 +142,7 @@ impl AccountService {
             "signature": request.signature, "template": request.template,
         });
         if let Some(sender) = &request.sender_address {
-            canonical_value["senderAddress"] = serde_json::json!(sender);
+            canonical_value["senderAddress"] = serde_json::json!(canonical_address(sender));
         }
         let canonical = canonical(canonical_value)?;
         if let Some(draft) = self.replay(&request.client_mutation_id, &canonical)? {
@@ -144,12 +150,7 @@ impl AccountService {
         }
         let account_id = match (&request.account_id, &request.sender_address) {
             // The account that owns the address sends it.
-            (None, Some(address)) => self
-                .identities_list()?
-                .into_iter()
-                .find(|identity| identity.address.eq_ignore_ascii_case(address.trim()))
-                .map(|identity| identity.account_id)
-                .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?,
+            (None, Some(address)) => self.account_of_address(address, None)?,
             _ => self.resolve_account(request.account_id.as_deref(), default_account_id)?,
         };
         let sender = self.draft_sender(&account_id, request.sender_address.as_deref())?;
@@ -234,7 +235,7 @@ impl AccountService {
             "signature": request.signature, "template": request.template,
         });
         if let Some(sender) = &request.sender_address {
-            value["senderAddress"] = serde_json::json!(sender);
+            value["senderAddress"] = serde_json::json!(canonical_address(sender));
         }
         canonical(value)
     }
@@ -527,6 +528,18 @@ impl AccountService {
                 // Still checks the account exists.
                 self.storage.identities_of_account(target_account)?;
                 Some(None)
+            }
+            // Saving the address the draft already has keeps it, even if the
+            // alias is gone: the composer saves its whole state each time, and
+            // edits must not fail because of it. Queueing still refuses it.
+            Some(Some(address))
+                if !account_changed
+                    && current
+                        .sender_address
+                        .as_deref()
+                        .is_some_and(|saved| saved.eq_ignore_ascii_case(address.trim())) =>
+            {
+                None
             }
             Some(Some(address)) => Some(self.draft_sender(target_account, Some(address))?),
             None if account_changed => Some(self.draft_sender(target_account, None)?),

@@ -342,6 +342,16 @@ impl MailxCore {
         self.accounts()?.identities_list()
     }
 
+    /// The one account among `account_ids` that has `address`.
+    pub(crate) fn account_of_address(
+        &self,
+        address: &str,
+        account_ids: &[String],
+    ) -> Result<String, AppError> {
+        self.accounts()?
+            .account_of_address(address, Some(account_ids))
+    }
+
     /// Sending addresses of the given accounts only.
     pub(crate) fn identities_of(
         &self,

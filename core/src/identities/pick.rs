@@ -76,11 +76,13 @@ pub(crate) fn delivery_addresses(raw: &[u8]) -> Vec<String> {
                 _ => continue,
             };
             for part in text.split(',') {
-                let address = part
-                    .trim()
-                    .trim_start_matches('<')
-                    .trim_end_matches('>')
-                    .trim();
+                // `Name <addr>` keeps only what is inside the brackets.
+                let part = part.trim();
+                let address = match (part.rfind('<'), part.rfind('>')) {
+                    (Some(open), Some(close)) if open < close => &part[open + 1..close],
+                    _ => part,
+                }
+                .trim();
                 if address.contains('@')
                     && !address.chars().any(|c| c.is_whitespace() || c.is_control())
                 {
@@ -154,7 +156,7 @@ mod tests {
     #[test]
     fn junk_in_delivery_headers_is_skipped() {
         let raw =
-            b"Delivered-To: not an address\r\nX-Original-To: x@example.com, y@example.com\r\n\r\n";
+            b"Delivered-To: not an address\r\nX-Original-To: x@example.com, Why <y@example.com>\r\n\r\n";
         assert_eq!(delivery_addresses(raw), ["x@example.com", "y@example.com"]);
         assert!(delivery_addresses(b"").is_empty());
     }

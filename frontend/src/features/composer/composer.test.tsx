@@ -638,6 +638,14 @@ describe('sender picker', () => {
     expect(await screen.findAllByRole('option')).toHaveLength(2)
   })
 
+  it('asks for a new sender when the draft\'s alias was removed', async () => {
+    setup(draft({ senderAddress: 'gone@example.com' }), [account], { identities: [primary] })
+    await body()
+    const picker = await screen.findByRole('combobox', { name: '发件人' })
+    await waitFor(() => expect(picker).toHaveTextContent('选择发件账号'))
+    expect(picker).not.toHaveTextContent('gone@example.com')
+  })
+
   it('puts the MCP note and the host controls at the end of the From row', async () => {
     setup(draft({ origin: 'mcp' }), [account], { headerActions: <button type="button">关闭写信</button> })
     await body()

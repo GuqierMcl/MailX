@@ -103,6 +103,30 @@ impl AccountService {
         self.identities_list()
     }
 
+    /// The one account (of `among`, or of all when `None`) that has
+    /// `address` among its sending addresses. No match is
+    /// `senderUnavailable`; several accounts with it is a `senderAddress`
+    /// validation error, since the caller must name the account.
+    pub(crate) fn account_of_address(
+        &self,
+        address: &str,
+        among: Option<&[String]>,
+    ) -> Result<String, AppError> {
+        let mut owners: Vec<String> = self
+            .storage
+            .sender_identities(among)?
+            .into_iter()
+            .filter(|identity| identity.address.eq_ignore_ascii_case(address.trim()))
+            .map(|identity| identity.account_id)
+            .collect();
+        owners.dedup();
+        match owners.len() {
+            0 => Err(AppError::new(ErrorCode::SenderUnavailable)),
+            1 => Ok(owners.remove(0)),
+            _ => Err(AppError::validation("senderAddress")),
+        }
+    }
+
     /// The draft value for `requested` on `account_id`: `None` for the
     /// primary address, else the alias as spelled in the account. An address
     /// the account does not have is `senderUnavailable`. Nothing requested

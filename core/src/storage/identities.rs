@@ -85,11 +85,17 @@ impl Storage {
         let mut all = Vec::with_capacity(primaries.len() + aliases.len());
         for primary in primaries {
             let account_id = primary.account_id.clone();
+            let address = primary.address.clone();
             all.push(primary);
+            // An alias the primary address was later changed to is the
+            // primary now; it is not offered twice.
             all.extend(
                 aliases
                     .iter()
-                    .filter(|alias| alias.account_id == account_id)
+                    .filter(|alias| {
+                        alias.account_id == account_id
+                            && !alias.address.eq_ignore_ascii_case(&address)
+                    })
                     .cloned(),
             );
         }

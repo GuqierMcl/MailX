@@ -74,6 +74,8 @@ export function SenderPicker({ accounts, identities, value, disabled, labelId, o
   const address = value.senderAddress ?? account?.emailAddress ?? ''
   const selected = options.find((option) => option.key === keyOf(value.accountId, address)) ?? null
 
+  // Wait for the list before calling an alias missing: until then only primaries are known.
+  const stale = identities !== undefined && value.senderAddress !== null && !selected
   if (account && selected && options.length === 1) {
     return (
       <div role="group" aria-label={t('composer:field.fromAccount', { name: account.displayName })} title={senderLine(selected)}
@@ -102,7 +104,10 @@ export function SenderPicker({ accounts, identities, value, disabled, labelId, o
         onFocus={onFocus}
         className="min-w-0 max-w-full border-transparent bg-transparent px-2 shadow-none hover:bg-muted/50 dark:bg-transparent dark:hover:bg-muted/50"
       >
-        <SelectValue className="min-w-0">{() => (account ? <AccountLine account={account} address={address} /> : t('composer:field.chooseSender'))}</SelectValue>
+        <SelectValue className="min-w-0">{() => (account && (selected || !stale)
+          ? <AccountLine account={account} address={address} />
+          // The address is no longer one of the account's (the alias was removed): ask for a new sender.
+          : <span className={account ? 'text-destructive' : undefined}>{t('composer:field.chooseSender')}</span>)}</SelectValue>
       </SelectTrigger>
       <SelectContent alignItemWithTrigger={false} align="start" className="w-auto min-w-(--anchor-width) max-w-[min(24rem,var(--available-width))]">
         {groups.map((group) => group.options.length === 1

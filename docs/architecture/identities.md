@@ -38,6 +38,7 @@
 
 ## 4. 发信
 
+- 保存草稿时，传入与草稿当前相同的地址视为不变，即使别名已删除也照常保存（写信区每次保存都带上整份状态），写信区此时提示重新选择发件人。
 - 入队时按草稿的 `sender_address` 在本账号的发件地址中查找（不分大小写）。找不到（别名已删除或改了地址）返回 `senderUnavailable`，草稿不变，界面请用户重新选择；不会悄悄改用主地址。
 - `From` 用所选地址和它的有效名称；别名设了回复地址时写 `Reply-To`。SMTP `MAIL FROM` 与 `From` 相同，与 Thunderbird、Apple Mail 一致：退信回到别名，域名对齐更好。`Message-ID` 的域名随之取自所选地址。快照冻结后不再受别名的名称、回复地址修改影响；但排队中的项在发送前若发件地址已不属于账号（别名被删除或主地址改变），与原有的账号地址变化一样按 `accountChanged` 失败，草稿回到可编辑。
 - 自建 Exchange 账号上传同一份 MIME，`From` 是否生效取决于服务器授予的发送权限。
@@ -70,7 +71,7 @@
 
 - `identities_list` → 全部账号的发件地址（`SenderIdentity[]`，主地址 `id` 为 `null`、`isPrimary = true`）。
 - `identity_save`：新增（不带 `id`）或修改别名；`identity_delete`；`identity_set_default`（`identityId = null` 设回主地址）。均返回最新列表。
-- 草稿：`Draft.senderAddress`（`null` 为主地址）；`CreateDraftRequest` / `CreateDraftFromRequest` 可选 `senderAddress`，省略时按第 5 节选择；`UpdateDraftRequest.senderAddress` 省略时保持（更换账号时改用新账号默认地址），`null` 或传主地址本身都表示主地址。
+- 草稿：`Draft.senderAddress`（`null` 为主地址）；`CreateDraftRequest` / `CreateDraftFromRequest` 可选 `senderAddress`，省略时按第 5 节选择；`accountId` 为空而多个账号都有该地址时返回 `validation`（字段 `senderAddress`），需指定账号；幂等比较时地址不分大小写、忽略首尾空白；`UpdateDraftRequest.senderAddress` 省略时保持（更换账号时改用新账号默认地址），`null` 或传主地址本身都表示主地址。
 
 MCP 与内置 AI：`accounts_list` 返回每个账号的 `senderAddresses` 与 `defaultSenderAddress`；`draft_create`、`draft_reply`、`draft_update` 可带 `senderAddress`，必须属于授权范围内账号的发件地址。不提供新增或修改别名的工具：任意设置发件地址等于可冒充任何地址发信，只能由用户在界面上操作。
 

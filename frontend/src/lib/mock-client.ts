@@ -1308,7 +1308,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async createDraft(request) {
       const fixed = settings.settings.compose.defaultAccountId
       const lastSender = outbox.recentSenders().find((id) => accounts.some((a) => a.id === id))
-      const accountId = request.accountId ?? (accounts.some((a) => a.id === fixed) ? fixed : lastSender ?? accounts[0]?.id)
+      // Like the core: an address without an account picks the account that has it.
+      const owner = request.accountId == null && request.senderAddress
+        ? currentIdentities().find((identity) => sameAddress(identity.address, request.senderAddress!))?.accountId
+        : undefined
+      if (request.accountId == null && request.senderAddress && !owner) throw senderUnavailable()
+      const accountId = request.accountId ?? owner ?? (accounts.some((a) => a.id === fixed) ? fixed : lastSender ?? accounts[0]?.id)
       if (!accountId || !accounts.some((a) => a.id === accountId)) throw notFound()
       const known = draftsByMutation.get(request.clientMutationId)
       if (known && drafts.has(known)) return clone(drafts.get(known)!)
@@ -1341,9 +1346,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const body = mockDraftBody(template ? `${template.bodyHtml}${quoted}` : quoted)
       // The address the message came from or reached, else the account default.
       const own = currentIdentities().filter((identity) => identity.accountId === email.summary.accountId)
-      const reached = [email.summary.from, ...email.to, ...email.cc]
-        .map((address) => own.find((identity) => sameAddress(identity.address, address.address)))
-        .find(Boolean)
+      // `name+tag@` matches `name@`, as in the core (the mock has no delivery headers).
+      const untagged = (address: string) => address.trim().toLowerCase().replace(/\+[^@]*@/, '@')
+      const matching = (address: string) => own.find((identity) => sameAddress(identity.address, address))
+        ?? own.find((identity) => sameAddress(identity.address, untagged(address)))
+      const reached = [email.summary.from, ...email.to, ...email.cc].map((address) => matching(address.address)).find(Boolean)
       const senderAddress = draftSender(email.summary.accountId, request.senderAddress ?? reached?.address)
       const draft = newDraft({
         accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,

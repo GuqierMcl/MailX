@@ -115,7 +115,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mail_save_attachment` 仅对 MCP 可见。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
 
-账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。用别名发信时把 `senderAddresses` 中的一个作为 `senderAddress` 传给草稿工具：`draft_create` 省略 `accountId` 时由拥有该地址的范围内账号发信；`draft_reply` 省略时用原邮件发到的地址，否则用账号默认地址；地址不属于范围内账号时报 `invalidInput`（字段 `senderAddress`），与不存在的地址无法区分。工具不能新增或修改别名（见[邮箱别名](../architecture/identities.md)）。草稿结果直接返回当前 `senderEmailAddress`（别名草稿为别名地址）；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
+账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。用别名发信时把 `senderAddresses` 中的一个作为 `senderAddress` 传给草稿工具：`draft_create` 省略 `accountId` 时由拥有该地址的范围内账号发信；`draft_reply` 省略时用原邮件发到的地址，否则用账号默认地址；地址不属于范围内账号时报 `invalidInput`（字段 `senderAddress`），与不存在的地址无法区分；范围内多个账号都有该地址时同样报 `invalidInput`，需同时给出 `accountId`。发件箱失败原因 `senderRejected` 表示服务器不接受该发件地址。工具不能新增或修改别名（见[邮箱别名](../architecture/identities.md)）。草稿结果直接返回当前 `senderEmailAddress`（别名草稿为别名地址）；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
 
 已发送副本与桌面共用核心对账规则，见[服务商兼容层](../architecture/provider-compatibility.md)。原生 `Message-ID` 或经校验的服务商原始标识对上后，搜索只显示服务器副本，不再返回对应的 `localOnly` 副本；旧缓存补抓头部和两侧入库顺序的恢复不新增 MCP 参数或发送动作。副本尚未匹配不表示邮件未发出，不能据此自动再次调用发送工具。
 

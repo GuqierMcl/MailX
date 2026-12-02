@@ -2914,3 +2914,95 @@ async fn aliases_count_as_own_addresses_and_go_with_the_account() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[tokio::test]
+async fn a_draft_keeps_saving_after_its_alias_is_removed_but_cannot_be_sent() {
+    let f = fixture(&[plain("hi")]);
+    let list = save_alias(&f, "sales@example.invalid", serde_json::json!({}));
+    let mut request = f.blank(None);
+    request.sender_address = Some("sales@example.invalid".into());
+    let draft = f.core.draft_create(request, "").unwrap();
+    f.core
+        .identity_delete(&alias_id(&list, "sales@example.invalid"))
+        .unwrap();
+    // The composer saves its whole state, the stale address included.
+    let saved = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            sender_address: Some(Some("Sales@example.invalid".into())),
+            id: draft.id.clone(),
+            expected_revision: draft.revision,
+            account_id: Some(f.account.clone()),
+            to: vec![who(None, "ann@example.com")],
+            cc: vec![],
+            bcc: vec![],
+            subject: "kept".into(),
+            body_html: "<p>still here</p>".into(),
+        })
+        .unwrap();
+    assert_eq!(saved.subject, "kept");
+    assert_eq!(
+        saved.sender_address.as_deref(),
+        Some("sales@example.invalid")
+    );
+    let error = f
+        .core
+        .queue_send(
+            crate::Caller::Composer,
+            crate::QueueSendRequest {
+                draft_id: saved.id.clone(),
+                expected_revision: saved.revision,
+                client_mutation_id: id(),
+            },
+            0,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::SenderUnavailable);
+}
+
+#[tokio::test]
+async fn sender_requests_replay_regardless_of_case_and_ambiguous_addresses_are_refused() {
+    let f = fixture(&[plain("hi")]);
+    save_alias(&f, "sales@example.invalid", serde_json::json!({}));
+    let mut first = f.blank(None);
+    first.sender_address = Some("Sales@Example.invalid".into());
+    let mut again = first.clone();
+    again.sender_address = Some(" sales@example.invalid ".into());
+    let a = f.core.draft_create(first, "").unwrap();
+    let b = f.core.draft_create(again, "").unwrap();
+    assert_eq!(a.id, b.id);
+
+    // Another account with the same address: the account must be named.
+    let other = f.add_account("other@example.com", "2099-01-01T00:00:00Z");
+    f.core
+        .identity_save(
+            serde_json::from_value(
+                serde_json::json!({"accountId": other, "address": "sales@example.invalid"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut request = f.blank(None);
+    request.sender_address = Some("sales@example.invalid".into());
+    assert_eq!(
+        code(f.core.draft_create(request, "")),
+        (ErrorCode::Validation, Some("senderAddress".into()))
+    );
+    let mut request = f.blank(Some(&other));
+    request.sender_address = Some("sales@example.invalid".into());
+    assert_eq!(f.core.draft_create(request, "").unwrap().account_id, other);
+}
+
+#[tokio::test]
+async fn an_alias_the_primary_became_is_not_listed_twice() {
+    let f = fixture(&[plain("hi")]);
+    save_alias(&f, "new@example.invalid", serde_json::json!({}));
+    f.db.execute(
+        "UPDATE accounts SET email_address = 'NEW@example.invalid' WHERE id = ?1",
+        [&f.account],
+    )
+    .unwrap();
+    let list = f.core.identities_list().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0].is_primary);
+}
