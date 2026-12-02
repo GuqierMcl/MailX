@@ -34,8 +34,27 @@ export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, cal
 }
 
 const COMMIT_DISTANCE = 88
+// Keep the preview armed until the row is clearly pulled back, so a finger
+// resting near the commit distance does not flicker.
+const DISARM_DISTANCE = 64
 // A quiet wheel stream can reveal a button; only a click or native lift commits.
 const WHEEL_QUIET_MS = 150
+// A vertical scroll often carries a little sideways drift. Wait for one axis
+// to clearly dominate before a row may move.
+const AXIS_INTENT = 10
+const AXIS_RATIO = 2
+const AXIS_ESCAPE = 24
+// Trackpad deltas are already accelerated by the system, so the first stretch
+// follows the finger and the rest is damped. A short flick is not a full swipe.
+const FOLLOW_START = 8
+const FOLLOW_DISTANCE = 24
+const INPUT_GAIN = 0.7
+
+function swipeTravel(distance: number) {
+  if (distance <= FOLLOW_START) return 0
+  if (distance <= FOLLOW_DISTANCE) return distance - FOLLOW_START
+  return FOLLOW_DISTANCE - FOLLOW_START + (distance - FOLLOW_DISTANCE) * INPUT_GAIN
+}
 
 export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enabled: boolean,
   resolve: (id: string, side: Side) => Action | undefined) {
@@ -52,6 +71,7 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
     let axis: 'horizontal' | 'vertical' | null = null
     let dx = 0
     let dy = 0
+    let armed = false
 
     function reset() {
       window.clearTimeout(timer)
@@ -59,6 +79,7 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
       touching = false
       held = false
       draining = false
+      armed = false
       confirmButton?.setAttribute('inert', '')
       confirmButton = null
       if (row) {
@@ -74,8 +95,9 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
     function finish(finalX: number) {
       const side = finalX > 0 ? 'left' : 'right'
       const id = row?.dataset.swipeId
-      const action = id && row?.isConnected && row.hasAttribute('data-swipe-armed') && Math.abs(finalX) >= COMMIT_DISTANCE
-        && row.dataset.swipeSide === side ? lookup(id, side) : undefined
+      const action = id && row?.isConnected && row.hasAttribute('data-swipe-armed')
+        && swipeTravel(Math.abs(finalX)) >= DISARM_DISTANCE && row.dataset.swipeSide === side
+        ? lookup(id, side) : undefined
       const run = action && action.label === row?.dataset.swipeLabel ? action.run : undefined
       reset()
       run?.()
@@ -138,15 +160,26 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
       dx += event.deltaX * scale
       dy += Math.abs(event.deltaY) * scale
       if (!axis) {
-        if (!dx && !dy) return
-        if (Math.abs(dx) <= dy * 1.5 && Math.max(Math.abs(dx), dy) < 4) return
-        axis = Math.abs(dx) > dy * 1.5 ? 'horizontal' : 'vertical'
+        const horizontal = Math.abs(dx)
+        if (horizontal >= AXIS_INTENT && horizontal >= dy * AXIS_RATIO) axis = 'horizontal'
+        else if (dy >= AXIS_INTENT && dy >= horizontal * AXIS_RATIO) axis = 'vertical'
+        else if (Math.max(horizontal, dy) >= AXIS_ESCAPE) axis = horizontal > dy ? 'horizontal' : 'vertical'
+        else return
       }
       if (axis !== 'horizontal') return
+      // A gesture that turns into a scroll before it arms is not a swipe.
+      if (!armed && dy >= AXIS_ESCAPE && dy > Math.abs(dx) * AXIS_RATIO) {
+        axis = 'vertical'
+        row.removeAttribute('data-swiping')
+        row.removeAttribute('data-swipe-armed')
+        row.style.removeProperty('--swipe-offset')
+        return
+      }
       const side = dx > 0 ? 'left' : 'right'
       // The label belongs to the action actually rendered for this direction.
       const label = side === 'left' ? row.dataset.swipeLeft : row.dataset.swipeRight
       if (!label) {
+        armed = false
         row.style.removeProperty('--swipe-offset')
         row.removeAttribute('data-swipe-label')
         row.removeAttribute('data-swipe-armed')
@@ -154,15 +187,18 @@ export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enable
         return
       }
       if (event.cancelable) event.preventDefault()
-      const distance = Math.abs(dx)
-      // One-to-one until armed, then a little resistance at the edge.
-      const travel = distance <= COMMIT_DISTANCE ? distance
-        : COMMIT_DISTANCE + 52 * (1 - Math.exp(-(distance - COMMIT_DISTANCE) / 52))
+      const travel = swipeTravel(Math.abs(dx))
+      if (travel >= COMMIT_DISTANCE) armed = true
+      else if (travel < DISARM_DISTANCE) armed = false
+      // A little resistance past the commit distance keeps the row from
+      // sliding far beyond the action it already shows.
+      const offset = travel <= COMMIT_DISTANCE ? travel
+        : COMMIT_DISTANCE + 52 * (1 - Math.exp(-(travel - COMMIT_DISTANCE) / 52))
       row.dataset.swiping = ''
       row.dataset.swipeSide = side
       row.dataset.swipeLabel = label
-      row.toggleAttribute('data-swipe-armed', distance >= COMMIT_DISTANCE)
-      row.style.setProperty('--swipe-offset', `${dx > 0 ? -travel : travel}px`)
+      row.toggleAttribute('data-swipe-armed', armed)
+      row.style.setProperty('--swipe-offset', `${dx > 0 ? -offset : offset}px`)
     }
     window.addEventListener('mailx:trackpad-phase', phase)
     viewport.addEventListener('click', confirm)

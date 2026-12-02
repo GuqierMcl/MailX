@@ -62,7 +62,7 @@ describe('inbox trackpad actions', () => {
       expect(onArchive).not.toHaveBeenCalled()
 
       expect(wheel(first, 58)).toBe(false)
-      wheel(second, 58)
+      wheel(second, 80)
       expect(onArchive).not.toHaveBeenCalled()
       pause()
       const archive = within(first).getByRole('button', { name: '归档' })
@@ -72,7 +72,7 @@ describe('inbox trackpad actions', () => {
       fireEvent.click(archive)
       fireEvent.click(archive)
       expect(onArchive).toHaveBeenCalledExactlyOnceWith(items[0], true)
-      wheel(second, -6, 0, { deltaMode: 1 })
+      wheel(second, -10, 0, { deltaMode: 1 })
       expect(second.querySelector('[data-swipe-hint="right"]')).toHaveTextContent('标为未读')
       pause()
       expect(onFlag).not.toHaveBeenCalled()
@@ -84,7 +84,7 @@ describe('inbox trackpad actions', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('tracks the first horizontal delta, holds while fingers rest, and commits once on native lift', () => {
+  it('waits for horizontal intent, holds while fingers rest, and commits once on native lift', () => {
     vi.useFakeTimers()
     try {
       const onArchive = vi.fn()
@@ -95,45 +95,52 @@ describe('inbox trackpad actions', () => {
         onArchive, onFlag, canArchive: () => true,
       })
       const wheel = (el: HTMLElement, deltaX: number) => fireEvent.wheel(el, { deltaX, cancelable: true })
+      const pause = () => act(() => { vi.advanceTimersByTime(1000) })
+
+      // A little sideways noise does not move the row.
       phase('begin')
       wheel(row, 3)
+      expect(row).not.toHaveAttribute('data-swiping')
+      expect(row.style.getPropertyValue('--swipe-offset')).toBe('')
+      // Once horizontal intent is clear, the row follows the finger.
+      wheel(row, 11)
       expect(row).toHaveAttribute('data-swiping')
-      expect(row.style.getPropertyValue('--swipe-offset')).toBe('-3px')
+      expect(row.style.getPropertyValue('--swipe-offset')).toBe('-6px')
       expect(row.querySelector('.mail-row-surface')).toContainElement(row.querySelector('[data-email-id]'))
-      wheel(other, 100)
-      act(() => { vi.advanceTimersByTime(900) })
+      expect(row).not.toHaveAttribute('data-swipe-armed')
+      // The gesture stays on the row it started on.
+      wheel(other, 120)
       expect(row).toHaveAttribute('data-swipe-armed')
       expect(onArchive).not.toHaveBeenCalled()
       // Windows freezes the row if one fingertip remains. Inertia while
       // holding must not move it back across the threshold or fire an action.
       phase('hold')
       wheel(row, -180)
-      act(() => { vi.advanceTimersByTime(1200) })
+      pause()
       expect(onArchive).not.toHaveBeenCalled()
       expect(row).toHaveAttribute('data-swipe-armed')
       phase('end')
       expect(onArchive).toHaveBeenCalledExactlyOnceWith(items[0], true)
       expect(row).not.toHaveAttribute('data-swiping')
-      wheel(other, -150)
-      phase('end', -150)
-      expect(other).not.toHaveAttribute('data-swiping')
-      expect(onFlag).not.toHaveBeenCalled()
 
+      // A new gesture after the drain window is tracked again.
+      pause()
       phase('begin')
-      wheel(row, -110)
-      phase('cancel', -110)
+      wheel(other, -140)
+      phase('end', -140)
+      expect(onFlag).toHaveBeenCalledExactlyOnceWith(items[1], 'read', false)
+
+      // Pulling back below the disarm distance cancels the preview, while the
+      // band between disarm and commit keeps it armed.
+      pause()
       phase('begin')
-      wheel(row, -110)
-      wheel(row, 85)
-      // AppKit can see more distance than the row actually displayed.
-      phase('end', -120)
-      phase('begin')
-      wheel(row, -120)
-      phase('hold')
-      phase('resume')
-      wheel(row, 80)
+      wheel(row, 140)
+      wheel(row, -30)
+      expect(row).toHaveAttribute('data-swipe-armed')
+      wheel(row, -70)
+      expect(row).not.toHaveAttribute('data-swipe-armed')
       phase('end')
-      expect(onFlag).not.toHaveBeenCalled()
+      expect(onArchive).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }
@@ -148,7 +155,7 @@ describe('inbox trackpad actions', () => {
         swipe: { swipeLeft: 'delete', swipeRight: 'none', onReaderAction: vi.fn() }, onDelete,
       })
       phase('begin')
-      fireEvent.wheel(row, { deltaX: 120 })
+      fireEvent.wheel(row, { deltaX: 130 })
       phase('cancel')
       phase('end')
       expect(row).not.toHaveAttribute('data-swipe-armed')
@@ -160,7 +167,7 @@ describe('inbox trackpad actions', () => {
       expect(button).toHaveAttribute('inert')
       expect(onDelete).not.toHaveBeenCalled()
       phase('begin')
-      fireEvent.wheel(row, { deltaX: 120 })
+      fireEvent.wheel(row, { deltaX: 130 })
       phase('end')
       expect(onDelete).toHaveBeenCalledExactlyOnceWith(message)
     } finally { vi.useRealTimers() }
@@ -175,7 +182,7 @@ describe('inbox trackpad actions', () => {
     })
     for (const row of rows) {
       phase('begin')
-      fireEvent.wheel(row, { deltaX: 120 })
+      fireEvent.wheel(row, { deltaX: 130 })
       phase('end')
     }
     expect(onFlag.mock.calls).toEqual([[messages[0], 'starred', true], [messages[1], 'starred', false]])
@@ -197,21 +204,75 @@ describe('inbox trackpad actions', () => {
       }
       const { rerender } = render(<EmailList {...props} />)
       phase('begin')
-      fireEvent.wheel(screen.getAllByRole('listitem')[0], { deltaX: 110 })
+      fireEvent.wheel(screen.getAllByRole('listitem')[0], { deltaX: 130 })
       rerender(<EmailList {...props} emails={[items[1]]} />)
       phase('end')
+      expect(onDelete).not.toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(200) })
       phase('begin')
       const row = screen.getByRole('listitem')
-      fireEvent.wheel(row, { deltaX: -110 })
+      fireEvent.wheel(row, { deltaX: -130 })
       expect(row.querySelector('[data-swipe-hint="right"]')).toBeNull()
       expect(row).not.toHaveAttribute('data-swiping')
       phase('end')
+      act(() => { vi.advanceTimersByTime(200) })
       phase('begin')
-      fireEvent.wheel(row, { deltaX: 110 })
+      fireEvent.wheel(row, { deltaX: 130 })
       rerender(<EmailList {...props} stale />)
       phase('end')
       expect(onDelete).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
+  })
+
+  it('keeps rows still when a vertical scroll carries lateral noise', () => {
+    const onArchive = vi.fn()
+    const [row] = renderList([email('a')], null, 'one', false, {
+      swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() }, onArchive,
+      canArchive: () => true,
+    })
+    const wheel = (deltaX: number, deltaY: number) =>
+      fireEvent.wheel(row, { deltaX, deltaY, cancelable: true })
+    wheel(6, 4)
+    wheel(0, 30)
+    wheel(60, 0)
+    expect(row).not.toHaveAttribute('data-swiping')
+    expect(row.style.getPropertyValue('--swipe-offset')).toBe('')
+    expect(onArchive).not.toHaveBeenCalled()
+  })
+
+  it('damps travel after the first stretch and keeps the preview armed between thresholds', () => {
+    const [row] = renderList([email('a')], null, 'one', false, {
+      swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+      onArchive: vi.fn(), canArchive: () => true,
+    })
+    const wheel = (deltaX: number) => fireEvent.wheel(row, { deltaX, cancelable: true })
+    const offset = () => Number.parseFloat(row.style.getPropertyValue('--swipe-offset'))
+    wheel(24)
+    expect(offset()).toBe(-16)
+    expect(row).not.toHaveAttribute('data-swipe-armed')
+    // 126px of raw travel is still below the commit distance.
+    wheel(102)
+    expect(offset()).toBeCloseTo(-87.4, 1)
+    expect(row).not.toHaveAttribute('data-swipe-armed')
+    wheel(1)
+    expect(row).toHaveAttribute('data-swipe-armed')
+    // Coming back within the disarm band keeps it armed.
+    wheel(-6)
+    expect(row).toHaveAttribute('data-swipe-armed')
+    wheel(-41)
+    expect(row).not.toHaveAttribute('data-swipe-armed')
+  })
+
+  it('drops a horizontal preview that turns into a vertical scroll before it arms', () => {
+    const [row] = renderList([email('a')], null, 'one', false, {
+      swipe: { swipeLeft: 'archive', swipeRight: 'read', onReaderAction: vi.fn() },
+      onArchive: vi.fn(), canArchive: () => true,
+    })
+    fireEvent.wheel(row, { deltaX: 30, deltaY: 0, cancelable: true })
+    expect(row).toHaveAttribute('data-swiping')
+    fireEvent.wheel(row, { deltaX: 0, deltaY: 80, cancelable: true })
+    expect(row).not.toHaveAttribute('data-swiping')
+    expect(row.style.getPropertyValue('--swipe-offset')).toBe('')
   })
 })
 
