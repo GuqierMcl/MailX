@@ -101,8 +101,8 @@ pub use events::{
 };
 pub use identities::{
     IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
-    MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest, SaveIdentitySmtpRequest,
-    SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{

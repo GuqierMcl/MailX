@@ -2,11 +2,11 @@
 //! is sent from (docs/architecture/identities.md).
 use super::{AccountService, new_id, normalize_sender_name, now, validate_uuid};
 use crate::{
-    AppError, ErrorCode,
+    AccountTemplateMode, AppError, ErrorCode,
     drafts::validate::valid_address,
     identities::{
-        IdentitySignature, ResolvedSender, SaveIdentityRequest, SavePrimaryIdentityRequest,
-        SenderIdentity, SetDefaultIdentityRequest, sender_identity,
+        IdentitySignature, IdentityTemplateDefault, ResolvedSender, SaveIdentityRequest,
+        SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest, sender_identity,
     },
     storage::identities::IdentityRow,
 };
@@ -38,6 +38,22 @@ fn clean_bcc(input: &[String]) -> Result<Vec<String>, AppError> {
                 return Err(AppError::validation("bcc"));
             }
         }
+    }
+    Ok(result)
+}
+
+fn clean_identity_templates(
+    input: &[IdentityTemplateDefault],
+) -> Result<Vec<IdentityTemplateDefault>, AppError> {
+    let mut result: Vec<IdentityTemplateDefault> = Vec::new();
+    for item in input {
+        if result.iter().any(|existing| existing.kind == item.kind) {
+            return Err(AppError::validation("template"));
+        }
+        if let AccountTemplateMode::Specific { template_id } = &item.selection {
+            validate_uuid(template_id, "templateId")?;
+        }
+        result.push(item.clone());
     }
     Ok(result)
 }
@@ -128,6 +144,11 @@ impl AccountService {
         if let IdentitySignature::Specific { signature_id } = &signature {
             validate_uuid(signature_id, "signatureId")?;
         }
+        let template = request
+            .template
+            .as_deref()
+            .map(clean_identity_templates)
+            .transpose()?;
         let primary = self.storage.account_address(&request.account_id)?;
         if primary.eq_ignore_ascii_case(&address) {
             return Err(AppError::validation("address"));
@@ -143,6 +164,7 @@ impl AccountService {
                 reply_to: reply_to.as_deref(),
                 bcc: bcc.as_deref(),
                 signature: &signature,
+                template: template.as_deref(),
                 hidden: request.hidden.unwrap_or(false),
                 now: &now(),
             },

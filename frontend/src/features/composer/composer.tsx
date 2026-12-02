@@ -300,7 +300,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   // An untouched draft's template follows its sender and recipients (sending.md section 17.10).
   const templatesState = useTemplates(client).data
-  useTemplateFollow(editor, templatesState, !editor.readOnly)
+  useTemplateFollow(editor, templatesState, !editor.readOnly, identities)
 
   // Signatures and templates share the Compose page of the settings.
   const openManageSignatures = useCallback(() => {

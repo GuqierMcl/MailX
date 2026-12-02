@@ -342,6 +342,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["folders", "outbox"],
         sql: include_str!("migrations/0051_sent_copy_generation.sql"),
     },
+    Migration {
+        version: 52,
+        description: "per-address template overrides",
+        required_tables: &["sender_identities", "identity_templates"],
+        sql: include_str!("migrations/0052_identity_templates.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -931,7 +937,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 51);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 52);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1847,7 +1853,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            51
+            52
         );
     }
 

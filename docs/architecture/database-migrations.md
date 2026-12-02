@@ -165,6 +165,8 @@ frontend/src/features/startup/
 
 ### 发件地址第二期（通配、自动密送与建议）
 
+`0052_identity_templates.sql` 新建 `identity_templates`（`identity_id`、`kind`、`mode`、`template_id`），每个别名的每种草稿类型最多一行，只存覆盖；没有行表示跟随账号，模板删除时级联删除该行。旧版本忽略这张表，能正常读取。
+
 `0048_identity_bcc_and_suggestions.sql` 给 `accounts` 增加可空的 `reply_to TEXT`，并给 `accounts` 和 `sender_identities` 分别增加 `bcc TEXT NOT NULL DEFAULT '[]'`。已有主地址的回复地址为 `NULL`，主地址与别名的自动密送均为空列表。`sender_identities` 新增带 0/1 约束的 `is_wildcard INTEGER NOT NULL DEFAULT 0`。已有行的地址和默认设置照旧，含 `*` 的地址继续按字面匹配。保存通配别名时才将 `*@domain` 与标记 1 一并写入，地址唯一索引沿用 v46。发件箱的信封 JSON 可记录冻结时的发件人名称 `fromName`，并新增 `fromWildcard`，旧信封缺少此字段时按 `false` 读取。信封追加自动密送时，`explicitRecipientCount` 记录草稿收件人在数组中占的长度，显示收件人数、预览和统计时只读取这一段；旧信封的收件人均来自草稿。新表 `identity_suggestion_dismissals` 以 `(account_id, address)` 为主键，地址按小写写入，`created_at` 记录忽略时间，删除账号时级联清除。
 
 ### 别名单独的 SMTP 服务器

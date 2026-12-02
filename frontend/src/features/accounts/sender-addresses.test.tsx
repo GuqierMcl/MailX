@@ -9,7 +9,7 @@ import { SenderAddresses } from './sender-addresses'
 const account = exampleAccount({ senderName: '林薇' })
 const primary: SenderIdentity = {
   id: null, accountId: account.id, address: account.emailAddress, senderName: '林薇', replyTo: null,
-  signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+  signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
 }
 const sales: SenderIdentity = {
   ...primary, id: 'alias-1', address: 'sales@example.com', senderName: null, replyTo: 'team@example.com', isPrimary: false, isDefault: false,
@@ -52,8 +52,37 @@ describe('sending addresses', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加别名' })).not.toBeInTheDocument())
     expect(client.saveIdentity).toHaveBeenLastCalledWith({
       accountId: account.id, id: undefined, address: 'sales@other.example', senderName: undefined, replyTo: 'team@example.com',
-      bcc: [], signature: { mode: 'followAccount' }, hidden: true,
+      bcc: [], signature: { mode: 'followAccount' }, template: [
+        { kind: 'new', selection: { mode: 'followDefault' } },
+        { kind: 'reply', selection: { mode: 'followDefault' } },
+        { kind: 'replyAll', selection: { mode: 'followDefault' } },
+        { kind: 'forward', selection: { mode: 'followDefault' } },
+      ], hidden: true,
     })
+  })
+
+  it('sets a template for the address per kind of mail', async () => {
+    const client = setup([primary])
+    const weekly = { id: 'tpl-1', name: '周报', subject: '', bodyHtml: '<p>Weekly</p>', bodyText: 'Weekly', images: [], attachments: [], variables: [], createdAt: 't', updatedAt: 't' }
+    client.listTemplates.mockResolvedValue({ templates: [weekly], defaults: [], accountDefaults: [] })
+    await userEvent.click(await screen.findByRole('button', { name: '添加别名' }))
+    const dialog = await screen.findByRole('dialog', { name: '添加别名' })
+    await userEvent.type(within(dialog).getByLabelText('邮箱地址'), 'sales@example.com')
+    expect(within(dialog).getByLabelText('新邮件')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByLabelText('新邮件'))
+    await userEvent.click(await screen.findByRole('option', { name: '周报' }))
+    await userEvent.click(within(dialog).getByLabelText('回复全部'))
+    await userEvent.click(await screen.findByRole('option', { name: '不使用模板' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
+      address: 'sales@example.com',
+      template: [
+        { kind: 'new', selection: { mode: 'specific', templateId: 'tpl-1' } },
+        { kind: 'reply', selection: { mode: 'followDefault' } },
+        { kind: 'replyAll', selection: { mode: 'none' } },
+        { kind: 'forward', selection: { mode: 'followDefault' } },
+      ],
+    })))
   })
 
   it('edits and clears the primary delivery fields without changing the account profile', async () => {

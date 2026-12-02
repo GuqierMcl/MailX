@@ -183,7 +183,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
     {
       id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, sentFolder: null, bcc: [], isWildcard: false, hidden: false, isPrimary: true,
+      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true,
       isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
       ...clone(primarySettings.get(account.id) ?? {}),
     },
@@ -321,12 +321,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const snap = currentTemplatesState()
     templateListeners.forEach((listener) => listener(clone(snap)))
   }
-  /** The template a new draft starts with: the explicit choice, else the account's default unless text was given. */
-  const startingTemplate = (accountId: string, kind: DraftKind, selection: { mode: string; templateId?: string } | undefined, hasBody: boolean): Template | null => {
+  /** The template a new draft starts with: the explicit choice, else the address's default, else the account's. */
+  const startingTemplate = (accountId: string, senderAddress: string | null, kind: DraftKind, selection: { mode: string; templateId?: string } | undefined, hasBody: boolean): Template | null => {
     if (selection?.mode === 'none') return null
     if (selection?.mode === 'specific') return templates.get(selection.templateId ?? '') ?? null
     if (hasBody) return null
-    const id = effectiveTemplateId(currentTemplatesState(), accountId, kind)
+    const identity = senderAddress ? resolveSenderIdentity(currentIdentities(), accountId, senderAddress) : undefined
+    const id = effectiveTemplateId(currentTemplatesState(), accountId, kind, identity)
     return id ? templates.get(id) ?? null : null
   }
   /** As the core: my name and address are what `From` carries (an alias's own name, else the account's). */
@@ -1451,8 +1452,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (known && drafts.has(known)) return clone(drafts.get(known)!)
       const given = mockDraftBody(request.bodyHtml)
       const hasBody = given.bodyText.trim() !== ''
-      const template = startingTemplate(accountId, 'new', request.template, hasBody)
       const senderAddress = draftSender(accountId, request.senderAddress)
+      const template = startingTemplate(accountId, senderAddress, 'new', request.template, hasBody)
       const values = variableValues(accountId, senderAddress, request.to, null)
       const unsigned = template ? mockDraftBody(`${mockFillVariables(template.bodyHtml, values)}${hasBody ? given.bodyHtml : ''}`) : given
       const subject = request.subject.trim() || !template ? request.subject : mockFillSubject(template.subject, values)
@@ -1478,7 +1479,6 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const quoted = reply
         ? `<p></p>${mockPlainToHtml(`${email.summary.from.name ?? email.summary.from.address} 写道：`)}<blockquote>${original}</blockquote>`
         : `<p></p>${mockPlainToHtml(`---------- 转发的邮件 ----------\n发件人：${email.summary.from.address}\n日期：${email.summary.receivedAt}\n主题：${email.summary.subject}\n收件人：${email.to.map((address) => address.address).join(', ')}`)}${original}`
-      const template = startingTemplate(email.summary.accountId, request.kind, request.template, false)
       const subject = `${reply ? '回复' : '转发'}：${base}`
       // The address the message came from or reached, else the account default.
       const own = currentIdentities().filter((identity) => identity.accountId === email.summary.accountId)
@@ -1488,6 +1488,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         || outbox.hasAcceptedSender(email.summary.accountId, email.summary.from.address))
       const reached = followUp ? from : pickRecipientIdentity(own, email.summary.accountId, recipientsOf(email))
       const senderAddress = draftSender(email.summary.accountId, request.senderAddress ?? reached?.address)
+      const template = startingTemplate(email.summary.accountId, senderAddress, request.kind, request.template, false)
       const signature = startingSignature(email.summary.accountId, senderAddress, request.signature)
       const excluded = own.filter((identity) => !identity.isWildcard).map((identity) => identity.address)
       if (senderAddress) excluded.push(senderAddress)
@@ -1611,6 +1612,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         address, senderName, replyTo, bcc: request.bcc == null ? existing?.bcc ?? [] : cleanBcc(request.bcc), isWildcard: address.startsWith('*@'),
         sentFolder: sentFolder(request.accountId, request.sentFolder, existing?.sentFolder ?? null),
         signature: request.signature ?? { mode: 'followAccount' as const }, hidden: request.hidden ?? false,
+        template: request.template ?? existing?.template ?? [],
       }
       if (existing) {
         Object.assign(existing, fields)

@@ -40,7 +40,7 @@
   "connection": "Connection",
   "connectionCheck": "Connection check",
   "connectionDescription": "Servers, credentials, and network routing. MailX reconnects immediately after changes.",
-  "removeAccountDescription": "Removes this account and its local drafts from this device. Mail on the server is kept.",
+  "removeAccountDescription": "Remove this device’s account configuration, credentials and local mail records. Messages on the server will stay, and you can add the account again to sync them.",
   "emailAddress": "Email address",
   "incomingServer": "Incoming server",
   "outgoingServer": "Outgoing server",
@@ -332,7 +332,6 @@
   "verificationStale": "Settings changed. Verify the current connection again.",
   "removeAccount": "Remove account",
   "removeAccountTitle": "Remove “{{name}}”?",
-  "removeAccountDescription": "Remove this device’s account configuration, credentials and local mail records. Messages on the server will stay, and you can add the account again to sync them.",
   "removeAccountComposerHint": "This account’s compose windows will close. Unsaved content, all local drafts and send records will be removed.",
   "removeAccountDeliveryHint": "Submitted messages, including those with uncertain results, may already have arrived. Removing the account does not recall them.",
   "removeAccountSummary": "Local drafts: {{drafts}} · Waiting to send: {{queued}}.",
@@ -433,5 +432,9 @@
   "syncWindow": "Sync range",
   "syncWindowHint": "Recent and starred messages always stay in sync. Narrowing the range keeps already-synced older messages on this device.",
   "syncWindowFollow": "Follow global default",
-  "syncWindowFollowGlobal": "Follow global default ({{value}})"
+  "syncWindowFollowGlobal": "Follow global default ({{value}})",
+  "senderTemplates": "Default templates",
+  "senderTemplatesHint": "Each kind of mail can choose its own; unset ones follow the account.",
+  "senderTemplateFollow": "Follow the account",
+  "senderTemplateNone": "No template"
 }

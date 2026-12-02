@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
-import type { DraftKind, TemplateVariable, TemplatesState } from '@/generated/accounts'
+import type { DraftKind, SenderIdentity, TemplateVariable, TemplatesState } from '@/generated/accounts'
 import { effectiveTemplateId } from '@/features/settings/template-defaults'
+import { resolveSenderIdentity } from '@/lib/sender-identities'
 import { toMailAddresses } from './address-parse'
 import { pendingVariableCount } from './template-variables'
 import { AUTOSAVE_DELAY_MS, type DraftEditor } from './use-draft-editor'
@@ -26,8 +27,9 @@ export function templateToFollow(
   state: TemplatesState,
   draft: { accountId: string; kind: DraftKind; templateId: string | null; bodyHtml: string },
   changed: Changed,
+  identity?: Pick<SenderIdentity, 'template'> | null,
 ): string | null | undefined {
-  const next = changed.sender ? effectiveTemplateId(state, draft.accountId, draft.kind) : draft.templateId
+  const next = changed.sender ? effectiveTemplateId(state, draft.accountId, draft.kind, identity) : draft.templateId
   const template = next ? state.templates.find((item) => item.id === next) : null
   // A default that points at a deleted template: leave the draft alone.
   if (template === undefined) return undefined
@@ -43,7 +45,12 @@ export function templateToFollow(
  * Keeps an untouched draft's template in step with its sender and To recipients. Once the user has written anything
  * the draft is left alone; the template menu is still there to switch by hand.
  */
-export function useTemplateFollow(editor: DraftEditor, templates: TemplatesState | undefined, enabled: boolean) {
+export function useTemplateFollow(
+  editor: DraftEditor,
+  templates: TemplatesState | undefined,
+  enabled: boolean,
+  identities?: readonly SenderIdentity[],
+) {
   const fields = editor.fields
   const senderKey = fields ? JSON.stringify([fields.accountId, fields.senderAddress?.toLowerCase() ?? null]) : null
   const toKey = fields ? JSON.stringify(toMailAddresses(fields.to).map((item) => [item.name ?? null, item.address.toLowerCase()])) : null
@@ -51,10 +58,12 @@ export function useTemplateFollow(editor: DraftEditor, templates: TemplatesState
   const editorRef = useRef(editor)
   const templatesRef = useRef(templates)
   const enabledRef = useRef(enabled)
+  const identitiesRef = useRef(identities)
   useEffect(() => {
     editorRef.current = editor
     templatesRef.current = templates
     enabledRef.current = enabled
+    identitiesRef.current = identities
   })
 
   const seen = useRef<{ sender: string; to: string } | null>(null)
@@ -79,9 +88,12 @@ export function useTemplateFollow(editor: DraftEditor, templates: TemplatesState
       pending.current = { sender: false, to: false }
       const fields = current.latest()
       if (!enabledRef.current || !fields || !current.isUntouched()) return
+      const identity = identitiesRef.current
+        ? resolveSenderIdentity(identitiesRef.current, fields.accountId, fields.senderAddress)
+        : undefined
       const next = templateToFollow(state, {
         accountId: fields.accountId, kind: current.kind, templateId: current.templateStamp.templateId, bodyHtml: fields.bodyHtml,
-      }, changed)
+      }, changed, identity)
       if (next === undefined) return
       current.followTemplate(next).then((result) => {
         if (result !== 'busy') return

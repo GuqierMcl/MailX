@@ -162,6 +162,7 @@ impl AccountService {
             self.variable_values(&account_id, sender.as_deref(), &base_content.to, None)?;
         let template = self.prepare_template_for_draft(
             &account_id,
+            sender.as_deref(),
             DraftKind::New,
             request.template.as_ref(),
             has_body,
@@ -414,6 +415,7 @@ impl AccountService {
         )?;
         let template = self.prepare_template_for_draft(
             &detail.summary.account_id,
+            sender.as_deref(),
             request.kind,
             request.template.as_ref(),
             has_intro,

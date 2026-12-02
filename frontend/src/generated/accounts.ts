@@ -1215,6 +1215,8 @@ export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" }
 
 export type IdentitySignature = { "mode": "followAccount" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
+export type IdentityTemplateDefault = { kind: DraftKind, selection: AccountTemplateMode, };
+
 export type SenderIdentity = {
 /**
  * `null` for the account's primary address, which has no row of its own.
@@ -1233,6 +1235,11 @@ replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
  * Always `followAccount` on the primary address.
  */
 signature: IdentitySignature,
+/**
+ * Per-kind template overrides; empty on the primary address, which
+ * follows the account.
+ */
+template: Array<IdentityTemplateDefault>,
 /**
  * Left out of the composer's list (still used for replies).
  */
@@ -1264,7 +1271,11 @@ export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
-export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
+export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature,
+/**
+ * Omit to keep the overrides, or use an empty list to follow the account.
+ */
+template?: Array<IdentityTemplateDefault>, hidden?: boolean, };
 
 export type SavePrimaryIdentityRequest = { accountId: string, sentFolder?: string | null,
 /**

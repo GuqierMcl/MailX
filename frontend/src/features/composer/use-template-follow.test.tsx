@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft, Template, TemplateVariable, TemplatesState } from '@/generated/accounts'
+import type { Account, Draft, SenderIdentity, Template, TemplateVariable, TemplatesState } from '@/generated/accounts'
 import { Composer } from './composer'
 import { untouchedFingerprint } from './draft-html'
 import { TEMPLATE_FOLLOW_DELAY_MS, templateToFollow } from './use-template-follow'
@@ -48,9 +48,15 @@ function draft(overrides: Partial<Draft> = {}): Draft {
   return { ...base, untouchedFingerprint: overrides.untouchedFingerprint ?? untouchedFingerprint(base.subject, base.bodyHtml) }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [work, home], client = testClient(accounts)) {
+function setup(
+  initial: Draft = draft(),
+  accounts: Account[] = [work, home],
+  client = testClient(accounts),
+  identities?: SenderIdentity[],
+) {
   let current = initial
   client.listTemplates.mockResolvedValue(state)
+  if (identities) client.listIdentities.mockResolvedValue(identities)
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
     current = {
@@ -149,6 +155,23 @@ describe('the template follows an untouched draft', () => {
     await waitFor(() => expect(order).toEqual(['signature:start']))
     finish?.()
     await waitFor(() => expect(order).toEqual(['signature:start', 'signature:end', `template:${family.id}`]), { timeout: TEMPLATE_FOLLOW_DELAY_MS / 2 })
+  })
+
+  it('uses the address its own template when the sender changes', async () => {
+    const primary: SenderIdentity = {
+      id: null, accountId: work.id, address: work.emailAddress, senderName: work.senderName ?? null, replyTo: null,
+      signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+    }
+    const sales: SenderIdentity = {
+      ...primary, id: 'id-sales', address: 'sales@example.com', isPrimary: false, isDefault: false,
+      template: [{ kind: 'new', selection: { mode: 'specific', templateId: family.id } }],
+    }
+    const { client } = setup(draft(), [work], undefined, [primary, sales])
+    await body()
+    await pickSender(/sales@example\.com/)
+    await waitFor(() => expect(client.applyDraftTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({ templateId: family.id })), { timeout: TEMPLATE_FOLLOW_DELAY_MS / 2 })
+    await waitFor(async () => expect((await body()).value).toBe(family.bodyHtml))
   })
 
   it('keeps what the user wrote when the sender changes', async () => {
