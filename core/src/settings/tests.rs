@@ -492,6 +492,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "listDensity": "default",
                     "previewLines": "one",
                     "mailboxLabel": "name",
+                    "threadOrder": "oldestFirst",
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },
@@ -949,6 +950,81 @@ fn invalid_reading_mode_is_rejected_on_update_and_repaired_on_load() {
         let error = store.patch(patch).unwrap_err();
         assert_eq!(error.code, ErrorCode::Validation);
         assert_eq!(error.field.as_deref(), Some("layout.readingMode"));
+        assert_eq!(store.get().unwrap(), before);
+    }
+}
+
+#[test]
+fn thread_order_persists_and_a_document_without_it_loads_oldest_first() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                thread_order: ThreadOrder::NewestFirst,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"threadOrder\": \"newestFirst\""));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.thread_order,
+        ThreadOrder::NewestFirst
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        legacy.settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+}
+
+#[test]
+fn invalid_thread_order_is_rejected_on_update_and_repaired_on_load() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join(SETTINGS_FILE_NAME);
+    fs::write(
+        &path,
+        r#"{"version":1,"settings":{"appearance":{"threadOrder":"newest","theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let before = store.get().unwrap();
+    assert!(!before.recovered);
+    assert_eq!(
+        before.settings.appearance.thread_order,
+        ThreadOrder::OldestFirst
+    );
+    assert_eq!(before.settings.appearance.theme, ThemeMode::Dark);
+
+    for value in [serde_json::json!("sideways"), serde_json::json!(null)] {
+        let patch = serde_json::from_value(serde_json::json!({
+            "appearance": { "threadOrder": value, "theme": "dark" }
+        }))
+        .unwrap();
+        let error = store.patch(patch).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(error.field.as_deref(), Some("appearance.threadOrder"));
         assert_eq!(store.get().unwrap(), before);
     }
 }

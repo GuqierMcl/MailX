@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
@@ -72,6 +72,28 @@ function mockCardLayout(boxes: Record<string, [top: number, bottom: number]>) {
     const box = boxes[(this as HTMLElement).dataset?.messageId ?? '']
     if (!box) return base.call(this)
     return DOMRect.fromRect({ x: 0, y: box[0], width: 400, height: box[1] - box[0] })
+  })
+}
+
+/**
+ * Same, but content coordinates move with the reader's scrollTop the way a real
+ * browser reports them, so scroll compensation can be observed.
+ */
+function mockThreadLayout(boxes: Record<string, [top: number, bottom: number]>) {
+  const base = Element.prototype.getBoundingClientRect
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const box = boxes[(this as HTMLElement).dataset?.messageId ?? '']
+    if (!box) return base.call(this)
+    const top = box[0] - threadViewport().scrollTop
+    return DOMRect.fromRect({ x: 0, y: top, width: 400, height: box[1] - box[0] })
+  })
+}
+
+async function setThreadOrder(client: ReturnType<typeof setup>, threadOrder: 'oldestFirst' | 'newestFirst') {
+  const snapshot = await client.getSettings()
+  client.getSettings.mockResolvedValue({
+    ...snapshot,
+    settings: { ...snapshot.settings, appearance: { ...snapshot.settings.appearance, threadOrder } },
   })
 }
 
@@ -373,6 +395,85 @@ describe('conversation reader', () => {
     await open(setup(thread, thread[2]))
     expect(await screen.findByText('正文 m2')).toBeInTheDocument()
     await waitFor(() => expect(threadViewport().scrollTop).toBe(604))
+  })
+
+  it('shows the newest message first when the reader is set to newest-on-top', async () => {
+    const thread = threeMessages()
+    const client = setup(thread, thread[2])
+    await setThreadOrder(client, 'newestFirst')
+    await open(client)
+    await screen.findByText('正文 m3')
+    expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
+      .toEqual(['m3', 'm2', 'm1'])
+  })
+
+  it('keeps a newest-on-top conversation at the top when opening', async () => {
+    const thread = threeMessages()
+    mockCardLayout({ m1: [100, 600], m2: [612, 1000], m3: [1012, 1400] })
+    const client = setup(thread, thread[2])
+    await setThreadOrder(client, 'newestFirst')
+    await open(client)
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    await waitFor(() => expect(threadViewport().scrollTop).toBe(0))
+  })
+
+  it('keeps the reading position when a reply arrives above a scrolling reader', async () => {
+    const thread = threeMessages()
+    const boxes: Record<string, [number, number]> = { m3: [100, 500], m2: [512, 900], m1: [912, 1200] }
+    mockThreadLayout(boxes)
+    const client = setup(thread, thread[2])
+    await setThreadOrder(client, 'newestFirst')
+    let current = [...thread]
+    client.getConversation.mockImplementation(async (): Promise<ConversationPage> => ({
+      messages: current, possiblyIncomplete: false,
+    }))
+    await open(client)
+    await screen.findByText('正文 m1')
+    const viewport = threadViewport()
+    await act(async () => { viewport.scrollTop = 400 })
+
+    // A new reply is inserted above; everything else moves down by its height.
+    boxes.m4 = [100, 200]
+    boxes.m3 = [200, 600]
+    boxes.m2 = [612, 1000]
+    boxes.m1 = [1012, 1300]
+    current = [...thread, email('m4', 11)]
+    client.onMailStateChanged.mock.calls[0]?.[0]?.({
+      kind: 'flags', source: 'user', accountIds: [account.id], emailIds: ['m4'],
+      changedCount: 1, undoToken: null,
+    })
+
+    expect(await screen.findByRole('button', { name: /预览 m4$/ })).toBeInTheDocument()
+    await waitFor(() => expect(viewport.scrollTop).toBe(500))
+  })
+
+  it('lets a reply arrive at the top when the reader is already there', async () => {
+    const thread = threeMessages()
+    const boxes: Record<string, [number, number]> = { m3: [100, 500], m2: [512, 900], m1: [912, 1200] }
+    mockThreadLayout(boxes)
+    const client = setup(thread, thread[2])
+    await setThreadOrder(client, 'newestFirst')
+    let current = [...thread]
+    client.getConversation.mockImplementation(async (): Promise<ConversationPage> => ({
+      messages: current, possiblyIncomplete: false,
+    }))
+    await open(client)
+    await screen.findByText('正文 m1')
+    const viewport = threadViewport()
+    await act(async () => { viewport.scrollTop = 40 })
+
+    boxes.m4 = [100, 200]
+    boxes.m3 = [200, 600]
+    boxes.m2 = [612, 1000]
+    boxes.m1 = [1012, 1300]
+    current = [...thread, email('m4', 11)]
+    client.onMailStateChanged.mock.calls[0]?.[0]?.({
+      kind: 'flags', source: 'user', accountIds: [account.id], emailIds: ['m4'],
+      changedCount: 1, undoToken: null,
+    })
+
+    expect(await screen.findByRole('button', { name: /预览 m4$/ })).toBeInTheDocument()
+    await waitFor(() => expect(viewport.scrollTop).toBe(40))
   })
 
   it('keeps the conversation open when background sync refreshes the thread before the active card reports notFound', async () => {

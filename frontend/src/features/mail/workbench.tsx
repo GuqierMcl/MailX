@@ -26,7 +26,7 @@ import { MailSearch } from './mail-search'
 import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
 import { useLocalDate } from './use-local-date'
 import { ConversationView, SingleModeThreadBar } from './conversation-view'
-import type { SavedThreadUiState, ThreadMode } from './conversation-state'
+import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
 import { EmailView, RemoveLocalCopyDialog } from './email-view'
 import { TranslationConsentDialog } from './translation/translation-consent-dialog'
@@ -202,6 +202,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const listWidth = clampListWidth(settingsQuery.data?.settings.layout.listWidth ?? LIST_DEFAULT)
@@ -586,10 +587,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
   useEffect(() => { openedRef.current = openedState }, [openedState])
-  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts })
+  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts })
   useEffect(() => {
-    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, entryLocalOnly: entryMessage?.localOnly === true, accounts }
-  }, [rawThreadPage, threadSession, threaded, threadMode, entryMessage, accounts])
+    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts }
+  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
     const {
@@ -597,6 +598,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       threadSession: currentSession,
       threaded: isThreaded,
       threadMode: currentMode,
+      threadOrder: currentOrder,
       entryLocalOnly,
       accounts: currentAccounts,
     } = threadStateRef.current
@@ -611,8 +613,14 @@ export function Workbench({ client }: { client: MailxClient }) {
       )
       if (remaining.length > 0) {
         if (advanceAfter.current?.id === email.id) advanceAfter.current = null
-        const index = currentPage.messages.findIndex((message) => message.id === email.id)
-        const neighbor = index >= 0 ? (remaining[index] ?? remaining[remaining.length - 1]) : remaining[remaining.length - 1]
+        // Focus the card that follows the removed one in the reader, whichever end is newest.
+        const neighbor = neighborAfterRemoval(
+          currentPage.messages,
+          email.id,
+          (messageId) => lostInSession.current.has(messageId),
+          currentOrder,
+        )
+        if (!neighbor) return
         const nextPage = { ...currentPage, messages: remaining }
         if (currentSession.anchorId === email.id) {
           // Migrate conversation anchor to a surviving sibling without changing sessionId.
@@ -1483,6 +1491,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               folders={folders}
               client={client}
               downloadQueue={bodyDownloadQueue}
+              threadOrder={threadOrder}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               savedState={savedThreadStates.current.get(threadSession.sessionId)}

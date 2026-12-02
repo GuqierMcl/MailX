@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
@@ -40,6 +40,10 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   const MAILBOX_LABEL_OPTIONS: { value: MailboxLabel; label: string }[] = [
     { value: 'name', label: t('settings:mailboxLabelName') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
+  ]
+  const THREAD_ORDER_OPTIONS: { value: ThreadOrder; label: string }[] = [
+    { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
+    { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
   ]
   const FONT_SIZE_OPTIONS: { value: FontSize; label: string }[] = [
     { value: 'small', label: t('settings:fontSmall') },
@@ -149,6 +153,18 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         </SettingsRow>
         <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:conversation')}>
+        <SettingsRow label={t('settings:threadOrder')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:threadOrder')}
+            value={appearance.threadOrder}
+            options={THREAD_ORDER_OPTIONS}
+            onChange={(threadOrder) => change({ threadOrder })}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={update} fields={['threadOrder']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:text')}>
