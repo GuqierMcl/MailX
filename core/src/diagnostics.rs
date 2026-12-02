@@ -118,6 +118,9 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    ReceivedAsFailure {
+        code: crate::ErrorCode,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a

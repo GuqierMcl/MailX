@@ -1,4 +1,5 @@
 mod contacts;
+mod identity_suggestions;
 mod sent_identity;
 mod threading;
 use std::sync::Arc;
@@ -2341,7 +2342,7 @@ fn local_copies_project_summary_fields_and_stay_out_of_other_scopes() {
     assert!(local.has_attachment);
     assert_eq!(local.body_state, BodyState::Ready);
     assert_eq!(local.preview, "Local body text");
-    assert_eq!(local.from.address, f.account.email_address);
+    assert_eq!(local.from.address, "me@example.test");
     assert_eq!(local.to.total, 2);
     assert_eq!(
         local

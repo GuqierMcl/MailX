@@ -267,7 +267,7 @@ pub struct UpdateDraftRequest {
 }
 
 /// Tells an explicit `null` (`Some(None)`) from a missing field (`None`).
-fn present<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)

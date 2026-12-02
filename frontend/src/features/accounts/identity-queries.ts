@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { SaveIdentityRequest, SenderIdentity, SetDefaultIdentityRequest } from '@/generated/accounts'
+import type { SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { identityKeys } from '@/lib/query-client'
 
@@ -26,12 +26,34 @@ function useIdentityMutation<T>(run: (request: T) => Promise<SenderIdentity[]>) 
     mutationFn: run,
     onSuccess: (next: SenderIdentity[]) => {
       queryClient.setQueryData(identityKeys.list(), next)
+      void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
     },
   })
 }
 
 export function useSaveIdentity(client: MailxClient) {
   return useIdentityMutation((request: SaveIdentityRequest) => client.saveIdentity(request))
+}
+
+export function useSavePrimaryIdentity(client: MailxClient) {
+  return useIdentityMutation((request: SavePrimaryIdentityRequest) => client.saveIdentityPrimary(request))
+}
+
+export function useIdentitySuggestions(client: MailxClient) {
+  return useQuery({
+    queryKey: identityKeys.suggestions(),
+    queryFn: () => client.listIdentitySuggestions(),
+    enabled: client.available,
+  })
+}
+
+export function useDismissIdentitySuggestion(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ accountId, address }: { accountId: string; address: string }) =>
+      client.dismissIdentitySuggestion(accountId, address),
+    onSuccess: (next) => queryClient.setQueryData(identityKeys.suggestions(), next),
+  })
 }
 
 export function useDeleteIdentity(client: MailxClient) {

@@ -130,7 +130,7 @@ pub struct OutboxItem {
     /// With angle brackets.
     pub message_id: String,
     pub subject: String,
-    /// The first few envelope recipients.
+    /// The first few explicitly addressed recipients.
     pub recipients: Vec<String>,
     #[ts(type = "number")]
     pub recipient_count: u32,

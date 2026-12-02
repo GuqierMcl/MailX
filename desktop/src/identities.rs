@@ -1,6 +1,9 @@
 //! Desktop IPC commands for an account's sending addresses (aliases),
 //! docs/architecture/identities.md.
-use mailx_core::{ApiResult, SaveIdentityRequest, SenderIdentity, SetDefaultIdentityRequest};
+use mailx_core::{
+    ApiResult, IdentitySuggestion, SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity,
+    SetDefaultIdentityRequest,
+};
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
@@ -36,6 +39,46 @@ struct IdArgs {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DismissArgs {
+    account_id: String,
+    address: String,
+}
+
+#[tauri::command]
+pub(crate) async fn identities_suggestions(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<Vec<IdentitySuggestion>>, ()> {
+    let result = match authorize(&window, "identities_suggestions") {
+        Ok(_) => state.run(|core| core.identities_suggestions()).await,
+        Err(error) => Err(error),
+    };
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_dismiss_suggestion(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<IdentitySuggestion>>, ()> {
+    let parsed = authorize(&window, "identities_dismiss_suggestion")
+        .and_then(|_| parse::<DismissArgs>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    core.identities_dismiss_suggestion(&args.account_id, &args.address)
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    Ok(respond(result))
+}
+
 #[tauri::command]
 pub(crate) async fn identities_list(
     window: WebviewWindow,
@@ -61,6 +104,29 @@ pub(crate) async fn identities_save(
         Ok(args) => {
             state
                 .run(move |core| core.identity_save(args.request))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Ok(updated) = &result {
+        emit_identities_changed(&app, updated);
+    }
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_save_primary(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<SenderIdentity>>, ()> {
+    let parsed = authorize(&window, "identities_save_primary")
+        .and_then(|_| parse::<RequestArgs<SavePrimaryIdentityRequest>>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| core.identity_save_primary(args.request))
                 .await
         }
         Err(error) => Err(error),

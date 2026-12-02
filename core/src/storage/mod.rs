@@ -23,6 +23,7 @@ pub(crate) mod ews;
 mod flag_changes;
 mod folders;
 pub(crate) mod identities;
+mod identity_suggestions;
 pub(crate) mod image_cache;
 pub(crate) use flag_changes::{
     Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,

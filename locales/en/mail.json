@@ -112,6 +112,7 @@
   "closeMessageShortcut": "Close message (Esc)",
   "toLabel": "To:",
   "ccLabel": "Cc:",
+  "receivedAs": "Sent to {{address}}",
   "messageTooLarge": "Messages larger than 100 MB cannot be downloaded yet",
   "messageMovedOrDeleted": "The message was moved or deleted, or the mailbox changed. Refresh the list and try again.",
   "mailConnectionFailed": "Could not connect to the mailbox to load this message.",

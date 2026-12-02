@@ -44,6 +44,24 @@ fn archived(f: &Fixture, index: usize) -> bool {
 }
 
 #[tokio::test]
+async fn bulk_flags_do_not_read_detail_or_compute_received_as() {
+    let f = fixture();
+    // Reader-only data is deliberately unreadable.
+    f.db.execute("UPDATE messages SET cc_addresses = 'invalid JSON'", [])
+        .unwrap();
+    let results = f
+        .core
+        .mail_flags(&f.ids, Some(true), None, MailChangeSource::Mcp)
+        .unwrap();
+    assert_eq!(results.len(), f.ids.len());
+    assert!(
+        results
+            .iter()
+            .all(|result| result.is_read.as_ref().unwrap().is_ok())
+    );
+}
+
+#[tokio::test]
 async fn flags_report_each_field_and_partial_failure_with_one_local_event() {
     let f = fixture();
     f.db.execute("UPDATE folders SET can_flag = 0", []).unwrap();

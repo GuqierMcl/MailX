@@ -42,6 +42,7 @@
     "deleteDescription": "草稿会从这台电脑上删除，无法恢复。"
   },
   "validation": {
+    "wildcardLocal": "请输入有效的 @ 前地址。",
     "recipientsRequired": "请至少填写一个收件人。",
     "invalidRecipients": "有收件人地址无效，请修改或移除标红的地址。",
     "senderUnavailable": "发件账号不可用，请重新选择。",
@@ -59,6 +60,10 @@
     "subject": "主题",
     "body": "正文",
     "chooseSender": "选择发件账号",
+    "wildcardLocal": "@ 前的地址",
+    "autoBccAddress": "将自动密送给 {{address}}",
+    "wildcardOption": "任意地址@{{domain}}",
+    "autoBccCount": "将自动密送给 {{count}} 个地址",
     "fromAccount": "发件人：{{name}}",
     "ccShortcut": "抄送（{{mod}}+Alt+C）",
     "bccShortcut": "密送（{{mod}}+Alt+B）"

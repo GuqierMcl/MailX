@@ -11,6 +11,7 @@ use rusqlite::{params, params_from_iter};
 use super::{
     Storage,
     messages::{LOCAL_COPIES, VISIBLE_MESSAGES},
+    outbox::EXPLICIT_RECIPIENT,
 };
 use crate::{AppError, mail::ContactAggregation};
 
@@ -227,7 +228,7 @@ impl Storage {
              SELECT lower({address}) FROM t, json_each(t.list) j WHERE ({})
              UNION
              SELECT lower(j.value) FROM outbox o, json_each(o.envelope, '$.recipients') j
-              WHERE o.state = 'accepted' AND (?5 IS NULL OR o.account_id IN (SELECT value FROM json_each(?5))) AND ({})",
+              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?5 IS NULL OR o.account_id IN (SELECT value FROM json_each(?5))) AND ({})",
             filter.sql("p.address", Some("p.name")),
             filter.sql(address, Some(name)),
             filter.sql("j.value", None),
@@ -310,7 +311,7 @@ impl Storage {
                       FROM s, json_each(s.cc_addresses) j
                     UNION ALL
                     SELECT 'local-sent:' || l.id, lower(j.value), NULL, l.accepted_at
-                      FROM l, json_each(l.envelope, '$.recipients') j)
+                      FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT})
              SELECT r.address, COUNT(DISTINCT r.message), MAX(r.at), {}
                FROM r WHERE r.address IN (SELECT address FROM k)
               GROUP BY r.address",

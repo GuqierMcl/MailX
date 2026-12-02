@@ -27,7 +27,7 @@ function mail(id = 'mail-1', changes: { text?: string; from?: string; accountId?
       isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 },
       localOnly: false, archived: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
     },
-    to: [], cc: [], replyTo: [], attachments: [], bodyFailure: null,
+    to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
     body: changes.body === false ? null : { text: changes.text ?? 'hello', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
   }
 }

@@ -31,7 +31,7 @@ function page(items: EmailSummary[]): EmailPage {
   return { items, nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } }
 }
 function detail(accountId: string): EmailDetail {
-  return { summary: email(accountId), to: [], cc: [], replyTo: [], attachments: [], bodyFailure: null,
+  return { summary: email(accountId), to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
     body: { text: `${accountId} body`, hasHtml: false, truncated: false, remoteImagesBlocked: 0 } }
 }
 function deferred<T>() {

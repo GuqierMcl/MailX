@@ -105,8 +105,8 @@ impl BodyManager {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         self.runtime
             .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                service.get_email(&id)
+                let read = crate::accounts::lock_service(&service).prepare_email_read(&id)?;
+                Ok(read.finish())
             })
             .await
             .map_err(|_| internal())?

@@ -29,6 +29,8 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const align = BLOCKS.has(node.tagName) ? node.getAttribute('data-align') : null
     const cid = node.tagName === 'IMG' && node.getAttribute('src')?.startsWith('cid:') ? node.getAttribute('src') : null
     const alt = cid ? node.getAttribute('alt') : null
+    const signature = node.tagName === 'DIV' ? node.getAttribute('data-mailx-signature')?.trim() : null
+    const signatureBlock = signature != null && (signature === '' || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(signature))
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
     const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
@@ -40,6 +42,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (href) node.setAttribute('href', href)
     if (cid) node.setAttribute('src', cid)
     if (cid && alt) node.setAttribute('alt', alt)
+    if (signatureBlock) node.setAttribute('data-mailx-signature', signature)
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
@@ -47,7 +50,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (variable) node.setAttribute('data-mailx-var', variable)
     if (fallback) node.setAttribute('data-fallback', fallback)
     if (filled) node.setAttribute('data-mailx-filled', '')
-    if (!ALLOWED.has(node.tagName) || (node.tagName === 'SPAN' && !isMailColor(color) && !variable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !variable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }

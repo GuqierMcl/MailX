@@ -70,6 +70,18 @@ describe('desktop client boundary', () => {
     await expect(client.listAccounts()).rejects.toThrow('与桌面应用的通信中断')
   })
 
+  it('updates primary settings and dismisses suggestions for a specific account', async () => {
+    vi.mocked(invoke).mockResolvedValue({ ok: true, data: [], requestId: 'request' })
+    const client = createDesktopClient()
+    const request = { accountId: 'work', replyTo: null, bcc: [] }
+    await client.saveIdentityPrimary(request)
+    await client.listIdentitySuggestions()
+    await client.dismissIdentitySuggestion('work', 'sales@example.com')
+    expect(invoke).toHaveBeenCalledWith('identities_save_primary', { request })
+    expect(invoke).toHaveBeenCalledWith('identities_suggestions', undefined)
+    expect(invoke).toHaveBeenCalledWith('identities_dismiss_suggestion', { accountId: 'work', address: 'sales@example.com' })
+  })
+
   it('reads folders and sync states from the host', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: [], requestId: 'request' })
     const client = createDesktopClient()

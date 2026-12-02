@@ -82,11 +82,11 @@ fn from_address_filters_case_insensitively_and_validates() {
 }
 
 #[test]
-fn from_address_matches_local_sent_copies_by_account_address() {
+fn from_address_matches_the_frozen_sender_of_local_sent_copies() {
     let f = setup();
     let local = local_copy(&f, 1, "2026-10-18T10:00:00.000Z", "mine", 0);
     let mut query = sent_query(&f);
-    query.from_address = Some(f.account.email_address.to_uppercase());
+    query.from_address = Some("ME@example.test".into());
     assert_eq!(listed(&f, &query), vec![local]);
     query.from_address = Some("someone@else.test".into());
     assert!(listed(&f, &query).is_empty());

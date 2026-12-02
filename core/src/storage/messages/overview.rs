@@ -11,7 +11,7 @@ use super::{LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_
 use crate::{
     AppError,
     mail::{BodyState, EmailSummary, MailAddress},
-    storage::Storage,
+    storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
 
 /// The inbox rows of the overview, newest first.
@@ -403,7 +403,7 @@ impl Storage {
     }
 
     /// Every recipient of the Sent view's messages in `[from, to)`: To and Cc
-    /// of server rows, the SMTP recipients (Bcc included) of local copies.
+    /// of server rows, the explicit recipients (Bcc included) of local copies.
     pub(crate) fn overview_sent_recipients(
         &self,
         from: &str,
@@ -422,7 +422,7 @@ impl Storage {
                FROM s, json_each(s.cc_addresses) j
              UNION ALL
              SELECT 'local-sent:' || l.id, lower(j.value), NULL, l.accepted_at
-               FROM l, json_each(l.envelope, '$.recipients') j"
+               FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT}"
         ))?;
         let rows = statement
             .query_map(params![from, to], |row| {
@@ -454,7 +454,7 @@ impl Storage {
              UNION
              SELECT lower(json_extract(j.value, '$.address')) FROM s, json_each(s.cc_addresses) j
              UNION
-             SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j
+             SELECT lower(j.value) FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT}
              INTERSECT SELECT address FROM k"
         ))?;
         let candidates = serde_json::to_string(candidates)
@@ -486,7 +486,7 @@ impl Storage {
         ))?;
         let mut by_copy = self.db.prepare_cached(&format!(
             "SELECT 1 {LOCAL_COPIES} AND o.account_id = ?1 AND EXISTS (
-                 SELECT 1 FROM json_each(o.envelope, '$.recipients') j WHERE lower(j.value) = ?2) LIMIT 1"
+                 SELECT 1 FROM json_each(o.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT} AND lower(j.value) = ?2) LIMIT 1"
         ))?;
         let mut known = Vec::new();
         for address in candidates {

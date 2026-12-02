@@ -2048,6 +2048,7 @@ async fn local_sent_copy_detail_body_and_attachment_come_from_the_snapshot() {
     assert!(detail.summary.local_only);
     assert_eq!(detail.summary.id, email);
     assert_eq!(detail.summary.subject, "Sent subject");
+    assert_eq!(detail.summary.from, who(Some("Me"), "own@example.com"));
     assert_eq!(detail.to[0].address, "ann@example.com");
     assert_eq!(detail.cc[0].address, "cc@example.com");
     assert_eq!(
@@ -2078,7 +2079,22 @@ async fn local_sent_copy_detail_body_and_attachment_come_from_the_snapshot() {
 #[tokio::test]
 async fn local_sent_copy_can_be_replied_to_and_forwarded() {
     let f = fixture(&[plain("x")]);
-    let (email, _) = local_sent(&f, &sent_raw(true));
+    save_alias(
+        &f,
+        "*@example.com",
+        serde_json::json!({"senderName": "Renamed"}),
+    );
+    let (email, outbox) = local_sent(&f, &sent_raw(true));
+    f.db.execute(
+        "UPDATE outbox SET envelope=json_set(envelope, '$.fromName', 'Me', '$.fromWildcard', 1) WHERE id=?1",
+        [outbox],
+    ).unwrap();
+    let detail = f.core.get_email(&email).unwrap();
+    assert_eq!(detail.summary.from, who(Some("Me"), "own@example.com"));
+    assert_eq!(
+        f.core.mail_conversation(&email).unwrap().messages[0].from,
+        detail.summary.from
+    );
     let derive = |kind| {
         f.core.create_draft_from(CreateDraftFromRequest {
             sender_address: None,
@@ -2090,6 +2106,7 @@ async fn local_sent_copy_can_be_replied_to_and_forwarded() {
         })
     };
     let reply = derive(DraftKind::Reply).unwrap();
+    assert_eq!(reply.sender_address.as_deref(), Some("own@example.com"));
     assert_eq!(reply.subject, "Re: Sent subject");
     assert_eq!(reply.to[0].address, "ann@example.com");
     assert_eq!(reply.in_reply_to.as_deref(), Some("<sent-1@example.com>"));
@@ -2487,6 +2504,9 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
 #[path = "template_tests.rs"]
 mod template_tests;
 
+#[path = "received_as_tests.rs"]
+mod received_as_tests;
+
 fn save_alias(f: &Fixture, address: &str, extra: serde_json::Value) -> Vec<crate::SenderIdentity> {
     let mut request = serde_json::json!({ "accountId": f.account, "address": address });
     if let (Some(request), Some(extra)) = (request.as_object_mut(), extra.as_object()) {
@@ -2502,6 +2522,450 @@ fn alias_id(list: &[crate::SenderIdentity], address: &str) -> String {
         .find(|identity| identity.address == address)
         .and_then(|identity| identity.id.clone())
         .unwrap()
+}
+
+#[tokio::test]
+async fn primary_identity_settings_can_be_set_kept_and_cleared_independently() {
+    let f = fixture(&[plain("hi")]);
+    let list = save_alias(
+        &f,
+        "sales@example.invalid",
+        serde_json::json!({
+            "replyTo": "sales-replies@x", "bcc": ["sales-copy@x"]
+        }),
+    );
+    let alias = list[1].clone();
+    let mut expected = list[0].clone();
+    let save = |patch: serde_json::Value| {
+        let mut request = serde_json::json!({"accountId": f.account});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        f.core
+            .identity_save_primary(serde_json::from_value(request).unwrap())
+    };
+    let list = save(serde_json::json!({
+        "replyTo": "  Help@x  ", "bcc": [" B@x ", "b@X", "audit@x"]
+    }))
+    .unwrap();
+    expected.reply_to = Some("Help@x".into());
+    expected.bcc = vec!["B@x".into(), "audit@x".into()];
+    assert_eq!(list, [expected.clone(), alias.clone()]);
+    assert_eq!(save(serde_json::json!({})).unwrap()[0], expected);
+
+    for (patch, field) in [
+        (
+            serde_json::json!({"replyTo":"a\r\nBcc: x@evil", "bcc":[]}),
+            "replyTo",
+        ),
+        (serde_json::json!({"replyTo":null, "bcc":["broken"]}), "bcc"),
+        (
+            serde_json::json!({"bcc":["a@x","b@x","c@x","d@x","e@x","f@x"]}),
+            "bcc",
+        ),
+    ] {
+        assert_eq!(
+            code(save(patch)),
+            (ErrorCode::Validation, Some(field.into()))
+        );
+        assert_eq!(f.core.identities_list().unwrap()[0], expected);
+    }
+    expected.reply_to = None;
+    assert_eq!(
+        save(serde_json::json!({"replyTo":null})).unwrap()[0],
+        expected
+    );
+    expected.reply_to = Some("other@x".into());
+    assert_eq!(
+        save(serde_json::json!({"replyTo":"other@x"})).unwrap()[0],
+        expected
+    );
+    expected.bcc.clear();
+    assert_eq!(save(serde_json::json!({"bcc":[]})).unwrap()[0], expected);
+    expected.reply_to = None;
+    assert_eq!(
+        save(serde_json::json!({"replyTo":"  "})).unwrap(),
+        [expected, alias]
+    );
+    assert_eq!(
+        code(save(serde_json::json!({"accountId":id()}))).0,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn wildcard_validation_and_bcc_persistence() {
+    let f = fixture(&[plain("hi")]);
+    let save = |address: &str, extra: serde_json::Value| {
+        let mut request = serde_json::json!({"accountId": f.account, "address": address});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        f.core
+            .identity_save(serde_json::from_value(request).unwrap())
+    };
+    let empty = serde_json::json!({});
+    for address in [
+        "a*b@@example.com",
+        "*@-bad.com",
+        "*@foo..bar",
+        "*@example.*",
+        "**@example..com",
+    ] {
+        assert_eq!(
+            code(save(address, empty.clone())),
+            (ErrorCode::Validation, Some("address".into()))
+        );
+    }
+    for bcc in [
+        serde_json::json!(["bad address"]),
+        serde_json::json!(["a@x", "b@x", "c@x", "d@x", "e@x", "f@x"]),
+    ] {
+        assert_eq!(
+            code(save("*@Example.invalid", serde_json::json!({"bcc": bcc}))),
+            (ErrorCode::Validation, Some("bcc".into()))
+        );
+    }
+    let list = save(
+        "*@Example.invalid",
+        serde_json::json!({"bcc": [" B@x ", "b@X", "c@x"]}),
+    )
+    .unwrap();
+    let wildcard = &list[1];
+    assert!(wildcard.is_wildcard);
+    assert!(!list[0].is_wildcard && list[0].bcc.is_empty());
+    assert_eq!(wildcard.bcc, ["B@x", "c@x"]);
+    assert_eq!(
+        code(save("*@EXAMPLE.invalid", empty)),
+        (ErrorCode::Validation, Some("address".into()))
+    );
+    let kept = save(&wildcard.address, serde_json::json!({"id": wildcard.id})).unwrap();
+    assert_eq!(kept[1].bcc, wildcard.bcc);
+    let cleared = save(
+        &wildcard.address,
+        serde_json::json!({"id": wildcard.id, "bcc": []}),
+    )
+    .unwrap();
+    assert!(cleared[1].bcc.is_empty());
+
+    let default = |identity_id| {
+        f.core
+            .identity_set_default(crate::SetDefaultIdentityRequest {
+                account_id: f.account.clone(),
+                identity_id,
+            })
+    };
+    assert_eq!(
+        code(default(wildcard.id.clone())),
+        (ErrorCode::Validation, Some("identityId".into()))
+    );
+    let list = save("ok@x", serde_json::json!({})).unwrap();
+    default(list[2].id.clone()).unwrap();
+    assert_eq!(
+        code(save("*@x", serde_json::json!({"id": list[2].id}))),
+        (ErrorCode::Validation, Some("address".into()))
+    );
+}
+
+#[tokio::test]
+async fn literal_star_identities_keep_their_default_and_only_match_exactly() {
+    let f = fixture(&[plain("hi")]);
+    // Same column defaults as an identity carried over from v46.
+    let legacy = id();
+    f.db.execute(
+        "INSERT INTO sender_identities (id,account_id,address,is_default,created_at,updated_at)
+        VALUES (?1, ?2, '*@example.org', 1, 't', 't')",
+        params![legacy, f.account],
+    )
+    .unwrap();
+    let configured = save_alias(&f, "A*b@example.net", serde_json::json!({}));
+    assert!(configured.iter().all(|identity| !identity.is_wildcard));
+    let mut request = f.blank(Some(&f.account));
+    request.to = vec![who(None, "bob@example.net")];
+    request.subject = "A literal sender".into();
+    let draft = f.core.draft_create(request, NONE).unwrap();
+    assert_eq!(draft.sender_address.as_deref(), Some("*@example.org"));
+    let (queued, _) = f
+        .core
+        .accounts()
+        .unwrap()
+        .queue_send(
+            &crate::QueueSendRequest {
+                draft_id: draft.id,
+                expected_revision: draft.revision,
+                client_mutation_id: id(),
+            },
+            30,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    assert_eq!(queued.sender_email_address, "*@example.org");
+    assert!(
+        f.core
+            .accounts()
+            .unwrap()
+            .overview_own_addresses()
+            .unwrap()
+            .contains(&"*@example.org".into())
+    );
+    let create = |address: &str| {
+        let mut request = f.blank(None);
+        request.sender_address = Some(address.into());
+        f.core.draft_create(request, NONE)
+    };
+    assert_eq!(
+        code(create("other@example.org")).0,
+        ErrorCode::SenderUnavailable
+    );
+    assert_eq!(
+        create("a*B@example.net").unwrap().sender_address.as_deref(),
+        Some("A*b@example.net")
+    );
+    let list = save_alias(&f, "*@example.net", serde_json::json!({}));
+    assert!(list.iter().any(|identity| identity.is_wildcard));
+    assert_eq!(
+        code(create("unknown*sender@example.net")).0,
+        ErrorCode::SenderUnavailable
+    );
+    assert_eq!(
+        code(create("*@example.net")).0,
+        ErrorCode::SenderUnavailable
+    );
+}
+
+#[tokio::test]
+async fn wildcard_senders_use_concrete_addresses_and_prefer_exact_owners() {
+    let f = fixture(&[plain("hi")]);
+    let other = f.add_account("primary@Example.invalid", "2099-01-01T00:00:00Z");
+    save_alias(
+        &f,
+        "*@example.invalid",
+        serde_json::json!({"senderName":"Wildcard"}),
+    );
+    save_alias(
+        &f,
+        "Exact@example.invalid",
+        serde_json::json!({"senderName":"Exact"}),
+    );
+    let create = |address: &str, account: Option<&str>| {
+        let mut request = f.blank(account);
+        request.sender_address = Some(address.into());
+        f.core.draft_create(request, "")
+    };
+    let draft = create(" Mixed+box@Example.invalid ", None).unwrap();
+    assert_eq!(
+        draft.sender_address.as_deref(),
+        Some("Mixed+box@Example.invalid")
+    );
+    assert_eq!(draft.account_id, f.account);
+    assert_eq!(
+        create("primary@example.invalid", None).unwrap().account_id,
+        other
+    );
+    assert_eq!(
+        create("fixture@example.invalid", Some(&f.account))
+            .unwrap()
+            .sender_address,
+        None
+    );
+    assert_eq!(
+        create("exact@example.invalid", Some(&f.account))
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("Exact@example.invalid")
+    );
+    for invalid in [
+        "*@example.invalid",
+        "a*b@example.invalid",
+        ".bad@example.invalid",
+        "me@sub.example.invalid",
+    ] {
+        assert_eq!(
+            code(create(invalid, Some(&f.account))).0,
+            ErrorCode::SenderUnavailable
+        );
+    }
+    let update = UpdateDraftRequest {
+        id: draft.id,
+        expected_revision: draft.revision,
+        account_id: None,
+        to: vec![],
+        cc: vec![],
+        bcc: vec![],
+        sender_address: Some(Some("Other@example.invalid".into())),
+        subject: String::new(),
+        body_html: String::new(),
+    };
+    assert_eq!(
+        f.core
+            .draft_update(update)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("Other@example.invalid")
+    );
+    save_alias(
+        &f,
+        "*@example.invalid",
+        serde_json::json!({"accountId": other}),
+    );
+    assert_eq!(
+        code(create("new@example.invalid", None)),
+        (ErrorCode::Validation, Some("senderAddress".into()))
+    );
+    assert_eq!(
+        create("exact@example.invalid", None).unwrap().account_id,
+        f.account
+    );
+}
+
+#[tokio::test]
+async fn wildcard_replies_drop_the_tag_and_keep_other_domain_recipients() {
+    let f = fixture(&[plain("hi")]);
+    save_alias(&f, "*@team.invalid", serde_json::json!({"hidden": true}));
+    let to = r#"[{"name":null,"address":"Support+thread@Team.invalid"},{"name":null,"address":"Bob@team.invalid"}]"#;
+    f.set_headers(0, "Hi", ("Ann", "ann@team.invalid"), (to, "[]", "[]"), None);
+    let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
+    assert_eq!(
+        draft.sender_address.as_deref(),
+        Some("Support@Team.invalid")
+    );
+    assert_eq!(
+        draft.to,
+        [
+            who(Some("Ann"), "ann@team.invalid"),
+            who(None, "Bob@team.invalid")
+        ]
+    );
+
+    f.set_headers(
+        0,
+        "Hi",
+        ("Our sender", "MINE+sent@Team.invalid"),
+        (to, "[]", "[]"),
+        None,
+    );
+    let incoming = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(
+        incoming.sender_address.as_deref(),
+        Some("Support@Team.invalid")
+    );
+    assert_eq!(
+        incoming.to,
+        [who(Some("Our sender"), "MINE+sent@Team.invalid")]
+    );
+    f.db.execute(
+        "UPDATE folders SET role='sent' WHERE id=(SELECT folder_id FROM messages WHERE id=?1)",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    let follow_up = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(
+        follow_up.sender_address.as_deref(),
+        Some("MINE@Team.invalid")
+    );
+    assert_eq!(
+        follow_up.to,
+        [
+            who(None, "Support+thread@Team.invalid"),
+            who(None, "Bob@team.invalid")
+        ]
+    );
+
+    save_alias(&f, "bob@team.invalid", serde_json::json!({}));
+    f.set_headers(
+        0,
+        "Hi",
+        ("Ann", "ann@remote.invalid"),
+        (to, "[]", "[]"),
+        None,
+    );
+    let reply = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(reply.sender_address.as_deref(), Some("bob@team.invalid"));
+}
+
+#[tokio::test]
+async fn only_accepted_wildcard_senders_count_as_own() {
+    let f = fixture(&[plain("hi")]);
+    let list = save_alias(&f, "*@team.invalid", serde_json::json!({}));
+    let own = || f.core.accounts().unwrap().overview_own_addresses().unwrap();
+    assert_eq!(own(), ["fixture@example.invalid"]);
+    f.set_headers(
+        0,
+        "Follow-up",
+        ("Sales", "Sales+ticket@team.invalid"),
+        (
+            r#"[{"name":null,"address":"bob@team.invalid"}]"#,
+            "[]",
+            "[]",
+        ),
+        None,
+    );
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("bob@team.invalid")
+    );
+    let mut request = f.blank(Some(&f.account));
+    request.sender_address = Some("Sales@team.invalid".into());
+    request.to = vec![who(None, "bob@team.invalid")];
+    request.subject = "hi".into();
+    let draft = f.core.draft_create(request, NONE).unwrap();
+    let (item, _) = f
+        .core
+        .accounts()
+        .unwrap()
+        .queue_send(
+            &crate::QueueSendRequest {
+                draft_id: draft.id,
+                expected_revision: draft.revision,
+                client_mutation_id: id(),
+            },
+            30,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    assert_eq!(own(), ["fixture@example.invalid"]);
+    f.db.execute(
+        "UPDATE outbox SET state = 'accepted', accepted_at = first_queued_at WHERE id = ?1",
+        [item.id],
+    )
+    .unwrap();
+    assert_eq!(own(), ["fixture@example.invalid", "sales@team.invalid"]);
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("bob@team.invalid")
+    );
+    f.set_headers(
+        0,
+        "Follow-up",
+        ("Sales", "Sales@team.invalid"),
+        (
+            r#"[{"name":null,"address":"bob@team.invalid"}]"#,
+            "[]",
+            "[]",
+        ),
+        None,
+    );
+    assert_eq!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .sender_address
+            .as_deref(),
+        Some("Sales@team.invalid")
+    );
+    f.core
+        .identity_delete(&alias_id(&list, "*@team.invalid"))
+        .unwrap();
+    assert_eq!(own(), ["fixture@example.invalid", "sales@team.invalid"]);
 }
 
 #[tokio::test]
@@ -2878,6 +3342,11 @@ async fn an_alias_can_start_with_its_own_signature() {
         serde_json::json!({"signature": {"mode": "none"}}),
     );
     save_alias(&f, "plain@example.invalid", serde_json::json!({}));
+    save_alias(
+        &f,
+        "*@example.invalid",
+        serde_json::json!({"signature": {"mode": "none"}}),
+    );
     let body = |sender: &str| {
         let mut request = f.blank(None);
         request.sender_address = Some(sender.into());
@@ -2886,6 +3355,8 @@ async fn an_alias_can_start_with_its_own_signature() {
     assert!(body("sales@example.invalid").contains(&format!("data-mailx-signature=\"{sales}\"")));
     assert!(!body("quiet@example.invalid").contains("data-mailx-signature"));
     assert!(body("plain@example.invalid").contains(&format!("data-mailx-signature=\"{work}\"")));
+    assert!(!body("derived@example.invalid").contains("data-mailx-signature"));
+    assert!(body("fixture@example.invalid").contains(&format!("data-mailx-signature=\"{work}\"")));
 
     // Deleting the signature puts the alias back on the account's.
     f.core.delete_signature(&sales).unwrap();

@@ -1353,6 +1353,89 @@ fn connection_updates_keep_the_profile() {
     assert_eq!(service.get(&original.id).unwrap(), updated);
 }
 
+fn save_primary_settings(
+    service: &mut AccountService,
+    account: &Account,
+    reply_to: &str,
+    bcc: &str,
+) {
+    service
+        .identity_save_primary(
+            serde_json::from_value(json!({
+                "accountId": account.id,
+                "replyTo": reply_to,
+                "bcc": [bcc],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+}
+
+fn assert_primary_settings(service: &AccountService, reply_to: &str, bcc: &str) {
+    let primary = service.identities_list().unwrap().remove(0);
+    assert!(primary.is_primary);
+    assert_eq!(primary.reply_to.as_deref(), Some(reply_to));
+    assert_eq!(primary.bcc, [bcc]);
+}
+
+#[test]
+fn profile_and_connection_edits_preserve_primary_sending_settings() {
+    let (_directory, _secrets, mut service) = setup();
+    let account = create(&mut service);
+    let reply = "reply@example.org";
+    let bcc = "copy@example.org";
+    save_primary_settings(&mut service, &account, reply, bcc);
+
+    let renamed = service
+        .update_profile(profile_request(&account, "Renamed", json!("#7c3aed")))
+        .unwrap();
+    assert_primary_settings(&service, reply, bcc);
+    let mut connection = keep_config();
+    connection["emailAddress"] = json!("new-primary@example.com");
+    let updated = service
+        .update_connection(update_request(&renamed, connection))
+        .unwrap();
+    assert_eq!(updated.email_address, "new-primary@example.com");
+    assert_primary_settings(&service, reply, bcc);
+}
+
+#[test]
+fn replayed_connection_journal_preserves_a_later_primary_identity_edit() {
+    let (directory, secrets, mut service) = setup();
+    let account = create(&mut service);
+    save_primary_settings(
+        &mut service,
+        &account,
+        "old@example.org",
+        "old-copy@example.org",
+    );
+    secrets.fail_next_set(1, true);
+    assert_eq!(
+        service
+            .update_connection(update_request(&account, config()))
+            .unwrap_err()
+            .code,
+        ErrorCode::SecretStoreUnavailable,
+    );
+    let database = db(directory.path());
+    save_primary_settings(
+        &mut service,
+        &account,
+        "new@example.org",
+        "new-copy@example.org",
+    );
+    assert_eq!(count(&database, "credential_journal"), 1);
+    drop(service);
+
+    let reopened = AccountService::open(directory.path(), secrets).unwrap();
+    assert_eq!(
+        reopened.get(&account.id).unwrap().revision,
+        account.revision + 1
+    );
+    assert_eq!(count(&database, "credential_journal"), 0);
+    assert_primary_settings(&reopened, "new@example.org", "new-copy@example.org");
+}
+
 #[test]
 fn profile_updates_validate_before_writing() {
     let (_directory, _secrets, mut service) = setup();

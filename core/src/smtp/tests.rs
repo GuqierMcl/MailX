@@ -29,6 +29,9 @@ fn login(port: u16, tls: TlsMode) -> SmtpLogin {
 fn envelope(recipients: &[&str]) -> SmtpEnvelope {
     SmtpEnvelope {
         from: "zhang@example.com".into(),
+        from_wildcard: false,
+        explicit_recipient_count: None,
+        from_name: None,
         recipients: recipients.iter().map(|r| (*r).to_owned()).collect(),
     }
 }

@@ -206,7 +206,8 @@ impl MailxCore {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let service = AccountService::open(path, secrets)?;
+        let mut service = AccountService::open(path, secrets)?;
+        service.diagnostics = events.diagnostics();
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
@@ -342,6 +343,19 @@ impl MailxCore {
         self.accounts()?.identities_list()
     }
 
+    pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?.identities_suggestions()
+    }
+
+    pub fn identities_dismiss_suggestion(
+        &self,
+        account_id: &str,
+        address: &str,
+    ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.accounts()?
+            .identities_dismiss_suggestion(account_id, address)
+    }
+
     /// The one account among `account_ids` that has `address`.
     pub(crate) fn account_of_address(
         &self,
@@ -365,6 +379,13 @@ impl MailxCore {
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
         self.accounts()?.identity_save(request)
+    }
+
+    pub fn identity_save_primary(
+        &self,
+        request: crate::SavePrimaryIdentityRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        self.accounts()?.identity_save_primary(request)
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
@@ -536,8 +557,13 @@ impl MailxCore {
             .and_then(|body| body.rendered.sanitized_html))
     }
 
+    pub(crate) fn email_summary(&self, email_id: &str) -> Result<crate::EmailSummary, AppError> {
+        self.accounts()?.email_summary(email_id)
+    }
+
     pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
-        self.accounts()?.get_email(email_id)
+        let read = self.accounts()?.prepare_email_read(email_id)?;
+        Ok(read.finish())
     }
 
     /// The locally known messages of the email's conversation, oldest first.

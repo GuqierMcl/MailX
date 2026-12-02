@@ -14,13 +14,19 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SettingsGroup } from '@/features/settings/settings-layout'
 import { useSignatures } from '@/features/settings/signature-queries'
-import type { Account, IdentitySignature, SenderIdentity } from '@/generated/accounts'
+import type { Account, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity } from '@/generated/accounts'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
-import { useDeleteIdentity, useIdentities, useSaveIdentity, useSetDefaultIdentity } from './identity-queries'
+import { isValidIdentityAddress } from '@/lib/sender-identities'
+import { isValidAddress, mergeRecipients, parseRecipients } from '@/features/composer/address-parse'
+import {
+  useDeleteIdentity, useDismissIdentitySuggestion, useIdentities, useIdentitySuggestions,
+  useSaveIdentity, useSavePrimaryIdentity, useSetDefaultIdentity,
+} from './identity-queries'
 
 const FOLLOW = '__follow__'
 const NONE = '__none__'
@@ -36,14 +42,14 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
   const identities = useIdentities(client)
   const setDefault = useSetDefaultIdentity(client)
   const remove = useDeleteIdentity(client)
-  const [editing, setEditing] = useState<{ kind: 'new' } | { kind: 'edit'; identity: SenderIdentity } | null>(null)
+  const [editing, setEditing] = useState<{ kind: 'new'; address?: string } | { kind: 'edit'; identity: SenderIdentity } | null>(null)
   const [removing, setRemoving] = useState<SenderIdentity | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
 
   const own = (identities.data ?? []).filter((identity) => identity.accountId === account.id)
   const primary: SenderIdentity = own.find((identity) => identity.isPrimary) ?? {
-    id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-    signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
+    id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null, bcc: [],
+    isWildcard: false, signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
   }
   const aliases = own.filter((identity) => !identity.isPrimary)
   const busy = !client.available || setDefault.isPending || remove.isPending
@@ -61,6 +67,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm">{identity.address}</span>
+            {identity.isWildcard && <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">{t('accounts:senderWildcard')}</Badge>}
             {identity.isDefault && aliases.length > 0 && (
               <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">{t('accounts:senderDefaultBadge')}</Badge>
             )}
@@ -69,28 +76,27 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
             )}
           </div>
           <span className="truncate text-xs text-muted-foreground">
-            {[name, identity.replyTo && t('accounts:senderReplyToShort', { address: identity.replyTo }), identity.isPrimary && t('accounts:senderPrimary')]
+            {[name, identity.replyTo && t('accounts:senderReplyToShort', { address: identity.replyTo }),
+              identity.bcc.length > 0 && t('accounts:senderBccCount', { count: identity.bcc.length }), identity.isPrimary && t('accounts:senderPrimary')]
               .filter(Boolean).join(' · ')}
           </span>
         </div>
-        {!identity.isDefault && (
+        {!identity.isDefault && !identity.isWildcard && (
           <Button variant="ghost" size="xs" disabled={busy}
             className="shrink-0 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
             onClick={() => makeDefault(identity)}>
             {t('accounts:senderSetDefault')}
           </Button>
         )}
+        <Button variant="ghost" size="icon-sm" disabled={!client.available || !own.length} aria-label={t('accounts:senderEdit', { address: identity.address })}
+          onClick={() => setEditing({ kind: 'edit', identity })}>
+          <HugeiconsIcon icon={Edit02Icon} strokeWidth={2} />
+        </Button>
         {!identity.isPrimary && (
-          <>
-            <Button variant="ghost" size="icon-sm" disabled={!client.available} aria-label={t('accounts:senderEdit', { address: identity.address })}
-              onClick={() => setEditing({ kind: 'edit', identity })}>
-              <HugeiconsIcon icon={Edit02Icon} strokeWidth={2} />
-            </Button>
-            <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t('accounts:senderDelete', { address: identity.address })}
-              onClick={() => setRemoving(identity)}>
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-            </Button>
-          </>
+          <Button variant="ghost" size="icon-sm" disabled={busy} aria-label={t('accounts:senderDelete', { address: identity.address })}
+            onClick={() => setRemoving(identity)}>
+            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+          </Button>
         )}
       </li>
     )
@@ -107,11 +113,13 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
           {t('accounts:senderAdd')}
         </Button>
       </div>
+      <IdentitySuggestions client={client} accountId={account.id} onAdd={(address) => setEditing({ kind: 'new', address })} />
       {identities.isError && <ErrorNotice message={t('accounts:senderReadFailed')} detail={errorText(identities.error)}
         actionLabel={t('accounts:retryLoad')} onAction={() => void identities.refetch()} />}
       {problem && <ErrorNotice message={t('accounts:profileNotSaved')} detail={problem} />}
       {editing && (
-        <IdentityDialog client={client} account={account} editing={editing.kind === 'edit' ? editing.identity : null} onClose={() => setEditing(null)} />
+        <IdentityDialog client={client} account={account} editing={editing.kind === 'edit' ? editing.identity : null}
+          initialAddress={editing.kind === 'new' ? editing.address : undefined} onClose={() => setEditing(null)} />
       )}
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -137,52 +145,105 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
   )
 }
 
+function IdentitySuggestions({ client, accountId, onAdd }: {
+  client: MailxClient; accountId: string; onAdd: (address: string) => void
+}) {
+  const suggestions = useIdentitySuggestions(client)
+  const dismiss = useDismissIdentitySuggestion(client)
+  const own = suggestions.data?.filter((item) => item.accountId === accountId)
+  if (suggestions.isError || !own?.length) return null
+  return (
+    <div className="pb-3">
+      <p className="text-xs text-muted-foreground">{t('accounts:senderSuggestions')}</p>
+      <ul>
+        {own.map(({ address, count }) => (
+          <li className="flex flex-wrap items-center gap-2 py-1" key={address}>
+            <span className="min-w-0 flex-1 truncate text-sm">{address}</span>
+            <span className="text-xs text-muted-foreground">{t('accounts:senderSuggestionCount', { count })}</span>
+            <Button variant="ghost" size="xs" onClick={() => onAdd(address)}>{t('accounts:senderSuggestionAdd')}</Button>
+            <Button variant="ghost" size="xs" disabled={dismiss.isPending}
+              onClick={() => dismiss.mutate({ accountId, address })}>{t('accounts:senderSuggestionDismiss')}</Button>
+          </li>
+        ))}
+      </ul>
+      {dismiss.isError && <ErrorNotice message={t('accounts:senderDismissFailed')} detail={errorText(dismiss.error)} />}
+    </div>
+  )
+}
+
 function signatureValue(signature: IdentitySignature) {
   return signature.mode === 'followAccount' ? FOLLOW : signature.mode === 'none' ? NONE : signature.signatureId
 }
 
-/** Adds or edits one alias; nothing is saved until the user confirms. */
-function IdentityDialog({ client, account, editing, onClose }: {
+function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   client: MailxClient
   account: Account
   editing: SenderIdentity | null
+  initialAddress?: string
   onClose: () => void
 }) {
   useTranslation('accounts')
   const save = useSaveIdentity(client)
+  const savePrimary = useSavePrimaryIdentity(client)
+  const primary = editing?.isPrimary === true
+  const saving = save.isPending || savePrimary.isPending
   const signatures = useSignatures(client).data?.signatures ?? []
-  const [address, setAddress] = useState(editing?.address ?? '')
+  const [address, setAddress] = useState(editing?.address ?? initialAddress ?? '')
   const [senderName, setSenderName] = useState(editing?.senderName ?? '')
   const [replyTo, setReplyTo] = useState(editing?.replyTo ?? '')
+  const [bccText, setBccText] = useState(editing?.bcc.join(', ') ?? '')
   const [signature, setSignature] = useState(signatureValue(editing?.signature ?? { mode: 'followAccount' }))
   const [hidden, setHidden] = useState(editing?.hidden ?? false)
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null)
 
   const trimmed = address.trim()
-  const otherDomain = trimmed.includes('@') && domainOf(trimmed) !== domainOf(account.emailAddress)
+  const domain = trimmed.includes('@') ? domainOf(trimmed) : ''
+  const wildcard = trimmed.startsWith('*@') && domain.length > 0
+  const otherDomain = domain.length > 0 && domain !== domainOf(account.emailAddress)
   const fieldError = (field: string) => (error?.field === field ? error.text : null)
 
   const submit = async () => {
-    if (!trimmed) {
-      setError({ field: 'address', text: t('accounts:senderAddressRequired') })
+    if (!primary && !isValidIdentityAddress(trimmed)) {
+      setError({ field: 'address', text: t(trimmed ? 'accounts:senderAddressInvalid' : 'accounts:senderAddressRequired') })
+      return
+    }
+    if (replyTo.trim() && !isValidAddress(replyTo.trim())) {
+      setError({ field: 'replyTo', text: t('accounts:invalidEmail') })
+      return
+    }
+    const recipients = parseRecipients(bccText)
+    const bcc = mergeRecipients([], recipients).map((item) => item.address)
+    if (recipients.some((item) => !item.valid) || bcc.length > 5) {
+      setError({ field: 'bcc', text: t('accounts:senderBccInvalid') })
       return
     }
     setError(null)
     try {
-      await save.mutateAsync({
-        accountId: account.id,
-        id: editing?.id ?? undefined,
-        address: trimmed,
-        senderName: senderName.trim() || undefined,
-        replyTo: replyTo.trim() || undefined,
-        signature: signature === FOLLOW ? { mode: 'followAccount' } : signature === NONE ? { mode: 'none' } : { mode: 'specific', signatureId: signature },
-        hidden,
-      })
+      if (primary) {
+        const patch: SavePrimaryIdentityRequest = { accountId: account.id }
+        const nextReplyTo = replyTo.trim() || null
+        if (nextReplyTo !== editing.replyTo) patch.replyTo = nextReplyTo
+        if (bcc.length !== editing.bcc.length || bcc.some((value, index) => value !== editing.bcc[index])) patch.bcc = bcc
+        if ('replyTo' in patch || 'bcc' in patch) await savePrimary.mutateAsync(patch)
+      } else {
+        await save.mutateAsync({
+          accountId: account.id,
+          id: editing?.id ?? undefined,
+          address: trimmed,
+          senderName: senderName.trim() || undefined,
+          replyTo: replyTo.trim() || undefined,
+          bcc,
+          signature: signature === FOLLOW ? { mode: 'followAccount' } : signature === NONE ? { mode: 'none' } : { mode: 'specific', signatureId: signature },
+          hidden,
+        })
+      }
       onClose()
     } catch (cause) {
       const failure = clientFailure(cause)
-      const field = failure.code === 'validation' ? failure.field : null
-      setError({ field, text: field === 'address' ? t('accounts:senderAddressInvalid') : errorText(cause) })
+      const field = failure.code === 'validation' && ['address', 'senderName', 'replyTo', 'bcc'].includes(failure.field ?? '') ? failure.field : null
+      const text = field === 'address' ? t('accounts:senderAddressInvalid') : field === 'bcc' ? t('accounts:senderBccInvalid')
+        : field === 'replyTo' ? t('accounts:invalidEmail') : errorText(cause)
+      setError({ field, text })
     }
   }
 
@@ -193,58 +254,73 @@ function IdentityDialog({ client, account, editing, onClose }: {
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !save.isPending && onClose()}>
-      <DialogContent className="sm:max-w-[460px]">
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[460px]">
         <DialogHeader>
-          <DialogTitle>{editing ? t('accounts:senderDialogEdit') : t('accounts:senderDialogNew')}</DialogTitle>
-          <DialogDescription>{t('accounts:senderDialogDescription')}</DialogDescription>
+          <DialogTitle>{primary ? t('accounts:senderPrimaryEdit') : editing ? t('accounts:senderDialogEdit') : t('accounts:senderDialogNew')}</DialogTitle>
+          <DialogDescription>{primary ? t('accounts:senderPrimaryHint', { address: account.emailAddress }) : t('accounts:senderDialogDescription')}</DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit() }}>
-          <Field data-invalid={fieldError('address') ? true : undefined}>
-            <FieldLabel htmlFor="identity.address">{t('accounts:senderAddressLabel')}</FieldLabel>
-            <Input id="identity.address" type="email" value={address} autoFocus spellCheck={false} autoComplete="off"
-              aria-invalid={fieldError('address') ? true : undefined}
-              onChange={(event) => { setAddress(event.target.value); if (error) setError(null) }} />
-            {fieldError('address')
-              ? <FieldError>{fieldError('address')}</FieldError>
-              : otherDomain && <FieldDescription>{t('accounts:senderOtherDomain')}</FieldDescription>}
-          </Field>
-          <Field data-invalid={fieldError('senderName') ? true : undefined}>
-            <FieldLabel htmlFor="identity.name">{t('accounts:senderName')}</FieldLabel>
-            <Input id="identity.name" value={senderName} maxLength={128} placeholder={account.senderName ?? t('accounts:senderNamePlaceholder')}
-              onChange={(event) => { setSenderName(event.target.value); if (error) setError(null) }} />
-            {fieldError('senderName')
-              ? <FieldError>{fieldError('senderName')}</FieldError>
-              : <FieldDescription>{t('accounts:senderAliasNameHint')}</FieldDescription>}
-          </Field>
+        <form noValidate className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+          {!primary && <>
+            <Field data-invalid={fieldError('address') ? true : undefined}>
+              <FieldLabel htmlFor="identity.address">{t('accounts:senderAddressLabel')}</FieldLabel>
+              <Input id="identity.address" type="email" value={address} autoFocus spellCheck={false} autoComplete="off"
+                aria-invalid={fieldError('address') ? true : undefined}
+                onChange={(event) => { setAddress(event.target.value); if (error) setError(null) }} />
+              {fieldError('address')
+                ? <FieldError>{fieldError('address')}</FieldError>
+                : (wildcard || otherDomain) && <FieldDescription>{[
+                  wildcard && t('accounts:senderWildcardHint', { domain }),
+                  otherDomain && t('accounts:senderOtherDomain'),
+                ].filter(Boolean).join(' ')}</FieldDescription>}
+            </Field>
+            <Field data-invalid={fieldError('senderName') ? true : undefined}>
+              <FieldLabel htmlFor="identity.name">{t('accounts:senderName')}</FieldLabel>
+              <Input id="identity.name" value={senderName} maxLength={128} placeholder={account.senderName ?? t('accounts:senderNamePlaceholder')}
+                onChange={(event) => { setSenderName(event.target.value); if (error) setError(null) }} />
+              {fieldError('senderName')
+                ? <FieldError>{fieldError('senderName')}</FieldError>
+                : <FieldDescription>{t('accounts:senderAliasNameHint')}</FieldDescription>}
+            </Field>
+          </>}
           <Field data-invalid={fieldError('replyTo') ? true : undefined}>
             <FieldLabel htmlFor="identity.replyTo">{t('accounts:senderReplyTo')}</FieldLabel>
-            <Input id="identity.replyTo" type="email" value={replyTo} spellCheck={false} autoComplete="off" placeholder={t('accounts:senderReplyToPlaceholder')}
+            <Input id="identity.replyTo" type="email" value={replyTo} autoFocus={primary} aria-invalid={fieldError('replyTo') ? true : undefined}
+              spellCheck={false} autoComplete="off" placeholder={t('accounts:senderReplyToPlaceholder')}
               onChange={(event) => { setReplyTo(event.target.value); if (error) setError(null) }} />
             {fieldError('replyTo')
-              ? <FieldError>{t('accounts:senderAddressInvalid')}</FieldError>
+              ? <FieldError>{fieldError('replyTo')}</FieldError>
               : <FieldDescription>{t('accounts:senderReplyToHint')}</FieldDescription>}
           </Field>
-          <Field>
-            <FieldLabel htmlFor="identity.signature">{t('accounts:senderSignature')}</FieldLabel>
-            <Select value={signature in signatureItems ? signature : FOLLOW} items={signatureItems}
-              onValueChange={(next: string | null) => next && setSignature(next)}>
-              <SelectTrigger id="identity.signature" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {Object.entries(signatureItems).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>{label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <Field data-invalid={fieldError('bcc') ? true : undefined}>
+            <FieldLabel htmlFor="identity.bcc">{t('accounts:senderBcc')}</FieldLabel>
+            <Textarea id="identity.bcc" value={bccText} rows={2} spellCheck={false} autoComplete="off"
+              aria-invalid={fieldError('bcc') ? true : undefined}
+              onChange={(event) => { setBccText(event.target.value); if (error) setError(null) }} />
+            {fieldError('bcc') ? <FieldError>{fieldError('bcc')}</FieldError> : <FieldDescription>{t('accounts:senderBccHint')}</FieldDescription>}
           </Field>
-          <Field orientation="horizontal">
-            <Switch id="identity.hidden" checked={hidden} onCheckedChange={setHidden} />
-            <FieldLabel htmlFor="identity.hidden" className="font-normal">{t('accounts:senderHidden')}</FieldLabel>
-          </Field>
+          {!primary && <>
+            <Field>
+              <FieldLabel htmlFor="identity.signature">{t('accounts:senderSignature')}</FieldLabel>
+              <Select value={signature in signatureItems ? signature : FOLLOW} items={signatureItems}
+                onValueChange={(next: string | null) => next && setSignature(next)}>
+                <SelectTrigger id="identity.signature" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {Object.entries(signatureItems).map(([value, label]) => (
+                    <SelectItem key={value} value={value}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field orientation="horizontal">
+              <Switch id="identity.hidden" checked={hidden} onCheckedChange={setHidden} />
+              <FieldLabel htmlFor="identity.hidden" className="font-normal">{t('accounts:senderHidden')}</FieldLabel>
+            </Field>
+          </>}
           {error && !error.field && <ErrorNotice message={t('accounts:profileNotSaved')} detail={error.text} />}
           <DialogFooter>
-            <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>{t('accounts:senderCancel')}</Button>
-            <Button type="submit" disabled={save.isPending}>{save.isPending ? t('accounts:savingStatus') : t('accounts:senderSave')}</Button>
+            <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{t('accounts:senderCancel')}</Button>
+            <Button type="submit" disabled={saving}>{saving ? t('accounts:savingStatus') : t('accounts:senderSave')}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -10,8 +10,8 @@ pub(crate) use crate::storage::messages::{
 use crate::{
     AppError,
     mail::{
-        ConversationPage, EmailDetail, EmailListQuery, EmailPage, EmailSelection, EmailSummary,
-        MAX_KEEP_IDS, MAX_SELECTION,
+        ConversationPage, EmailListQuery, EmailPage, EmailSelection, EmailSummary, MAX_KEEP_IDS,
+        MAX_SELECTION,
     },
     storage::messages::{PageCursor, ValidatedEmailQuery},
     sync::headers::MessageRecord,
@@ -228,9 +228,9 @@ impl AccountService {
         self.storage.select_emails(&validated.query, limit)
     }
 
-    pub fn get_email(&self, email_id: &str) -> Result<EmailDetail, AppError> {
+    pub(crate) fn email_summary(&self, email_id: &str) -> Result<EmailSummary, AppError> {
         validate_email_id(email_id)?;
-        self.storage.get_email(email_id)
+        self.storage.email_summary(email_id)
     }
 
     pub fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {

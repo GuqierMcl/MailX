@@ -33,7 +33,7 @@ function page(items: EmailSummary[]): EmailPage {
 }
 
 function detail(summary: EmailSummary): EmailDetail {
-  return { summary, to: [], cc: [], replyTo: [], body: null, bodyFailure: null, attachments: [] }
+  return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
 async function setup(items: EmailSummary[]) {

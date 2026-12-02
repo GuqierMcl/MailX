@@ -2,13 +2,27 @@
 //! user added (docs/architecture/identities.md).
 mod pick;
 
-pub(crate) use pick::{delivery_addresses, is_own, pick};
+pub(crate) use pick::{delivery_addresses, is_own, pick, sender_identity, without_tag};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Most aliases one account can have.
 pub const MAX_IDENTITIES_PER_ACCOUNT: usize = 100;
+
+/// A sender seen in the account's synced Sent mail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentitySuggestion {
+    pub account_id: String,
+    pub address: String,
+    pub count: u32,
+    pub last_sent_at: String,
+}
+
+pub(crate) fn valid_sender_address(address: &str) -> bool {
+    !address.starts_with("*@") && crate::drafts::validate::valid_address(address)
+}
 
 /// Which signature a new draft from this address starts with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -37,8 +51,10 @@ pub struct SenderIdentity {
     /// The name recipients see. `null` on an alias uses the account's sender
     /// name; on the primary address it is the account's sender name itself.
     pub sender_name: Option<String>,
-    /// Written as `Reply-To` when set. Always `null` on the primary address.
+    /// Written as `Reply-To` when set.
     pub reply_to: Option<String>,
+    pub bcc: Vec<String>,
+    pub is_wildcard: bool,
     /// Always `followAccount` on the primary address.
     pub signature: IdentitySignature,
     /// Left out of the composer's list (still used for replies).
@@ -46,6 +62,16 @@ pub struct SenderIdentity {
     pub is_primary: bool,
     /// The address new mail from this account starts with.
     pub is_default: bool,
+}
+
+impl SenderIdentity {
+    pub(crate) fn concrete_address(&self, candidate: &str) -> String {
+        if self.is_wildcard {
+            candidate.trim().to_owned()
+        } else {
+            self.address.clone()
+        }
+    }
 }
 
 /// Adds an alias (no `id`) or changes one.
@@ -65,10 +91,28 @@ pub struct SaveIdentityRequest {
     pub reply_to: Option<String>,
     #[serde(default)]
     #[ts(optional)]
+    pub bcc: Option<Vec<String>>,
+    #[serde(default)]
+    #[ts(optional)]
     pub signature: Option<IdentitySignature>,
     #[serde(default)]
     #[ts(optional)]
     pub hidden: Option<bool>,
+}
+
+/// Updates the settings attached to the account's primary sending address.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SavePrimaryIdentityRequest {
+    pub account_id: String,
+    /// Omit to keep the address, or use `null` to clear it.
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub reply_to: Option<Option<String>>,
+    /// Omit to keep the list, or use an empty list to clear it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub bcc: Option<Vec<String>>,
 }
 
 /// Makes an alias the account's default address; `null` makes it the primary.
@@ -85,4 +129,6 @@ pub(crate) struct ResolvedSender {
     pub address: String,
     pub name: Option<String>,
     pub reply_to: Option<String>,
+    pub bcc: Vec<String>,
+    pub is_wildcard: bool,
 }

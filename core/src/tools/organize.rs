@@ -210,15 +210,15 @@ fn mail_flags(
         call.note_resource(id);
         let checked = call
             .core
-            .get_email(id)
+            .email_summary(id)
             .map_err(ToolError::from)
             .and_then(|mail| {
-                call.require_account(&mail.summary.account_id)?;
-                call.note_resource(&mail.summary.account_id);
+                call.require_account(&mail.account_id)?;
+                call.note_resource(&mail.account_id);
                 call.keep_previous_flags(PreviousFlags {
                     email_id: id.clone(),
-                    is_read: mail.summary.is_read,
-                    is_starred: mail.summary.is_starred,
+                    is_read: mail.is_read,
+                    is_starred: mail.is_starred,
                 });
                 Ok(())
             });
@@ -271,9 +271,9 @@ fn change_archive(
     // Scope-check the complete batch before the atomic core transaction.
     for id in &input.email_ids {
         call.note_resource(id);
-        let mail = call.core.get_email(id)?;
-        call.require_account(&mail.summary.account_id)?;
-        call.note_resource(&mail.summary.account_id);
+        let mail = call.core.email_summary(id)?;
+        call.require_account(&mail.account_id)?;
+        call.note_resource(&mail.account_id);
     }
     let outcome = call
         .core

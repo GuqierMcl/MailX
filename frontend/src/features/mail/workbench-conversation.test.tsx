@@ -28,7 +28,7 @@ function email(id: string, hour: number, overrides: Partial<EmailSummary> = {}):
 const mine = { name: '我自己', address: 'work@example.com' }
 
 const detail = (summary: EmailSummary): EmailDetail => ({
-  summary, to: [], cc: [], replyTo: [], attachments: [], bodyFailure: null,
+  summary, to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
   body: { text: `正文 ${summary.id}`, hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
 })
 

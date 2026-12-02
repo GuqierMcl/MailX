@@ -5,8 +5,8 @@ use crate::{
     AppError, ErrorCode,
     drafts::validate::valid_address,
     identities::{
-        IdentitySignature, ResolvedSender, SaveIdentityRequest, SenderIdentity,
-        SetDefaultIdentityRequest,
+        IdentitySignature, ResolvedSender, SaveIdentityRequest, SavePrimaryIdentityRequest,
+        SenderIdentity, SetDefaultIdentityRequest, sender_identity,
     },
     storage::identities::IdentityRow,
 };
@@ -20,14 +20,48 @@ fn clean_address(value: &str, field: &str) -> Result<String, AppError> {
     }
 }
 
-/// The identity of `identities` whose address is `address`, ignoring case.
-fn find<'a>(identities: &'a [SenderIdentity], address: &str) -> Option<&'a SenderIdentity> {
-    identities
-        .iter()
-        .find(|identity| identity.address.eq_ignore_ascii_case(address.trim()))
+fn clean_reply_to(value: Option<&str>) -> Result<Option<String>, AppError> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|address| clean_address(address, "replyTo"))
+        .transpose()
+}
+
+fn clean_bcc(input: &[String]) -> Result<Vec<String>, AppError> {
+    let mut result: Vec<String> = Vec::new();
+    for value in input {
+        let address = clean_address(value, "bcc")?;
+        if !result.iter().any(|a| a.eq_ignore_ascii_case(&address)) {
+            result.push(address);
+            if result.len() > 5 {
+                return Err(AppError::validation("bcc"));
+            }
+        }
+    }
+    Ok(result)
 }
 
 impl AccountService {
+    pub fn identities_suggestions(&self) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.storage.identity_suggestions()
+    }
+
+    pub fn identities_dismiss_suggestion(
+        &mut self,
+        account_id: &str,
+        address: &str,
+    ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
+        self.check_account(account_id)?;
+        let address = address.trim().to_ascii_lowercase();
+        if !crate::identities::valid_sender_address(&address) {
+            return Err(AppError::validation("address"));
+        }
+        self.storage
+            .dismiss_identity_suggestion(account_id, &address, &now())?;
+        self.identities_suggestions()
+    }
+
     pub fn identities_list(&self) -> Result<Vec<SenderIdentity>, AppError> {
         self.storage.sender_identities(None)
     }
@@ -49,16 +83,14 @@ impl AccountService {
             validate_uuid(id, "id")?;
         }
         let address = clean_address(&request.address, "address")?;
+        let bcc = request.bcc.as_deref().map(clean_bcc).transpose()?;
         let sender_name = match request.sender_name.as_deref() {
             None => None,
             Some(value) => {
                 normalize_sender_name(value).ok_or_else(|| AppError::validation("senderName"))?
             }
         };
-        let reply_to = match request.reply_to.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(value) => Some(clean_address(value, "replyTo")?),
-        };
+        let reply_to = clean_reply_to(request.reply_to.as_deref())?;
         let signature = request.signature.unwrap_or_default();
         if let IdentitySignature::Specific { signature_id } = &signature {
             validate_uuid(signature_id, "signatureId")?;
@@ -75,11 +107,31 @@ impl AccountService {
                 address: &address,
                 sender_name: sender_name.as_deref(),
                 reply_to: reply_to.as_deref(),
+                bcc: bcc.as_deref(),
                 signature: &signature,
                 hidden: request.hidden.unwrap_or(false),
                 now: &now(),
             },
             request.id.is_none(),
+        )?;
+        self.identities_list()
+    }
+
+    pub fn identity_save_primary(
+        &mut self,
+        request: SavePrimaryIdentityRequest,
+    ) -> Result<Vec<SenderIdentity>, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        let reply_to = request
+            .reply_to
+            .as_ref()
+            .map(|value| clean_reply_to(value.as_deref()))
+            .transpose()?;
+        let bcc = request.bcc.as_deref().map(clean_bcc).transpose()?;
+        self.storage.save_primary_identity(
+            &request.account_id,
+            reply_to.as_ref().map(Option::as_deref),
+            bcc.as_deref(),
         )?;
         self.identities_list()
     }
@@ -112,17 +164,18 @@ impl AccountService {
         address: &str,
         among: Option<&[String]>,
     ) -> Result<String, AppError> {
-        let mut owners: Vec<String> = self
-            .storage
-            .sender_identities(among)?
-            .into_iter()
-            .filter(|identity| identity.address.eq_ignore_ascii_case(address.trim()))
-            .map(|identity| identity.account_id)
-            .collect();
-        owners.dedup();
-        match owners.len() {
-            0 => Err(AppError::new(ErrorCode::SenderUnavailable)),
-            1 => Ok(owners.remove(0)),
+        let identities = self.storage.sender_identities(among)?;
+        let (concrete, wildcard): (Vec<_>, Vec<_>) = identities
+            .chunk_by(|a, b| a.account_id == b.account_id)
+            .filter_map(|account| sender_identity(account, address))
+            .partition(|identity| !identity.is_wildcard);
+        match if concrete.is_empty() {
+            &wildcard[..]
+        } else {
+            &concrete[..]
+        } {
+            [] => Err(AppError::new(ErrorCode::SenderUnavailable)),
+            [owner] => Ok(owner.account_id.clone()),
             _ => Err(AppError::validation("senderAddress")),
         }
     }
@@ -137,15 +190,23 @@ impl AccountService {
         requested: Option<&str>,
     ) -> Result<Option<String>, AppError> {
         let identities = self.storage.identities_of_account(account_id)?;
-        let identity = match requested {
-            Some(address) => find(&identities, address)
-                .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?,
-            None => identities
+        Self::select_draft_sender(&identities, requested)
+    }
+
+    pub(super) fn select_draft_sender(
+        identities: &[SenderIdentity],
+        requested: Option<&str>,
+    ) -> Result<Option<String>, AppError> {
+        let address = requested.unwrap_or_else(|| {
+            &identities
                 .iter()
                 .find(|identity| identity.is_default)
-                .unwrap_or(&identities[0]),
-        };
-        Ok((!identity.is_primary).then(|| identity.address.clone()))
+                .unwrap_or(&identities[0])
+                .address
+        });
+        let identity = sender_identity(identities, address)
+            .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
+        Ok((!identity.is_primary).then(|| identity.concrete_address(address)))
     }
 
     /// What `From` and `Reply-To` are built from for a draft of `account_id`
@@ -157,18 +218,18 @@ impl AccountService {
     ) -> Result<ResolvedSender, AppError> {
         let identities = self.storage.identities_of_account(account_id)?;
         let primary = &identities[0];
-        let identity = match sender {
-            None => primary,
-            Some(address) => find(&identities, address)
-                .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?,
-        };
+        let address = sender.unwrap_or(&primary.address);
+        let identity = sender_identity(&identities, address)
+            .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
         Ok(ResolvedSender {
-            address: identity.address.clone(),
+            address: identity.concrete_address(address),
             name: identity
                 .sender_name
                 .clone()
                 .or_else(|| primary.sender_name.clone()),
             reply_to: identity.reply_to.clone(),
+            bcc: identity.bcc.clone(),
+            is_wildcard: identity.is_wildcard,
         })
     }
 
@@ -180,7 +241,12 @@ impl AccountService {
         sender: Option<&str>,
     ) -> Result<Option<String>, AppError> {
         let override_ = match sender {
-            Some(address) => self.storage.identity_signature(account_id, address)?,
+            Some(address) => {
+                sender_identity(&self.storage.identities_of_account(account_id)?, address)
+                    .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?
+                    .signature
+                    .clone()
+            }
             None => IdentitySignature::FollowAccount,
         };
         match override_ {

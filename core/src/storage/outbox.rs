@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     AppError, ErrorCode,
+    identities::{SenderIdentity, sender_identity},
     send::clock::stamp,
     send::types::{
         DraftChange, DraftChanged, OutboxError, OutboxItem, OutboxResolution, OutboxState,
@@ -23,13 +24,17 @@ use crate::{
 
 /// Everything but the MIME bytes.
 const COLUMNS: &str = "id, draft_id, account_id, message_id, subject, recipients_preview,
-    recipient_count, state, not_before, data_started_at, attempts, next_attempt_at,
+    COALESCE(json_extract(envelope, '$.explicitRecipientCount'), recipient_count), state, not_before, data_started_at, attempts, next_attempt_at,
     first_queued_at, last_error, accepted_at, server_reply, server_copy_message_id,
     resolution, superseded_by, created_at, updated_at, json_extract(envelope, '$.from')";
 
 /// A draft is held by the queue while one of its items is in flight, waiting,
 /// or an `unknown` the user has not settled.
 const LIVE: &str = "(state IN ('queued', 'sending') OR (state = 'unknown' AND resolution IS NULL))";
+
+/// Filters json_each(envelope, '$.recipients') j to the draft's recipients.
+/// Before automatic Bcc every envelope recipient was explicit.
+pub(super) const EXPLICIT_RECIPIENT: &str = "j.key < COALESCE(json_extract(envelope, '$.explicitRecipientCount'), json_array_length(envelope, '$.recipients'))";
 
 pub(crate) struct NewOutbox<'a> {
     pub id: &'a str,
@@ -481,7 +486,7 @@ impl Storage {
                 encode(new.envelope)?,
                 new.subject,
                 encode(&new.recipients_preview)?,
-                new.envelope.recipients.len() as i64,
+                new.envelope.explicit_recipient_count.unwrap_or(new.envelope.recipients.len()) as i64,
                 stamp(new.not_before),
                 now,
                 i64::try_from(new.snapshot.size).unwrap_or(i64::MAX),
@@ -561,7 +566,7 @@ impl Storage {
     pub(crate) fn fail_changed_sender(
         &mut self,
         account_id: &str,
-        own_addresses: &[String],
+        identities: &[SenderIdentity],
         now: DateTime<Utc>,
     ) -> Result<Vec<Changed>, AppError> {
         let tx = self.db.transaction()?;
@@ -578,10 +583,7 @@ impl Storage {
         let mut changed = Vec::new();
         for (id, envelope) in queued {
             let envelope: SmtpEnvelope = decode(&envelope)?;
-            if own_addresses
-                .iter()
-                .any(|own| own.eq_ignore_ascii_case(&envelope.from))
-            {
+            if sender_identity(identities, &envelope.from).is_some() {
                 continue;
             }
             let error = OutboxError::reason("accountChanged");

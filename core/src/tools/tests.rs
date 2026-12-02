@@ -2728,6 +2728,15 @@ mod enhancements;
 #[tokio::test]
 async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
     let f = fx();
+    f.core
+        .identity_save_primary(
+            serde_json::from_value(json!({
+                "accountId": f.account, "replyTo": "reply@private.test",
+                "bcc": ["primary@private.test", "archive@private.test"],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let other = f.add_account();
     for (account, address) in [
         (&f.account, "sales@example.invalid"),
@@ -2764,6 +2773,7 @@ async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
             .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
             .unwrap();
         assert_eq!(read["senderEmailAddress"], "sales@example.invalid");
+        assert_eq!(read["autoBcc"], 0);
 
         // An alias of an account outside the grant looks like no alias at all.
         for patch in [
@@ -2796,5 +2806,74 @@ async fn agents_can_list_and_choose_aliases_only_within_their_grant() {
             )
             .unwrap();
         assert_eq!(read["senderEmailAddress"], "fixture@example.invalid");
+        assert_eq!(read["autoBcc"], 2);
+        assert_eq!(read["bcc"], json!([]));
+        for output in [&listed, &read] {
+            assert!(!output.to_string().contains("@private.test"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn wildcard_senders_are_resolved_within_the_grant_and_keep_auto_bcc_private() {
+    let f = fx();
+    let other = f.add_account();
+    for (account, address) in [
+        (&f.account, "*@dept.test"),
+        (&other, "Sales@dept.test"),
+        (&other, "*@outside.test"),
+    ] {
+        f.core
+            .identity_save(
+                serde_json::from_value(json!({
+                    "accountId": account, "address": address, "bcc": ["audit@private.test"]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+    }
+    for mut scoped in both() {
+        scoped.grant.accounts = AccountScope::Only(vec![f.account.clone()]);
+        let listed = f.call(&scoped, "accounts_list", json!({})).unwrap();
+        assert_eq!(listed["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            listed["accounts"][0]["senderAddresses"],
+            json!(["fixture@example.invalid", "*@dept.test"])
+        );
+        assert!(!listed.to_string().contains("audit@private.test"));
+        let draft = f
+            .call(
+                &scoped,
+                "draft_create",
+                draft_input(json!({"senderAddress": "Sales@dept.test"})),
+            )
+            .unwrap();
+        assert_eq!(draft["accountId"], f.account);
+        assert_eq!(draft["senderEmailAddress"], "Sales@dept.test");
+        let read = f
+            .call(&scoped, "draft_read", json!({"draftId": draft["draftId"]}))
+            .unwrap();
+        assert_eq!(read["autoBcc"], 1);
+        assert_eq!(read["bcc"], json!([]));
+        assert!(!read.to_string().contains("audit@private.test"));
+        for address in ["other@outside.test", "nobody@unknown.test", "*@dept.test"] {
+            let failed = f.call(&scoped, "draft_update", json!({
+                "draftId": draft["draftId"], "expectedRevision": draft["revision"], "senderAddress": address
+            })).unwrap_err();
+            assert_eq!(failed.code, ToolErrorCode::InvalidInput);
+            assert!(failed.message.contains("senderAddress"));
+        }
+        let updated = f.call(&scoped, "draft_update", json!({
+            "draftId": draft["draftId"], "expectedRevision": draft["revision"], "senderAddress": "support@dept.test"
+        })).unwrap();
+        let read = f
+            .call(
+                &scoped,
+                "draft_read",
+                json!({"draftId": updated["draftId"]}),
+            )
+            .unwrap();
+        assert_eq!(read["senderEmailAddress"], "support@dept.test");
+        assert_eq!(read["autoBcc"], 1);
     }
 }

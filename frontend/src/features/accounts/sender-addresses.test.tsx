@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { SenderIdentity } from '@/generated/accounts'
+import type { IdentitySuggestion, SenderIdentity } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { exampleAccount, testClient } from './test-fixtures'
 import { SenderAddresses } from './sender-addresses'
@@ -9,15 +9,17 @@ import { SenderAddresses } from './sender-addresses'
 const account = exampleAccount({ senderName: '林薇' })
 const primary: SenderIdentity = {
   id: null, accountId: account.id, address: account.emailAddress, senderName: '林薇', replyTo: null,
-  signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
+  signature: { mode: 'followAccount' }, bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
 }
 const sales: SenderIdentity = {
   ...primary, id: 'alias-1', address: 'sales@example.com', senderName: null, replyTo: 'team@example.com', isPrimary: false, isDefault: false,
 }
 
-function setup(identities: SenderIdentity[] = [primary, sales]) {
+function setup(identities: SenderIdentity[] = [primary, sales], suggestions: IdentitySuggestion[] | Error = []) {
   const client = testClient([account])
   client.listIdentities.mockResolvedValue(identities)
+  if (suggestions instanceof Error) client.listIdentitySuggestions.mockRejectedValue(suggestions)
+  else client.listIdentitySuggestions.mockResolvedValue(suggestions)
   render(<SenderAddresses client={client} account={account} />)
   return client
 }
@@ -30,7 +32,7 @@ describe('sending addresses', () => {
     const [first, second] = within(list).getAllByRole('listitem')
     expect(first).toHaveTextContent('work@example.com默认林薇 · 主地址')
     expect(second).toHaveTextContent('sales@example.com林薇 · 回复到 team@example.com')
-    // The main address cannot be edited or removed here.
+    // The main address belongs to the account.
     expect(within(first).queryByRole('button', { name: /删除/ })).not.toBeInTheDocument()
   })
 
@@ -50,8 +52,103 @@ describe('sending addresses', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加别名' })).not.toBeInTheDocument())
     expect(client.saveIdentity).toHaveBeenLastCalledWith({
       accountId: account.id, id: undefined, address: 'sales@other.example', senderName: undefined, replyTo: 'team@example.com',
-      signature: { mode: 'followAccount' }, hidden: true,
+      bcc: [], signature: { mode: 'followAccount' }, hidden: true,
     })
+  })
+
+  it('edits and clears the primary delivery fields without changing the account profile', async () => {
+    const user = userEvent.setup()
+    const client = setup([{ ...primary, bcc: ['a@example.com'], replyTo: 'team@example.com' }])
+    client.saveIdentityPrimary.mockResolvedValue([primary])
+    await user.click(await screen.findByRole('button', { name: '编辑 work@example.com' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '编辑主地址' }))
+    expect(dialog.queryByLabelText('邮箱地址')).not.toBeInTheDocument()
+    expect(dialog.queryByRole('combobox')).not.toBeInTheDocument()
+    expect(dialog.queryByRole('switch')).not.toBeInTheDocument()
+    expect(dialog.getByLabelText('回复地址')).toHaveValue('team@example.com')
+    expect(dialog.getByLabelText('自动密送')).toHaveValue('a@example.com')
+    await user.clear(dialog.getByLabelText('回复地址'))
+    await user.clear(dialog.getByLabelText('自动密送'))
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    expect(client.saveIdentityPrimary).toHaveBeenCalledWith({ accountId: account.id, replyTo: null, bcc: [] })
+    expect(client.saveIdentity).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { label: '回复地址', value: 'new@x', patch: { replyTo: 'new@x' } },
+    { label: '自动密送', value: 'new@x', patch: { bcc: ['new@x'] } },
+  ])('patches only the primary field edited ($label)', async ({ label, value, patch }) => {
+    const user = userEvent.setup()
+    const client = setup([{ ...primary, bcc: ['original@x'], replyTo: 'replies@x' }])
+    client.saveIdentityPrimary.mockResolvedValue([primary])
+    await user.click(await screen.findByRole('button', { name: '编辑 work@example.com' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const input = dialog.getByLabelText(label)
+    await user.clear(input)
+    await user.type(input, value)
+    await user.click(dialog.getByRole('button', { name: '保存' }))
+    expect(client.saveIdentityPrimary).toHaveBeenCalledWith({ accountId: account.id, ...patch })
+  })
+
+  it('validates wildcard aliases and up to five distinct Bcc recipients at their fields', async () => {
+    const user = userEvent.setup()
+    const wildcard = { ...sales, address: '*@example.com', isWildcard: true, bcc: ['a@x', 'B@x'] }
+    const client = setup([primary])
+    client.saveIdentity.mockResolvedValue([primary, wildcard])
+    await user.click(await screen.findByRole('button', { name: '添加别名' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const address = dialog.getByLabelText('邮箱地址')
+    const bcc = dialog.getByLabelText('自动密送')
+    const save = dialog.getByRole('button', { name: '保存' })
+    await user.type(address, 'a*b@@example.com')
+    expect(dialog.queryByText(/下的任意地址发信/)).not.toBeInTheDocument()
+    await user.click(save)
+    expect(address).toHaveAttribute('aria-invalid', 'true')
+    await user.clear(address)
+    await user.type(address, '*@example.com')
+    expect(dialog.getByText('可以使用 example.com 下的任意地址发信。')).toBeVisible()
+    for (const invalid of ['bad', 'a@x,b@x,c@x,d@x,e@x,f@x']) {
+      await user.clear(bcc)
+      await user.type(bcc, invalid)
+      await user.click(save)
+      expect(bcc).toHaveAttribute('aria-invalid', 'true')
+      expect(client.saveIdentity).not.toHaveBeenCalled()
+    }
+    await user.clear(bcc)
+    await user.type(bcc, 'a@x, B@x; A@X')
+    await user.click(save)
+    expect(client.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ address: '*@example.com', bcc: ['a@x', 'B@x'] }))
+    const row = (await screen.findByText('任意地址')).closest('li')!
+    expect(row).toHaveTextContent('自动密送 2 个地址')
+    expect(within(row).queryByRole('button', { name: '设为默认' })).not.toBeInTheDocument()
+  })
+
+  it('prefills suggestions for this account and dismisses them only on request', async () => {
+    const user = userEvent.setup()
+    const suggestion = { accountId: account.id, address: 'hello@example.com', count: 4, lastSentAt: '2026-12-02T00:00:00Z' }
+    const client = setup([primary], [suggestion, { ...suggestion, accountId: 'other', address: 'other@example.com' }])
+    client.dismissIdentitySuggestion.mockRejectedValueOnce(new Error()).mockResolvedValueOnce([])
+    expect(await screen.findByText('已发送 4 封')).toBeVisible()
+    expect(screen.queryByText('other@example.com')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '添加' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByLabelText('邮箱地址')).toHaveValue(suggestion.address)
+    await user.click(dialog.getByRole('button', { name: '取消' }))
+    expect(client.saveIdentity).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '忽略' }))
+    expect(await screen.findByText('未能忽略这个地址')).toBeVisible()
+    expect(screen.getByRole('button', { name: '添加别名' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: '忽略' }))
+    expect(client.dismissIdentitySuggestion).toHaveBeenLastCalledWith(account.id, suggestion.address)
+    await waitFor(() => expect(screen.queryByText('你用过这些地址发信')).not.toBeInTheDocument())
+  })
+
+  it('keeps the identity list usable when suggestions cannot load', async () => {
+    const client = setup([primary, sales], new Error())
+    expect(await screen.findByText(sales.address)).toBeVisible()
+    expect(client.listIdentitySuggestions).toHaveBeenCalled()
+    expect(screen.queryByText('你用过这些地址发信')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '添加别名' })).toBeEnabled()
   })
 
   it('makes an alias the default and removes one after confirming', async () => {

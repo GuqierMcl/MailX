@@ -46,6 +46,7 @@
     "deleteDescription": "The draft will be permanently deleted from this computer."
   },
   "validation": {
+    "wildcardLocal": "Enter a valid address before @.",
     "recipientsRequired": "Enter at least one recipient.",
     "invalidRecipients": "Some recipient addresses are invalid. Edit or remove the highlighted addresses.",
     "senderUnavailable": "The sending account is unavailable. Select another account.",
@@ -63,6 +64,10 @@
     "subject": "Subject",
     "body": "Message body",
     "chooseSender": "Choose a sending account",
+    "wildcardLocal": "Address before @",
+    "autoBccAddress": "Automatic Bcc to {{address}}",
+    "wildcardOption": "Any address @{{domain}}",
+    "autoBccCount": "Automatic Bcc to {{count}} recipients",
     "fromAccount": "From: {{name}}",
     "ccShortcut": "Cc ({{mod}}+Alt+C)",
     "bccShortcut": "Bcc ({{mod}}+Alt+B)"
