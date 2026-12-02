@@ -18,6 +18,7 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 ### ✨ Optimization
 
 - Conversations now open at the first unread message, or at the newest one when everything is read, instead of leaving the latest reply below the fold. / 对话形式下打开会话时停在第一封未读邮件，都已读过时停在最新一封，不再停在最旧一封、还要滚到底。 ([#284](https://github.com/GuqierMcl/MailX/pull/284))
+- Inbox trackpad swipes now need a deliberate horizontal gesture: sideways drift while scrolling no longer moves rows, and a short flick no longer triggers an action. / 收件箱触摸板横滑现在需要明确的横向手势：纵向滚动时的轻微漂移不再带动邮件行，短促轻扫也不会误触操作。 ([#288](https://github.com/GuqierMcl/MailX/pull/288))
 
 ### 🩹 Fixed
 
