@@ -1,6 +1,7 @@
 ---
 name: Bug report / 缺陷报告
 about: Report something that does not work (security issues: follow SECURITY.md) / 报告 MailX 的错误行为（安全漏洞请改用 SECURITY.md 中的私下渠道）
+labels: ["bug"]
 ---
 
 **Language:** please write in English or Chinese. / 可使用中英文填写。
