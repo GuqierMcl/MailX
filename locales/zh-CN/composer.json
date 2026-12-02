@@ -47,6 +47,7 @@
     "invalidRecipients": "有收件人地址无效，请修改或移除标红的地址。",
     "senderUnavailable": "发件账号不可用，请重新选择。",
     "credentials": "该账号的发信凭证需要重新确认，请先在主窗口的账号设置中处理。",
+    "aliasCredentials": "请在主窗口的「账号 → 发件地址」中检查这个别名的发信服务器密码。",
     "unsaved": "草稿尚未保存成功，暂时不能发送。",
     "alreadyQueued": "这封邮件已经在发送队列中。",
     "invalidAddress": "有收件人地址无效"
@@ -221,6 +222,34 @@
     "failed": "发送失败",
     "unknown": "需要确认",
     "canceled": "已撤销"
+  },
+  "sentCopy": {
+    "label": "已发送副本",
+    "notNeeded": "MailX 未保存到服务器",
+    "pending": "正在保存",
+    "written": "已保存",
+    "failed": "保存失败",
+    "retry": "重试",
+    "reason": {
+      "noFolder": "没有找到已发送文件夹。",
+      "folderUnavailable": "目标文件夹已删除或无法存入邮件。",
+      "sourceChanged": "账号的收信来源已更换。",
+      "connectionChanged": "账号的连接设置已更改。",
+      "credentialMissing": "缺少收信凭证，请检查账号设置。",
+      "credentialUntrusted": "请在账号设置中重新确认收信凭证。",
+      "authentication": "收信服务器拒绝登录，请检查账号设置。",
+      "certificate": "无法验证收信服务器的证书。",
+      "tlsVerification": "无法与收信服务器建立安全连接。",
+      "network": "无法连接收信服务器。",
+      "proxy": "无法连接代理服务器。",
+      "timeout": "收信服务器响应超时。",
+      "serverRejected": "收信服务器拒绝保存副本。",
+      "protocol": "收信服务器返回了无法识别的回复。",
+      "messageTooLarge": "邮件超过收信服务器允许的大小。",
+      "snapshotMissing": "无法读取本机保存的邮件副本。",
+      "storageUnavailable": "本机存储暂不可用。",
+      "unknown": "原因不明。"
+    }
   },
   "reason": {
     "connect": "无法连接发信服务器",

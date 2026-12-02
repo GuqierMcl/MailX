@@ -327,19 +327,12 @@ impl Storage {
                 record.uid,
             )?;
         }
-        let is_sent: bool = tx.query_row(
-            "SELECT role = 'sent' FROM folders WHERE id = ?1",
-            [&target.folder_id],
-            |row| row.get(0),
+        super::outbox::reconcile_sent_copies(
+            &tx,
+            &target.account_id,
+            Some(&target.folder_id),
+            &timestamp,
         )?;
-        if is_sent {
-            super::outbox::reconcile_sent_copies(
-                &tx,
-                &target.account_id,
-                Some(&target.folder_id),
-                &timestamp,
-            )?;
-        }
         tx.execute("UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3", params![highest_uid, timestamp, target.folder_id])?;
         tx.commit()?;
         let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();

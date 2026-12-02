@@ -1,5 +1,8 @@
-//! Read-only IMAP operations for folder/header synchronization and body loading.
+//! IMAP sessions for synchronization, message reads and mailbox writes.
 
+mod append;
+mod esearch;
+pub(crate) use append::SentCopySearch;
 mod body;
 mod idle;
 #[cfg(test)]
@@ -1223,6 +1226,14 @@ impl Session {
         // servers (iCloud) send only the tagged OK then. Read that as no
         // matches unless the folder was replaced during the command, when
         // the reply may describe a different generation.
+        if kind == ImapSearchKind::SentCopy
+            && (uid_validity_changed || (batches.is_empty() && !confirmed_empty))
+        {
+            emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
+            return Err(ImapError::Protocol(
+                "inconclusive APPEND identity search".into(),
+            ));
+        }
         if batches.is_empty() && !confirmed_empty && uid_validity_changed {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Mailbox(
@@ -1410,20 +1421,38 @@ impl Session {
             let tag = self.inner.run_command(command).await?;
             let mut results = Vec::new();
             let mut collection_failed = false;
+            let mut budget = body::Budget::default();
             loop {
-                let response = self
-                    .inner
-                    .read_response()
-                    .await
-                    .map_err(|error| read_failure(command, &error))?
-                    .ok_or_else(|| {
-                        ImapError::Protocol("IMAP connection closed before completion".into())
-                    })?;
-                let raw = response.borrow_owner();
-                if policy::response(response.parsed()) {
+                let (frame, parsed, library);
+                let (raw, response): (&[u8], &Response<'_>) = if command == "CAPABILITY"
+                    || (self.body_guard.is_some() && command.starts_with("UID SEARCH "))
+                {
+                    // At login and on a dedicated copy session the receive gate stops
+                    // at frame boundaries. Decode rev2-only CAPABILITY and ESEARCH
+                    // here, since imap-proto only understands rev1.
+                    frame = body::read_response(
+                        &mut tokio::io::BufReader::new(self.inner.get_mut()),
+                        &mut budget,
+                        body::Limits::default(),
+                    )
+                    .await?;
+                    parsed = esearch::parse_response(&frame, &tag)?;
+                    (&frame, &parsed)
+                } else {
+                    library = self
+                        .inner
+                        .read_response()
+                        .await
+                        .map_err(|error| read_failure(command, &error))?
+                        .ok_or_else(|| {
+                            ImapError::Protocol("IMAP connection closed before completion".into())
+                        })?;
+                    (library.borrow_owner(), library.parsed())
+                };
+                if policy::response(response) {
                     return Err(ImapError::ProviderPolicy);
                 }
-                match response.parsed() {
+                match response {
                     Response::Done {
                         tag: response_tag,
                         status,

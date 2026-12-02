@@ -204,7 +204,10 @@ async fn concurrent_drafts_conflict_and_an_old_abort_cannot_cancel_the_new_attem
         .unwrap();
     assert!(bytes.is_empty());
     // Dropping the cancelled future frees the one draft slot immediately.
-    let (_registration, _) = core.draft_verification.start(DRAFT_SLOT, "next").unwrap();
+    let (_registration, _) = core
+        .draft_verification
+        .start(DRAFT_SLOT, "next", None)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -280,7 +283,10 @@ async fn the_total_budget_cancels_both_protocols_and_releases_the_slot() {
     let report = running.await.unwrap().unwrap();
     assert_eq!(report.imap.code, Some(ConnectionVerificationCode::Timeout));
     assert_eq!(report.smtp.code, Some(ConnectionVerificationCode::Timeout));
-    let (_registration, _) = core.draft_verification.start(DRAFT_SLOT, "next").unwrap();
+    let (_registration, _) = core
+        .draft_verification
+        .start(DRAFT_SLOT, "next", None)
+        .unwrap();
 }
 
 #[tokio::test]

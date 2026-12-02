@@ -12,6 +12,7 @@ use crate::{
 
 /// A validated alias to insert or update.
 pub(crate) struct IdentityRow<'a> {
+    pub sent_folder: Option<Option<&'a str>>,
     pub id: &'a str,
     pub account_id: &'a str,
     pub address: &'a str,
@@ -32,6 +33,26 @@ fn signature(mode: Option<String>, signature_id: Option<String>) -> IdentitySign
     }
 }
 
+fn validate_sent_folder(
+    db: &rusqlite::Connection,
+    account_id: &str,
+    folder: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(folder) = folder {
+        let valid: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id
+             WHERE a.id=?1 AND f.id=?2 AND f.mailbox_source_id=a.mailbox_source_id
+               AND f.selectable=1 AND f.role NOT IN ('trash','junk'))",
+            params![account_id, folder],
+            |r| r.get(0),
+        )?;
+        if !valid {
+            return Err(AppError::validation("sentFolder"));
+        }
+    }
+    Ok(())
+}
+
 impl Storage {
     /// Every sending address of the given accounts (all when `None`): per
     /// account the primary address, then its aliases in the order added.
@@ -45,7 +66,7 @@ impl Storage {
             "SELECT a.id, a.email_address, a.sender_name,
                     NOT EXISTS(SELECT 1 FROM sender_identities s
                                WHERE s.account_id = a.id AND s.is_default = 1),
-                    a.reply_to, a.bcc
+                    a.reply_to, a.bcc, a.sent_folder
              FROM accounts a
              WHERE ?1 IS NULL OR a.id IN (SELECT value FROM json_each(?1))
              ORDER BY a.created_at, a.id",
@@ -55,6 +76,8 @@ impl Storage {
         while let Some(row) = rows.next()? {
             primaries.push(SenderIdentity {
                 id: None,
+                smtp: None,
+                sent_folder: row.get(6)?,
                 account_id: row.get(0)?,
                 address: row.get(1)?,
                 sender_name: row.get(2)?,
@@ -70,7 +93,7 @@ impl Storage {
         }
         let mut aliases = self.db.prepare(
             "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
-                    s.is_default, g.mode, g.signature_id, s.bcc, s.is_wildcard
+                    s.is_default, g.mode, g.signature_id, s.bcc, s.is_wildcard, s.sent_folder
              FROM sender_identities s
              LEFT JOIN identity_signatures g ON g.identity_id = s.id
              WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
@@ -81,7 +104,9 @@ impl Storage {
         while let Some(row) = rows.next()? {
             let address: String = row.get(2)?;
             aliases.push(SenderIdentity {
+                sent_folder: row.get(11)?,
                 id: Some(row.get(0)?),
+                smtp: None,
                 account_id: row.get(1)?,
                 is_wildcard: row.get(10)?,
                 address,
@@ -161,15 +186,20 @@ impl Storage {
         account_id: &str,
         reply_to: Option<Option<&str>>,
         bcc: Option<&[String]>,
+        sent_folder: Option<Option<&str>>,
     ) -> Result<(), AppError> {
+        validate_sent_folder(&self.db, account_id, sent_folder.flatten())?;
         let changed = self.db.execute(
             "UPDATE accounts SET reply_to = CASE WHEN ?2 THEN ?3 ELSE reply_to END,
-                 bcc = COALESCE(?4, bcc) WHERE id = ?1",
+                 bcc = COALESCE(?4, bcc),
+                 sent_folder = CASE WHEN ?5 THEN ?6 ELSE sent_folder END WHERE id = ?1",
             params![
                 account_id,
                 reply_to.is_some(),
                 reply_to.flatten(),
-                bcc.map(|list| encode(&list)).transpose()?
+                bcc.map(|list| encode(&list)).transpose()?,
+                sent_folder.is_some(),
+                sent_folder.flatten()
             ],
         )?;
         if changed == 0 {
@@ -187,6 +217,7 @@ impl Storage {
         is_new: bool,
     ) -> Result<(), AppError> {
         let tx = self.db.transaction()?;
+        validate_sent_folder(&tx, row.account_id, row.sent_folder.flatten())?;
         let account_exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
             [row.account_id],
@@ -215,8 +246,8 @@ impl Storage {
             }
             tx.execute(
                 "INSERT INTO sender_identities
-                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at, bcc, is_wildcard)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
+                    (id, account_id, address, sender_name, reply_to, hidden, created_at, updated_at, bcc, is_wildcard, sent_folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
                 params![
                     row.id,
                     row.account_id,
@@ -226,7 +257,8 @@ impl Storage {
                     row.hidden,
                     row.now,
                     encode(&row.bcc.unwrap_or_default())?,
-                    row.address.starts_with("*@")
+                    row.address.starts_with("*@"),
+                    row.sent_folder.flatten()
                 ],
             )?;
         } else {
@@ -240,7 +272,8 @@ impl Storage {
             let changed = tx.execute(
                 "UPDATE sender_identities
                  SET address = ?3, sender_name = ?4, reply_to = ?5, hidden = ?6, updated_at = ?7,
-                     bcc = COALESCE(?8, bcc), is_wildcard = ?9
+                     bcc = COALESCE(?8, bcc), is_wildcard = ?9,
+                     sent_folder = CASE WHEN ?10 THEN ?11 ELSE sent_folder END
                  WHERE id = ?1 AND account_id = ?2",
                 params![
                     row.id,
@@ -251,7 +284,9 @@ impl Storage {
                     row.hidden,
                     row.now,
                     row.bcc.map(|bcc| encode(&bcc)).transpose()?,
-                    row.address.starts_with("*@")
+                    row.address.starts_with("*@"),
+                    row.sent_folder.is_some(),
+                    row.sent_folder.flatten()
                 ],
             )?;
             if changed == 0 {
@@ -333,12 +368,13 @@ impl Storage {
     }
 
     pub(crate) fn delete_sender_identity(&mut self, id: &str) -> Result<(), AppError> {
-        let removed = self
-            .db
-            .execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
+        let tx = self.db.transaction()?;
+        Self::retire_alias_smtp(&tx, id)?;
+        let removed = tx.execute("DELETE FROM sender_identities WHERE id = ?1", [id])?;
         if removed == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        tx.commit()?;
         Ok(())
     }
 

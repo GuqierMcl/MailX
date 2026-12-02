@@ -28,6 +28,7 @@ mod signatures;
 mod state;
 mod storage_location;
 mod templates;
+mod trackpad;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
@@ -125,6 +126,8 @@ fn main() {
     let builder = app_menu::register(builder);
     body_protocol::register(builder)
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            trackpad::macos::install(app.handle());
             // A second process has already forwarded actions to the live instance.
             // On a cold start its in-memory copy capability no longer exists.
             #[cfg(windows)]
@@ -493,6 +496,9 @@ fn main() {
             compose_files::inline_image_preview,
             identities::identities_list,
             identities::identities_save,
+            identities::identities_save_smtp,
+            identities::identities_remove_smtp,
+            identities::identities_verify_smtp,
             identities::identities_save_primary,
             identities::identities_suggestions,
             identities::identities_dismiss_suggestion,
@@ -523,6 +529,7 @@ fn main() {
             compose::outbox_cancel,
             compose::outbox_delete_failed,
             compose::outbox_retry_now,
+            compose::outbox_retry_sent_copy,
             compose::outbox_resolve_unknown,
             compose::outbox_remove_local_copy,
             compose::composer_open,

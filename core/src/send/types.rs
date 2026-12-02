@@ -116,6 +116,16 @@ pub struct ServerReplyInfo {
     pub text: String,
 }
 
+/// State of the separate IMAP server-copy write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SentCopyStatus {
+    NotNeeded,
+    Pending,
+    Written,
+    Failed,
+}
+
 /// One queue item as the outbox list and detail show it. No MIME.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -148,6 +158,9 @@ pub struct OutboxItem {
     pub server_reply: Option<ServerReplyInfo>,
     /// The server's copy in a synced folder, once matched by Message-ID.
     pub server_copy_message_id: Option<String>,
+    pub copy_status: SentCopyStatus,
+    /// Fixed reason for a failed or deferred server-copy write.
+    pub copy_error: Option<String>,
     /// Set on an `unknown` item the user has settled; it is then not live.
     pub resolution: Option<OutboxResolution>,
     /// The item queued by `resend` for a settled `unknown` one.

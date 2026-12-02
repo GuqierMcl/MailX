@@ -3274,6 +3274,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "block2",
+ "cc",
  "chrono",
  "dunce",
  "gtk",

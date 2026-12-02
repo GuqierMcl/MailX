@@ -15,11 +15,14 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 ### 🚀 Feature
 
 - Each sending address can now use its own default template for new mail, replies, replies to all and forwards, falling back to the account's. / 现在可以为每个发件地址单独设置新邮件、回复、回复全部和转发的默认模板，不设置时跟随账号。 ([#289](https://github.com/GuqierMcl/MailX/pull/289))
-
+- Give an alias its own outgoing server, choose where each address saves sent mail, and retry a failed copy from the Outbox. / 可为别名单独设置发信服务器，为每个发件地址选择已发送副本的文件夹，并在发件箱中重试保存失败的副本。 ([#278](https://github.com/GuqierMcl/MailX/pull/278))
+- Swipe on inbox messages with a trackpad and choose separate actions for each direction under Settings → Mail → Enhancements. / 收件箱邮件支持触摸板横滑，可在「设置 → 邮件 → 增强」中分别指定左右滑的操作。 ([#281](https://github.com/GuqierMcl/MailX/pull/281))
+- Choose whether a conversation shows the newest message at the bottom (the default) or at the top, under Settings → Appearance → Conversations. / 可在“设置 → 外观 → 对话”中选择对话里的最新邮件显示在最下方（默认）还是最上方。 ([#286](https://github.com/GuqierMcl/MailX/pull/286))
 ### ✨ Optimization
 
 - Values a template filled in now follow new recipients or a new sender even after you edit the message, shown with a faint dotted underline; a value you edit stays yours. Saving a message as a template turns untouched values back into variables. / 模板填入的内容在修改正文后仍会随新的收件人或发件人更新，并带一条淡下划线；你改过的值保持原样。存为模板时，没改过的内容会还原成变量。 ([#287](https://github.com/GuqierMcl/MailX/pull/287))
 - Conversations now open at the first unread message, or at the newest one when everything is read, instead of leaving the latest reply below the fold. / 对话形式下打开会话时停在第一封未读邮件，都已读过时停在最新一封，不再停在最旧一封、还要滚到底。 ([#284](https://github.com/GuqierMcl/MailX/pull/284))
+- Inbox trackpad swipes now need a deliberate horizontal gesture: sideways drift while scrolling no longer moves rows, and a short flick no longer triggers an action. / 收件箱触摸板横滑现在需要明确的横向手势：纵向滚动时的轻微漂移不再带动邮件行，短促轻扫也不会误触操作。 ([#288](https://github.com/GuqierMcl/MailX/pull/288))
 
 ### 🩹 Fixed
 

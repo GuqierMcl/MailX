@@ -85,7 +85,7 @@ pub use verification::{
     AccountConnectionVerification, CancelConnectionVerification, CancelDraftVerification,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
     DraftConnectionVerification, ProtocolVerification, VerifyAccountConnection,
-    VerifyDraftConnection,
+    VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use verification_codes::{
     VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
@@ -389,7 +389,33 @@ impl MailxCore {
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_delete(id)
+        let identities = self.accounts()?.identity_delete(id)?;
+        self.verification.invalidate_identity(id);
+        Ok(identities)
+    }
+
+    pub fn identity_save_smtp(
+        &self,
+        request: crate::SaveIdentitySmtpRequest,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        let account_id = request.account_id.clone();
+        let identity_id = request.identity_id.clone();
+        let identities = self.accounts()?.identity_save_smtp(request)?;
+        self.verification.invalidate_identity(&identity_id);
+        self.outbox.wake(&account_id);
+        Ok(identities)
+    }
+
+    pub fn identity_remove_smtp(
+        &self,
+        target: crate::IdentitySmtpTarget,
+    ) -> Result<Vec<crate::SenderIdentity>, AppError> {
+        let account_id = target.account_id.clone();
+        let identity_id = target.identity_id.clone();
+        let identities = self.accounts()?.identity_remove_smtp(target)?;
+        self.verification.invalidate_identity(&identity_id);
+        self.outbox.wake(&account_id);
+        Ok(identities)
     }
 
     pub fn identity_set_default(
@@ -1273,6 +1299,13 @@ impl MailxCore {
             item: item.clone(),
             draft: None,
         }]);
+        self.outbox.wake(&item.account_id);
+        Ok(item)
+    }
+
+    /// Retries filing an accepted message's server copy.
+    pub fn retry_sent_copy(&self, id: &str) -> Result<OutboxItem, AppError> {
+        let item = self.accounts()?.retry_sent_copy(id, self.outbox.now())?;
         self.outbox.wake(&item.account_id);
         Ok(item)
     }

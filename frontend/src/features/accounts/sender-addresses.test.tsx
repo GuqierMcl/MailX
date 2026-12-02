@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { IdentitySuggestion, SenderIdentity } from '@/generated/accounts'
+import type { Folder, IdentitySuggestion, SenderIdentity } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { exampleAccount, testClient } from './test-fixtures'
 import { SenderAddresses } from './sender-addresses'
@@ -9,7 +9,7 @@ import { SenderAddresses } from './sender-addresses'
 const account = exampleAccount({ senderName: '林薇' })
 const primary: SenderIdentity = {
   id: null, accountId: account.id, address: account.emailAddress, senderName: '林薇', replyTo: null,
-  signature: { mode: 'followAccount' }, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+  signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
 }
 const sales: SenderIdentity = {
   ...primary, id: 'alias-1', address: 'sales@example.com', senderName: null, replyTo: 'team@example.com', isPrimary: false, isDefault: false,
@@ -92,7 +92,7 @@ describe('sending addresses', () => {
     await user.click(await screen.findByRole('button', { name: '编辑 work@example.com' }))
     const dialog = within(await screen.findByRole('dialog', { name: '编辑主地址' }))
     expect(dialog.queryByLabelText('邮箱地址')).not.toBeInTheDocument()
-    expect(dialog.queryByRole('combobox')).not.toBeInTheDocument()
+    expect(dialog.getByRole('combobox', { name: '已发送副本' })).toBeVisible()
     expect(dialog.queryByRole('switch')).not.toBeInTheDocument()
     expect(dialog.getByLabelText('回复地址')).toHaveValue('team@example.com')
     expect(dialog.getByLabelText('自动密送')).toHaveValue('a@example.com')
@@ -108,7 +108,7 @@ describe('sending addresses', () => {
     { label: '自动密送', value: 'new@x', patch: { bcc: ['new@x'] } },
   ])('patches only the primary field edited ($label)', async ({ label, value, patch }) => {
     const user = userEvent.setup()
-    const client = setup([{ ...primary, bcc: ['original@x'], replyTo: 'replies@x' }])
+    const client = setup([{ ...primary, bcc: ['original@x'], replyTo: 'replies@x', sentFolder: 'unavailable-folder' }])
     client.saveIdentityPrimary.mockResolvedValue([primary])
     await user.click(await screen.findByRole('button', { name: '编辑 work@example.com' }))
     const dialog = within(await screen.findByRole('dialog'))
@@ -117,6 +117,37 @@ describe('sending addresses', () => {
     await user.type(input, value)
     await user.click(dialog.getByRole('button', { name: '保存' }))
     expect(client.saveIdentityPrimary).toHaveBeenCalledWith({ accountId: account.id, ...patch })
+  })
+
+  it.each([primary, sales])('sets and clears the sent folder for $address', async (identity) => {
+    const user = userEvent.setup()
+    const initial = { ...identity, sentFolder: 'old' }
+    const client = setup(identity.isPrimary ? [initial] : [primary, initial])
+    const folder: Folder = {
+      id: 'archive', accountId: account.id, parentId: null, name: 'Filed', role: 'archive',
+      selectable: true, countsKnown: false, totalCount: 0, unreadCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+    }
+    client.listFolders.mockResolvedValue([
+      folder, { ...folder, id: 'other', accountId: 'another-account', name: 'Private' },
+      { ...folder, id: 'trash', role: 'trash' }, { ...folder, id: 'junk', role: 'junk' },
+      { ...folder, id: 'container', selectable: false },
+    ])
+    const save = identity.isPrimary ? client.saveIdentityPrimary : client.saveIdentity
+    save.mockResolvedValue(identity.isPrimary ? [{ ...initial, sentFolder: folder.id }] : [primary, { ...initial, sentFolder: folder.id }])
+    for (const [option, expected] of [['归档 · Filed', 'archive'], ['默认', null]]) {
+      await user.click(await screen.findByRole('button', { name: `编辑 ${identity.address}` }))
+      const dialog = within(await screen.findByRole('dialog'))
+      await user.click(dialog.getByRole('combobox', { name: '已发送副本' }))
+      expect((await screen.findAllByRole('option')).map((node) => node.textContent)).toEqual(['默认', '归档 · Filed'])
+      await user.click(screen.getByRole('option', { name: option! }))
+      const warning = dialog.queryByText('部分服务商还会在「已发送」中保留一份。')
+      if (expected) expect(warning).toBeVisible()
+      else expect(warning).not.toBeInTheDocument()
+      await user.click(dialog.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ sentFolder: expected })))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+    expect(client.listFolders).toHaveBeenCalledWith(account.id)
   })
 
   it('validates wildcard aliases and up to five distinct Bcc recipients at their fields', async () => {

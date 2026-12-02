@@ -593,13 +593,27 @@ async fn outbox_results_hide_server_text_and_require_their_own_capabilities() {
     let ctx = &contexts()[0];
     let (_, item) = f.queue(&tools, ctx, &f.draft(&f.account));
     let id = item["id"].as_str().unwrap();
-    f.db.execute("UPDATE outbox SET last_error=?2,server_reply=?3 WHERE id=?1",params![id,
+    assert_eq!(item["copyStatus"], "notNeeded");
+    f.db.execute("UPDATE outbox SET last_error=?2,server_reply=?3,copy_status='failed',copy_error='noFolder' WHERE id=?1",params![id,
         json!({"reason":"authRejected","smtpCode":535,"text":"SECRET","rejected":[{"address":"a@x.test","code":550,"text":"SECRET"}]}).to_string(),
         json!({"code":250,"text":"SECRET"}).to_string()]).unwrap();
     let looked_up = tools
         .call(ctx, "outbox_read", json!({"outboxId":id}))
         .unwrap();
     let result = &looked_up["item"];
+    assert_eq!(result["copyStatus"], "failed");
+    assert_eq!(result["copyError"], "noFolder");
+    f.db.execute(
+        "UPDATE outbox SET state='accepted', accepted_at=updated_at WHERE id=?1",
+        [id],
+    )
+    .unwrap();
+    let listed = tools.call(ctx, "outbox_read", json!({})).unwrap();
+    assert_eq!(listed["items"][0]["copyError"], "noFolder");
+    assert_eq!(
+        error(&tools, ctx, "outbox_retry_sent_copy", json!({"id":id})),
+        ToolErrorCode::UnknownTool
+    );
     assert_eq!(
         result["error"],
         json!({"reason":"authRejected","smtpCode":535})

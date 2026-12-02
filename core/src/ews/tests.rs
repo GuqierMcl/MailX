@@ -588,7 +588,14 @@ fn frozen() -> (Vec<u8>, SmtpEnvelope) {
 #[test]
 fn ews_delivery_preserves_frozen_mime_and_uses_envelope_for_bcc() {
     let (mime, envelope) = frozen();
-    let request = soap::send(&mime, &envelope).unwrap();
+    let request = soap::send(&mime, &envelope, None).unwrap();
+    assert!(request.contains("<t:DistinguishedFolderId Id=\"sentitems\"/>"));
+    let custom = soap::send(&mime, &envelope, Some("folder&id")).unwrap();
+    assert!(
+        custom.contains(
+            "<m:SavedItemFolderId><t:FolderId Id=\"folder&amp;id\"/></m:SavedItemFolderId>"
+        )
+    );
     let doc = soap::document(request.as_bytes()).unwrap();
     let encoded = doc
         .descendants()
@@ -800,6 +807,7 @@ async fn connection_closed_before_delivery_does_not_mark_or_send() {
         .send(
             &mime,
             &envelope,
+            None,
             DataStarted::new(move || async move {
                 marked.store(true, Ordering::SeqCst);
                 Ok(())
@@ -829,7 +837,12 @@ async fn failed_durable_marker_sends_no_create_item() {
     let (mime, envelope) = frozen();
     assert_eq!(
         client
-            .send(&mime, &envelope, DataStarted::new(|| async { Err(()) }))
+            .send(
+                &mime,
+                &envelope,
+                None,
+                DataStarted::new(|| async { Err(()) })
+            )
             .await,
         Err(EwsError::DataMarkFailed)
     );
@@ -868,6 +881,7 @@ async fn delivered_request_marks_first_and_lost_response_is_unknown() {
         .send(
             &mime,
             &envelope,
+            None,
             DataStarted::new(move || async move {
                 marked.store(true, Ordering::SeqCst);
                 Ok(())

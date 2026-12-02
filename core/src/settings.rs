@@ -124,6 +124,32 @@ pub enum WeekStartsOn {
     Saturday,
 }
 
+/// Which end of a conversation the newest message sits at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadOrder {
+    /// Oldest first, newest at the bottom; the usual email reading order.
+    #[default]
+    OldestFirst,
+    /// Newest first, at the top.
+    NewestFirst,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ThreadOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "oldestFirst" => Self::OldestFirst,
+            serde_json::Value::String(value) if value == "newestFirst" => Self::NewestFirst,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// Empty strings mean "use the built-in default".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -140,6 +166,8 @@ pub struct AppearanceSettings {
     pub list_density: ListDensity,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
+    /// Which end of a conversation shows the newest message.
+    pub thread_order: ThreadOrder,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
 }
@@ -156,6 +184,7 @@ impl Default for AppearanceSettings {
             list_density: ListDensity::default(),
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
+            thread_order: ThreadOrder::default(),
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
         }
@@ -981,6 +1010,18 @@ impl<'de> Deserialize<'de> for SyncWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SwipeAction {
+    None,
+    Read,
+    Archive,
+    Delete,
+    Star,
+    Summary,
+    AiTranslate,
+}
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -995,6 +1036,10 @@ pub struct MailSettings {
     pub sync_window: SyncWindow,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Action for a left swipe on an inbox message. Defaults to archive.
+    pub swipe_left: SwipeAction,
+    /// Action for a right swipe on an inbox message. Defaults to toggling read status.
+    pub swipe_right: SwipeAction,
 }
 
 impl Default for MailSettings {
@@ -1004,6 +1049,8 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             detect_action_items: true,
+            swipe_left: SwipeAction::Archive,
+            swipe_right: SwipeAction::Read,
         }
     }
 }
@@ -1131,6 +1178,9 @@ impl AppSettings {
             return Err(AppError::validation("mail.syncWindow"));
         }
         let appearance = self.appearance;
+        if appearance.thread_order == ThreadOrder::Invalid {
+            return Err(AppError::validation("appearance.threadOrder"));
+        }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
         }
@@ -1273,6 +1323,10 @@ impl AppSettings {
                     .unwrap_or(defaults.interface_font),
                 mail_font: normalize_font_families(&appearance.mail_font)
                     .unwrap_or(defaults.mail_font),
+                thread_order: match appearance.thread_order {
+                    ThreadOrder::Invalid => ThreadOrder::default(),
+                    order => order,
+                },
                 ..appearance
             },
         }
@@ -1686,6 +1740,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "trashVerificationMailAfterCopy",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
+                        mail.remove(key);
+                    }
+                }
+                for key in ["swipeLeft", "swipeRight"] {
+                    if mail.get(key).is_some_and(|value| {
+                        serde_json::from_value::<SwipeAction>(value.clone()).is_err()
+                    }) {
                         mail.remove(key);
                     }
                 }

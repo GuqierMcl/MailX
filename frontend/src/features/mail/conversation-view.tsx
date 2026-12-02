@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -27,6 +27,7 @@ import type {
   EmailSummary,
   Folder,
   MailAddress,
+  ThreadOrder,
 } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -57,6 +58,7 @@ import type { BodyDownloadQueue } from './body-download-queue'
 import {
   MAX_EXPANDED_CARDS,
   buildVisibleItems,
+  displayOrder,
   initialExpandedIds,
   initialScrollTarget,
   type SavedThreadUiState,
@@ -90,6 +92,9 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get protocol() { return t('mail:mailDownloadFailed') },
   get storage() { return t('mail:bodyStorageFailed') },
 }
+
+/** Reading this close to the top with newest-on-top means new mail may move the view. */
+const NEW_MAIL_TOP_OFFSET = 120
 
 /**
  * Minimal switcher header shown above the single-message reader when a
@@ -143,6 +148,8 @@ export type ConversationViewProps = {
   folders: Folder[]
   client: MailxClient
   downloadQueue: BodyDownloadQueue
+  /** Which end of the conversation shows the newest message. */
+  threadOrder: ThreadOrder
   hidden?: boolean
   backButton?: Ref<HTMLButtonElement>
   savedState?: SavedThreadUiState
@@ -177,6 +184,7 @@ export function ConversationView({
   folders,
   client,
   downloadQueue,
+  threadOrder,
   hidden = false,
   backButton,
   savedState,
@@ -202,6 +210,7 @@ export function ConversationView({
   useCloseOnEscape(!hidden, onClose)
   const report = reportFailureTo(client)
   const { messages } = page
+  const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
   const activeEmail = activeBody.email
   const actionItems = useEmailActionItems(client, activeEmail, aiSummary?.phase === 'working')
   const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
@@ -226,6 +235,11 @@ export function ConversationView({
   const initialScrolledRef = useRef(false)
   /** Card the opening scroll is keeping in view while bodies load; cleared once the user scrolls. */
   const pinnedTargetRef = useRef<string | null>(null)
+  /** First shown card and its content offset, for keeping the reading position when mail arrives at the top. */
+  const displayTrackRef = useRef<{ ids: Set<string>; anchor: { id: string; offset: number } | null }>({
+    ids: new Set(),
+    anchor: null,
+  })
   const lastScrollTopRef = useRef(savedState?.scrollTop ?? 0)
 
   const expandedIds = useMemo(() => new Set(expandedOrder), [expandedOrder])
@@ -321,11 +335,13 @@ export function ConversationView({
       container.scrollTop = savedState.scrollTop
       return
     }
+    // Newest-on-top already starts with the newest message in view.
+    if (threadOrder === 'newestFirst') return
     const target = initialScrollTarget(messages, expandedIds, entryId)
     if (!target) return
     pinnedTargetRef.current = target
     scrollCardToTop(target)
-  }, [entryId, expandedIds, messages, savedState, scrollCardToTop])
+  }, [entryId, expandedIds, messages, savedState, scrollCardToTop, threadOrder])
 
   // Keep the opening target in view while card bodies finish loading, giving way as
   // soon as the user takes over scrolling or clicking.
@@ -354,9 +370,49 @@ export function ConversationView({
     }
   }, [scrollCardToTop])
 
+  // With newest-on-top, a reply that arrives while the user reads further down is
+  // inserted above the viewport, so keep the text they were reading in place. Near
+  // the top, let it through: new mail should be what they see next.
+  useLayoutEffect(() => {
+    const container = scrollRef.current
+    const content = contentRef.current
+    if (!container || !content) return
+    const firstId = displayed[0]?.id ?? null
+    const previous = displayTrackRef.current
+    const prepended = Boolean(
+      firstId
+      && previous.anchor
+      && previous.ids.size > 0
+      && !previous.ids.has(firstId)
+      && displayed.some((message) => message.id === previous.anchor?.id),
+    )
+    if (threadOrder === 'newestFirst' && prepended && previous.anchor) {
+      const anchorEl = content.querySelector<HTMLElement>(`[data-message-id="${previous.anchor.id}"]`)
+      if (anchorEl && container.scrollTop > NEW_MAIL_TOP_OFFSET) {
+        const offset = anchorEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+        const delta = offset - previous.anchor.offset
+        if (delta > 0) {
+          container.scrollTop += delta
+          lastScrollTopRef.current = container.scrollTop
+          latestUiStateRef.current.scrollTop = container.scrollTop
+        }
+      }
+    }
+    const firstEl = firstId ? content.querySelector<HTMLElement>(`[data-message-id="${firstId}"]`) : null
+    displayTrackRef.current = {
+      ids: new Set(displayed.map((message) => message.id)),
+      anchor: firstEl && firstId
+        ? {
+            id: firstId,
+            offset: firstEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop,
+          }
+        : null,
+    }
+  }, [displayed, threadOrder])
+
   const items = useMemo(
-    () => buildVisibleItems(messages, expandedIds, showAllMiddle),
-    [messages, expandedIds, showAllMiddle],
+    () => buildVisibleItems(displayed, expandedIds, showAllMiddle),
+    [displayed, expandedIds, showAllMiddle],
   )
 
   // Request previews for visible collapsed messages whose preview is not yet cached.
@@ -733,6 +789,7 @@ function CollapsedRow({
   return (
     <button
       type="button"
+      data-message-id={message.id}
       className="flex w-full items-center gap-3 rounded-xl bg-card/90 px-4 py-2.5 text-left text-sm shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-border/50 transition-colors hover:bg-card hover:ring-border/80 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-card/75 dark:shadow-none dark:ring-white/[0.07] dark:hover:bg-card dark:hover:ring-white/[0.14]"
       aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
       onClick={() => onExpand(message)}

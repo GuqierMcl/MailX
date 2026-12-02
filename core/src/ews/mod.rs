@@ -362,9 +362,10 @@ impl EwsClient {
         &mut self,
         mime: &[u8],
         envelope: &SmtpEnvelope,
+        saved_folder: Option<&str>,
         before_delivery: DataStarted,
     ) -> Result<(), EwsError> {
-        let body = soap::send(mime, envelope)?;
+        let body = soap::send(mime, envelope, saved_folder)?;
         // The callback runs inside post_delivery, after ready() and before the
         // request can reach the socket. Its error aborts without sending.
         let response = self.http.post_delivery(body, before_delivery).await?;

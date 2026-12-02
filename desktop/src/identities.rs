@@ -1,8 +1,9 @@
 //! Desktop IPC commands for an account's sending addresses (aliases),
 //! docs/architecture/identities.md.
 use mailx_core::{
-    ApiResult, IdentitySuggestion, SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity,
-    SetDefaultIdentityRequest,
+    ApiResult, IdentitySmtpTarget, IdentitySuggestion, ProtocolVerification, SaveIdentityRequest,
+    SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+    VerifyIdentitySmtp,
 };
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
@@ -112,6 +113,69 @@ pub(crate) async fn identities_save(
         emit_identities_changed(&app, updated);
     }
     Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_save_smtp(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<SenderIdentity>>, ()> {
+    let parsed = authorize(&window, "identities_save_smtp")
+        .and_then(|_| parse::<RequestArgs<SaveIdentitySmtpRequest>>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| core.identity_save_smtp(args.request))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Ok(updated) = &result {
+        emit_identities_changed(&app, updated);
+    }
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_remove_smtp(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Vec<SenderIdentity>>, ()> {
+    let parsed = authorize(&window, "identities_remove_smtp")
+        .and_then(|_| parse::<RequestArgs<IdentitySmtpTarget>>(request.body()));
+    let result = match parsed {
+        Ok(args) => {
+            state
+                .run(move |core| core.identity_remove_smtp(args.request))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Ok(updated) = &result {
+        emit_identities_changed(&app, updated);
+    }
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn identities_verify_smtp(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<ProtocolVerification>, ()> {
+    let parsed = authorize(&window, "identities_verify_smtp")
+        .and_then(|_| parse::<RequestArgs<VerifyIdentitySmtp>>(request.body()));
+    Ok(respond(match parsed {
+        Ok(args) => match state.core() {
+            Ok(core) => core.verify_identity_smtp(args.request).await,
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }))
 }
 
 #[tauri::command]

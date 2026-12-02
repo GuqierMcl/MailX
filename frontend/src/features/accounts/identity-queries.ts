@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest } from '@/generated/accounts'
+import type { IdentitySmtpTarget, SaveIdentitySmtpRequest, SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { identityKeys } from '@/lib/query-client'
 
@@ -33,6 +33,19 @@ function useIdentityMutation<T>(run: (request: T) => Promise<SenderIdentity[]>) 
 
 export function useSaveIdentity(client: MailxClient) {
   return useIdentityMutation((request: SaveIdentityRequest) => client.saveIdentity(request))
+}
+
+/** Update the identities cache without leaving a password in the mutation cache. */
+export function useSaveIdentitySmtp(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return async (request: SaveIdentitySmtpRequest) => {
+    const identities = await client.saveIdentitySmtp(request)
+    queryClient.setQueryData(identityKeys.list(), identities)
+  }
+}
+
+export function useRemoveIdentitySmtp(client: MailxClient) {
+  return useIdentityMutation((target: IdentitySmtpTarget) => client.removeIdentitySmtp(target))
 }
 
 export function useSavePrimaryIdentity(client: MailxClient) {

@@ -54,6 +54,7 @@ pub use app::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -99,8 +100,9 @@ pub use events::{
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
 pub use identities::{
-    IdentitySignature, IdentitySuggestion, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT,
-    SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
+    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
@@ -117,7 +119,8 @@ pub use settings::{
     MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound,
     NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings,
     ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SyncWindow, ThemeMode, TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
+    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
+    WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

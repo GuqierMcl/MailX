@@ -19,6 +19,160 @@ fn setup(port: u16) -> (TempDir, MailxCore, crate::Account) {
     setup_with_secrets(port, Arc::new(MemorySecrets::default()))
 }
 
+fn alias_request(core: &MailxCore, account: &crate::Account) -> VerifyIdentitySmtp {
+    let identities = core
+        .identity_save(
+            serde_json::from_value(json!({
+                "accountId":account.id, "address":"sales@example.com"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let alias = identities.into_iter().find(|id| !id.is_primary).unwrap();
+    VerifyIdentitySmtp {
+        account_id: account.id.clone(),
+        identity_id: alias.id.unwrap(),
+        verification_id: Uuid::new_v4().to_string(),
+    }
+}
+
+fn save_alias_endpoint(
+    core: &MailxCore,
+    attempt: &VerifyIdentitySmtp,
+    port: u16,
+    tls: &str,
+    pin: Option<&str>,
+    password: serde_json::Value,
+) {
+    core.identity_save_smtp(serde_json::from_value(json!({
+        "accountId":attempt.account_id, "identityId":attempt.identity_id,
+        "smtp":{"host":"127.0.0.1","port":port,"tls":tls,"username":"sales","trustedCertificate":pin},
+        "password":password
+    })).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn alias_smtp_probe_reports_refused_certificate_then_tests_only_login() {
+    use crate::net::{CertificatePin, test_support::TestTls};
+    use crate::smtp::fake_server::{Mode, Script, saw, start};
+
+    let cert = TestTls::for_names(&["127.0.0.1"]);
+    let fingerprint = CertificatePin::of(&cert.certificate).to_hex();
+    let (port, alias_seen) = start(Script::new(Mode::Implicit(cert.server))).await;
+    let (account_port, account_seen) = start(Script::new(Mode::Plain)).await;
+    let (_directory, core, account) = setup(account_port);
+    let mut attempt = alias_request(&core, &account);
+    save_alias_endpoint(
+        &core,
+        &attempt,
+        port,
+        "implicit",
+        None,
+        json!({"action":"replace","value":"hunter2"}),
+    );
+    let report = core.verify_identity_smtp(attempt.clone()).await.unwrap();
+    assert_eq!(report.code, Some(ConnectionVerificationCode::Certificate));
+    let reported_pin = report.certificate.unwrap().sha256;
+    assert_eq!(reported_pin, fingerprint);
+    assert!(!saw(&alias_seen, "AUTH"));
+
+    save_alias_endpoint(
+        &core,
+        &attempt,
+        port,
+        "implicit",
+        Some(&reported_pin),
+        json!({"action":"keep"}),
+    );
+    attempt.verification_id = Uuid::new_v4().to_string();
+    assert_eq!(
+        core.verify_identity_smtp(attempt.clone()).await.unwrap(),
+        ProtocolVerification::verified()
+    );
+    assert!(saw(&alias_seen, "AUTHOK"));
+
+    save_alias_endpoint(
+        &core,
+        &attempt,
+        port,
+        "implicit",
+        Some(&reported_pin),
+        json!({"action":"replace","value":"incorrect-password"}),
+    );
+    attempt.verification_id = Uuid::new_v4().to_string();
+    let rejected = core.verify_identity_smtp(attempt).await.unwrap();
+    assert_eq!(
+        rejected.code,
+        Some(ConnectionVerificationCode::Authentication)
+    );
+    assert_eq!(rejected.stage, ConnectionVerificationStage::Authentication);
+    for command in ["MAIL FROM", "RCPT TO", "DATA"] {
+        assert!(!saw(&alias_seen, command));
+    }
+    assert_eq!(account_seen.lock().unwrap().connections, 0);
+}
+
+#[tokio::test]
+async fn alias_probe_honours_account_cancel_and_removal_invalidates_a_running_probe() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_directory, core, account) = setup(port);
+    let mut attempt = alias_request(&core, &account);
+    save_alias_endpoint(
+        &core,
+        &attempt,
+        port,
+        "none",
+        None,
+        json!({"action":"replace","value":"alias-secret"}),
+    );
+    core.cancel_account_connection_verification(CancelConnectionVerification {
+        account_id: account.id.clone(),
+        verification_id: attempt.verification_id.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        core.verify_identity_smtp(attempt.clone())
+            .await
+            .unwrap()
+            .code,
+        Some(ConnectionVerificationCode::Cancelled)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), listener.accept())
+            .await
+            .is_err()
+    );
+
+    attempt.verification_id = Uuid::new_v4().to_string();
+    let task_core = core.clone();
+    let probe = attempt.clone();
+    let task = tokio::spawn(async move { task_core.verify_identity_smtp(probe).await });
+    let (_peer, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    core.identity_remove_smtp(crate::IdentitySmtpTarget {
+        account_id: account.id,
+        identity_id: attempt.identity_id.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    attempt.verification_id = Uuid::new_v4().to_string();
+    assert_eq!(
+        core.verify_identity_smtp(attempt).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
 fn setup_with_secrets(
     port: u16,
     secrets: Arc<dyn SecretStore>,
@@ -147,7 +301,7 @@ async fn cancelled_before_registration_does_not_connect_and_old_cancel_cannot_st
             .is_err()
     );
     let registry = Arc::new(VerificationRegistry::default());
-    let (_active, receiver) = registry.start(&account.id, "new").unwrap();
+    let (_active, receiver) = registry.start(&account.id, "new", None).unwrap();
     registry.cancel(&account.id, "old").unwrap();
     assert_eq!(*receiver.borrow(), VerificationControl::Active);
 }
@@ -252,7 +406,7 @@ async fn cancellation_while_waiting_for_storage_releases_the_registration() {
         result.imap.code,
         Some(ConnectionVerificationCode::Cancelled)
     );
-    let (_registration, _) = core.verification.start(&account.id, "next").unwrap();
+    let (_registration, _) = core.verification.start(&account.id, "next", None).unwrap();
     release.send(()).unwrap();
     holder.join().unwrap();
     assert!(
@@ -337,7 +491,7 @@ async fn cancellation_during_a_secret_read_does_not_resolve_the_next_protocol() 
         result.imap.code,
         Some(ConnectionVerificationCode::Cancelled)
     );
-    let (_registration, _) = core.verification.start(&account.id, "next").unwrap();
+    let (_registration, _) = core.verification.start(&account.id, "next", None).unwrap();
     release.send(()).unwrap();
     // Acquiring the store lock waits until the old secret read has unwound.
     let service = core.service.clone();

@@ -1,3 +1,4 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import type {
   AiCatalogProvider,
   AiConnectionState,
@@ -19,6 +20,8 @@ import type {
   DraftSignatureSelection,
   IdentitySignature,
   IdentitySuggestion,
+  IdentitySmtpTarget,
+  ProtocolVerification,
   SenderIdentity,
   Signature,
   SignaturesState,
@@ -51,7 +54,7 @@ import { createMockAssistant } from '@/lib/mock-assistant'
 import { createMockConversations } from '@/lib/mock-conversations'
 import { matchEmail, parseSearchTerms } from '@/lib/mock-search'
 import { isValidAddress } from '@/features/composer/address-parse'
-import { isValidIdentityAddress, pickRecipientIdentity, resolveSenderIdentity, withoutSenderTag } from '@/lib/sender-identities'
+import { aliasCredentialIssue, isValidIdentityAddress, pickRecipientIdentity, resolveSenderIdentity, withoutSenderTag } from '@/lib/sender-identities'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -139,7 +142,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -150,7 +153,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read' }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -163,17 +166,24 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   const notFound = () => new MailxClientError(missing)
   const sendStepMs = options.sendStepMs ?? 600
-  const outbox = createMockOutbox(sendStepMs, (item) => !!resolveSenderIdentity(currentIdentities(), item.accountId, item.senderEmailAddress))
+  const defaultSentFolder = (accountId: string) => folders.find((folder) => folder.accountId === accountId && folder.role === 'sent' && folder.selectable)?.id ?? null
+  const outbox = createMockOutbox(sendStepMs, (item) => {
+    const identity = resolveSenderIdentity(currentIdentities(), item.accountId, item.senderEmailAddress)
+    if (!identity) return 'accountChanged'
+    return identity.smtp ? aliasCredentialIssue(identity.smtp) : null
+  },
+    defaultSentFolder, (accountId) => sentCopiesListeners.forEach((listener) => listener({ accountId })))
   const drafts = new Map<string, Draft>()
   // Aliases (identities.md); the primary address is each account's own.
   const aliases: SenderIdentity[] = []
-  const primarySettings = new Map<string, Pick<SenderIdentity, 'bcc' | 'replyTo'>>()
+  const primarySettings = new Map<string, Pick<SenderIdentity, 'bcc' | 'replyTo' | 'sentFolder'>>()
+  const trustedSmtpEndpoints = new WeakMap<SenderIdentity, string>()
   const dismissedSuggestions = new Map<string, Set<string>>()
   const identityListeners = new Set<(list: SenderIdentity[]) => void>()
   const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
     {
       id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-      signature: { mode: 'followAccount' } as IdentitySignature, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true,
+      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true,
       isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
       ...clone(primarySettings.get(account.id) ?? {}),
     },
@@ -186,6 +196,25 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   }
   const sameAddress = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
   const invalidIdentity = (field: string) => new MailxClientError({ code: 'validation', message: '配置参数无效，请检查标记的字段。', field })
+  function sentFolder(accountId: string, selected: string | null | undefined, previous: string | null) {
+    if (selected === undefined) return previous
+    if (selected !== null && !folders.some((folder) => folder.id === selected && folder.accountId === accountId && folder.selectable && folder.role !== 'trash' && folder.role !== 'junk')) throw invalidIdentity('sentFolder')
+    return selected
+  }
+  function smtpAlias({ accountId, identityId }: IdentitySmtpTarget) {
+    if (accountId === identityId) throw invalidIdentity('identityId')
+    const account = accounts.find((a) => a.id === accountId)
+    if (!account) throw notFound()
+    if ('ews' in account) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+    const alias = aliases.find((a) => a.accountId === accountId && a.id === identityId && !sameAddress(a.address, account.emailAddress))
+    if (!alias) throw notFound()
+    return alias
+  }
+  function verifyCredential(configured: boolean, trust: string): ProtocolVerification {
+    if (!configured) return { status: 'failed', stage: 'configuration', code: 'credentialMissing' }
+    if (trust !== 'trusted') return { status: 'failed', stage: 'configuration', code: 'credentialUntrusted' }
+    return { status: 'verified', stage: 'complete', code: null }
+  }
   function cleanBcc(entries: string[]) {
     const addresses: string[] = []
     for (const entry of entries) {
@@ -775,15 +804,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
-      const check = (configured: boolean, trust: string): import('@/generated/accounts').ProtocolVerification => !configured
-        ? { status: 'failed', stage: 'configuration', code: 'credentialMissing' }
-        : trust !== 'trusted' ? { status: 'failed', stage: 'configuration', code: 'credentialUntrusted' }
-        : { status: 'verified', stage: 'complete', code: null }
       if (account.authentication.kind === 'ewsNtlm') {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
-        return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: check(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
+        return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
       }
-      return { accountId, revision: account.revision, imap: check((account.authentication.kind === 'password' ? account.authentication.imap.passwordConfigured : account.authentication.imap.credentialConfigured), account.authentication.imap.trust), smtp: check((account.authentication.kind === 'password' ? account.authentication.smtp.passwordConfigured : account.authentication.smtp.credentialConfigured), account.authentication.smtp.trust) }
+      return { accountId, revision: account.revision, imap: verifyCredential((account.authentication.kind === 'password' ? account.authentication.imap.passwordConfigured : account.authentication.imap.credentialConfigured), account.authentication.imap.trust), smtp: verifyCredential((account.authentication.kind === 'password' ? account.authentication.smtp.passwordConfigured : account.authentication.smtp.credentialConfigured), account.authentication.smtp.trust) }
     },
     async verifyDraftConnection(connection, signal) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -1551,10 +1576,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async listIdentities() { return currentIdentities() },
     async saveIdentityPrimary(request) {
       if (!accounts.some((account) => account.id === request.accountId)) throw notFound()
-      const { replyTo = null, bcc = [] } = primarySettings.get(request.accountId) ?? {}
+      const previous = primarySettings.get(request.accountId)
       primarySettings.set(request.accountId, {
-        replyTo: request.replyTo === undefined ? replyTo : cleanReplyTo(request.replyTo),
-        bcc: request.bcc == null ? bcc : cleanBcc(request.bcc),
+        replyTo: request.replyTo === undefined ? previous?.replyTo ?? null : cleanReplyTo(request.replyTo),
+        bcc: request.bcc == null ? previous?.bcc ?? [] : cleanBcc(request.bcc),
+        sentFolder: sentFolder(request.accountId, request.sentFolder, previous?.sentFolder ?? null),
       })
       return emitIdentities()
     },
@@ -1584,6 +1610,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (senderName && ([...senderName].length > 128 || /\p{Cc}/u.test(senderName))) throw invalidIdentity('senderName')
       const fields = {
         address, senderName, replyTo, bcc: request.bcc == null ? existing?.bcc ?? [] : cleanBcc(request.bcc), isWildcard: address.startsWith('*@'),
+        sentFolder: sentFolder(request.accountId, request.sentFolder, existing?.sentFolder ?? null),
         signature: request.signature ?? { mode: 'followAccount' as const }, hidden: request.hidden ?? false,
         template: request.template ?? existing?.template ?? [],
       }
@@ -1591,9 +1618,45 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         Object.assign(existing, fields)
       } else {
         if (aliases.filter((alias) => alias.accountId === account.id).length >= 100) throw invalidIdentity('address')
-        aliases.push({ id: crypto.randomUUID(), accountId: account.id, isPrimary: false, isDefault: false, ...fields })
+        aliases.push({ id: crypto.randomUUID(), accountId: account.id, smtp: null, isPrimary: false, isDefault: false, ...fields })
       }
       return emitIdentities()
+    },
+    async saveIdentitySmtp(request) {
+      const alias = smtpAlias(request)
+      const { smtp, password } = request
+      const host = smtp.host.trim().toLowerCase().replace(/\.+$/, '')
+      // URL checks the IPv6 syntax; unbracketed IPs are stored like account endpoints.
+      const ipv6 = host.includes(':') && /^[a-f0-9:.]+$/.test(host) && URL.canParse('http://[' + host + ']')
+      if (!ipv6 && (host.length > 253 || !host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))) throw invalidIdentity('smtp.host')
+      if (!Number.isInteger(smtp.port) || smtp.port < 1 || smtp.port > 65535) throw invalidIdentity('smtp.port')
+      const username = smtp.username.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '') || alias.address
+      if ([...username].length > 320 || /\p{Cc}/u.test(username)) throw invalidIdentity('smtp.username')
+      const previous = alias.smtp
+      const pin = smtp.trustedCertificate
+      if (pin !== undefined && (!/^[0-9a-f]{64}$/.test(pin) || smtp.tls === 'none' ||
+        (previous?.trustedCertificate === pin && (previous.host !== host || previous.tls !== smtp.tls || previous.port !== smtp.port)))) throw invalidIdentity('smtp.trustedCertificate')
+      // The preview never retains the user's password; it only simulates its endpoint binding.
+      const endpoint = JSON.stringify([host, smtp.port, smtp.tls, username])
+      if (password.action === 'replace') {
+        if (!password.value.trim() || password.value.includes('\0') || /^[*•]+$/.test(password.value) || new TextEncoder().encode(password.value).length > 16_384) throw invalidIdentity('password')
+        trustedSmtpEndpoints.set(alias, endpoint)
+      } else if (!previous?.passwordConfigured) throw invalidIdentity('password')
+      alias.smtp = { host, port: smtp.port, tls: smtp.tls, username, ...(pin && { trustedCertificate: pin }),
+        passwordConfigured: true, trust: trustedSmtpEndpoints.get(alias) === endpoint ? 'trusted' : 'needsConfirmation' }
+      return emitIdentities()
+    },
+    async removeIdentitySmtp(target) {
+      const alias = smtpAlias(target)
+      alias.smtp = null
+      trustedSmtpEndpoints.delete(alias)
+      return emitIdentities()
+    },
+    async verifyIdentitySmtp(target, signal) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      const smtp = smtpAlias(target).smtp
+      if (!smtp) throw notFound()
+      return verifyCredential(smtp.passwordConfigured, smtp.trust)
     },
     async deleteIdentity(id) {
       const index = aliases.findIndex((alias) => alias.id === id)
@@ -1819,11 +1882,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const sender = resolveSenderIdentity(currentIdentities(), draft.accountId, draft.senderAddress)
       if (!sender) throw senderUnavailable()
       const address = sender.isWildcard ? draft.senderAddress! : sender.address
+      const account = accounts.find((a) => a.id === draft.accountId)
+      const writeCopy = account && !('ews' in account) && (sender.sentFolder || sender.smtp)
       lockedDrafts.add(draftId)
       announceDraft({ draftId, accountId: draft.accountId, change: 'locked' })
       return clone(outbox.queue({
         clientMutationId, draftId, accountId: draft.accountId, senderEmailAddress: address, fromWildcard: sender.isWildcard, subject: draft.subject,
         recipients: recipients.slice(0, 3).map((r) => r.address), recipientCount: recipients.length,
+        copyFolder: writeCopy ? sender.sentFolder ?? defaultSentFolder(draft.accountId) : undefined,
         undoMs: settings.settings.compose.undoSendSeconds * 1000,
         simulate: simulatedOutcome(recipients.map((r) => r.address)),
       }))
@@ -1849,6 +1915,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       sentCopiesListeners.forEach((listener) => listener({ accountId: summary.accountId }))
     },
     async retryOutboxNow(id) { return clone(outbox.retryNow(id)) },
+    async retrySentCopy(id) { return clone(outbox.retryCopy(id)) },
     async resolveUnknown(request) { return clone(outbox.resolve(request.id, request.resolution)) },
     async openComposer(draftId, fresh = false) {
       const draft = clone(requireDraft(draftId))
@@ -1938,7 +2005,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read' }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -2819,15 +2886,17 @@ export async function seedPreviewOutbox(client: MailxClient) {
  *   unknown@...  no final reply arrives (state `unknown`)
  *   retry@...    the first attempt fails before any data and is retried after 30 s
  *                (state stays `queued` with a next attempt; "立即重试" then succeeds)
+ *   copyfail@... the send is accepted, but a requested server copy fails until retried
  * Anything else is accepted.
  */
-type Simulated = { kind: 'accept' } | { kind: 'fail'; address: string } | { kind: 'unknown' } | { kind: 'retry' }
+type Simulated = { kind: 'accept' } | { kind: 'fail'; address: string } | { kind: 'unknown' } | { kind: 'retry' } | { kind: 'copyFailed' }
 function simulatedOutcome(addresses: string[]): Simulated {
   const find = (prefix: string) => addresses.find((address) => address.toLowerCase().startsWith(prefix))
   const failing = find('fail@')
   if (failing) return { kind: 'fail', address: failing }
   if (find('unknown@')) return { kind: 'unknown' }
   if (find('retry@')) return { kind: 'retry' }
+  if (find('copyfail@')) return { kind: 'copyFailed' }
   return { kind: 'accept' }
 }
 
@@ -2842,6 +2911,8 @@ type QueueInput = {
   recipientCount: number
   undoMs: number
   simulate?: Simulated
+  /** Omitted when no IMAP write is needed; null when the Sent folder was missing. */
+  copyFolder?: string | null
 }
 
 /**
@@ -2849,12 +2920,14 @@ type QueueInput = {
  * imitates the core's state machine for designing the UI. Nothing is sent, and
  * the replies and message ids are visibly synthetic.
  */
-function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => boolean) {
+function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => string | null,
+  defaultSentFolder: (accountId: string) => string | null, copyChanged: (accountId: string) => void) {
   const items = new Map<string, OutboxItem>()
   const byMutation = new Map<string, string>()
   const listeners = new Set<(change: OutboxChanged) => void>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const plans = new Map<string, Simulated>()
+  const copyFolders = new Map<string, string | null>()
   const wildcardItems = new Set<string>()
   const api = {
     onAccepted: undefined as ((item: OutboxItem) => void) | undefined,
@@ -2878,10 +2951,15 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
         id, draftId: input.draftId, accountId: input.accountId, senderEmailAddress: input.senderEmailAddress, messageId: `<mock-${id}@mock.invalid>`, subject: input.subject,
         recipients: input.recipients, recipientCount: input.recipientCount, state: 'queued',
         notBefore: new Date(now.getTime() + input.undoMs).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null,
-        firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null,
+        firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
         resolution: null, supersededBy: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
       }
       items.set(id, item)
+      if (input.copyFolder !== undefined) {
+        copyFolders.set(id, input.copyFolder)
+        item.copyStatus = input.copyFolder === null ? 'failed' : 'pending'
+        item.copyError = input.copyFolder === null ? 'noFolder' : null
+      }
       if (input.fromWildcard) wildcardItems.add(id)
       plans.set(id, input.simulate ?? { kind: 'accept' })
       byMutation.set(input.clientMutationId, id)
@@ -2892,7 +2970,8 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
     list(accountId: string | null, includeAll: boolean) {
       return [...items.values()]
         .filter((item) => (!accountId || item.accountId === accountId) &&
-          (includeAll || item.state === 'queued' || item.state === 'sending' || item.state === 'failed' || (item.state === 'unknown' && !item.resolution)))
+          (includeAll || item.state === 'queued' || item.state === 'sending' || item.state === 'failed' || (item.state === 'unknown' && !item.resolution)
+            || (item.state === 'accepted' && (item.copyStatus === 'failed' || item.copyStatus === 'pending'))))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
     },
     cancel(id: string) {
@@ -2914,6 +2993,7 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
       clearTimeout(timers.get(id))
       timers.delete(id)
       plans.delete(id)
+      copyFolders.delete(id)
       items.delete(id)
       for (const [mutation, itemId] of byMutation) if (itemId === id) byMutation.delete(mutation)
     },
@@ -2924,6 +3004,17 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
       begin(id)
       return item
     },
+    retryCopy(id: string) {
+      const item = api.require(id)
+      if (item.state !== 'accepted' || item.copyStatus !== 'failed') throw new MailxClientError({ code: 'conflict', message: '', field: null })
+      if (!copyFolders.get(id)) copyFolders.set(id, defaultSentFolder(item.accountId))
+      item.copyStatus = 'pending'
+      item.copyError = null
+      item.updatedAt = new Date().toISOString()
+      copyChanged(item.accountId)
+      scheduleCopy(item, false)
+      return item
+    },
     resolve(id: string, resolution: 'markSent' | 'resend') {
       const item = api.require(id)
       if (item.state !== 'unknown' || item.resolution) throw new MailxClientError({ code: 'conflict', message: '当前状态不需要确认。', field: null })
@@ -2932,12 +3023,14 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
         item.acceptedAt = new Date().toISOString()
         set(item, 'accepted')
         api.onAccepted?.(item)
+        scheduleCopy(item, false)
         return item
       }
       item.resolution = 'resent'
       const next = api.queue({
         clientMutationId: crypto.randomUUID(), draftId: item.draftId ?? '', accountId: item.accountId, senderEmailAddress: item.senderEmailAddress, subject: item.subject,
         recipients: item.recipients, recipientCount: item.recipientCount, fromWildcard: wildcardItems.has(item.id), undoMs: 0, simulate: { kind: 'accept' },
+        copyFolder: copyFolders.get(id),
       })
       next.messageId = item.messageId
       item.supersededBy = next.id
@@ -2954,6 +3047,7 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
         clearTimeout(timers.get(item.id))
         timers.delete(item.id)
         plans.delete(item.id)
+        copyFolders.delete(item.id)
         items.delete(item.id)
         wildcardItems.delete(item.id)
       }
@@ -2961,6 +3055,15 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
     },
   }
 
+  function scheduleCopy(item: OutboxItem, simulateFailure: boolean) {
+    if (item.copyStatus !== 'pending') return
+    timers.set(item.id, setTimeout(() => {
+      item.copyError = !copyFolders.get(item.id) ? 'noFolder' : simulateFailure ? 'serverRejected' : null
+      item.copyStatus = item.copyError ? 'failed' : 'written'
+      item.updatedAt = new Date().toISOString()
+      copyChanged(item.accountId)
+    }, stepMs))
+  }
   function announce(item: OutboxItem) {
     const change: OutboxChanged = {
       accountId: item.accountId, outboxId: item.id, draftId: item.draftId, state: item.state, attempts: item.attempts,
@@ -2976,8 +3079,9 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
   function begin(id: string) {
     const item = items.get(id)
     if (!item || item.state !== 'queued') return
-    if (!ownsSender(item)) {
-      item.error = { reason: 'accountChanged', smtpCode: null, text: null, rejected: [] }
+    const reason = senderIssue(item)
+    if (reason) {
+      item.error = { reason, smtpCode: null, text: null, rejected: [] }
       set(item, 'failed')
       api.onFailed?.(item)
       return
@@ -3013,6 +3117,7 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
       item.serverReply = { code: 250, text: 'mock: accepted (simulated, nothing was sent)' }
       set(item, 'accepted')
       api.onAccepted?.(item)
+      scheduleCopy(item, plan.kind === 'copyFailed')
     }, stepMs))
   }
   return api

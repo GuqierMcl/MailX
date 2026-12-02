@@ -1,4 +1,12 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let source = "src/trackpad/contacts.c";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).compile("mailx_touchpad");
+        for lib in ["hid", "comctl32", "user32"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "app_get_startup_status",
@@ -150,6 +158,9 @@ fn main() {
             "inline_image_preview",
             "identities_list",
             "identities_save",
+            "identities_save_smtp",
+            "identities_remove_smtp",
+            "identities_verify_smtp",
             "identities_save_primary",
             "identities_suggestions",
             "identities_dismiss_suggestion",
@@ -180,6 +191,7 @@ fn main() {
             "outbox_cancel",
             "outbox_delete_failed",
             "outbox_retry_now",
+            "outbox_retry_sent_copy",
             "outbox_resolve_unknown",
             "outbox_remove_local_copy",
             "composer_open",
