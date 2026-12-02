@@ -231,6 +231,10 @@ jobs:
           echo "tests=$tests"
           echo "tests=$tests" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+      - name: Replay Windows touchpad contacts with MSVC
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call scripts\test-windows-touchpad.cmd %RUNNER_ARCH%
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 20

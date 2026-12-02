@@ -1,3 +1,4 @@
+import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -68,7 +69,7 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 }
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
-export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: false, syncWindow: 'days30', detectActionItems: true }, false)
+export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
 export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'now' }, false)
 
 /** How long layout changes wait for a quieter moment before being written. */

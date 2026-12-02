@@ -146,6 +146,7 @@ fn main() {
         CloseBehavior,
         StartupView,
         GeneralSettings,
+        SwipeAction,
         MailSettings,
         AppSettings,
         SettingsPatch,

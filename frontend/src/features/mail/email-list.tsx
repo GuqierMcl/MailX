@@ -15,6 +15,7 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
+import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick } from './email-card'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
@@ -57,6 +58,7 @@ export type HistoryCoveragePrompt = {
 }
 
 type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'> & {
+  swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
   /** The account owning this folder or local archive, shown beside the title. */
@@ -212,7 +214,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -286,7 +288,7 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
       sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
-      moving={moving}
+      swipe={swipe} moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} onSelect={onSelect} onLoadMore={onLoadMore}
       selection={selection}
@@ -379,10 +381,11 @@ type VirtualRowsProps = {
   historyCoverage?: HistoryCoveragePrompt
   hasDateFilter?: boolean
   onDateGroup?: (group: SearchableDateGroup) => void
+  swipe?: InboxSwipe
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -414,6 +417,16 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
   // Old rows of the previous mailbox, and selection mode (whose header holds the
   // batch actions), offer no per-message menu.
   const menuDisabled = stale || Boolean(selection?.active)
+  const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
+  const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
+    ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
+      { onFlag, onArchive, canArchive, onDelete }, swipe.onReaderAction)
+    : undefined
+  useInboxSwipe(viewportRef, swipeEnabled, (id, side) => {
+    const index = rowIndexes.get(id)
+    const row = index === undefined ? undefined : rows[index]
+    return row && 'email' in row ? swipeAction(row.email, side) : undefined
+  })
   // The selected, the focused and the menu's row stay mounted however far they
   // scroll away, so the open message keeps its highlight, keyboard focus is never
   // dropped and the menu never loses its row.
@@ -567,7 +580,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
   return (
     <ScrollArea
       viewportRef={viewportRef}
-      className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]>div]:!block"
+      className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&_[data-slot=scroll-area-viewport]]:overscroll-x-contain [&_[data-slot=scroll-area-viewport]>div]:!block"
     >
       {searchHint && (
         <p ref={searchHintRef} className="px-4 pt-3 text-xs text-muted-foreground">
@@ -655,6 +668,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, li
                 verification={verification}
                 selectionMode={selection?.active ?? false}
                 picked={selection?.isSelected(email.id) ?? false}
+                swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
                 menuOpen={email.id === menuOpenId}
                 onSelect={(intent) => clickRow(email, intent)}
               />
