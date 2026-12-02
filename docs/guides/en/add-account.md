@@ -86,12 +86,19 @@ If Feishu or Lark hosts your company mailbox, choose **Feishu Mail (China)** or 
 
 For a company-hosted Exchange mailbox, choose **Exchange (self-hosted)**. Enter your email address and click **Find server**, or enter the server address from your administrator, then enter your login name (such as `DOMAIN\user`) and password. If you need a proxy, set it before clicking **Find server**.
 
+If the server certificate can't be verified (common with self-signed certificates), the login test also offers **View certificate**, and you can trust it for this account only. If the server only has an `http://` address, you can enter it; you'll be asked to confirm using no encryption before testing or saving.
+
 </details>
 
 <details>
 <summary><strong>Other mailboxes (Manual setup)</strong></summary>
 
 If your provider is not listed, choose **Manual setup** and enter the incoming (IMAP) and outgoing (SMTP) server addresses, ports and encryption settings provided by your mail service.
+
+- **Certificate can't be verified**: if testing the login or verifying the connection says the server certificate can't be verified, click **View certificate** to see who it was issued to, when it is valid and its fingerprint. If you're sure it is your mail server (you can check the fingerprint with your administrator), click **Trust this certificate**. MailX then accepts this one certificate for this account only, and asks again if it changes. If the certificate is revoked, badly signed or not meant for servers, the dialog says it has a serious problem; someone is more likely impersonating the server, and you have to tick a confirmation before you can trust it.
+- **Server without encryption**: you can set Connection security to **None** after confirming in a dialog. Your password and mail then travel in plain text, so others on the same network may see them. Only use it if the server really does not support encryption.
+
+Older versions of MailX can't read an account that uses no encryption or a trusted certificate.
 
 </details>
 

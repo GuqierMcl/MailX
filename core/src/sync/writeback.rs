@@ -35,9 +35,6 @@ const BATCH: usize = 200;
 /// Waits before the first and later retries of a failed round.
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const RETRY_CAP: Duration = Duration::from_secs(10 * 60);
-/// A change that kept failing this often is left alone until the next round
-/// that starts from a user action, instead of retrying every few minutes.
-const MAX_ATTEMPTS: u32 = 12;
 
 /// What one write-back round reports to the host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -345,7 +342,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         let changes: Vec<PendingChange> = service
             .pending_flag_changes(&id, BATCH)?
             .into_iter()
-            .filter(|change| change.attempts < MAX_ATTEMPTS)
+            .filter(|change| change.attempts < crate::storage::MAX_FLAG_ATTEMPTS)
             .collect();
         let (moves, moves_given_back) = service.claim_due_moves(&id, Utc::now())?;
         let (deletions, given_back) = service.claim_due_deletions(&id, Utc::now())?;
@@ -664,6 +661,8 @@ mod tests {
             select("\\Seen \\Flagged", 9, "READ-WRITE"),
             ("UID STORE 1".into(), "{tag} NO [CANNOT] nope\r\n".into()),
             ("UID STORE 2".into(), "{tag} OK done\r\n".into()),
+            // Asked what it holds, the server shows nothing: the message is gone.
+            ("UID FETCH 2 (UID FLAGS)".into(), "{tag} OK done\r\n".into()),
             stored(3, "+", "\\Seen", "\\Seen"),
         ])
         .await;

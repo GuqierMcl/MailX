@@ -23,7 +23,9 @@ pub(crate) mod ews;
 mod flag_changes;
 mod folders;
 pub(crate) mod image_cache;
-pub(crate) use flag_changes::{Flag, LocalChange, PendingChange};
+pub(crate) use flag_changes::{
+    Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
+};
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;
@@ -33,6 +35,7 @@ mod removal;
 pub(crate) mod search_index;
 pub(crate) mod signatures;
 pub(crate) mod summaries;
+pub(crate) mod templates;
 pub(crate) mod translations;
 
 pub(crate) struct Storage {
@@ -165,24 +168,29 @@ impl Storage {
             })
             .collect::<Result<_, AppError>>()?;
         let connection = |protocol: &str| -> Result<(ConnectionConfig, String), AppError> {
-            let (host,port,tls,username,auth) = self.db.query_row("SELECT host,port,tls,username,auth_profile_id FROM mail_connections WHERE account_id=?1 AND protocol=?2", params![id,protocol], |r| Ok((r.get(0)?,r.get(1)?,r.get::<_, String>(2)?,r.get(3)?,r.get(4)?)))?;
+            let (host,port,tls,username,auth,trusted_certificate) = self.db.query_row("SELECT host,port,tls,username,auth_profile_id,trusted_certificate FROM mail_connections WHERE account_id=?1 AND protocol=?2", params![id,protocol], |r| Ok((r.get(0)?,r.get(1)?,r.get::<_, String>(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
             Ok((
                 ConnectionConfig {
                     host,
                     port,
                     tls: decode(&format!("\"{tls}\""))?,
                     username,
+                    trusted_certificate,
                 },
                 auth,
             ))
         };
         let (mail_connection, authentication, imap_id, smtp_id) = if basic.10 == "ews" {
-            let (url, username, auth_id): (String, String, String) = self.db.query_row(
-                "SELECT url,username,auth_profile_id FROM ews_connections WHERE account_id=?1",
+            let (url, username, auth_id, trusted_certificate): (String, String, String, Option<String>) = self.db.query_row(
+                "SELECT url,username,auth_profile_id,trusted_certificate FROM ews_connections WHERE account_id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
-            let config = EwsConnectionConfig { url, username };
+            let config = EwsConnectionConfig {
+                url,
+                username,
+                trusted_certificate,
+            };
             let profile = profiles
                 .iter()
                 .find(|p| p.id == auth_id && p.oauth.is_none())
@@ -440,11 +448,11 @@ impl Storage {
                     ("imap", imap, account.authentication.receive().id),
                     ("smtp", smtp, account.authentication.submit().id),
                 ] {
-                    tx.execute("INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id) VALUES (?1,?2,?3,?4,?5,?6,?7)",params![account.id,protocol,config.host,config.port,enum_name(&config.tls)?,config.username,auth_id])?;
+                    tx.execute("INSERT INTO mail_connections(account_id,protocol,host,port,tls,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![account.id,protocol,config.host,config.port,enum_name(&config.tls)?,config.username,auth_id,config.trusted_certificate])?;
                 }
             }
             MailConnection::Ews { ews, .. } => {
-                tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id) VALUES (?1,?2,?3,?4)",params![account.id,ews.url,ews.username,account.authentication.receive().id])?;
+                tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
             }
         }
         tx.execute(

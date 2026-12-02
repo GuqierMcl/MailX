@@ -69,6 +69,7 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
         super::MailConnection::ImapSmtp { imap, smtp } => DraftConnectionPlan::ImapSmtp {
             route,
             imap: ImapLogin {
+                trusted_certificate: imap.certificate_pin(),
                 host: imap.host,
                 port: imap.port,
                 tls: imap.tls,
@@ -76,6 +77,7 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
                 credential: crate::imap::ProtocolCredential::Password(receive_password),
             },
             smtp: SmtpLogin {
+                trusted_certificate: smtp.certificate_pin(),
                 host: smtp.host,
                 port: smtp.port,
                 tls: smtp.tls,
@@ -85,8 +87,11 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
         },
         super::MailConnection::Ews { ews, .. } => DraftConnectionPlan::Ews {
             route,
-            endpoint: crate::ews::Endpoint::parse(&ews.url)
-                .map_err(|_| AppError::validation("ews.url"))?,
+            endpoint: crate::ews::Endpoint::configured(
+                &ews.url,
+                ews.trusted_certificate.as_deref(),
+            )
+            .map_err(|_| AppError::validation("ews.url"))?,
             user: ews.username,
             password: receive_password,
         },

@@ -109,8 +109,11 @@ impl AccountService {
         route.image_proxy_dns = false;
         Ok(Some(EwsPlan {
             mailbox_source_id: account.mailbox_source_id.clone(),
-            endpoint: crate::ews::Endpoint::parse(&ews.url)
-                .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?,
+            endpoint: crate::ews::Endpoint::configured(
+                &ews.url,
+                ews.trusted_certificate.as_deref(),
+            )
+            .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?,
             user: ews.username.clone(),
             password,
             route,
@@ -158,6 +161,7 @@ impl AccountService {
                 tls: imap.tls,
                 username: imap.username.clone(),
                 credential,
+                trusted_certificate: imap.certificate_pin(),
             },
             route,
         })
@@ -191,6 +195,7 @@ impl AccountService {
                 tls: smtp.tls,
                 username: smtp.username.clone(),
                 credential,
+                trusted_certificate: smtp.certificate_pin(),
             },
             route,
             sender_address: account.email_address.clone(),

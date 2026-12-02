@@ -1,6 +1,6 @@
 {
   "name": "mailx",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "description": "MailX workspace entrypoint",
   "license": "Apache-2.0",
@@ -46,6 +46,8 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:clippy": "bun scripts/mcp-sidecar.mjs --placeholder && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "rust:test": "bun scripts/mcp-sidecar.mjs --placeholder && cargo test --workspace --locked",
+    "rust:test:ci": "bun scripts/mcp-sidecar.mjs --placeholder && cargo nextest run --workspace --locked --profile ci",
+    "rust:test:platform": "bun scripts/mcp-sidecar.mjs --placeholder && cargo nextest run --workspace --locked --profile ci-platform",
     "check": "bun run version:check && bun run version:test && bun run i18n:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
   },
   "devDependencies": {

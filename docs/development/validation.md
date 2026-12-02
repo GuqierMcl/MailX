@@ -31,6 +31,10 @@
 | 无 IDLE / CONDSTORE 的服务端 | 降级轮询与 UID 对账仍正确 |
 | 代理断开、DNS 探测、双账号同时同步 | 代理账号不直连，直连账号不走代理 |
 | 无效证书、STARTTLS 被移除 | 拒绝认证，不降级明文 |
+| 系统拒绝的证书（主机名不符、自签名） | 返回 `certificate` 与证书摘要；信任后只接受同一指纹，换证书再次拒绝；取消信任后不经会话恢复放行 |
+| 已吊销、签名无效或用途不符的证书 | 弹窗标明严重问题，未勾选确认前不能信任 |
+| 自建 Exchange 证书被拒、`http` 地址 | 与 IMAP / SMTP 同一信任规则，NTLM 绑定实际证书；`http` 必须先确认，自动发现只用严格 HTTPS |
+| 用户选择不加密 | 必须先确认；只在该协议明文连接，不发 STARTTLS；不作为 TLS 失败的回退 |
 | OAuth 过期、刷新撤销、并发刷新 | 单次刷新或 needsAuth，无凭证输出 |
 | 中文 / 多字符集、畸形 MIME、深层 multipart | 可读或结构化错误，不崩溃 / 无界分配 |
 | 正文 script / CSS URL / SVG / 表单 / 导航 | 无执行、默认无外部请求、无 IPC |
@@ -119,7 +123,13 @@ CI、手动 Linux 打包检查与 Release 共用 `scripts/install-linux-build-de
 
 - 官网：构建所用的文件有变化时运行 `version:check`、`site:check` 与 `site:build`，计入 `CI result`；没有变化时跳过。只改官网时不运行下面的应用检查。
 - Ubuntu：`version:check`、`i18n:check`、`typecheck`、`lint`、`frontend:test` 与前端 `build`。
-- Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：前端构建后运行 `rust:clippy`（`-D warnings`）与 `rust:test`；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖。
+- Ubuntu、macOS、Windows（x64）与 Windows 11（ARM64）：运行 `rust:clippy`（`-D warnings`）；Ubuntu 另外运行 `rust:fmt` 与 `types:check`。Linux 任务安装 WebKitGTK、libdbus 等 Tauri 与 Secret Service 依赖，并用 mold 链接。
+- Rust 测试：推送到 main 时四个平台都在前端构建后运行完整的 `rust:test:ci`。PR 上 Ubuntu 运行完整测试，Windows（x64）只运行平台相关测试（`rust:test:platform`），macOS 与 Windows 11（ARM64）只运行 clippy，用占位前端目录省去前端安装和构建。PR 改到平台相关代码时四个平台都运行完整测试：`desktop`、`mcp-server`、`mcp-bridge`，core 的 `settings`、`storage`、`tools/attachments`，依赖、工具链、nextest 配置、`package.json` 与 CI 配置，以及改动前后含平台条件编译（`cfg(windows)`、`cfg(target_os = ...)` 等）的 Rust 文件。判定由基准提交上的 `scripts/check-change-scope.mjs` 完成，出错时按需要完整测试处理。
+- 草稿 PR 不运行检查，`CI result` 直接通过；转为可审阅时重新运行。
+
+PR 上只编译不测试的平台，测试失败要到合入 main 后才会发现；此时 main 的 `CI result` 失败，发版工作流会拒绝该提交，需追加修复。`rust:test:platform` 的范围定义在 `.config/nextest.toml` 的 `ci-platform` 档，与 `scripts/lib/change-scope.mjs` 的 `PLATFORM` 路径同步维护：发现只在某个平台失败的测试不在其中时，把相应模块加进两处。
+
+`rust:test:ci` 用 [cargo-nextest](https://nexte.st/) 运行与 `rust:test` 相同的测试，配置在 `.config/nextest.toml` 的 `ci` 档：每个测试单独进程、失败后继续跑完、超过 30 秒标记为慢测试、超过 5 分钟判为失败，结束时列出慢测试。仓库没有文档测试，nextest 不运行文档测试不影响覆盖。依赖在开发与测试构建中也按 `opt-level = 2` 编译（`.cargo/config.toml`），工作区自身的 crate 不优化。Rust 缓存只在推送到 main 时保存，PR 只读取；缓存键包含 `.cargo/config.toml` 的哈希，改动构建档后不会复用旧设置编译的产物；版本号变化不影响缓存。缓存失效后的首次冷编译在 Windows 上要 40 多分钟，任务上限为 60 分钟。
 
 `.github/workflows/linux-appimage.yml` 通过 `workflow_dispatch` 手动触发，在各自原生的 Ubuntu 24.04 runner 上构建无更新签名的 x64 和 ARM64 AppImage、DEB、RPM。检查安装包架构及主程序和 `mailx-mcp` 的 ELF 架构，并在干净的同架构 Ubuntu 容器中用 APT 安装 DEB。RPM 的安装和启动在目标发行版上验证。
 
@@ -160,7 +170,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
 - 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
-- 空目录搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。同一只读 EXAMINE 明确报告 `0 EXISTS` 后，合法的显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都允许完成空目录同步，计数回退应提交已知的零计数。覆盖遗漏 EXISTS、非零 EXISTS、搜索中出现非零 EXISTS 或 UIDVALIDITY 变化、tag 不匹配及命令拒绝，确认缺省 SEARCH 在这些场景不会被当作空结果或触发缓存删除。显式返回匹配 UID 的常规搜索仍能继续同步。
+- 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
 - FLAGS 响应不完整：用脚本化 IMAP 服务让 `UID FETCH` 返回 tagged OK 并漏回部分请求的 UID。分别模拟重新搜索确认消失、仍存在且较小批次重试成功、仍存在且重试后仍缺少 FLAGS。确认只移除完整搜索确认消失的邮件，成功重试后应用新状态，始终缺失时保留旧缓存、继续同步其他邮件并报告可重试的 `flagsIncomplete`。目录和账号的成功时间不因未完成的标志同步推进，后续轮次能继续重试。定向搜索被拒绝、中断或只返回 tagged OK 时保留漏回邮件的本地记录。
 - `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算。
 - `core/src/imap/body/`：EXAMINE 与 BODY.PEEK，只接受完整匹配完成响应；超限 literal 在预分配前拒绝，累计 payload 与控制数据预算，截断 / 重复 / 错误 UID / 超时拒绝。
@@ -186,7 +196,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 ### 本地诊断日志
 
 - 在打包版本中用临时 `MAILX_DATA_DIR` 启动，分别触发受控的邮件核心启动失败与同步失败，再恢复服务。检查该目录下 `logs/diagnostics.jsonl` 的启动事件、错误码、同步重试和恢复顺序，确认重启后仍可读取之前的日志。
-- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据以及 FETCH 漏回标志。检查日志只记录命令类别、协议状态和有限计数，能区分空结果、缺失数据与重试结果。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
+- 在脚本化 IMAP 会话中分别模拟明确的空目录、省略 SEARCH 数据以及 FETCH 漏回标志。检查日志只记录命令类别、协议状态和有限计数，能区分已确认的空目录（`empty_from_selection`）、省略 SEARCH 数据的无匹配（`empty_without_data`）、缺失数据与重试结果。把合成地址、目录名、UID、凭据、邮件文本和服务器原文作为检测样本，确认它们不出现在日志中。
 - 持锁 panic 后仍可使用：自动测试 `accounts::lock_tests` 覆盖持有服务锁时 panic 且事务未结束的情况，之后的调用应正常返回、事务已回滚。新增对服务锁的访问须经 `lock_service`，不直接调用 `lock()`。
 - 附加功能出错不影响阅读：在开发构建中让日期与待办识别、引用折叠或日历邀请解析抛出 panic，打开邮件后正文、信头和附件照常显示，只少了对应功能；让摘要、日程与待办条或验证码条在渲染时抛错，或让翻译、摘要、验证码的数据钩子抛错，确认只有该部分消失，邮件列表和正文不受影响。检查日志里分别有 `panic`（只有源码位置，不含消息和邮件文字）和 `ui_failure`（只有区域名）事件。
 - 用临时目录触发轮转，检查当前文件和最多四个历史文件各不超过 1 MiB，最旧文件按顺序淘汰。模拟目录或文件不可写，确认邮件功能仍可使用。
@@ -270,6 +280,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 - 主窗口关闭默认询问，复选框初始未勾选；取消后仍可继续使用并再次询问；记住“后台”后主窗口隐藏、进程存活、再次启动恢复原窗口、`Alt+F4` / `Cmd+W` 不再询问；明确退出（含 `Cmd+Q`）真正结束进程。
 - 托盘：Windows 通知区域溢出区、Explorer 重启、左键恢复、右键各菜单项与多屏恢复；Linux KDE X11 / Wayland、GNOME 有 / 无 AppIndicator、运行中禁用扩展、锁屏期间丢失托盘宿主及解锁恢复、Wayland 请求激活是否被允许；macOS 菜单栏 template 在深浅系统外观下的表现、Dock / Finder 原生重开、全屏 / 多桌面与睡眠恢复。
+- 记住“后台”并开启“后台运行时释放界面内存”后关闭主窗口：分别从桌面快捷方式 / 开始菜单再次启动、托盘和通知恢复，反复几次窗口都能显示且可操作，任务栏点击有响应，`msedgewebview2.exe` 进程数不持续增加（Windows 上再次启动由单实例消息转交给已运行的进程）。
 - 写信窗口保存失败提示、多窗口取消退出、长时间 SMTP 事务与退出超时、系统关机 / 注销。
 - 登录自启动：新安装与旧配置升级都默认关闭，安装 / 升级 / 普通启动不创建系统启动项；开启后注销再登录正常打开，关闭后不再启动。
 - 静默启动：开启后注销登录，主窗口不闪现；Dock / 托盘、快捷方式与通知可恢复；手动打开和主动更新重启始终显示窗口；关闭自启动后静默开关置灰并保留选择。
@@ -393,6 +404,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 - 各服务商是否自动保存已发送副本、本机副本与服务器副本的交接时机；发送成功后约 10 秒的同步唤醒单独确认。
 - 富文本在真实邮件客户端中的呈现：空段、嵌套列表、引用、链接、标题、对齐、颜色与高亮；跨应用粘贴与长正文滚动。
 - 写草稿：断网编辑、进程退出、磁盘满时可恢复或明确未保存；`draftLocked` 只读；冲突重载并提示。
+- 发信模板：自动测试覆盖按类型的默认模板（回复全部跟随回复）与账号覆盖、建草稿时套用、切换时只替换签名与引用以上的内容、新邮件主题跟随规则、模板图片按草稿复制、只套了模板未改动的新草稿视为空白、存为模板，以及前端与核心未改动指纹的共享向量。实机另需确认：新建 / 回复 / 回复全部 / 转发各自带入正确模板；改过正文后切换模板先弹确认；签名与引用原文位置不变；含图片的模板发出后收件端显示正常；只套了模板就关闭不留草稿。
 
 ## 15. 删除、归档与批量处理
 
@@ -507,11 +519,12 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 ## 19. 应用图标未读角标
 
-规则见[应用接口](../contracts/app-api.md#应用图标未读角标)。自动测试覆盖核心计数、`badge` 设置的默认值与校验、桌面多次触发合并、系统调用失败重试与设置页平台可见性。真机检查：
+规则见[应用接口](../contracts/app-api.md#应用图标未读角标)。自动测试覆盖核心计数、`badge` 设置与 `notifications.trayFlash` 的默认值与校验、桌面多次触发合并、系统调用失败重试、Windows 叠加图标与托盘蓝点的绘制，以及设置页平台可见性。真机检查：
 
 - macOS 打包版本：Dock 数字随新邮件、已读、归档、删除与撤销更新，主窗口隐藏后仍更新；为 0 时角标消失；关闭开关或取消计入某账号后数字随之变化。
 - Linux：系统缺少 `libunity` 时静默不显示；Ubuntu Dock、GNOME + Dash to Dock 与 KDE Plasma 上是否实际显示数字；确认安装包中的 `.desktop` 名称与运行时一致。
-- Windows：设置页不显示该分组，已保存的设置不受影响。
+- Windows 打包版本：任务栏按钮叠加图标显示 1–9 与“9+”，为 0 时消失；主窗口隐藏到托盘再打开、后台节能模式释放后重新打开窗口，叠加图标都会恢复；托盘图标有未读时出现蓝点，悬停提示显示未读数并随界面语言切换；关闭角标开关后叠加图标与蓝点都消失。在 Windows 10 与 Windows 11、浅色与深色任务栏、100% 与 200% 缩放下检查清晰度，并记录任务栏使用小按钮或关闭“在任务栏应用上显示角标”时的表现。
+- Windows 托盘图标闪烁：默认关闭；开启后主窗口不在前台时收到新邮件开始闪烁，主窗口在前台时不闪；点击托盘图标、点击通知或切回主窗口后停止；在别处读完使未读为 0、关闭该开关或通知总开关时停止；静音账号的新邮件不闪。另需确认托盘图标收在溢出区时的表现，以及 Explorer 重启后蓝点与闪烁是否恢复。
 
 <a id="batch-mail-actions"></a>
 <a id="oauth-foundation"></a>

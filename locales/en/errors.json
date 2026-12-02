@@ -25,6 +25,7 @@
   "network": "The network connection failed. Try again later.",
   "proxy": "The proxy connection failed. Check proxy settings.",
   "tls": "Could not establish a secure connection. Check server encryption settings.",
+  "certificate": "The mail server's certificate can't be verified. Verify the connection in account settings to view it and decide whether to trust it.",
   "timeout": "The connection timed out. Try again later.",
   "protocol": "The mail server returned an unrecognized response.",
   "flagsIncomplete": "Some message statuses could not be updated yet.",

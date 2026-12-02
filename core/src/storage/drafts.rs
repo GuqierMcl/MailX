@@ -13,7 +13,7 @@ use crate::{
 
 const COLUMNS: &str = "id, account_id, kind, source_email_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body_text, in_reply_to, references_header, created_at,
-    updated_at, revision, body_html, origin";
+    updated_at, revision, body_html, origin, template_id, untouched_fingerprint";
 
 /// Everything a new row needs besides the content.
 pub(crate) struct NewDraft<'a> {
@@ -28,6 +28,8 @@ pub(crate) struct NewDraft<'a> {
     pub now: &'a str,
     pub client_mutation_id: &'a str,
     pub canonical: &'a str,
+    pub template_id: Option<&'a str>,
+    pub untouched_fingerprint: Option<&'a str>,
 }
 
 fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
@@ -49,6 +51,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
         .get::<_, Option<String>>(14)?
         .unwrap_or_else(|| plain_text_to_html(&body));
     let origin: String = row.get(15)?;
+    let template_id: Option<String> = row.get(16)?;
+    let untouched_fingerprint: Option<String> = row.get(17)?;
     Ok((|| {
         Ok(Draft {
             id,
@@ -70,6 +74,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
             attachments: Vec::new(),
             origin: DraftOrigin::parse(&origin)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+            template_id,
+            untouched_fingerprint,
         })
     })())
 }
@@ -143,8 +149,9 @@ impl Storage {
             "INSERT INTO drafts (id, account_id, kind, source_email_id, to_addresses,
                 cc_addresses, bcc_addresses, subject, body_text, in_reply_to,
                 references_header, created_at, updated_at, revision, client_mutation_id,
-                create_canonical, body_html, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16)",
+                create_canonical, body_html, origin, template_id, untouched_fingerprint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16,
+                ?17, ?18)",
             params![
                 draft.id,
                 draft.account_id,
@@ -162,6 +169,8 @@ impl Storage {
                 draft.canonical,
                 draft.content.body_html,
                 draft.origin.as_str(),
+                draft.template_id,
+                draft.untouched_fingerprint,
             ],
         )?;
         for attachment in attachments {
@@ -205,7 +214,7 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(16)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>(18)?)),
             )
             .optional()?;
         found
@@ -399,6 +408,54 @@ impl Storage {
         policy: crate::AttachmentPolicy,
         now: &str,
     ) -> Result<Draft, AppError> {
+        self.replace_draft_body(
+            id,
+            expected_revision,
+            content,
+            added_images,
+            policy,
+            now,
+            None,
+        )
+    }
+
+    /// Replaces the subject and body for a template switch, adds the
+    /// template's images and records the new template stamp, in one
+    /// compare-and-swap transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_draft_template(
+        &mut self,
+        id: &str,
+        expected_revision: u32,
+        content: &DraftContent,
+        added_images: &[NewAttachment<'_>],
+        policy: crate::AttachmentPolicy,
+        now: &str,
+        template_id: Option<&str>,
+        untouched_fingerprint: &str,
+    ) -> Result<Draft, AppError> {
+        self.replace_draft_body(
+            id,
+            expected_revision,
+            content,
+            added_images,
+            policy,
+            now,
+            Some((template_id, untouched_fingerprint)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn replace_draft_body(
+        &mut self,
+        id: &str,
+        expected_revision: u32,
+        content: &DraftContent,
+        added_images: &[NewAttachment<'_>],
+        policy: crate::AttachmentPolicy,
+        now: &str,
+        template: Option<(Option<&str>, &str)>,
+    ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
             .query_row("SELECT revision FROM drafts WHERE id = ?1", [id], |r| {
@@ -417,6 +474,13 @@ impl Storage {
              WHERE id = ?1",
             params![id, content.body_html, content.body_text, now, next],
         )?;
+        if let Some((template_id, fingerprint)) = template {
+            tx.execute(
+                "UPDATE drafts SET subject = ?2, template_id = ?3, untouched_fingerprint = ?4
+                 WHERE id = ?1",
+                params![id, content.subject, template_id, fingerprint],
+            )?;
+        }
         // Drop inline images no longer referenced in the updated HTML.
         let referenced = crate::drafts::body::referenced_cids(&content.body_html);
         let stale: Vec<String> = {
@@ -480,10 +544,13 @@ impl Storage {
         self.get_draft(id)
     }
 
+    /// Deletes the draft and its failed and canceled sends in one transaction.
     pub(crate) fn draft_delete(&self, id: &str) -> Result<(), AppError> {
-        if self.db.execute("DELETE FROM drafts WHERE id = ?1", [id])? == 0 {
+        let tx = self.db.unchecked_transaction()?;
+        if !super::outbox::delete_draft_and_dead_sends(&tx, id)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        tx.commit()?;
         Ok(())
     }
 

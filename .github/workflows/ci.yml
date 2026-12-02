@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # The defaults, plus a draft becoming ready, since drafts are not checked.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -26,7 +28,13 @@ jobs:
   #              checks run, the application's do not;
   #   - release: only a version bump written by `version:bump` / `version:set`
   #              plus CHANGELOG.md, checked by the light release job below;
-  #   - code:    everything else, the full suite.
+  #   - draft:   a draft pull request; nothing runs until it is ready for review;
+  #   - code:    everything else.
+  # `platform` decides how much of the Rust suite a code change runs off Linux.
+  # Pushes to main always run all of it on every platform. A pull request runs it
+  # all on Linux; elsewhere it only compiles (clippy) and Windows x64 also runs
+  # the platform-specific tests, unless it touches platform code (see `PLATFORM`
+  # in scripts/lib/change-scope.mjs), when it runs everything everywhere.
   # `website` is separate: the website is checked whenever something it is built
   # from changed. A push to main is `release` or `site` only on top of a commit
   # whose CI result already passed: the application is then identical to a fully
@@ -41,6 +49,7 @@ jobs:
     outputs:
       kind: ${{ steps.filter.outputs.kind }}
       website: ${{ steps.filter.outputs.website }}
+      platform: ${{ steps.filter.outputs.platform }}
       code: ${{ steps.filter.outputs.kind == 'code' }}
     steps:
       - uses: actions/checkout@v7
@@ -52,6 +61,7 @@ jobs:
       - id: filter
         env:
           EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
@@ -61,9 +71,10 @@ jobs:
           # how it is judged. A missing classifier or any error runs everything.
           kind=code
           website=true
+          platform=true
           finish() {
-            echo "kind=$kind  website=$website"
-            { echo "kind=$kind"; echo "website=$website"; } >> "$GITHUB_OUTPUT"
+            echo "kind=$kind  website=$website  platform=$platform"
+            { echo "kind=$kind"; echo "website=$website"; echo "platform=$platform"; } >> "$GITHUB_OUTPUT"
             exit 0
           }
           base_scripts="$RUNNER_TEMP/base/scripts"
@@ -79,9 +90,18 @@ jobs:
             echo "$scope"
             if grep -qx 'website=false' <<< "$scope"; then website=false; fi
           }
+          if [ "$EVENT" = "pull_request" ] && [ "$DRAFT" = "true" ]; then
+            kind=draft
+            website=false
+            finish
+          fi
           if [ "$EVENT" = "pull_request" ]; then
             git worktree add --detach "$RUNNER_TEMP/base" "$BASE" || finish
-            read_scope "$BASE...$HEAD" || true
+            # Only a classifier that answers `platform=false` narrows the Rust
+            # checks; an older one without the line, or an error, keeps them all.
+            if read_scope "$BASE...$HEAD" && grep -qx 'platform=false' <<< "$scope"; then
+              platform=false
+            fi
             if grep -qx 'scope=docs' <<< "$scope"; then
               kind=docs
             elif grep -qx 'scope=site' <<< "$scope"; then
@@ -188,10 +208,28 @@ jobs:
       matrix:
         # The macOS runner matches the release build's, so tests use the same SDK.
         # windows-11-arm is a Windows 11 client on ARM64, ahead of ARM64 installers.
-        os: [ubuntu-24.04, macos-26, windows-2025, windows-11-arm]
+        # `pr` is what a pull request that touches no platform code runs there:
+        # `all` tests, the `platform` tests only, or `none` (clippy only).
+        include:
+          - { os: ubuntu-24.04, pr: all }
+          - { os: macos-26, pr: none }
+          - { os: windows-2025, pr: platform }
+          - { os: windows-11-arm, pr: none }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # A cold Rust cache (new build settings) took 43 minutes on Windows x64;
+    # a warm one a fraction of that.
+    timeout-minutes: 60
     steps:
+      - name: Choose the tests
+        id: plan
+        shell: bash
+        env:
+          PLATFORM: ${{ needs.changes.outputs.platform }}
+          PR: ${{ matrix.pr }}
+        run: |
+          if [ "$PLATFORM" = "false" ]; then tests=$PR; else tests=all; fi
+          echo "tests=$tests"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -201,14 +239,39 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
-          # Keep native artifacts from different Ubuntu releases separate.
-          key: ${{ matrix.os }}
+          # Keep native artifacts from different Ubuntu releases separate. The
+          # action's own key hashes only the dependencies, so a change to the
+          # build profiles in .cargo/config.toml would restore artifacts built
+          # with the old settings and never save new ones. Cargo.toml is left
+          # out: every version bump changes it.
+          key: ${{ matrix.os }}-${{ hashFiles('.cargo/config.toml') }}
+          # Pull requests restore main's cache but never save their own, so
+          # short-lived branches do not push main's entries out of the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # mold links the large test binaries several times faster than the default linker.
+      - uses: rui314/setup-mold@v1
+        if: runner.os == 'Linux'
+      - uses: taiki-e/install-action@v2
+        if: steps.plan.outputs.tests != 'none'
+        with:
+          tool: cargo-nextest
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+          # Windows runners put the workspace on C: or D:. The cache stores Bun's
+          # path relative to the workspace, so a cache saved on one drive
+          # restores Bun to the other and setup-bun cannot find bun.exe.
+          no-cache: ${{ runner.os == 'Windows' }}
+      # Tauri checks frontendDist at compile time. Tests need the real frontend;
+      # clippy only needs the directory, which saves installing and building it.
       - run: bun install --frozen-lockfile
-      # Tauri checks frontendDist at compile time.
+        if: steps.plan.outputs.tests != 'none'
       - run: bun run build
+        if: steps.plan.outputs.tests != 'none'
+      - name: Placeholder frontend
+        if: steps.plan.outputs.tests == 'none'
+        shell: bash
+        run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - name: Formatting
         if: runner.os == 'Linux'
         run: bun run rust:fmt
@@ -216,7 +279,19 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run types:check
       - run: bun run rust:clippy
-      - run: bun run rust:test
+      # nextest runs every test in its own process across all test binaries and
+      # prints the slowest ones; the workspace has no doctests to run separately.
+      - run: bun run rust:test:ci
+        if: steps.plan.outputs.tests == 'all'
+        env: &test-env
+          # Tests create many SQLite databases in the temporary directory. On
+          # Windows it sits on the system disk, which syncs writes far slower
+          # than the disk holding the workspace and runner.temp.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+      - run: bun run rust:test:platform
+        if: steps.plan.outputs.tests == 'platform'
+        env: *test-env
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three
@@ -226,6 +301,7 @@ jobs:
   #   - a release PR: the release checks must have passed, the rest skipped;
   #   - website only: the website checks must have passed, the rest skipped;
   #   - documentation only: everything must have been skipped (or passed);
+  #   - a draft: everything must have been skipped;
   #   - whatever the kind, a website that had to be built must have passed;
   #   - anything failed or was cancelled, or change detection broke: fail.
   result:
@@ -288,6 +364,10 @@ jobs:
               ;;
             docs | site)
               settled "$RELEASE" "$FRONTEND" "$RUST"
+              ;;
+            draft)
+              settled "$RELEASE" "$FRONTEND" "$RUST"
+              echo "::notice::Draft pull request: checks run once it is ready for review."
               ;;
             *)
               echo "::error::Unexpected change detection output '$KIND'."

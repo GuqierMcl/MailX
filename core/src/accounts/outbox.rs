@@ -383,6 +383,12 @@ impl AccountService {
         self.storage.cancel_queued(id, now)
     }
 
+    /// Deletes a failed item and the draft behind it.
+    pub(crate) fn outbox_delete_failed(&self, id: &str) -> Result<Option<DraftChanged>, AppError> {
+        validate_uuid(id, "outboxId")?;
+        self.storage.delete_failed(id)
+    }
+
     /// Removes a local Sent copy; `email_id` is its `local-sent:` id.
     pub(crate) fn remove_local_copy(
         &self,

@@ -1,6 +1,7 @@
 //! The unread number on the app icon: the Dock on macOS, the launcher on
 //! Linux (through the Unity launcher API, where the desktop supports it).
-//! Windows has no badge count; there the module does nothing.
+//! Windows has no badge count: there the number is drawn into a taskbar
+//! overlay icon on the main window, and the tray icon gets a dot.
 //!
 //! The number is the core's (`MailxCore::badge_count`), recomputed in the
 //! background after events that can change unread counts, so it stays right
@@ -8,26 +9,40 @@
 //! only called when the number changes.
 
 /// Whether this platform can show a number on the app icon.
-pub(crate) const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+pub(crate) const SUPPORTED: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 /// Starts the background updater; also run once the core is ready.
 pub(crate) fn setup(app: &tauri::AppHandle) {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     imp::setup(app);
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let _ = app;
 }
 
 /// Asks for the number to be recomputed soon. Cheap; call it after anything
 /// that may change unread counts or the badge settings.
 pub(crate) fn refresh(app: &tauri::AppHandle) {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     imp::refresh(app);
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let _ = app;
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Lays the last number over the main window's taskbar button again. Windows
+/// ties the overlay to the button, which goes away while the window is hidden
+/// or released, so this runs whenever the main window comes to the front.
+pub(crate) fn reapply(app: &tauri::AppHandle) {
+    #[cfg(target_os = "windows")]
+    imp::reapply_overlay(app);
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod imp {
     use std::sync::Arc;
     use std::time::Duration;
@@ -36,7 +51,7 @@ mod imp {
     use tokio::sync::Notify;
 
     use crate::state::DesktopState;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     use crate::window_chrome::MAIN_WINDOW;
 
     /// How long a burst of changes (a sync round, a batch of marks) settles
@@ -50,6 +65,8 @@ mod imp {
     pub(super) fn setup(app: &AppHandle) {
         let wake = Arc::new(Notify::new());
         app.manage(BadgeState { wake: wake.clone() });
+        #[cfg(target_os = "windows")]
+        app.manage(Overlay::default());
         let compute_app = app.clone();
         let apply_app = app.clone();
         tauri::async_runtime::spawn(super::run(
@@ -107,6 +124,45 @@ mod imp {
             .is_some_and(|window| window.set_badge_count(count).is_ok())
     }
 
+    /// The number Windows should show, kept for when the main window (and
+    /// with it the taskbar button) comes back.
+    #[cfg(target_os = "windows")]
+    #[derive(Default)]
+    struct Overlay(std::sync::atomic::AtomicU32);
+
+    /// Stores the number, then updates the tray dot and, when the main window
+    /// exists, the taskbar overlay. Reports whether the overlay was set, so
+    /// with no window the same number is tried again on the next refresh;
+    /// `reapply_overlay` also catches up whenever the window is shown.
+    #[cfg(target_os = "windows")]
+    async fn apply_badge(app: &AppHandle, count: Option<i64>) -> bool {
+        let count = count.map_or(0, |value| u32::try_from(value).unwrap_or(u32::MAX));
+        app.state::<Overlay>()
+            .0
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+        crate::tray::set_unread(app, count);
+        reapply_overlay(app)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn reapply_overlay(app: &AppHandle) -> bool {
+        let Some(overlay) = app.try_state::<Overlay>() else {
+            return false;
+        };
+        let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+            return false;
+        };
+        let count = overlay.0.load(std::sync::atomic::Ordering::SeqCst);
+        let image = crate::unread_icons::overlay(count).map(|pixels| {
+            tauri::image::Image::new_owned(
+                pixels,
+                crate::unread_icons::SIZE,
+                crate::unread_icons::SIZE,
+            )
+        });
+        window.set_overlay_icon(image).is_ok()
+    }
+
     pub(super) fn refresh(app: &AppHandle) {
         if let Some(state) = app.try_state::<BadgeState>() {
             state.wake.notify_one();
@@ -126,11 +182,11 @@ mod imp {
 }
 
 /// What the icon shows, so an unchanged number costs no system call.
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[derive(Default)]
 struct Shown(Option<u32>);
 
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 impl Shown {
     /// The badge to set for `count` (`None` clears it), or nothing when the
     /// icon already shows that number.
@@ -142,7 +198,7 @@ impl Shown {
 /// Waits for a wake-up, lets the burst settle for `settle`, reads the number
 /// and applies it if it changed. A wake-up during the work is kept and runs
 /// the loop once more, so no change is missed.
-#[cfg(any(test, target_os = "macos", target_os = "linux"))]
+#[cfg(any(test, target_os = "macos", target_os = "linux", target_os = "windows"))]
 async fn run<C, F, A, AF>(
     wake: std::sync::Arc<tokio::sync::Notify>,
     settle: std::time::Duration,

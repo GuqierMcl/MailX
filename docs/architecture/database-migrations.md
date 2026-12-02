@@ -141,6 +141,20 @@ frontend/src/features/startup/
 
 `0042_message_moves.sql` 新建 `message_moves`，记录用户请求、尚未在服务器上完成的移动（源位置、目标文件夹、首次执行前读取的目标 UIDVALIDITY / UIDNEXT、撤销期限与重试次数），不改已有表与数据。外键引用 `messages(id)`、`accounts(id)` 与源、目标 `folders(id)`，均级联删除。行为见[移动邮件到文件夹](mail-move.md)。
 
+### 不加密连接与信任证书
+
+`0043_connection_security.sql` 重建 `mail_connections`：`tls` 的取值增加 `none`，新增可空的 `trusted_certificate`（64 位小写十六进制，`tls = 'none'` 时必须为空）。SQLite 不能原地修改 CHECK 约束，因此先建新表、原样复制全部行再替换；已有连接的值不变，新列为空。没有其他表引用 `mail_connections`。旧版本读不了使用 `none` 或信任证书的账号；只用 TLS 且未信任证书的账号不受影响。行为见[网络与安全](network-security.md)。
+
+### 自建 Exchange 信任证书
+
+`0044_ews_trusted_certificate.sql` 为 `ews_connections` 新增可空的 `trusted_certificate`（64 位小写十六进制，仅 `https` 地址可填）。已有行为空。`http` 地址不需要迁移，`url` 列本身没有协议约束。旧版本读不了使用信任证书或 `http` 地址的 Exchange 账号。
+
+### 发信模板
+
+`0045_templates.sql` 新建四张表，不改已有数据：`templates`（名称、仅新邮件使用的主题、正文 HTML 与纯文本、排序）；`template_files`（模板的文件，`inline = 1` 时为带 `content_id` 的内嵌图片，`inline = 0` 留给以后的模板附件，CHECK 保证两者成对；`blob_hash` 纳入启动时的 blob GC 集合）；`template_defaults`（`new` / `reply` / `forward` 各至多一个全局默认，回复全部没有自己的行，跟随回复）；`account_templates`（主键 `(account_id, kind)`，`mode` 为 `none` / `specific`，未记录即跟随默认）。外键引用 `templates(id)` 与 `accounts(id)` 级联删除。
+
+同一迁移给 `drafts` 增加可空的 `template_id`（引用 `templates(id)`，删除模板时置空）与 `untouched_fingerprint`。后者是应用生成草稿内容（创建或套用模板）时，主题、签名块以外的正文文字与 `cid:` 图片数的 64 位 FNV-1a 指纹，忽略空白；草稿仍与它一致时视为用户还没写任何内容。已有草稿两列为空，行为不变。旧版本忽略新列，可以正常读取草稿。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

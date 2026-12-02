@@ -188,19 +188,15 @@ describe('accounts dialog', () => {
     expect(within(again.dialog).getByText(/邮箱服务器拒绝了账号登录/)).toBeInTheDocument()
   })
 
-  it('keeps removing on the left of the fixed footer, and verifying and editing on the right', async () => {
+  it('places connection actions in the connection group and keeps removing in its own bottom section without a fixed footer', async () => {
     const { dialog } = renderDialog()
     const remove = await within(dialog).findByRole('button', { name: '移除账号' })
-    const footer = dialog.querySelector('footer')!
-    expect(remove.parentElement).toBe(footer)
+    expect(dialog.querySelector('footer')).toBeNull()
     expect(remove).toHaveClass('text-destructive')
-    const verify = within(dialog).getByRole('button', { name: '验证收发连接' })
-    const edit = footer.querySelector('button:last-child')!
-    expect(edit).toHaveTextContent('修改连接')
-    expect(verify.parentElement).toBe(edit.parentElement)
-    expect(verify.parentElement).not.toBe(footer)
-    expect(footer.firstElementChild).toBe(remove)
-    expect(footer.lastElementChild).toBe(verify.parentElement)
+    const connectionGroup = within(dialog).getByRole('group', { name: '连接' })
+    expect(within(connectionGroup).getByRole('button', { name: '修改连接' })).toBeInTheDocument()
+    expect(within(connectionGroup).getByRole('button', { name: '验证收发连接' })).toBeInTheDocument()
+    expect(within(connectionGroup).queryByRole('button', { name: '移除账号' })).not.toBeInTheDocument()
   })
 
   it('folds the connection details, and opens them with the reason under the failing server after a failed check', async () => {
@@ -224,6 +220,33 @@ describe('accounts dialog', () => {
     // The user can still fold it again.
     await userEvent.click(details)
     expect(details).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('trusts a refused certificate on the saved account without asking for the password again', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    const sha256 = 'cd'.repeat(32)
+    client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+      accountId, revision,
+      imap: { status: 'verified', stage: 'complete', code: null },
+      smtp: {
+        status: 'failed', stage: 'tls', code: 'certificate',
+        certificate: { problem: 'untrustedIssuer', subject: 'CN=smtp.example.com', issuer: 'CN=smtp.example.com', names: ['smtp.example.com'], notBefore: '', notAfter: '', selfSigned: true, sha256 },
+      },
+    }))
+    client.updateConnection.mockImplementation(async ({ connection }) => ({ ...account, revision: account.revision + 1, smtp: 'smtp' in connection ? connection.smtp : account.smtp }))
+    const { dialog } = renderDialog([account], {}, client)
+    await userEvent.click(await within(dialog).findByRole('button', { name: '验证收发连接' }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: '查看证书' }))
+    const certificate = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    expect(within(certificate).getByText('自签名')).toBeInTheDocument()
+    await userEvent.click(within(certificate).getByRole('button', { name: '信任此证书' }))
+    await waitFor(() => expect(client.updateConnection).toHaveBeenCalledTimes(1))
+    const { connection } = client.updateConnection.mock.calls[0][0]
+    expect('smtp' in connection && connection.smtp.trustedCertificate).toBe(sha256)
+    expect('imap' in connection && connection.imap.trustedCertificate).toBeUndefined()
+    expect(connection.authentication).toEqual({ kind: 'password', mode: 'shared', password: { action: 'keep' } })
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   })
 
   it('says a passed check does not test delivery', async () => {
@@ -507,6 +530,20 @@ describe('accounts dialog', () => {
       accountId: exampleAccount().id, phase: 'failed', failure: { code, message: '', detail: null, willRetry: false },
     })
 
+    it('shows a refused certificate without offering to trust it', async () => {
+      const account = oauthAccount()
+      const client = testClient([account])
+      client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+        accountId, revision,
+        imap: { status: 'failed', stage: 'tls', code: 'certificate', certificate: { problem: 'other', subject: '', issuer: '', names: [], notBefore: '', notAfter: '', selfSigned: false, sha256: 'ef'.repeat(32) } },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      }))
+      const { dialog } = renderDialog([account], {}, client)
+      await userEvent.click(await within(dialog).findByRole('button', { name: '验证收发连接' }))
+      expect(await within(dialog).findByText('服务器证书无法验证。')).toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: '查看证书' })).not.toBeInTheDocument()
+    })
+
     it('has no edit-connection button, but keeps removing and verifying, and shows the real servers', async () => {
       const account = oauthAccount()
       const { dialog } = renderDialog([account])
@@ -520,15 +557,14 @@ describe('accounts dialog', () => {
       expect(within(dialog).getByRole('button', { name: '重新登录' })).toBeInTheDocument()
     })
 
-    it('puts the sign-in renewal in the footer, and only a needed one in the header', async () => {
+    it('puts the sign-in renewal in the connection group, and only a needed warning in the header', async () => {
       const { dialog, view } = renderDialog([oauthAccount()])
       const remove = await within(dialog).findByRole('button', { name: '移除账号' })
-      const signIn = within(dialog).getByRole('button', { name: '重新登录' })
-      // Beside verifying on the right of the footer; removing stays on the left.
-      const footer = dialog.querySelector('footer')!
-      expect(footer.contains(signIn) && footer.contains(remove)).toBe(true)
-      expect(signIn.parentElement).toBe(within(dialog).getByRole('button', { name: '验证收发连接' }).parentElement)
-      expect(remove.parentElement).toBe(footer)
+      const connectionGroup = within(dialog).getByRole('group', { name: '连接' })
+      const signIn = within(connectionGroup).getByRole('button', { name: '重新登录' })
+      expect(within(connectionGroup).getByRole('button', { name: '验证收发连接' })).toBeInTheDocument()
+      expect(connectionGroup).not.toContainElement(remove)
+      expect(signIn).toBeInTheDocument()
       expect(within(dialog).queryByText('需要重新登录，这个邮箱才能继续使用')).not.toBeInTheDocument()
       view.unmount()
 
@@ -536,7 +572,7 @@ describe('accounts dialog', () => {
       const warning = await within(second.dialog).findByText('需要重新登录，这个邮箱才能继续使用')
       const buttons = within(second.dialog).getAllByRole('button', { name: '重新登录' })
       expect(buttons).toHaveLength(1)
-      expect(second.dialog.querySelector('footer')).toContainElement(buttons[0])
+      expect(within(second.dialog).getByRole('group', { name: '连接' })).toContainElement(buttons[0])
       expect(second.dialog.querySelector('header')).toContainElement(warning)
     })
 

@@ -133,7 +133,7 @@ async fn probe(host: &str, port: u16, stack: TlsStack) -> Result<String, ProbeEr
         command(&mut reader, "STARTTLS\r\n", "220").await?;
         stream = reader.into_inner();
     }
-    let stream = super::upgrade_tls_on(stream, host, stack)
+    let stream = super::upgrade_tls_on(stream, host, stack, None)
         .await
         .map_err(ProbeError::Net)?;
     let mut reader = BufReader::new(stream);

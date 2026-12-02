@@ -32,10 +32,10 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
   return (
     <>
       <Dialog open={accountId !== null} onOpenChange={(open) => !open && guard.leave(onClose)}>
-        <DialogContent className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[640px]">
+        <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl bg-(--settings-canvas) p-0 md:max-w-[660px]">
           <DialogDescription className="sr-only">{t('accounts:editConnectionDescription')}</DialogDescription>
-          <header className="flex shrink-0 items-center gap-2 px-6 py-4 pr-12">
-            <DialogTitle className="text-base font-semibold">{t('accounts:editConnection')}</DialogTitle>
+          <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 pr-12">
+            <DialogTitle className="text-lg font-semibold tracking-tight">{t('accounts:editConnection')}</DialogTitle>
             {account && <span className="min-w-0 truncate text-sm text-muted-foreground">{account.displayName}</span>}
             {account && <ProviderBadge providerId={account.providerId} className="ml-auto shrink-0" />}
           </header>

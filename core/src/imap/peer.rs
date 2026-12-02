@@ -103,6 +103,7 @@ where
         tls: TlsMode::Implicit,
         username: "lin@example.com".into(),
         credential: crate::imap::ProtocolCredential::Password(SecretValue::new("secret".into())),
+        trusted_certificate: None,
     };
     let session = test_session(Box::new(client), &login).await.unwrap();
     (session, task)

@@ -91,6 +91,13 @@ mod tests {
     use super::*;
 
     fn quiet(rounds: u32) -> Cadence {
+        // Long streaks are set directly: recording `u32::MAX` rounds one by one
+        // takes half a minute in a debug build.
+        if rounds > 1_000 {
+            return Cadence {
+                quiet_rounds: rounds,
+            };
+        }
         let mut cadence = Cadence::default();
         for _ in 0..rounds {
             cadence.record(false);
@@ -122,6 +129,13 @@ mod tests {
         assert_eq!(cadence.wait(Activity::Background), BACKGROUND_CAP);
         cadence.record(true);
         assert_eq!(cadence.wait(Activity::Background), BACKGROUND_BASE);
+    }
+
+    #[test]
+    fn a_quiet_streak_stops_counting_at_the_limit() {
+        let mut cadence = quiet(u32::MAX);
+        cadence.record(false);
+        assert_eq!(cadence, quiet(u32::MAX));
     }
 
     #[test]

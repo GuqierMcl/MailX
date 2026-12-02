@@ -54,7 +54,7 @@ Gmail 入口以 `gmail` 保存服务商标识，新建时精确接受 `gmail.com
 
 已有针对已保存账号的独立连接诊断，没有单独的“信任新端点”命令；诊断不能扩大凭证信任。用户可以重新输入密码以建立新配置的信任关系。`trusted` 仅表示凭证适用于所配置的接收方，不证明服务器可达、证书有效或密码正确。连接器在认证前检查信任并验证 TLS，不能将旧凭证直接发往新端点。
 
-支持保存 `direct`、`inherit` 与 `custom` 路由；自定义代理为 SOCKS5 或 HTTP CONNECT，目标 DNS 策略固定为 `proxy`。主机字段接受主机名或 IP，不接受带协议、路径或 userinfo 的 URL。邮件 TLS 只允许隐式 TLS 或强制 STARTTLS。
+支持保存 `direct`、`inherit` 与 `custom` 路由；自定义代理为 SOCKS5 或 HTTP CONNECT，目标 DNS 策略固定为 `proxy`。主机字段接受主机名或 IP，不接受带协议、路径或 userinfo 的 URL。邮件连接安全为隐式 TLS、强制 STARTTLS 或用户确认后的不加密（`none`）；IMAP / SMTP 端点可保存一个用户信任的证书指纹 `trustedCertificate`（64 位小写十六进制 SHA-256），`none` 时不得携带，主机、端口或连接安全变化时由界面清除。规则见[网络与安全](network-security.md)。
 
 自定义路由新增 `imageProxyDns`（默认 false），对应“通过此代理加载 HTTPS 图片”。显式开启时，写入请求同时带临时 `confirmImageProxyDns=true`；该标记不出现在读取 DTO 或持久化配置中。已有许可只在代理类型、主机、端口与认证用户名均相同时保留；变化后即使输入沿用旧 true，也需新的明确确认，否则保存为关闭。前端编辑这些字段会自动关闭选择；同一身份下替换代理密码可保留许可。策略变更推进连接及路由版本，旧正文/头像绑定失效；邮件显示许可和头像开关独立管理。HTTPS 的原始域名证书仍验证，代理最终解析地址由受信出口负责，见[网络与安全](network-security.md)。
 

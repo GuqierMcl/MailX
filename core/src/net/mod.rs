@@ -10,7 +10,13 @@
 //! SMTP connections to them fall back to the operating system library through
 //! `with_tls_fallback`, over the same route, only when the server rejects
 //! every parameter rustls offered.
+//!
+//! IMAP, SMTP and a configured self-hosted Exchange endpoint may also accept
+//! one certificate the user trusted for that account endpoint, identified by
+//! its SHA-256 fingerprint (`certificate`). Other connections (Exchange
+//! discovery, OAuth, images, translation, AI) never do.
 
+pub(crate) mod certificate;
 pub(crate) mod http;
 pub(crate) mod images;
 #[cfg(test)]
@@ -25,6 +31,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use rustls::client::Resumption;
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::ServerName;
 use rustls::{AlertDescription, ClientConfig};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -36,6 +45,8 @@ use tokio_rustls::TlsConnector;
 
 use crate::accounts::types::ProxyKind;
 use crate::secrets::SecretValue;
+use certificate::MailVerifier;
+pub(crate) use certificate::{CertificateDetails, CertificatePin, CertificateProblem};
 
 /// Initial connection budget from docs/architecture/mail-sync.md §2.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -71,6 +82,9 @@ pub(crate) enum NetError {
     Proxy(String),
     /// The TLS handshake or certificate verification failed.
     Tls(String),
+    /// The system refused the server certificate of an IMAP or SMTP endpoint.
+    /// The user may decide to trust exactly this certificate for the account.
+    Certificate(Box<CertificateDetails>),
     Timeout,
 }
 
@@ -92,6 +106,9 @@ impl fmt::Display for NetError {
             Self::Connect(reason) => write!(formatter, "connection failed: {reason}"),
             Self::Proxy(reason) => write!(formatter, "proxy failed: {reason}"),
             Self::Tls(reason) => write!(formatter, "TLS failed: {reason}"),
+            Self::Certificate(_) => {
+                formatter.write_str("TLS failed: server certificate not trusted")
+            }
             Self::Timeout => formatter.write_str("connection timed out"),
         }
     }
@@ -128,15 +145,124 @@ pub(crate) enum TlsStack {
 }
 
 /// Runs a mail protocol TLS handshake for `host` with the requested stack.
+/// `pin` is the certificate the user trusted for this account endpoint; it is
+/// accepted even though the system refuses it. Any other refused certificate
+/// fails as [`NetError::Certificate`] on the rustls stack.
 pub(crate) async fn upgrade_tls_on(
     stream: BoxedStream,
     host: &str,
     stack: TlsStack,
+    pin: Option<CertificatePin>,
 ) -> Result<BoxedStream, NetError> {
     match stack {
-        TlsStack::Rustls => upgrade_tls(stream, host).await,
-        TlsStack::Platform => platform_handshake(stream, host).await,
+        TlsStack::Rustls => mail_handshake(stream, host, platform_verifier()?, pin).await,
+        TlsStack::Platform => platform_handshake(stream, host, pin).await,
     }
+}
+
+/// Test-only: the mail handshake with a test trust decision in place of the
+/// operating system. There is deliberately no production counterpart.
+#[cfg(test)]
+pub(crate) async fn upgrade_mail_tls_with(
+    stream: BoxedStream,
+    host: &str,
+    inner: Arc<dyn ServerCertVerifier>,
+    pin: Option<CertificatePin>,
+) -> Result<BoxedStream, NetError> {
+    mail_handshake(stream, host, inner, pin).await
+}
+
+async fn mail_handshake(
+    stream: BoxedStream,
+    host: &str,
+    inner: Arc<dyn ServerCertVerifier>,
+    pin: Option<CertificatePin>,
+) -> Result<BoxedStream, NetError> {
+    Ok(Box::new(mail_tls_stream(stream, host, inner, pin).await?))
+}
+
+async fn mail_tls_stream(
+    stream: BoxedStream,
+    host: &str,
+    inner: Arc<dyn ServerCertVerifier>,
+    pin: Option<CertificatePin>,
+) -> Result<tokio_rustls::client::TlsStream<BoxedStream>, NetError> {
+    let share_resumption = pin.is_none();
+    let verifier = Arc::new(MailVerifier::new(inner, pin));
+    let config = mail_tls_config(verifier.clone(), share_resumption)?;
+    match tls_handshake(stream, host, config).await {
+        Ok(stream) => Ok(stream),
+        Err(error) => Err(verifier
+            .take_rejected()
+            .map(|details| NetError::Certificate(Box::new(details)))
+            .unwrap_or(error)),
+    }
+}
+
+/// The self-hosted Exchange handshake: like a mail protocol handshake (a
+/// refused certificate is described, a trusted one accepted by fingerprint),
+/// and it returns the server certificate NTLM binds to.
+pub(crate) async fn upgrade_mail_tls_with_peer_certificate(
+    stream: BoxedStream,
+    host: &str,
+    pin: Option<CertificatePin>,
+) -> Result<(BoxedStream, Vec<u8>), NetError> {
+    let stream = mail_tls_stream(stream, host, platform_verifier()?, pin).await?;
+    let certificate = peer_certificate(&stream)?;
+    Ok((Box::new(stream), certificate))
+}
+
+fn peer_certificate(
+    stream: &tokio_rustls::client::TlsStream<BoxedStream>,
+) -> Result<Vec<u8>, NetError> {
+    Ok(stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| NetError::Tls("server certificate unavailable".into()))?
+        .as_ref()
+        .to_vec())
+}
+
+fn crypto_provider() -> Arc<CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .clone()
+}
+
+fn platform_verifier() -> Result<Arc<dyn ServerCertVerifier>, NetError> {
+    static VERIFIER: OnceLock<Result<Arc<dyn ServerCertVerifier>, &'static str>> = OnceLock::new();
+    VERIFIER
+        .get_or_init(|| {
+            rustls_platform_verifier::Verifier::new(crypto_provider())
+                .map(|verifier| Arc::new(verifier) as Arc<dyn ServerCertVerifier>)
+                .map_err(|_| "platform certificate verifier unavailable")
+        })
+        .clone()
+        .map_err(|reason| NetError::Tls(reason.into()))
+}
+
+/// One configuration per mail handshake, so a refused certificate belongs to
+/// exactly this connection. Unpinned handshakes share one resumption cache;
+/// a pinned handshake never shares sessions, so a session that was accepted
+/// only because of a pin cannot be resumed after the pin is removed.
+fn mail_tls_config(
+    verifier: Arc<MailVerifier>,
+    share_resumption: bool,
+) -> Result<Arc<ClientConfig>, NetError> {
+    static SHARED: OnceLock<Resumption> = OnceLock::new();
+    let mut config = ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| NetError::Tls("TLS protocol configuration unavailable".into()))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    if share_resumption {
+        config.resumption = SHARED.get_or_init(Resumption::default).clone();
+    }
+    Ok(Arc::new(config))
 }
 
 /// TLS stack learned per mail endpoint (lower-case host, port) in this process.
@@ -210,28 +336,58 @@ where
     }
 }
 
-fn platform_tls_connector() -> Result<tokio_native_tls::TlsConnector, NetError> {
-    static CONNECTOR: OnceLock<Result<native_tls::TlsConnector, &'static str>> = OnceLock::new();
-    CONNECTOR
-        .get_or_init(|| {
-            native_tls::TlsConnector::builder()
-                .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
-                .build()
-                .map_err(|_| "platform TLS unavailable")
-        })
-        .clone()
-        .map(tokio_native_tls::TlsConnector::from)
-        .map_err(|reason| NetError::Tls(reason.into()))
+/// The platform connector. `pinned` skips the library's own verification;
+/// the caller must then compare the peer certificate with the pin itself.
+fn platform_tls_connector(pinned: bool) -> Result<tokio_native_tls::TlsConnector, NetError> {
+    type Slot = OnceLock<Result<native_tls::TlsConnector, &'static str>>;
+    static VERIFIED: Slot = OnceLock::new();
+    static PINNED: Slot = OnceLock::new();
+    let slot = if pinned { &PINNED } else { &VERIFIED };
+    slot.get_or_init(|| {
+        native_tls::TlsConnector::builder()
+            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+            .danger_accept_invalid_certs(pinned)
+            .danger_accept_invalid_hostnames(pinned)
+            .build()
+            .map_err(|_| "platform TLS unavailable")
+    })
+    .clone()
+    .map(tokio_native_tls::TlsConnector::from)
+    .map_err(|reason| NetError::Tls(reason.into()))
 }
 
-async fn platform_handshake(stream: BoxedStream, host: &str) -> Result<BoxedStream, NetError> {
-    let connector = platform_tls_connector()?;
+/// The platform library cannot report which certificate it refused, so an
+/// unpinned failure stays a plain TLS error. With a pin, only the exact
+/// trusted certificate is accepted.
+async fn platform_handshake(
+    stream: BoxedStream,
+    host: &str,
+    pin: Option<CertificatePin>,
+) -> Result<BoxedStream, NetError> {
+    let connector = platform_tls_connector(pin.is_some())?;
     let handshake = connector.connect(host, stream);
     let stream = timeout(CONNECT_TIMEOUT, handshake)
         .await
         .map_err(|_| NetError::Timeout)?
         // Platform diagnostics can name peer certificates, like rustls ones.
         .map_err(|_| tls_handshake_error_message())?;
+    if let Some(pin) = pin {
+        let presented = stream
+            .get_ref()
+            .peer_certificate()
+            .ok()
+            .flatten()
+            .and_then(|certificate| certificate.to_der().ok());
+        match presented {
+            Some(der) if CertificatePin::of(&der) == pin => {}
+            Some(der) => {
+                return Err(NetError::Certificate(Box::new(
+                    CertificateDetails::describe(&der, CertificateProblem::Other),
+                )));
+            }
+            None => return Err(tls_handshake_error_message()),
+        }
+    }
     Ok(Box::new(stream))
 }
 
@@ -247,14 +403,7 @@ pub(crate) async fn upgrade_tls_with_peer_certificate(
     host: &str,
 ) -> Result<(BoxedStream, Vec<u8>), NetError> {
     let stream = tls_handshake(stream, host, tls_config()?).await?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|certificates| certificates.first())
-        .ok_or_else(|| NetError::Tls("server certificate unavailable".into()))?
-        .as_ref()
-        .to_vec();
+    let certificate = peer_certificate(&stream)?;
     Ok((Box::new(stream), certificate))
 }
 
@@ -324,7 +473,7 @@ fn tls_config() -> Result<Arc<ClientConfig>, NetError> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, &'static str>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            ClientConfig::builder_with_provider(crypto_provider())
                 .with_safe_default_protocol_versions()
                 .map_err(|_| "TLS protocol configuration unavailable")?
                 .with_platform_verifier()
@@ -572,5 +721,164 @@ mod tests {
         let (after, tried) = fallback(host2, incompatible(), Ok(())).await;
         assert!(after.unwrap_err().is_tls_incompatible());
         assert_eq!(tried, [Rustls]);
+    }
+}
+
+#[cfg(test)]
+mod certificate_tests {
+    use super::test_support::TestTls;
+    use super::*;
+    use rustls::RootCertStore;
+    use rustls::client::WebPkiServerVerifier;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Serves one TLS handshake for `names` and answers a single byte, then
+    /// returns the client side result and the served certificate pin.
+    async fn handshake(
+        names: &[&str],
+        dialled: &str,
+        trusted_roots: bool,
+        pin: impl FnOnce(CertificatePin) -> Option<CertificatePin>,
+    ) -> (Result<(), NetError>, CertificatePin) {
+        let tls = TestTls::for_names(names);
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls.server.clone());
+        let server = tokio::spawn(async move {
+            if let Ok(mut stream) = acceptor.accept(server).await {
+                let mut byte = [0];
+                if stream.read_exact(&mut byte).await.is_ok() {
+                    let _ = stream.write_all(&byte).await;
+                }
+            }
+        });
+        let certificate = tls.certificate.clone();
+        let mut roots = RootCertStore::empty();
+        if trusted_roots {
+            roots.add(certificate.clone()).unwrap();
+        }
+        let inner: Arc<dyn ServerCertVerifier> = if trusted_roots {
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), crypto_provider())
+                .build()
+                .unwrap()
+        } else {
+            // An empty trust store refuses every certificate as unknown.
+            Arc::new(RefuseAll(
+                WebPkiServerVerifier::builder_with_provider(
+                    Arc::new({
+                        let mut store = RootCertStore::empty();
+                        store.add(certificate.clone()).unwrap();
+                        store
+                    }),
+                    crypto_provider(),
+                )
+                .build()
+                .unwrap(),
+            ))
+        };
+        let served_pin = CertificatePin::of(certificate.as_ref());
+        let result = async {
+            let mut stream =
+                upgrade_mail_tls_with(Box::new(client), dialled, inner, pin(served_pin.clone()))
+                    .await?;
+            stream.write_all(b"x").await.unwrap();
+            let mut byte = [0];
+            stream.read_exact(&mut byte).await.unwrap();
+            Ok(())
+        }
+        .await;
+        server.abort();
+        (result, served_pin)
+    }
+
+    /// Refuses every chain as signed by an unknown authority, like a system
+    /// trust store meeting a self-signed certificate, while still checking
+    /// handshake signatures for real.
+    #[derive(Debug)]
+    struct RefuseAll(Arc<WebPkiServerVerifier>);
+
+    impl ServerCertVerifier for RefuseAll {
+        fn verify_server_cert(
+            &self,
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &[rustls::pki_types::CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.0.verify_tls12_signature(message, cert, dss)
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.0.verify_tls13_signature(message, cert, dss)
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.supported_verify_schemes()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_certificate_is_described_for_the_user() {
+        let (result, served) =
+            handshake(&["*.example.test"], "imap.corp.example.test", true, |_| {
+                None
+            })
+            .await;
+        let Err(NetError::Certificate(details)) = result else {
+            panic!("expected a certificate failure, got {result:?}");
+        };
+        assert_eq!(details.problem, CertificateProblem::NameMismatch);
+        assert_eq!(details.names, ["*.example.test"]);
+        assert_eq!(details.sha256, served.to_hex());
+        // Diagnostics never carry the certificate names.
+        let error = NetError::Certificate(details);
+        assert!(!format!("{error} {error:?}").contains("example.test"));
+
+        let (result, _) =
+            handshake(&["mail.example.test"], "mail.example.test", false, |_| None).await;
+        let Err(NetError::Certificate(details)) = result else {
+            panic!("expected a certificate failure, got {result:?}");
+        };
+        assert_eq!(details.problem, CertificateProblem::UntrustedIssuer);
+        assert!(details.self_signed);
+    }
+
+    #[tokio::test]
+    async fn only_the_exact_trusted_certificate_is_accepted() {
+        let (result, _) =
+            handshake(&["*.example.test"], "imap.corp.example.test", true, Some).await;
+        assert_eq!(result, Ok(()));
+        let (result, _) = handshake(&["mail.example.test"], "mail.example.test", false, Some).await;
+        assert_eq!(result, Ok(()));
+
+        let other = CertificatePin::of(b"another certificate");
+        let (result, _) = handshake(&["*.example.test"], "imap.corp.example.test", true, |_| {
+            Some(other.clone())
+        })
+        .await;
+        assert!(
+            matches!(result, Err(NetError::Certificate(_))),
+            "{result:?}"
+        );
+
+        // A certificate the system accepts needs no pin and ignores one.
+        let (result, _) = handshake(&["mail.example.test"], "mail.example.test", true, |_| {
+            Some(other.clone())
+        })
+        .await;
+        assert_eq!(result, Ok(()));
     }
 }

@@ -13,6 +13,7 @@ const IDLE: VerificationState = { kind: 'idle' }
 
 export function failureText(code: string | null): string {
   if (code === 'authUnavailable') return t('accounts:verificationAuthUnavailable')
+  if (code === 'certificate') return t('accounts:verificationCertificate')
   if (code === 'configuration') return t('accounts:verificationConfiguration')
   if (code === 'secretStore') return t('accounts:verificationSecretStore')
   if (code === 'cancelled') return t('accounts:verificationCancelled')

@@ -134,6 +134,7 @@ fn safe_reason(reason: &str) -> &str {
         | "protocol"
         | "server"
         | "tlsVerification"
+        | "certificate"
         | "tlsUnavailable"
         | "authUnavailable"
         | "authRejected"

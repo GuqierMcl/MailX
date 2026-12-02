@@ -54,6 +54,8 @@ bun run rust:check
 bun run rust:fmt
 bun run rust:clippy
 bun run rust:test
+# 与 CI 相同的方式运行测试并列出慢测试，需先安装 cargo-nextest
+bun run rust:test:ci
 
 # 前端检查
 bun run typecheck

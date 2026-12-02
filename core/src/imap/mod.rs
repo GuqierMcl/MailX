@@ -58,6 +58,8 @@ pub(crate) struct ImapLogin {
     pub tls: TlsMode,
     pub username: String,
     pub credential: ProtocolCredential,
+    /// The one certificate the user trusted for this endpoint, if any.
+    pub trusted_certificate: Option<crate::net::CertificatePin>,
 }
 
 /// A folder as the server lists it.
@@ -408,6 +410,7 @@ pub(crate) async fn prove_mailbox_access(
         tls,
         username: mailbox.to_owned(),
         credential: ProtocolCredential::OAuth2(bearer.clone()),
+        trusted_certificate: None,
     };
     let session = open_session(route, &login).await.map_err(proof_error)?;
     // The login already succeeded; a failed goodbye proves nothing more.
@@ -424,7 +427,7 @@ fn proof_error(error: ImapError) -> crate::auth::OAuthError {
             OAuthError::MailboxRefused
         }
         ImapError::Net(NetError::Proxy(_)) => OAuthError::Proxy,
-        ImapError::Net(NetError::Tls(_)) => OAuthError::Tls,
+        ImapError::Net(NetError::Tls(_) | NetError::Certificate(_)) => OAuthError::Tls,
         ImapError::Net(NetError::Timeout) | ImapError::Timeout => OAuthError::Timeout,
         ImapError::Net(NetError::Connect(_)) => OAuthError::Network,
         _ => OAuthError::ServerUnavailable,
@@ -441,13 +444,21 @@ impl ImapTlsSource {
     async fn upgrade(
         &self,
         stream: BoxedStream,
-        host: &str,
+        login: &ImapLogin,
         stack: net::TlsStack,
     ) -> Result<BoxedStream, NetError> {
         match self {
-            Self::Platform => net::upgrade_tls_on(stream, host, stack).await,
+            Self::Platform => {
+                net::upgrade_tls_on(
+                    stream,
+                    &login.host,
+                    stack,
+                    login.trusted_certificate.clone(),
+                )
+                .await
+            }
             #[cfg(test)]
-            Self::Test(config) => net::upgrade_tls_with(stream, host, config.clone()).await,
+            Self::Test(config) => net::upgrade_tls_with(stream, &login.host, config.clone()).await,
         }
     }
 }
@@ -489,7 +500,7 @@ async fn connect_client_on(
     let stream = net::connect(route, &login.host, login.port).await?;
     match login.tls {
         TlsMode::Implicit => {
-            let stream = tls.upgrade(stream, &login.host, stack).await?;
+            let stream = tls.upgrade(stream, login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             Ok((greet(stream).await?, gate))
         }
@@ -503,10 +514,15 @@ async fn connect_client_on(
                     _ => ImapError::Unsupported("STARTTLS".into()),
                 })?;
             plaintext.disable();
-            let stream = tls.upgrade(client.into_inner(), &login.host, stack).await?;
+            let stream = tls.upgrade(client.into_inner(), login, stack).await?;
             let (stream, gate) = guard.wrap(stream);
             // STARTTLS continues inside TLS without another greeting.
             Ok((Client::new(stream), gate))
+        }
+        // The user explicitly chose no encryption for this server.
+        TlsMode::Plaintext => {
+            let (stream, gate) = guard.wrap(stream);
+            Ok((greet(stream).await?, gate))
         }
     }
 }
@@ -1057,13 +1073,26 @@ impl Session {
                 _ => Ok(None),
             })
             .await?;
-        // A server may stay silent when `.SILENT` semantics apply or the message
-        // is gone; without the flags back the write cannot be confirmed.
-        let flags = results
-            .into_iter()
-            .find(|(fetched, _)| *fetched == uid)
-            .map(|(_, flags)| flags)
-            .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?;
+        // RFC 3501 only says a server SHOULD send the new flags. Outlook and
+        // others stay silent when nothing changed (the flag was already there,
+        // set by another client). Ask once: what the server holds now is the
+        // answer. No answer at all means the message is gone, so nothing is
+        // confirmed.
+        let flags = match results.into_iter().find(|(fetched, _)| *fetched == uid) {
+            Some((_, flags)) => flags,
+            None => {
+                let query = format!("UID FETCH {uid} (UID FLAGS)");
+                self.checked_command(&query, |response, _| match response {
+                    Response::Fetch(_, attributes) => fetch_identity(attributes, &[uid]),
+                    _ => Ok(None),
+                })
+                .await?
+                .into_iter()
+                .find(|(fetched, _)| *fetched == uid)
+                .map(|(_, flags)| flags)
+                .ok_or_else(|| ImapError::Mailbox("STORE was not confirmed".into()))?
+            }
+        };
         let present = flags.iter().any(|kept| kept.eq_ignore_ascii_case(flag));
         if present != set {
             return Err(ImapError::Mailbox(
@@ -1129,8 +1158,8 @@ impl Session {
         requested: Option<&[u32]>,
         kind: ImapSearchKind,
     ) -> Result<Vec<u32>, ImapError> {
-        // A bare OK is usable only when the selected mailbox was independently
-        // confirmed empty and no update since then invalidated that evidence.
+        // A selection confirmed empty marks a bare OK as an expected empty
+        // result in diagnostics; other bare OKs are accepted below.
         let selected_empty = mailbox
             .as_ref()
             .and_then(|mailbox| mailbox.exists)
@@ -1190,13 +1219,17 @@ impl Session {
         {
             mailbox.exists = None;
         }
-        if batches.is_empty() && !confirmed_empty {
+        // RFC 3501 requires an untagged SEARCH even for no matches, but some
+        // servers (iCloud) send only the tagged OK then. Read that as no
+        // matches unless the folder was replaced during the command, when
+        // the reply may describe a different generation.
+        if batches.is_empty() && !confirmed_empty && uid_validity_changed {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Mailbox(
                 "SEARCH did not return enumeration data".into(),
             ));
         }
-        let empty_from_selection = batches.is_empty();
+        let empty_without_data = batches.is_empty();
         let mut uids: Vec<_> = batches.into_iter().flatten().collect();
         validate_uids(&uids)
             .inspect_err(|_| emit(ImapDiagnosticOutcome::InvalidEnumeration, uids.len()))?;
@@ -1208,8 +1241,10 @@ impl Session {
                 "SEARCH returned unrequested UIDs".into(),
             ));
         }
-        let outcome = if empty_from_selection {
+        let outcome = if empty_without_data && confirmed_empty {
             ImapDiagnosticOutcome::EmptyFromSelection
+        } else if empty_without_data {
+            ImapDiagnosticOutcome::EmptyWithoutData
         } else {
             ImapDiagnosticOutcome::Complete
         };
@@ -1819,6 +1854,7 @@ mod tests {
             credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
                 "app \"pass\"".into(),
             )),
+            trusted_certificate: None,
         }
     }
 
@@ -2310,14 +2346,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_requires_explicit_enumeration_when_mailbox_count_is_unknown() {
+    async fn search_reads_a_bare_ok_as_no_matches() {
+        // iCloud omits the untagged SEARCH for no matches, even in a folder
+        // with mail; both shapes mean an empty result.
         let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+        let nonempty = MailboxInfo {
+            exists: Some(547),
+            ..UNKNOWN_MAILBOX
+        };
         let (mut session, server) = header_session(vec![
             ("UID SEARCH".into(), "{tag} OK\r\n".into()),
             ("UID SEARCH".into(), "* SEARCH\r\n{tag} OK\r\n".into()),
+            (
+                "UID SEARCH FLAGGED".into(),
+                "{tag} OK SEARCH completed\r\n".into(),
+            ),
+            ("UID SEARCH UID 7".into(), "{tag} OK\r\n".into()),
         ])
         .await;
-        assert!(session.search_since(date, UNKNOWN_MAILBOX).await.is_err());
         assert!(
             session
                 .search_since(date, UNKNOWN_MAILBOX)
@@ -2325,6 +2371,39 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert!(
+            session
+                .search_since(date, UNKNOWN_MAILBOX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
+        assert!(session.search_uids(&[7]).await.unwrap().is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bare_search_ok_is_refused_when_the_folder_was_replaced() {
+        let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+        let mailbox = MailboxInfo {
+            uid_validity: 9,
+            exists: Some(3),
+            ..UNKNOWN_MAILBOX
+        };
+        let (mut session, server) = header_session(vec![
+            (
+                "UID SEARCH".into(),
+                "* OK [UIDVALIDITY 10] new\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH".into(),
+                "{tag} OK [UIDVALIDITY 10] new\r\n".into(),
+            ),
+        ])
+        .await;
+        assert!(session.search_since(date, mailbox).await.is_err());
+        assert!(session.search_since(date, mailbox).await.is_err());
         server.await.unwrap();
     }
 
@@ -2405,8 +2484,14 @@ mod tests {
             exists: Some(1),
             ..mailbox
         };
-        assert!(session.search_since(date, nonempty).await.is_err());
-        assert!(session.search_uids(&[19]).await.is_err());
+        assert!(
+            session
+                .search_since(date, nonempty)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.search_uids(&[19]).await.unwrap().is_empty());
         assert_eq!(session.search_uids(&[19, 20]).await.unwrap(), [20]);
         assert_eq!(session.fetch_flags(&[19, 20]).await.unwrap().len(), 1);
         assert_eq!(session.retry_flags(&[19]).await.unwrap().len(), 1);
@@ -2429,7 +2514,7 @@ mod tests {
                 DiagnosticEvent::ImapSearch {
                     context: CONTEXT,
                     kind: ImapSearchKind::Since,
-                    outcome: ImapDiagnosticOutcome::MissingEnumeration,
+                    outcome: ImapDiagnosticOutcome::EmptyWithoutData,
                     selected_empty: Some(false),
                     requested: None,
                     matches: 0,
@@ -2438,7 +2523,7 @@ mod tests {
                 DiagnosticEvent::ImapSearch {
                     context: CONTEXT,
                     kind: ImapSearchKind::Uids,
-                    outcome: ImapDiagnosticOutcome::MissingEnumeration,
+                    outcome: ImapDiagnosticOutcome::EmptyWithoutData,
                     selected_empty: None,
                     requested: Some(1),
                     matches: 0,
@@ -2619,6 +2704,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_fallback_counts_a_bare_unread_ok_as_zero() {
+        let (mut session, server) = header_session(vec![
+            ("STATUS".into(), "{tag} OK\r\n".into()),
+            (
+                "EXAMINE".into(),
+                "* 4 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} OK\r\n".into(),
+            ),
+            ("UID SEARCH UNSEEN".into(), "{tag} OK\r\n".into()),
+        ])
+        .await;
+        let (status, _) = session.status_or_examine("INBOX").await.unwrap();
+        assert_eq!((status.messages, status.unseen), (4, 0));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rejected_or_interrupted_status_never_attempts_the_fallback() {
         for reply in [
             "{tag} NO private\r\n",
@@ -2645,7 +2746,6 @@ mod tests {
                 None,
             ),
             ("* 3 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n", None),
-            (valid_examine, Some("{tag} OK\r\n")),
             (valid_examine, Some("* SEARCH 7\r\n{tag} NO private\r\n")),
             (valid_examine, Some("* SEARCH 7\r\n")),
             (valid_examine, Some("* SEARCH 0\r\n{tag} OK\r\n")),
@@ -2663,27 +2763,6 @@ mod tests {
             assert!(session.status_or_examine("INBOX").await.is_err());
             server.await.unwrap();
         }
-    }
-
-    #[tokio::test]
-    async fn unread_search_invalidates_empty_evidence_for_the_next_search() {
-        let (mut session, server) = header_session(vec![
-            ("STATUS".into(), "{tag} OK\r\n".into()),
-            (
-                "EXAMINE".into(),
-                "* 0 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n{tag} OK\r\n".into(),
-            ),
-            (
-                "UID SEARCH UNSEEN".into(),
-                "* 1 EXISTS\r\n* SEARCH\r\n{tag} OK\r\n".into(),
-            ),
-            ("UID SEARCH SINCE".into(), "{tag} OK\r\n".into()),
-        ])
-        .await;
-        let (_, mailbox) = session.status_or_examine("INBOX").await.unwrap();
-        let date = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
-        assert!(session.search_since(date, mailbox.unwrap()).await.is_err());
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -2938,11 +3017,17 @@ mod tests {
                 "UID STORE 1".into(),
                 "{tag} NO [READONLY] cannot write\r\n".into(),
             ),
-            // OK but no FETCH data: the message may be gone, nothing is confirmed.
+            // OK but no FETCH data, and asking shows nothing: the message is gone.
             ("UID STORE 2".into(), "{tag} OK done\r\n".into()),
-            // Confirmed, but for a different UID than the one asked about.
+            ("UID FETCH 2 (UID FLAGS)".into(), "{tag} OK done\r\n".into()),
+            // Confirmed, but for a different UID than the one asked about; asking
+            // again only shows that other UID too.
             (
                 "UID STORE 3".into(),
+                "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 3 (UID FLAGS)".into(),
                 "* 1 FETCH (UID 99 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
             ),
             // Acknowledged yet the flag is not there: the server ignored it.
@@ -2963,6 +3048,51 @@ mod tests {
             );
             assert!(error.session_usable());
         }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_silent_store_is_confirmed_by_asking_for_the_flags() {
+        let (mut session, server) = writable_session(vec![
+            // Outlook: the flag was already set, so STORE answers OK and nothing else.
+            (
+                "UID STORE 1526 +FLAGS (\\Seen)".into(),
+                "{tag} OK STORE completed.\r\n".into(),
+            ),
+            (
+                "UID FETCH 1526 (UID FLAGS)".into(),
+                "* 3 FETCH (FLAGS (\\Seen) UID 1526)\r\n{tag} OK FETCH completed.\r\n".into(),
+            ),
+            // Silent, and asking shows the flag is still missing: not applied.
+            (
+                "UID STORE 8 +FLAGS (\\Seen)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 8 (UID FLAGS)".into(),
+                "* 4 FETCH (UID 8 FLAGS ())\r\n{tag} OK done\r\n".into(),
+            ),
+            // Clearing works the same way.
+            (
+                "UID STORE 9 -FLAGS (\\Flagged)".into(),
+                "{tag} OK done\r\n".into(),
+            ),
+            (
+                "UID FETCH 9 (UID FLAGS)".into(),
+                "* 5 FETCH (UID 9 FLAGS (\\Seen))\r\n{tag} OK done\r\n".into(),
+            ),
+        ])
+        .await;
+        assert_eq!(
+            session.store_flag(1526, "\\Seen", true).await.unwrap(),
+            ["\\Seen"]
+        );
+        let error = session.store_flag(8, "\\Seen", true).await.unwrap_err();
+        assert!(matches!(error, ImapError::Mailbox(_)), "{error:?}");
+        assert_eq!(
+            session.store_flag(9, "\\Flagged", false).await.unwrap(),
+            ["\\Seen"]
+        );
         server.await.unwrap();
     }
 
@@ -3079,6 +3209,7 @@ mod tests {
                 },
                 username: "user@example.test".into(),
                 credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+                trusted_certificate: None,
             };
             let guard = body::ReceiveGuard::default();
             let result =
@@ -3116,6 +3247,7 @@ mod tests {
             tls: TlsMode::Implicit,
             username: "user@localhost".into(),
             credential: ProtocolCredential::Password(SecretValue::new("secret".into())),
+            trusted_certificate: None,
         };
         let guard = body::ReceiveGuard::default();
         let error = connect_client_with_tls(

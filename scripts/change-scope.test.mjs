@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { changeScope } from "./lib/change-scope.mjs";
+import { changeScope, platformScope } from "./lib/change-scope.mjs";
 import { gitIn } from "./lib/release-pr.mjs";
 
 describe("changeScope", () => {
@@ -24,6 +24,39 @@ describe("changeScope", () => {
   ];
   for (const [files, scope, website, siteOnly] of cases) {
     test(files.join(", ") || "no files", () => expect(changeScope(files)).toEqual({ scope, website, siteOnly }));
+  }
+});
+
+describe("platformScope", () => {
+  const plain = "fn main() {}\n";
+  const windows = '#[cfg(windows)]\nfn pipe() {}\n';
+  const read = (texts) => (file) => texts[file] ?? null;
+  const cases = [
+    ["core logic", ["core/src/mail/render.rs"], {}, "", false],
+    ["frontend only", ["frontend/src/App.tsx"], {}, "", false],
+    ["desktop", ["desktop/src/main.rs"], {}, "", true],
+    ["MCP server", ["mcp-server/src/lib.rs"], {}, "", true],
+    ["MCP bridge", ["mcp-bridge/src/main.rs"], {}, "", true],
+    ["core storage", ["core/src/storage/messages.rs"], {}, "", true],
+    ["core settings file", ["core/src/settings.rs"], {}, "", true],
+    ["core settings module", ["core/src/settings/assistant.rs"], {}, "", true],
+    ["core attachments", ["core/src/tools/attachments/tests.rs"], {}, "", true],
+    ["a similar core path", ["core/src/settings_view.rs"], {}, "", false],
+    ["dependencies", ["Cargo.lock"], {}, "", true],
+    ["toolchain", ["rust-toolchain.toml"], {}, "", true],
+    ["nextest settings", [".config/nextest.toml"], {}, "", true],
+    ["CI workflow", [".github/workflows/ci.yml"], {}, "", true],
+    ["scripts", ["package.json"], {}, "", true],
+    ["a file that branches on the platform", ["core/src/net/a.rs"], { "core/src/net/a.rs": windows }, "", true],
+    ["target_os in cfg!", ["core/src/net/a.rs"], { "core/src/net/a.rs": 'if cfg!(target_os = "macos") {}' }, "", true],
+    ["nested cfg", ["core/src/net/a.rs"], { "core/src/net/a.rs": "#[cfg(all(test, not(unix)))]" }, "", true],
+    ["a plain Rust file", ["core/src/net/a.rs"], { "core/src/net/a.rs": plain }, "", false],
+    ["a removed platform branch", ["core/src/net/a.rs"], { "core/src/net/a.rs": plain }, "-#[cfg(unix)]", true],
+    ["a deleted file", ["core/src/net/gone.rs"], {}, "", false],
+    ["no files", [], {}, "", true],
+  ];
+  for (const [name, files, texts, removed, platform] of cases) {
+    test(name, () => expect(platformScope(files, read(texts), removed)).toBe(platform));
   }
 });
 
@@ -50,6 +83,18 @@ describe("check-change-scope", () => {
     writeFileSync(join(dir, "website/中文.md"), "x\n");
     const next = commit();
     expect(run(`${head}..${next}`).stdout.toString()).toContain("scope=site\nwebsite=true\nsite-only=true\n");
+  });
+
+  test("a Rust change reports whether it touches platform code", () => {
+    mkdirSync(join(dir, "core/src"), { recursive: true });
+    writeFileSync(join(dir, "core/src/net.rs"), "#[cfg(windows)]\nfn pipe() {}\nfn plain() {}\n");
+    const base = commit();
+    writeFileSync(join(dir, "core/src/net.rs"), "fn plain() {}\n");
+    const removed = commit();
+    expect(run(`${base}...${removed}`).stdout.toString()).toContain("scope=code\nwebsite=false\nsite-only=false\nplatform=true\n");
+    writeFileSync(join(dir, "core/src/net.rs"), "fn plain() { 1; }\n");
+    const plain = commit();
+    expect(run(`${removed}...${plain}`).stdout.toString()).toContain("platform=false\n");
   });
 
   test("a range that cannot be read fails", () => {

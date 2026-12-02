@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ComputerIcon, Moon02Icon, Sun03Icon } from '@hugeicons/core-free-icons'
 import type { ThemeMode } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import type { MailxClient } from '@/lib/mailx-client'
 import { useSettings, useUpdateAppearance } from './settings-queries'
@@ -26,18 +26,16 @@ export function ThemeToggle({ client }: { client: MailxClient }) {
   const label = t('settings:themeToggle', { current: LABELS[appearance.theme], next: LABELS[next] })
   return (
     <TitleBarActions side="trailing">
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => update.mutate({ ...appearance, theme: next })}>
-                <HugeiconsIcon icon={ICONS[appearance.theme]} strokeWidth={2} />
-              </Button>
-            }
-          />
-          <TooltipContent side="bottom">{label}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => update.mutate({ ...appearance, theme: next })}>
+              <HugeiconsIcon icon={ICONS[appearance.theme]} strokeWidth={2} />
+            </Button>
+          }
+        />
+        <TooltipContent side="bottom">{label}</TooltipContent>
+      </Tooltip>
     </TitleBarActions>
   )
 }

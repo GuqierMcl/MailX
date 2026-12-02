@@ -184,7 +184,7 @@ pub(super) fn network_error(error: NetError) -> ImageFetchError {
     match error {
         NetError::Connect(_) => ImageFetchError::Connect,
         NetError::Proxy(_) => ImageFetchError::Proxy,
-        NetError::Tls(_) => ImageFetchError::Tls,
+        NetError::Tls(_) | NetError::Certificate(_) => ImageFetchError::Tls,
         NetError::Timeout => ImageFetchError::Timeout,
     }
 }

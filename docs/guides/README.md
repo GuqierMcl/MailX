@@ -71,7 +71,7 @@ Discovery may find a server that needs authentication before it can return setti
 
 The account uses polling, downloads message bodies and attachments when needed, and supports read/starred changes, deletion with undo, and the shared sending queue. Existing local mail remains available offline. A successful send means Exchange accepted the message; when acceptance is uncertain, MailX does not automatically resend. The sync window and coverage limits are the same bounded local-cache model described below; incomplete listings never prove a server deletion.
 
-The HTTPS certificate must be trusted by the operating system. Basic, Kerberos-only, shared/delegated mailboxes, EWS OAuth and DNS SRV discovery are not offered. Negotiate is supported when the server accepts NTLM through it; Kerberos-only authentication is not supported. Exchange deployments, extended protection and enterprise proxies require validation; see the [validation guidance](../development/validation.md#exchange-ews-validation). To use a different mail protocol, add a new account of that type.
+The HTTPS certificate is verified against the operating system by default; if it can't be verified, you can view it and trust it for this account only. If the server only has an `http://` address, you can use it after confirming no encryption. Basic, Kerberos-only, shared/delegated mailboxes, EWS OAuth and DNS SRV discovery are not offered. Negotiate is supported when the server accepts NTLM through it; Kerberos-only authentication is not supported. Exchange deployments, extended protection and enterprise proxies require validation; see the [validation guidance](../development/validation.md#exchange-ews-validation). To use a different mail protocol, add a new account of that type.
 
 ## Manage accounts
 
@@ -294,9 +294,11 @@ This option never permanently deletes an email. If the message is already in Tra
 
 ## App icon badge
 
-On macOS and Linux, MailX shows the unread count of the unified inbox on its app icon: in the Dock on macOS, in the launcher or dock on Linux. It is the same number the sidebar shows for the unified inbox, and it keeps updating while MailX runs in the background. Accounts whose unread count is not known yet are left out until it is. Turn it off, or choose which accounts are counted, under **Settings → Notifications → App icon badge**.
+MailX shows the unread count of the unified inbox on its app icon: in the Dock on macOS, in the launcher or dock on Linux, and on the taskbar button on Windows ("9+" past nine), where the tray icon also gets a blue dot. It is the same number the sidebar shows for the unified inbox, and it keeps updating while MailX runs in the background. Accounts whose unread count is not known yet are left out until it is. Turn it off, or choose which accounts are counted, under **Settings → Notifications → App icon badge**.
 
-On Linux the badge appears only where the desktop shows launcher counts, for example KDE Plasma, or GNOME with Dash to Dock or Ubuntu Dock. Windows does not show the badge yet.
+On Linux the badge appears only where the desktop shows launcher counts, for example KDE Plasma, or GNOME with Dash to Dock or Ubuntu Dock. On Windows the taskbar number shows while the main window has a taskbar button; when MailX runs in the background, the blue dot on the tray icon remains, and hovering over it shows the count.
+
+On Windows you can also turn on **Flash the tray icon** under **Settings → Notifications**. It is off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. It follows the same rules as notifications: nothing flashes while notifications are off or for muted accounts. Windows 11 hides tray icons by default; turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons** to see it at a glance.
 
 ## Background operation, launch at login and updates
 

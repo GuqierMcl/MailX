@@ -12,11 +12,22 @@ export type ApiFailure = { ok: false, error: AppError, requestId: string, };
 
 export type ApiResult<T> = ApiSuccess<T> | ApiFailure;
 
-export type TlsMode = "implicit" | "startTls";
+export type TlsMode = "implicit" | "startTls" | "none";
 
-export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string, };
+export type ConnectionConfig = { host: string, port: number, tls: TlsMode, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. Only that exact
+ * certificate is accepted; absent means system verification only.
+ */
+trustedCertificate?: string, };
 
-export type EwsConnectionConfig = { url: string, username: string, };
+export type EwsConnectionConfig = { url: string, username: string,
+/**
+ * SHA-256 (64 lower-case hex characters) of a server certificate the
+ * user chose to trust although the system refuses it. HTTPS only.
+ */
+trustedCertificate?: string, };
 
 export type EwsBackend = "ews";
 
@@ -198,9 +209,30 @@ export type ConnectionVerificationStatus = "verified" | "failed";
 
 export type ConnectionVerificationStage = "configuration" | "connection" | "tls" | "authentication" | "mailbox" | "complete";
 
-export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
+export type ConnectionVerificationCode = "credentialUntrusted" | "credentialMissing" | "secretStore" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "authentication" | "providerPolicy" | "authUnavailable" | "protocol" | "cancelled" | "unsupported" | "configuration";
 
-export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null, };
+export type CertificateProblem = "nameMismatch" | "expired" | "notYetValid" | "untrustedIssuer" | "revoked" | "badSignature" | "wrongPurpose" | "other";
+
+export type CertificateDetails = { problem: CertificateProblem, subject: string, issuer: string,
+/**
+ * DNS names and IP addresses the certificate is valid for.
+ */
+names: Array<string>,
+/**
+ * RFC 3339; empty when the certificate cannot be parsed.
+ */
+notBefore: string, notAfter: string, selfSigned: boolean,
+/**
+ * Lower-case hexadecimal SHA-256 of the DER certificate.
+ */
+sha256: string, };
+
+export type ProtocolVerification = { status: ConnectionVerificationStatus, stage: ConnectionVerificationStage, code: ConnectionVerificationCode | null,
+/**
+ * The refused server certificate, with code `certificate`. The user may
+ * trust it by saving its `sha256` as the endpoint's `trustedCertificate`.
+ */
+certificate?: CertificateDetails, };
 
 export type AccountConnectionVerification = { accountId: string, revision: number, imap: ProtocolVerification, smtp: ProtocolVerification, ews?: ProtocolVerification, };
 
@@ -584,7 +616,7 @@ export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, 
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
-export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
+export type SyncFailureCode = "authentication" | "signInRequired" | "providerPolicy" | "credentialUntrusted" | "credentialMissing" | "network" | "proxy" | "tls" | "certificate" | "timeout" | "unsupported" | "protocol" | "flagsIncomplete" | "storage";
 
 export type SyncFailure = { code: SyncFailureCode, message: string,
 /**
@@ -657,7 +689,7 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, previewLines: PreviewLines, mailboxLabel: MailboxLabel, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
 export type RemoteImagePolicy = "ask" | "automatic" | "never";
 
@@ -716,6 +748,8 @@ accountOrder: Array<string>, };
 
 export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, accountOrder?: Array<string>, };
 
+export type ListDensity = "compact" | "default" | "comfortable";
+
 export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "icon";
@@ -734,7 +768,13 @@ whenFocused: boolean, sound: NotificationSound,
 /**
  * Accounts whose new mail never notifies.
  */
-mutedAccounts: Array<string>, };
+mutedAccounts: Array<string>,
+/**
+ * Flash the tray icon when new mail arrives while the MailX window is
+ * not in front, until the window is opened. Only hosts with a tray that
+ * can flash use it (Windows).
+ */
+trayFlash: boolean, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
@@ -998,7 +1038,19 @@ references: string | null, createdAt: string, updatedAt: string,
 /**
  * Advances on every saved change; updates must present the one they saw.
  */
-revision: number, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin, };
+revision: number, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
+/**
+ * The template last applied to this draft, if it still exists.
+ */
+templateId: string | null,
+/**
+ * Fingerprint of the content the app produced (at creation or when a
+ * template was applied). While the draft still matches it, the user has
+ * not written anything: a new draft counts as blank, and switching
+ * templates needs no confirmation. `null` once nothing app-made is left
+ * to compare with, e.g. drafts created with text by MCP.
+ */
+untouchedFingerprint: string | null, };
 
 export type DraftSummary = { id: string, accountId: string, kind: DraftKind, sourceEmailId: string | null, to: Array<MailAddress>, subject: string,
 /**
@@ -1014,7 +1066,12 @@ accountId: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: A
 /**
  * Optional signature override; omitted uses the sending account's default.
  */
-signature?: DraftSignatureSelection, };
+signature?: DraftSignatureSelection,
+/**
+ * Optional template override; omitted uses the sending account's default
+ * for this kind of draft.
+ */
+template?: DraftTemplateSelection, };
 
 export type CreateDraftFromRequest = { emailId: string,
 /**
@@ -1024,7 +1081,12 @@ kind: DraftKind, clientMutationId: string,
 /**
  * Optional signature override; omitted uses the sending account's default.
  */
-signature?: DraftSignatureSelection, };
+signature?: DraftSignatureSelection,
+/**
+ * Optional template override; omitted uses the sending account's default
+ * for this kind of draft.
+ */
+template?: DraftTemplateSelection, };
 
 export type UpdateDraftRequest = { id: string, expectedRevision: number,
 /**
@@ -1094,6 +1156,47 @@ export type ApplyDraftSignatureRequest = { draftId: string, expectedRevision: nu
 signatureId: string | null, };
 
 export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type TemplateImage = { id: string, fileName: string, mediaType: string, size: number, contentId: string, };
+
+export type Template = { id: string, name: string,
+/**
+ * Subject used for new mail when the draft has none yet; empty for none.
+ * Replies and forwards keep their generated subject.
+ */
+subject: string,
+/**
+ * Sanitized composer-whitelist HTML fragment.
+ */
+bodyHtml: string,
+/**
+ * Read-only plain-text projection generated by the core.
+ */
+bodyText: string, images: Array<TemplateImage>, createdAt: string, updatedAt: string, };
+
+export type TemplateDefault = { kind: DraftKind, templateId: string, };
+
+export type AccountTemplateMode = { "mode": "followDefault" } | { "mode": "none" } | { "mode": "specific", templateId: string, };
+
+export type AccountTemplateDefault = { accountId: string, kind: DraftKind, selection: AccountTemplateMode, };
+
+export type TemplatesState = { templates: Array<Template>, defaults: Array<TemplateDefault>, accountDefaults: Array<AccountTemplateDefault>, };
+
+export type SaveTemplateRequest = { id: string | null, name: string, subject: string, bodyHtml: string, stagedImages: Array<StagedSignatureImage>, };
+
+export type SaveTemplateFromDraftRequest = { draftId: string, name: string, };
+
+export type SetDefaultTemplateRequest = { kind: DraftKind, templateId: string | null, };
+
+export type SetAccountTemplateRequest = { accountId: string, kind: DraftKind, selection: AccountTemplateMode, };
+
+export type ApplyDraftTemplateRequest = { draftId: string, expectedRevision: number,
+/**
+ * `null` clears the written part back to an empty line.
+ */
+templateId: string | null, };
+
+export type DraftTemplateSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", templateId: string, };
 
 export type AttachmentOrigin = "user" | "forwarded" | "mcp" | "ai";
 

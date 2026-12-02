@@ -190,6 +190,8 @@ fn found_config(url: String, login: Option<String>, username: &str) -> EwsConnec
     EwsConnectionConfig {
         url,
         username: login.unwrap_or_else(|| username.to_owned()),
+        // Discovery never sets a risky option.
+        trusted_certificate: None,
     }
 }
 

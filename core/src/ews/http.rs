@@ -61,11 +61,20 @@ impl Connection {
             let stream = net::connect(route, endpoint.host(), endpoint.port())
                 .await
                 .map_err(EwsError::Net)?;
-            let (stream, certificate) =
-                net::upgrade_tls_with_peer_certificate(stream, endpoint.host())
-                    .await
-                    .map_err(EwsError::Net)?;
-            let channel_binding = channel_binding(&certificate)?;
+            // Plain HTTP was explicitly chosen; NTLM then has no TLS channel
+            // to bind to, so the binding is empty.
+            let (stream, channel_binding) = if endpoint.secure() {
+                let (stream, certificate) = net::upgrade_mail_tls_with_peer_certificate(
+                    stream,
+                    endpoint.host(),
+                    endpoint.trusted_certificate.clone(),
+                )
+                .await
+                .map_err(EwsError::Net)?;
+                (stream, channel_binding(&certificate)?)
+            } else {
+                (stream, Vec::new())
+            };
             let mut connection = Self::with_stream(stream, endpoint).await?;
             connection
                 .authenticate(username, password, &channel_binding)
@@ -154,7 +163,9 @@ impl Connection {
         // Explicitly omit the machine name. Only caller-supplied credentials
         // are available; SSPI's network clients and credential discovery are off.
         let mut ntlm = Ntlm::with_config(NtlmConfig::new(String::new()));
-        ntlm.set_channel_bindings(channel_binding);
+        if !channel_binding.is_empty() {
+            ntlm.set_channel_bindings(channel_binding);
+        }
         let mut credentials = ntlm
             .acquire_credentials_handle()
             .with_credential_use(CredentialUse::Outbound)
@@ -503,13 +514,17 @@ fn negotiate_step(
     binding: &[u8],
     authority: &str,
 ) -> Result<(Vec<u8>, bool), EwsError> {
-    let mut input = [
-        SecurityBuffer::new(token.unwrap_or_default(), BufferType::Token),
-        SecurityBuffer::new(
+    let mut input = vec![SecurityBuffer::new(
+        token.unwrap_or_default(),
+        BufferType::Token,
+    )];
+    // Over plain HTTP there is no TLS channel to bind to.
+    if !binding.is_empty() {
+        input.push(SecurityBuffer::new(
             channel_binding_buffer(binding)?,
             BufferType::ChannelBindings,
-        ),
-    ];
+        ));
+    }
     let mut output = [SecurityBuffer::new(Vec::new(), BufferType::Token)];
     let target = format!("HTTP/{authority}");
     let mut builder = negotiate

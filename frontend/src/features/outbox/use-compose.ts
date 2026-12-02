@@ -151,7 +151,11 @@ export function useComposeEvents(
       undoToasts.current.delete(outboxId)
     }
 
-    const offDrafts = client.onDrafts(() => void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() }))
+    const offDrafts = client.onDrafts((change) => {
+      void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
+      // A deleted draft takes its failed sends out of the outbox with it.
+      if (change.change === 'deleted') void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+    })
     const offOutbox = client.onOutbox((change: OutboxChanged) => {
       void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
       void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })

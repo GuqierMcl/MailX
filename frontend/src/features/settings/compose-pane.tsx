@@ -9,8 +9,10 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import type { ComposeOpenMode } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateCompose } from './settings-queries'
+import { SignaturesSection } from './signatures-pane'
+import { TemplatesSection } from './templates-pane'
 
 /** Empty value: no fixed account; views across accounts use the open message's account or the last sender. */
 const AUTOMATIC = '__automatic__'
@@ -52,15 +54,14 @@ export function ComposePane({ client }: { client: MailxClient }) {
           </SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsRow label={t('settings:composeOpenMode')} htmlFor="compose.openMode"
+      <SettingsRow label={t('settings:composeOpenMode')}
         description={t('settings:composeOpenModeDescription')}>
-        <Select value={compose.openMode} items={OPEN_MODES}
-          onValueChange={(value: string | null) => value && update.mutate({ openMode: value as ComposeOpenMode })}>
-          <SelectTrigger id="compose.openMode" className="w-40"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {Object.entries(OPEN_MODES).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
-          </SelectContent>
-        </Select>
+        <SettingsSegmentedControl
+          ariaLabel={t('settings:composeOpenMode')}
+          value={compose.openMode}
+          options={(Object.keys(OPEN_MODES) as ComposeOpenMode[]).map((value) => ({ value, label: OPEN_MODES[value] }))}
+          onChange={(openMode) => update.mutate({ openMode })}
+        />
       </SettingsRow>
       <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode']} />
     </SettingsGroup>
@@ -77,5 +78,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
       </SettingsRow>
       <SettingsSaveError update={update} fields={['undoSendSeconds']} />
     </SettingsGroup>
+    <SignaturesSection client={client} />
+    <TemplatesSection client={client} />
   </SettingsPage>
 }

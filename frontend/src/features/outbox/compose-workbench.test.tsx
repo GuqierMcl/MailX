@@ -20,7 +20,7 @@ const mail: EmailSummary = {
 const detail: EmailDetail = { summary: mail, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, bodyFailure: null, attachments: [] }
 
 function draft(id = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'): Draft {
-  return { id, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [{ name: null, address: 'li@example.org' }], cc: [], bcc: [], subject: '草稿主题', bodyHtml: '<p>草稿正文</p>', bodyText: '草稿正文', inReplyTo: null, references: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 2, attachments: [] }
+  return { id, accountId: account.id, kind: 'new', origin: 'user', sourceEmailId: null, to: [{ name: null, address: 'li@example.org' }], cc: [], bcc: [], subject: '草稿主题', bodyHtml: '<p>草稿正文</p>', bodyText: '草稿正文', inReplyTo: null, references: null, templateId: null, untouchedFingerprint: null, createdAt: '2026-10-23T00:00:00Z', updatedAt: '2026-10-23T00:00:00Z', revision: 2, attachments: [] }
 }
 const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId, kind: d.kind, origin: d.origin, sourceEmailId: null, to: d.to, subject: d.subject, preview: d.bodyText, updatedAt: d.updatedAt, revision: d.revision })
 
@@ -285,6 +285,39 @@ describe('outbox items', () => {
     expect(list).toHaveTextContent('no such user')
     await userEvent.click(screen.getByRole('button', { name: '编辑并重新发送' }))
     expect(client.openComposer).toHaveBeenCalledWith('draft-1', false)
+  })
+
+  it('failed: 删除 asks first, then deletes the item with its draft', async () => {
+    const { client, outbox } = await openOutbox(item({ state: 'failed', attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    client.deleteFailedOutbox.mockImplementation(async () => { outbox.current = [] })
+    await userEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('邮件和它的草稿都会从这台电脑上删除')
+    expect(client.deleteFailedOutbox).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteFailedOutbox).toHaveBeenCalledWith('out-1'))
+    // The outbox empties and closes once its last item is gone.
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+  })
+
+  it('failed without a draft: 删除 still works and says only the message goes', async () => {
+    const { client } = await openOutbox(item({ state: 'failed', draftId: null, attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    client.deleteFailedOutbox.mockResolvedValue(undefined)
+    expect(screen.getByRole('button', { name: '编辑并重新发送' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('这封邮件会从发件箱删除')
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteFailedOutbox).toHaveBeenCalledWith('out-1'))
+  })
+
+  it('a deleted draft refreshes the outbox, which may have held its failed send', async () => {
+    const { client, emitDraft, outbox } = await openOutbox(item({ state: 'failed', attempts: 1, error: { reason: 'permanent', smtpCode: 554, text: 'nope', rejected: [] } }))
+    const before = client.listOutbox.mock.calls.length
+    outbox.current = []
+    await act(async () => emitDraft({ draftId: 'draft-1', accountId: account.id, change: 'deleted' }))
+    await waitFor(() => expect(client.listOutbox.mock.calls.length).toBeGreaterThan(before))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
   })
 
   it('unknown: explains, marks as sent directly, and confirms before a resend', async () => {

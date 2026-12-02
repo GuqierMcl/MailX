@@ -21,7 +21,7 @@ import { loadMailTree } from '@/features/mail/mail-tree'
 import type { AccountSignatureMode, Signature } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from './settings-layout'
+import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
 import { SignatureDialog } from './signature-dialog'
 import { useDeleteSignature, useSetAccountSignature, useSetDefaultSignature, useSignatures } from './signature-queries'
@@ -36,7 +36,8 @@ function signaturePreview(sig: Signature): string {
   return ''
 }
 
-export function SignaturesPane({ client }: { client: MailxClient }) {
+/** Signature management, shown as groups at the foot of the Compose page. */
+export function SignaturesSection({ client }: { client: MailxClient }) {
   useTranslation('settings')
   const signatures = useSignatures(client)
   const settings = useSettings(client)
@@ -104,7 +105,7 @@ export function SignaturesPane({ client }: { client: MailxClient }) {
   }
 
   return (
-    <SettingsPage>
+    <>
       <SettingsGroup title={t('settings:signaturesList')}>
         {state.signatures.length === 0 ? (
           <div className="flex flex-col items-start gap-3">
@@ -251,6 +252,6 @@ export function SignaturesPane({ client }: { client: MailxClient }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </SettingsPage>
+    </>
   )
 }

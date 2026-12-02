@@ -460,6 +460,9 @@ async fn send_via_ews(
             Ok(client) => client,
             Err(error) => {
                 let (reason, retry) = match error {
+                    EwsError::Net(crate::net::NetError::Certificate(_)) => {
+                        (FailureReason::Certificate, false)
+                    }
                     EwsError::Net(crate::net::NetError::Proxy(_)) => (FailureReason::Proxy, true),
                     EwsError::Net(crate::net::NetError::Tls(_)) => {
                         (FailureReason::TlsVerification, false)
@@ -498,6 +501,9 @@ async fn send_via_ews(
         }
         Err(EwsError::Net(crate::net::NetError::Tls(_))) => {
             SubmitOutcome::Failed(OutboxError::reason("tlsVerification"))
+        }
+        Err(EwsError::Net(crate::net::NetError::Certificate(_))) => {
+            SubmitOutcome::Failed(OutboxError::reason("certificate"))
         }
         Err(EwsError::Net(crate::net::NetError::Proxy(_))) => SubmitOutcome::Smtp(
             SmtpOutcome::Transient(PreDataFailure::new(FailureReason::Proxy)),

@@ -48,8 +48,8 @@ export function StoredSecretRow({ id, label, description, placeholder, configure
         <form className="flex items-center gap-2" onSubmit={save}>
           <Input id={id} type="password" autoComplete="off" spellCheck={false} className="w-48" value={value} disabled={busy || disabled}
             placeholder={placeholder} aria-invalid={failure !== null || undefined} onChange={(event) => setValue(event.target.value)} />
-          <Button type="submit" variant="outline" size="sm" disabled={busy || disabled || !ready}>{t('settings:translationKeySave')}</Button>
-          {replacing && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setReplacing(false); setValue(''); setFailure(null) }}>{t('settings:translationKeyCancel')}</Button>}
+          <Button type="submit" variant="outline" disabled={busy || disabled || !ready}>{t('settings:translationKeySave')}</Button>
+          {replacing && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setReplacing(false); setValue(''); setFailure(null) }}>{t('settings:translationKeyCancel')}</Button>}
         </form>
       )}
       {failure && <p role="alert" className="max-w-72 text-right text-xs text-destructive">{failure}</p>}

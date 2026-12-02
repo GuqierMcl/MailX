@@ -79,6 +79,13 @@ pub use drafts::signatures::{
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureImage,
     SignaturesState, StagedSignatureImage,
 };
+pub use drafts::templates::{
+    AccountTemplateDefault, AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,
+    MAX_TEMPLATE_HTML_BYTES, MAX_TEMPLATE_IMAGE_BYTES, MAX_TEMPLATE_IMAGES,
+    MAX_TEMPLATE_NAME_BYTES, MAX_TEMPLATES, SaveTemplateFromDraftRequest, SaveTemplateRequest,
+    SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplateDefault, TemplateImage,
+    TemplatesState,
+};
 pub use drafts::types::*;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
@@ -90,16 +97,17 @@ pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
 pub use mail::*;
+pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, BadgeSettings, CloseBehavior, ComposeOpenMode,
-    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, MailSettings,
-    MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound, NowArrangement,
-    NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute,
-    SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView, SyncWindow,
-    ThemeMode, TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
+    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, ListDensity,
+    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound,
+    NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings,
+    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
+    SyncWindow, ThemeMode, TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

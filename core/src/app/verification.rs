@@ -14,7 +14,7 @@ use crate::accounts::{sync_plan::PlanError, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::ews::{EwsClient, EwsError};
 use crate::imap::{self, ImapError};
-use crate::net::{NetError, NetRoute};
+use crate::net::{CertificateDetails, NetError, NetRoute};
 use crate::smtp::{self, FailureReason, SmtpOutcome};
 
 const BUDGET: Duration = Duration::from_secs(45);
@@ -78,6 +78,8 @@ pub enum ConnectionVerificationCode {
     Network,
     Proxy,
     Tls,
+    /// The system refused the server certificate; see `certificate`.
+    Certificate,
     Timeout,
     Authentication,
     ProviderPolicy,
@@ -94,6 +96,11 @@ pub struct ProtocolVerification {
     pub status: ConnectionVerificationStatus,
     pub stage: ConnectionVerificationStage,
     pub code: Option<ConnectionVerificationCode>,
+    /// The refused server certificate, with code `certificate`. The user may
+    /// trust it by saving its `sha256` as the endpoint's `trustedCertificate`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub certificate: Option<CertificateDetails>,
 }
 
 impl ProtocolVerification {
@@ -102,6 +109,7 @@ impl ProtocolVerification {
             status: ConnectionVerificationStatus::Verified,
             stage: ConnectionVerificationStage::Complete,
             code: None,
+            certificate: None,
         }
     }
     fn failed(stage: ConnectionVerificationStage, code: ConnectionVerificationCode) -> Self {
@@ -109,6 +117,16 @@ impl ProtocolVerification {
             status: ConnectionVerificationStatus::Failed,
             stage,
             code: Some(code),
+            certificate: None,
+        }
+    }
+    fn untrusted_certificate(details: CertificateDetails) -> Self {
+        Self {
+            certificate: Some(details),
+            ..Self::failed(
+                ConnectionVerificationStage::Tls,
+                ConnectionVerificationCode::Certificate,
+            )
         }
     }
 }
@@ -531,6 +549,9 @@ fn ews_failure(error: EwsError) -> ProtocolVerification {
     use ConnectionVerificationCode as C;
     use ConnectionVerificationStage as S;
     let (stage, code) = match error {
+        EwsError::Net(NetError::Certificate(details)) => {
+            return ProtocolVerification::untrusted_certificate(*details);
+        }
         EwsError::Authentication => (S::Authentication, C::Authentication),
         EwsError::AuthUnsupported => (S::Authentication, C::AuthUnavailable),
         EwsError::Net(NetError::Proxy(_)) => (S::Connection, C::Proxy),
@@ -594,6 +615,9 @@ fn imap_failure(error: ImapError) -> ProtocolVerification {
     use ConnectionVerificationCode as C;
     use ConnectionVerificationStage as S;
     let (stage, code) = match error {
+        ImapError::Net(NetError::Certificate(details)) => {
+            return ProtocolVerification::untrusted_certificate(*details);
+        }
         ImapError::Net(NetError::Proxy(_)) => (S::Connection, C::Proxy),
         ImapError::Net(NetError::Tls(_)) => (S::Tls, C::Tls),
         ImapError::Net(NetError::Connect(_)) => (S::Connection, C::Network),
@@ -612,6 +636,10 @@ fn smtp_failure(outcome: SmtpOutcome) -> ProtocolVerification {
     use ConnectionVerificationStage as S;
     let (stage, code) = match outcome {
         SmtpOutcome::Transient(failure) | SmtpOutcome::Permanent(failure) => match failure.reason {
+            FailureReason::Certificate => match failure.certificate {
+                Some(details) => return ProtocolVerification::untrusted_certificate(*details),
+                None => (S::Tls, C::Tls),
+            },
             FailureReason::CredentialUntrusted => (S::Configuration, C::CredentialUntrusted),
             FailureReason::CredentialMissing => (S::Configuration, C::CredentialMissing),
             FailureReason::SecretStore => (S::Configuration, C::SecretStore),

@@ -146,6 +146,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
+          # Windows runners put the workspace on C: or D:. The cache stores Bun's
+          # path relative to the workspace, so a cache saved on one drive
+          # restores Bun to the other and setup-bun cannot find bun.exe.
+          no-cache: ${{ runner.os == 'Windows' }}
       - run: bun install --frozen-lockfile
       # bundle.targets in desktop/tauri.conf.json lists every format; each runner
       # builds the ones it supports (dmg, nsis, deb + rpm + appimage).

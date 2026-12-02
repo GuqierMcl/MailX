@@ -327,8 +327,66 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.interface_font, "Noto Sans SC, serif");
     assert_eq!(appearance.font_size, FontSize::Default);
     // Settings saved before the option existed get the one-line default.
+    assert_eq!(appearance.list_density, ListDensity::Default);
     assert_eq!(appearance.preview_lines, PreviewLines::One);
     assert_eq!(appearance.mailbox_label, MailboxLabel::Name);
+}
+
+#[test]
+fn list_density_persists_and_a_document_without_it_loads_as_default() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                list_density: ListDensity::Compact,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"listDensity\": \"compact\""));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored.settings.appearance.list_density,
+        ListDensity::Compact
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        legacy.settings.appearance.list_density,
+        ListDensity::Default
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","listDensity":"invalid"}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert_eq!(repaired.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        repaired.settings.appearance.list_density,
+        ListDensity::Default
+    );
 }
 
 #[test]
@@ -431,6 +489,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mailFont": "",
                     "mailTheme": "follow",
                     "fontSize": "default",
+                    "listDensity": "default",
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "groupByDate": true,
@@ -443,7 +502,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showPreview": true,
                     "whenFocused": false,
                     "sound": "system",
-                    "mutedAccounts": []
+                    "mutedAccounts": [],
+                    "trayFlash": false
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -641,6 +701,8 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let loaded = store.get().unwrap().settings.notifications;
     assert!(loaded.enabled && loaded.show_preview && !loaded.when_focused);
+    // Older files have no tray flash: it stays off until asked for.
+    assert!(!loaded.tray_flash);
     assert_eq!(loaded.sound, NotificationSound::Chime);
     // A hand-edited list with a blank entry is unusable as a whole: nothing muted.
     assert!(loaded.muted_accounts.is_empty());
@@ -650,6 +712,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
             notifications: Some(NotificationSettings {
                 muted_accounts: vec!["b".into(), " a ".into(), "b".into()],
                 when_focused: true,
+                tray_flash: true,
                 ..NotificationSettings::default()
             }),
             ..SettingsPatch::default()
@@ -657,6 +720,7 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
         .unwrap();
     assert_eq!(saved.settings.notifications.muted_accounts, ["a", "b"]);
     assert!(saved.settings.notifications.when_focused);
+    assert!(saved.settings.notifications.tray_flash);
 
     let error = store
         .patch(SettingsPatch {

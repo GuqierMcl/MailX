@@ -563,6 +563,25 @@ pub(crate) async fn outbox_cancel(
     }))
 }
 
+/// Deletes a failed item and its draft. Main window only (the outbox view).
+#[tauri::command]
+pub(crate) async fn outbox_delete_failed(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args =
+        authorize(&window, "outbox_delete_failed").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.outbox_delete_failed(&args.id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn outbox_retry_now(
     window: WebviewWindow,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor } from '@/test/render'
+import { render, screen, waitFor, within } from '@/test/render'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { ComposePane } from './compose-pane'
 
@@ -25,13 +25,11 @@ describe('compose account choices', () => {
   it('offers where the composer opens and saves the choice', async () => {
     const client = testClient([exampleAccount()])
     render(<ComposePane client={client} />)
-    const mode = await screen.findByRole('combobox', { name: '写信打开方式' })
-    expect(mode).toHaveTextContent('新窗口')
-    await userEvent.click(mode)
-    const options = await screen.findAllByRole('option')
-    expect(options.map((option) => option.textContent)).toEqual(['新窗口', '主窗口内'])
-    await userEvent.click(screen.getByRole('option', { name: '主窗口内' }))
+    const mode = await screen.findByRole('radiogroup', { name: '写信打开方式' })
+    expect(within(mode).getAllByRole('radio').map((option) => option.textContent)).toEqual(['新窗口', '主窗口内'])
+    expect(within(mode).getByRole('radio', { name: '新窗口' })).toBeChecked()
+    await userEvent.click(within(mode).getByRole('radio', { name: '主窗口内' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ openMode: 'inline' }) }))
-    expect(await screen.findByRole('combobox', { name: '写信打开方式' })).toHaveTextContent('主窗口内')
+    expect(within(mode).getByRole('radio', { name: '主窗口内' })).toBeChecked()
   })
 })

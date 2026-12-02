@@ -138,6 +138,22 @@ struct Closing {
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
+    /// Where the background tasks run.
+    runtime: Handle,
+}
+
+impl Closing {
+    /// Whether the background tasks can make progress while this thread
+    /// waits. On a current-thread runtime they only run when its thread
+    /// yields, and the last clone is normally dropped on that thread (an
+    /// async test), so waiting would only use up the whole deadline. The app
+    /// itself runs on a multi-thread runtime.
+    fn can_wait(&self) -> bool {
+        let current_thread = |handle: &Handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+        };
+        !(current_thread(&self.runtime) && Handle::try_current().is_ok_and(|h| current_thread(&h)))
+    }
 }
 
 impl Drop for Closing {
@@ -149,6 +165,9 @@ impl Drop for Closing {
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
+        if !self.can_wait() {
+            return;
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
         while !stopped.iter().all(|task| task.is_finished()) && std::time::Instant::now() < deadline
@@ -253,6 +272,7 @@ impl MailxCore {
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
+                runtime: runtime.clone(),
             }),
             service,
             sync,
@@ -873,6 +893,60 @@ impl MailxCore {
         Ok(draft)
     }
 
+    pub fn templates_state(&self) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.templates_state()
+    }
+
+    pub fn save_template(
+        &self,
+        request: crate::SaveTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template(request)
+    }
+
+    pub fn save_template_from_draft(
+        &self,
+        request: crate::SaveTemplateFromDraftRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.save_template_from_draft(request)
+    }
+
+    pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.delete_template(id)
+    }
+
+    pub fn set_default_template(
+        &self,
+        request: crate::SetDefaultTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_default_template(request)
+    }
+
+    pub fn set_account_default_template(
+        &self,
+        request: crate::SetAccountTemplateRequest,
+    ) -> Result<crate::TemplatesState, AppError> {
+        self.accounts()?.set_account_default_template(request)
+    }
+
+    pub fn template_image_preview(
+        &self,
+        template_id: &str,
+        image_id: &str,
+    ) -> Result<(String, Vec<u8>), AppError> {
+        self.accounts()?
+            .template_image_preview(template_id, image_id)
+    }
+
+    pub fn draft_apply_template(
+        &self,
+        request: crate::ApplyDraftTemplateRequest,
+    ) -> Result<Draft, AppError> {
+        let draft = self.accounts()?.draft_apply_template(request)?;
+        self.announce_draft(&draft, DraftChange::Updated);
+        Ok(draft)
+    }
+
     /// Attaches `bytes` (read by the host) to a draft as `request.file_name`.
     pub fn add_attachment(
         &self,
@@ -1074,6 +1148,17 @@ impl MailxCore {
         self.outbox.shared.announce(vec![changed]);
         self.outbox.wake(&item.account_id);
         Ok(item)
+    }
+
+    /// Deletes a `failed` item from the outbox together with its draft (and
+    /// that draft's other failed and canceled items); an item whose draft is
+    /// already gone is removed alone. Announces the draft deletion only: an
+    /// outbox event for the removed row would read as a fresh failure.
+    pub fn outbox_delete_failed(&self, id: &str) -> Result<(), AppError> {
+        if let Some(draft) = self.accounts()?.outbox_delete_failed(id)? {
+            self.events.emit(&CoreEvent::DraftChanged(draft));
+        }
+        Ok(())
     }
 
     /// Deletes a local Sent copy (`local-sent:` id) from this device: the item
@@ -1346,6 +1431,7 @@ mod tests {
                     body_html: "<p>text</p>".into(),
                     client_mutation_id: Uuid::new_v4().to_string(),
                     signature: None,
+                    template: None,
                 },
                 "",
             )

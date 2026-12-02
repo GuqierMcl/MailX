@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ComputerIcon, InboxIcon, InformationCircleIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, QuillWrite01Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -29,9 +29,10 @@ import { MailEnhancementsPane } from './mail-enhancements-pane'
 import { McpPane } from './mcp-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
-import { SignaturesPane } from './signatures-pane'
+import { cn } from '@/lib/utils'
 
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'compose' | 'signatures' | 'contacts' | 'mailEnhancements' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
+/** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
+export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'compose' | 'contacts' | 'mailEnhancements' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection }
 
@@ -57,7 +58,6 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
         { id: 'now', name: t('settings:now'), icon: SunriseIcon },
         { id: 'shortcuts', name: t('settings:shortcuts'), icon: KeyboardIcon },
         { id: 'notifications', name: t('settings:notifications'), icon: Notification03Icon },
-        { id: 'about', name: t('settings:about'), icon: InformationCircleIcon },
       ],
     },
     {
@@ -65,7 +65,6 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
       heading: t('settings:groupMail'),
       items: [
         { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
-        { id: 'signatures', name: t('settings:signatures'), icon: QuillWrite01Icon },
         { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
         { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: InboxIcon },
         { id: 'security', name: t('settings:security'), icon: Shield01Icon },
@@ -86,7 +85,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
     if (target) setSection(target.section)
   }
 
-  const sectionName = GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
+  const sectionName = section === 'about' ? t('settings:about') : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
   const navRef = useRef<HTMLElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const updateFade = () => {
@@ -109,11 +108,11 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[760px] lg:max-w-[880px]">
+      <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
         <DialogDescription className="sr-only">{t('settings:dialogDescription')}</DialogDescription>
         {/* Narrow windows turn the side navigation into a top strip instead of hiding it. */}
         <SidebarProvider
-          style={{ '--sidebar-width': '13rem' } as CSSProperties}
+          style={{ '--sidebar-width': '13.5rem' } as CSSProperties}
           className="settings-sidebar grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
         >
           <Sidebar collapsible="none"
@@ -131,7 +130,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
             >
               <div className="flex w-max md:w-full md:flex-col md:pb-2">
                 {GROUPS.map((group) => (
-                  <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2 md:pt-2 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
+                  <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2.5 md:pt-2.5 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
                     {/* The strip in narrow windows has no room for headings. */}
                     <SidebarGroupLabel className="hidden md:flex">{group.heading}</SidebarGroupLabel>
                     <NavMenu items={group.items} section={section} onSelect={setSection} />
@@ -140,9 +139,9 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               </div>
             </nav>
           </Sidebar>
-          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background md:col-start-2 md:row-span-2 md:row-start-1">
-            <header className="flex h-14 shrink-0 items-center gap-2 px-6 md:h-16 md:pr-12">
-              <h2 className="text-sm font-medium">{sectionName}</h2>
+          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
+            <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pb-4 md:pr-12">
+              <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'general' && <GeneralPane client={client} />}
@@ -151,7 +150,6 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               {section === 'shortcuts' && <ShortcutsPane client={client} />}
               {section === 'notifications' && <NotificationsPane client={client} />}
               {section === 'compose' && <ComposePane client={client} />}
-              {section === 'signatures' && <SignaturesPane client={client} />}
               {section === 'contacts' && <ContactsPane client={client} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
@@ -161,9 +159,23 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               {section === 'about' && <AboutPane client={client} />}
             </div>
           </main>
-          <footer className="flex min-w-0 flex-col gap-0.5 bg-sidebar px-4 pt-3 pb-4 md:col-start-1 md:row-start-2">
-            <p className="text-sm font-medium text-sidebar-foreground/70">MailX</p>
-            <p className="text-xs break-all text-muted-foreground tabular-nums">{__APP_VERSION__}</p>
+          <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
+            <button
+              type="button"
+              aria-label={t('settings:about')}
+              aria-current={section === 'about' ? 'page' : undefined}
+              onClick={() => setSection('about')}
+              className={cn(
+                'group/about flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+                section === 'about' && 'bg-primary text-primary-foreground hover:bg-primary/90',
+              )}
+            >
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className={cn('text-sm font-medium', section === 'about' ? 'text-primary-foreground' : 'text-sidebar-foreground/80')}>MailX</span>
+                <span className={cn('text-xs break-all tabular-nums', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')}>{__APP_VERSION__}</span>
+              </span>
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden className={cn('size-4 shrink-0', section === 'about' ? 'text-primary-foreground/80' : 'text-muted-foreground')} />
+            </button>
           </footer>
         </SidebarProvider>
       </DialogContent>
@@ -181,10 +193,10 @@ function navFadeMask({ top, bottom }: { top: boolean; bottom: boolean }): CSSPro
 function NavMenu({ items, section, onSelect }: { items: { id: SettingsSection; name: string; icon: IconSvgElement }[]; section: SettingsSection; onSelect: (section: SettingsSection) => void }) {
   return (
     <SidebarGroupContent>
-      <SidebarMenu className="flex-row md:flex-col">
+      <SidebarMenu className="flex-row gap-0.5 md:flex-col">
         {items.map((item) => (
           <SidebarMenuItem key={item.id} className="shrink-0">
-            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)}>
+            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)} className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[13px]">
               <HugeiconsIcon icon={item.icon} />
               <span>{item.name}</span>
             </SidebarMenuButton>

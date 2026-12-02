@@ -36,6 +36,10 @@ import type {
   RouteConfig,
   TranslationProviderId,
   TranslationStatus,
+  Template,
+  TemplatesState,
+  AccountTemplateMode,
+  DraftKind,
 } from '@/generated/accounts'
 import { cachedAppearance, parseFontFamilies } from '@/lib/appearance'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
@@ -49,6 +53,9 @@ import { SHOWCASE_DATASET } from '@/lib/mock-showcase'
 import type { McpClientConfig, McpStatus } from '@/features/mcp/types'
 import { mockMcpAgents } from '@/features/mcp/mock-agents'
 import { mockDraftBody, mockPlainToHtml } from './mock-draft-body'
+import { mockReplaceUserRegion, mockUserRegion } from './mock-templates'
+import { draftIsUntouched, untouchedFingerprint } from '@/features/composer/draft-html'
+import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
 
 // Browser preview mirrors the desktop command's closed list of help targets.
@@ -171,6 +178,27 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const trimmed = stripped.trim()
     if (!trimmed || trimmed === '<p></p>') return `<p></p><p></p>${block}`
     return `${stripped}<p></p>${block}`
+  }
+  const templates = new Map<string, Template>()
+  const templateDefaults = new Map<DraftKind, string>()
+  const accountTemplates = new Map<string, { accountId: string; kind: DraftKind; selection: AccountTemplateMode }>()
+  const templateListeners = new Set<(state: TemplatesState) => void>()
+  const currentTemplatesState = (): TemplatesState => ({
+    templates: [...templates.values()].map(clone),
+    defaults: [...templateDefaults.entries()].map(([kind, templateId]) => ({ kind, templateId })),
+    accountDefaults: [...accountTemplates.values()].map(clone),
+  })
+  const emitTemplates = () => {
+    const snap = currentTemplatesState()
+    templateListeners.forEach((listener) => listener(clone(snap)))
+  }
+  /** The template a new draft starts with: the explicit choice, else the account's default unless text was given. */
+  const startingTemplate = (accountId: string, kind: DraftKind, selection: { mode: string; templateId?: string } | undefined, hasBody: boolean): Template | null => {
+    if (selection?.mode === 'none') return null
+    if (selection?.mode === 'specific') return templates.get(selection.templateId ?? '') ?? null
+    if (hasBody) return null
+    const id = effectiveTemplateId(currentTemplatesState(), accountId, kind)
+    return id ? templates.get(id) ?? null : null
   }
   const draftsByMutation = new Map<string, string>()
   const previewListeners = new Set<(previews: EmailPreviews) => void>()
@@ -406,7 +434,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const found = options.resolveDraft(id)
     const draft: Draft = found ?? {
       id, accountId: accounts[0]?.id ?? '', kind: 'new', origin: 'user', sourceEmailId: null, to: [], cc: [], bcc: [], subject: '', bodyHtml: '<p></p>', bodyText: '',
-      inReplyTo: null, references: null, createdAt: now, updatedAt: now, revision: 1, attachments: [],
+      inReplyTo: null, references: null, createdAt: now, updatedAt: now, revision: 1, attachments: [], templateId: null, untouchedFingerprint: null,
     }
     if (!accounts.some((row) => row.id === draft.accountId)) draft.accountId = accounts[0]?.id ?? ''
     drafts.set(id, draft)
@@ -425,9 +453,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     })
     return replyDraft
   }
-  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments'>) {
+  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint'>>) {
     const now = new Date().toISOString()
-    const created: Draft = { ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
+    const created: Draft = { templateId: null, untouchedFingerprint: null, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
     drafts.set(created.id, created)
     announceDraft({ draftId: created.id, accountId: created.accountId, change: 'created' })
     return created
@@ -440,6 +468,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   // A simulated send: never contacts anything. The item moves queued -> sending -> accepted on timers.
   outbox.onAccepted = (item) => {
     if (item.draftId && drafts.delete(item.draftId)) {
+      outbox.dropDead(item.draftId)
       lockedDrafts.delete(item.draftId)
       announceDraft({ draftId: item.draftId, accountId: item.accountId, change: 'deleted' })
     }
@@ -1254,7 +1283,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!accountId || !accounts.some((a) => a.id === accountId)) throw notFound()
       const known = draftsByMutation.get(request.clientMutationId)
       if (known && drafts.has(known)) return clone(drafts.get(known)!)
-      const draft = newDraft({ accountId, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject: request.subject, ...mockDraftBody(request.bodyHtml), inReplyTo: null, references: null })
+      const given = mockDraftBody(request.bodyHtml)
+      const hasBody = given.bodyText.trim() !== ''
+      const template = startingTemplate(accountId, 'new', request.template, hasBody)
+      const body = template ? mockDraftBody(`${template.bodyHtml}${hasBody ? given.bodyHtml : ''}`) : given
+      const subject = request.subject.trim() || !template ? request.subject : template.subject
+      const draft = newDraft({
+        accountId, kind: 'new', origin: 'user', sourceEmailId: null, to: request.to, cc: request.cc, bcc: request.bcc, subject, ...body, inReplyTo: null, references: null,
+        templateId: template?.id ?? null, untouchedFingerprint: hasBody || request.subject.trim() ? null : untouchedFingerprint(subject, body.bodyHtml),
+      })
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
@@ -1269,17 +1306,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const quoted = reply
         ? `<p></p>${mockPlainToHtml(`${email.summary.from.name ?? email.summary.from.address} 写道：`)}<blockquote>${original}</blockquote>`
         : `<p></p>${mockPlainToHtml(`---------- 转发的邮件 ----------\n发件人：${email.summary.from.address}\n日期：${email.summary.receivedAt}\n主题：${email.summary.subject}\n收件人：${email.to.map((address) => address.address).join(', ')}`)}${original}`
+      const template = startingTemplate(email.summary.accountId, request.kind, request.template, false)
+      const subject = `${reply ? '回复' : '转发'}：${base}`
+      const body = mockDraftBody(template ? `${template.bodyHtml}${quoted}` : quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
         to: reply ? [email.summary.from] : [], cc: request.kind === 'replyAll' ? email.cc : [], bcc: [],
-        subject: `${reply ? '回复' : '转发'}：${base}`, ...mockDraftBody(quoted), inReplyTo: null, references: null,
+        subject, ...body, inReplyTo: null, references: null,
+        templateId: template?.id ?? null, untouchedFingerprint: untouchedFingerprint(subject, body.bodyHtml),
       })
       draftsByMutation.set(request.clientMutationId, draft.id)
       return clone(draft)
     },
     async listDrafts(accountId = null) {
       return [...drafts.values()].filter((d) => !accountId || d.accountId === accountId)
-        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.subject.trim() !== '' || d.bodyText.trim() !== '')
+        .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || ((d.subject.trim() !== '' || d.bodyText.trim() !== '') && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
     async getDraft(id) { return clone(requireDraft(id)) },
@@ -1298,6 +1339,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const draft = requireDraft(id)
       if (lockedDrafts.has(id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
     },
     // The preview has no file system: each "pick" attaches the next sample file, cycling through a few sizes.
@@ -1414,6 +1456,85 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       draft.bodyText = next.bodyText
       return touchDraft(draft)
     },
+    async listTemplates() { return currentTemplatesState() },
+    async saveTemplate(request) {
+      const name = request.name.trim()
+      if (!name) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
+      const nowIso = new Date().toISOString()
+      const id = request.id ?? crypto.randomUUID()
+      const existing = request.id ? templates.get(request.id) : undefined
+      if (request.id && !existing) throw notFound()
+      const body = mockDraftBody(request.bodyHtml)
+      const images = [...(existing?.images ?? []), ...(request.stagedImages ?? []).map(({ id, fileName, mediaType, size, contentId }) => ({ id, fileName, mediaType, size, contentId }))]
+        .filter((img) => body.bodyHtml.includes(`cid:${img.contentId}`))
+      templates.set(id, {
+        id, name, subject: (request.subject ?? '').trim(), bodyHtml: body.bodyHtml, bodyText: body.bodyText, images,
+        createdAt: existing?.createdAt ?? nowIso, updatedAt: nowIso,
+      })
+      emitTemplates()
+      return currentTemplatesState()
+    },
+    async saveTemplateFromDraft({ draftId, name }) {
+      const draft = requireDraft(draftId)
+      if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
+      const id = crypto.randomUUID()
+      const nowIso = new Date().toISOString()
+      const body = mockDraftBody(mockUserRegion(draft.bodyHtml, draft.kind))
+      templates.set(id, {
+        id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
+        createdAt: nowIso, updatedAt: nowIso,
+      })
+      emitTemplates()
+      return currentTemplatesState()
+    },
+    async deleteTemplate(id) {
+      if (!templates.delete(id)) throw notFound()
+      for (const [kind, templateId] of templateDefaults.entries()) if (templateId === id) templateDefaults.delete(kind)
+      for (const [key, item] of accountTemplates.entries()) if (item.selection.mode === 'specific' && item.selection.templateId === id) accountTemplates.delete(key)
+      for (const draft of drafts.values()) if (draft.templateId === id) draft.templateId = null
+      emitTemplates()
+      return currentTemplatesState()
+    },
+    async setDefaultTemplate({ kind, templateId }) {
+      if (kind === 'replyAll') throw new MailxClientError({ code: 'validation', message: '回复全部跟随回复。', field: 'kind' })
+      if (templateId && !templates.has(templateId)) throw notFound()
+      if (templateId) templateDefaults.set(kind, templateId)
+      else templateDefaults.delete(kind)
+      emitTemplates()
+      return currentTemplatesState()
+    },
+    async setAccountDefaultTemplate({ accountId, kind, selection }) {
+      if (!accounts.some((a) => a.id === accountId)) throw notFound()
+      if (selection.mode === 'specific' && !templates.has(selection.templateId)) throw notFound()
+      const key = `${accountId}:${kind}`
+      if (selection.mode === 'followDefault') accountTemplates.delete(key)
+      else accountTemplates.set(key, { accountId, kind, selection })
+      emitTemplates()
+      return currentTemplatesState()
+    },
+    async templateImagePreview(_templateId, imageId) {
+      const bytes = signatureImageBytes.get(imageId)
+      if (!bytes) throw notFound()
+      return bytes.slice().buffer
+    },
+    onTemplatesChanged(listener) {
+      templateListeners.add(listener)
+      return () => { templateListeners.delete(listener) }
+    },
+    async applyDraftTemplate({ draftId, expectedRevision, templateId }) {
+      const draft = mutableDraft(draftId, expectedRevision)
+      const template = templateId ? templates.get(templateId) ?? null : null
+      if (templateId && !template) throw notFound()
+      const untouched = draftIsUntouched(draft.subject, draft.bodyHtml, draft.untouchedFingerprint)
+      const previous = draft.templateId ? templates.get(draft.templateId) : undefined
+      if (draft.kind === 'new' && (!draft.subject.trim() || (untouched && previous?.subject === draft.subject))) draft.subject = template?.subject ?? ''
+      const next = mockDraftBody(mockReplaceUserRegion(draft.bodyHtml, template?.bodyHtml ?? null, draft.kind))
+      draft.bodyHtml = next.bodyHtml
+      draft.bodyText = next.bodyText
+      draft.templateId = template?.id ?? null
+      draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml)
+      return touchDraft(draft)
+    },
     async removeAttachment({ draftId, attachmentId, expectedRevision }) {
       const draft = mutableDraft(draftId, expectedRevision)
       if (!draft.attachments.some((a) => a.id === attachmentId)) throw notFound()
@@ -1446,6 +1567,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     listOutbox: async ({ accountId = null, includeAll = false } = {}) => clone(outbox.list(accountId, includeAll)),
     async getOutbox(id) { return clone(outbox.require(id)) },
     async cancelOutbox(id) { return clone(outbox.cancel(id)) },
+    async deleteFailedOutbox(id) {
+      const item = outbox.require(id)
+      if (item.state !== 'failed') throw new MailxClientError({ code: 'conflict', message: '只能删除发送失败的邮件。', field: null })
+      if (item.draftId && lockedDrafts.has(item.draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
+      const draft = item.draftId ? drafts.get(item.draftId) : undefined
+      if (!draft) { outbox.remove(id); return }
+      drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
+      announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
+    },
     async removeLocalCopy(emailId) {
       const index = emails.findIndex((row) => row.summary.id === emailId)
       if (index < 0) throw notFound()
@@ -2501,6 +2632,19 @@ function createMockOutbox(stepMs: number) {
       set(item, 'canceled')
       api.onCanceled?.(item)
       return item
+    },
+    /** A draft's failed and canceled items go with the draft, as in the core. */
+    dropDead(draftId: string) {
+      for (const item of [...items.values()]) {
+        if (item.draftId === draftId && (item.state === 'failed' || item.state === 'canceled')) api.remove(item.id)
+      }
+    },
+    remove(id: string) {
+      clearTimeout(timers.get(id))
+      timers.delete(id)
+      plans.delete(id)
+      items.delete(id)
+      for (const [mutation, itemId] of byMutation) if (itemId === id) byMutation.delete(mutation)
     },
     retryNow(id: string) {
       const item = api.require(id)

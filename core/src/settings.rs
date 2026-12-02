@@ -68,6 +68,16 @@ pub enum FontSize {
     Large,
 }
 
+/// How tightly rows are spaced in message, draft and outbox lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ListDensity {
+    Compact,
+    #[default]
+    Default,
+    Comfortable,
+}
+
 /// How many lines of body preview each message list row shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +137,7 @@ pub struct AppearanceSettings {
     pub mail_font: String,
     pub mail_theme: MailTheme,
     pub font_size: FontSize,
+    pub list_density: ListDensity,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
     pub group_by_date: bool,
@@ -142,6 +153,7 @@ impl Default for AppearanceSettings {
             mail_font: String::new(),
             mail_theme: MailTheme::default(),
             font_size: FontSize::default(),
+            list_density: ListDensity::default(),
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
             group_by_date: true,
@@ -212,6 +224,10 @@ pub struct NotificationSettings {
     pub sound: NotificationSound,
     /// Accounts whose new mail never notifies.
     pub muted_accounts: Vec<String>,
+    /// Flash the tray icon when new mail arrives while the MailX window is
+    /// not in front, until the window is opened. Only hosts with a tray that
+    /// can flash use it (Windows).
+    pub tray_flash: bool,
 }
 
 impl Default for NotificationSettings {
@@ -222,6 +238,7 @@ impl Default for NotificationSettings {
             when_focused: false,
             sound: NotificationSound::default(),
             muted_accounts: Vec::new(),
+            tray_flash: false,
         }
     }
 }
@@ -1643,6 +1660,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             .get_mut("appearance")
             .and_then(serde_json::Value::as_object_mut)
         {
+            if appearance
+                .get("listDensity")
+                .is_some_and(|value| serde_json::from_value::<ListDensity>(value.clone()).is_err())
+            {
+                appearance.remove("listDensity");
+            }
             if appearance
                 .get("groupByDate")
                 .is_some_and(|value| !value.is_boolean())

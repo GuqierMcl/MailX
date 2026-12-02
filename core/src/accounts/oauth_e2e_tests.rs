@@ -838,6 +838,7 @@ async fn smtp_rejection_of_a_locally_fresh_token_refreshes_once_and_retries() {
         tls: crate::TlsMode::Implicit,
         username: "lin".into(),
         credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
     };
     crate::smtp::verify_connection(
         &NetRoute::default(),
@@ -878,6 +879,7 @@ async fn smtp_rejection_of_a_refreshed_token_is_reported_without_looping() {
         tls: crate::TlsMode::Implicit,
         username: "lin".into(),
         credential: ProtocolCredential::ManagedOAuth2(manager),
+        trusted_certificate: None,
     };
     let outcome = crate::smtp::verify_connection(
         &NetRoute::default(),
@@ -956,6 +958,7 @@ async fn imap_rejection_of_a_locally_fresh_token_refreshes_once_and_retries() {
         tls: crate::TlsMode::Implicit,
         username: "lin".into(),
         credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
     };
     let _session =
         crate::imap::test_network_session(&NetRoute::default(), &login, tls.client.clone())
@@ -1097,6 +1100,7 @@ async fn smtp_policy_rejection_neither_refreshes_nor_marks_the_grant_for_reautho
         tls: crate::TlsMode::Implicit,
         username: "lin".into(),
         credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
     };
     let outcome = crate::smtp::verify_connection(
         &NetRoute::default(),
@@ -1159,6 +1163,7 @@ async fn imap_policy_rejection_is_a_provider_policy_error_without_refresh() {
         tls: crate::TlsMode::Implicit,
         username: "lin".into(),
         credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
     };
     let error = crate::imap::test_network_session(&NetRoute::default(), &login, tls.client.clone())
         .await

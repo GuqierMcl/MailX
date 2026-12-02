@@ -23,6 +23,8 @@ pub(crate) struct TrayState {
     session_locked: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "linux")]
     host_checked: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "windows")]
+    windows: windows_icon::IconState,
 }
 
 struct TrayMenu {
@@ -40,6 +42,9 @@ struct Labels {
     sync: String,
     settings: String,
     quit: String,
+    /// Tray tooltip with unread mail; `{count}` is replaced.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    unread: String,
 }
 
 fn labels(locale: SupportedLocale) -> Labels {
@@ -137,6 +142,8 @@ fn refresh_on_main(app: &AppHandle) {
     if let Some(icon) = app.tray_by_id(ID) {
         let _ = icon.set_visible(wanted);
     }
+    #[cfg(target_os = "windows")]
+    windows_icon::show(app, &state.windows, &labels);
     drop(slot);
     // Read completion before availability, so a concurrent first probe cannot
     // make an old availability value look like a completed result.
@@ -252,6 +259,295 @@ pub(crate) fn session_locked(app: &AppHandle) -> bool {
     {
         let _ = app;
         false
+    }
+}
+
+/// The unread number behind the tray dot and tooltip (Windows). Zero also
+/// ends a flash: there is nothing left to look at.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_unread(app: &AppHandle, count: u32) {
+    let Some(state) = app.try_state::<TrayState>() else {
+        return;
+    };
+    state
+        .windows
+        .unread
+        .store(count, std::sync::atomic::Ordering::SeqCst);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<TrayState>() else {
+            return;
+        };
+        if count == 0 {
+            windows_icon::stop(&handle, &state.windows);
+        }
+        let labels = labels(lifecycle::tray_options(&handle).0);
+        windows_icon::show(&handle, &state.windows, &labels);
+    });
+}
+
+/// Starts flashing the tray icon for new mail when the setting is on, the
+/// mail would be announced (notifications on, account not muted) and the
+/// main window is not in front. Windows only; elsewhere it does nothing.
+pub(crate) fn new_mail(app: &AppHandle, mail: &mailx_core::NewMail) {
+    #[cfg(target_os = "windows")]
+    {
+        let app = app.clone();
+        let mail = mail.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some((settings, _)) = app
+                .try_state::<DesktopState>()
+                .and_then(|state| state.notification_settings())
+            else {
+                return;
+            };
+            if settings.tray_flash
+                && mail.for_delivery(&settings).is_some()
+                && !crate::notifications::window_in_front(&app)
+            {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || windows_icon::start(&handle));
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, mail);
+}
+
+/// The main window came to the front: whatever the flash announced is in view.
+pub(crate) fn stop_flashing(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                windows_icon::stop(&handle, &state.windows);
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+/// Turning the flash (or notifications) off also stops a flash in progress.
+pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsSnapshot) {
+    let notifications = &snapshot.settings.notifications;
+    if !notifications.enabled || !notifications.tray_flash {
+        stop_flashing(app);
+    }
+}
+
+/// The Windows tray picture: the app tile, with a blue dot while there is
+/// unread mail, blinking for new mail when asked to. Every change runs on
+/// the main thread, so a flash tick and the stop that ends it cannot cross.
+#[cfg(target_os = "windows")]
+mod windows_icon {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    use tauri::{AppHandle, Manager, image::Image};
+
+    use super::{ID, Labels, TrayState};
+    use crate::unread_icons;
+
+    const FLASH_INTERVAL: Duration = Duration::from_millis(500);
+
+    #[derive(Default)]
+    pub(super) struct IconState {
+        pub(super) unread: AtomicU32,
+        /// The running flash, by generation; `None` while steady.
+        flash: Mutex<Option<u64>>,
+        generations: AtomicU64,
+    }
+
+    struct Frames {
+        size: u32,
+        plain: Vec<u8>,
+        dotted: Vec<u8>,
+        blank: Vec<u8>,
+    }
+
+    /// The notification area's icon size in pixels: 16 at 100% scaling,
+    /// 20 at 125%, 24 at 150%, 32 at 200%. Read once, at the scaling MailX
+    /// started with.
+    #[allow(unsafe_code)]
+    fn tray_size() -> usize {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        // SAFETY: GetSystemMetrics only reads a system value.
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        usize::try_from(size)
+            .ok()
+            .filter(|size| (12..=256).contains(size))
+            .unwrap_or(16)
+    }
+
+    /// The tray pictures, drawn once at the real tray size from the 256-pixel
+    /// app tile: handing Windows a 32-pixel icon to shrink blurs the logo.
+    fn frames() -> Option<&'static Frames> {
+        static FRAMES: OnceLock<Option<Frames>> = OnceLock::new();
+        FRAMES
+            .get_or_init(|| {
+                let image = Image::from_bytes(include_bytes!("../icons/128x128@2x.png")).ok()?;
+                let source = image.width() as usize;
+                if source != image.height() as usize {
+                    return None;
+                }
+                let size = tray_size();
+                let plain = unread_icons::downscale(image.rgba(), source, size);
+                Some(Frames {
+                    size: size as u32,
+                    dotted: unread_icons::with_dot(&plain, size),
+                    plain,
+                    blank: unread_icons::blank(size),
+                })
+            })
+            .as_ref()
+    }
+
+    fn steady(frames: &Frames, unread: u32) -> &[u8] {
+        if unread > 0 {
+            &frames.dotted
+        } else {
+            &frames.plain
+        }
+    }
+
+    fn set_picture(app: &AppHandle, frames: &Frames, pixels: &[u8]) {
+        if let Some(icon) = app.tray_by_id(ID) {
+            let _ = icon.set_icon(Some(Image::new_owned(
+                pixels.to_vec(),
+                frames.size,
+                frames.size,
+            )));
+        }
+    }
+
+    fn flashing(state: &IconState) -> bool {
+        state
+            .flash
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    /// The tooltip, and the steady picture unless a flash owns it.
+    pub(super) fn show(app: &AppHandle, state: &IconState, labels: &Labels) {
+        let unread = state.unread.load(Ordering::SeqCst);
+        let Some(icon) = app.tray_by_id(ID) else {
+            return;
+        };
+        let tooltip = if unread == 0 {
+            "MailX".to_owned()
+        } else {
+            labels.unread.replace("{count}", &unread.to_string())
+        };
+        let _ = icon.set_tooltip(Some(tooltip));
+        if !flashing(state)
+            && let Some(frames) = frames()
+        {
+            set_picture(app, frames, steady(frames, unread));
+        }
+    }
+
+    /// Main thread only. A flash already running just keeps going. Nothing
+    /// starts while the main window is in front (focus may have arrived
+    /// since the caller checked), without a tray icon, or without pictures.
+    pub(super) fn start(app: &AppHandle) {
+        let Some(tray) = app.try_state::<TrayState>() else {
+            return;
+        };
+        if crate::notifications::window_in_front(app)
+            || app.tray_by_id(ID).is_none()
+            || frames().is_none()
+        {
+            return;
+        }
+        let state = &tray.windows;
+        let generation = {
+            let mut flash = state
+                .flash
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if flash.is_some() {
+                return;
+            }
+            let generation = state.generations.fetch_add(1, Ordering::SeqCst) + 1;
+            *flash = Some(generation);
+            generation
+        };
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut lit = false;
+            loop {
+                let handle = app.clone();
+                let tick = app.run_on_main_thread(move || {
+                    let Some(tray) = handle.try_state::<TrayState>() else {
+                        return;
+                    };
+                    let state = &tray.windows;
+                    let current = *state
+                        .flash
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if current != Some(generation) {
+                        return;
+                    }
+                    // The window came forward without a focus event reaching
+                    // us, or the tray went away: the flash has no job left.
+                    let Some(frames) = frames() else {
+                        stop(&handle, state);
+                        return;
+                    };
+                    if crate::notifications::window_in_front(&handle)
+                        || handle.tray_by_id(ID).is_none()
+                    {
+                        stop(&handle, state);
+                        return;
+                    }
+                    let pixels = if lit {
+                        steady(frames, state.unread.load(Ordering::SeqCst))
+                    } else {
+                        &frames.blank
+                    };
+                    set_picture(&handle, frames, pixels);
+                });
+                if tick.is_err() {
+                    return;
+                }
+                tokio::time::sleep(FLASH_INTERVAL).await;
+                let Some(tray) = app.try_state::<TrayState>() else {
+                    return;
+                };
+                let current = *tray
+                    .windows
+                    .flash
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if current != Some(generation) {
+                    return;
+                }
+                lit = !lit;
+            }
+        });
+    }
+
+    /// Main thread only: ends a flash and puts the steady picture back.
+    pub(super) fn stop(app: &AppHandle, state: &IconState) {
+        let was = state
+            .flash
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if was.is_some()
+            && let Some(frames) = frames()
+        {
+            set_picture(
+                app,
+                frames,
+                steady(frames, state.unread.load(Ordering::SeqCst)),
+            );
+        }
     }
 }
 

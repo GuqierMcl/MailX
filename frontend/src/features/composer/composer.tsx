@@ -46,7 +46,8 @@ import { extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
-import { DraftUnsavedError, fieldsAreEmpty, useDraftEditor, type SaveStatus } from './use-draft-editor'
+import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
+import { TemplateMenu } from './template-menu'
 import { useMailBodyEditor } from './mail-body-editor-loader'
 import { useBodyFocus } from './use-body-focus'
 import { SenderPicker } from './sender-picker'
@@ -277,9 +278,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     })
   }, [applySignature, editor, runAttachment, signaturesState])
 
+  // Signatures and templates share the Compose page of the settings.
   const openManageSignatures = useCallback(() => {
     if (currentMenuWindow() === 'main') {
-      requestSettings({ section: 'signatures' })
+      requestSettings({ section: 'compose' })
     } else {
       void forwardMenuCommand('signatures')
     }
@@ -366,7 +368,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   const readOnly = editor.readOnly
   const hasInvalid = [...fields.to, ...fields.cc, ...fields.bcc].some((item) => !item.valid)
-  const empty = fieldsAreEmpty(fields) && regularAttachments === 0
+  const empty = fieldsAreBlank(fields, editor.templateStamp, editor.kind) && regularAttachments === 0
   const activeSignatureBlock = extractSignatureBlock(fields.bodyHtml)
   const activeSignatureId = activeSignatureBlock?.signatureId || null
   const activeSignature = signaturesState?.signatures.find((item) => item.id === activeSignatureId) ?? null
@@ -619,6 +621,14 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <HugeiconsIcon icon={Attachment01Icon} className="size-4 shrink-0" aria-hidden="true" />
           <span>{t('composer:attachment.button')}</span>
         </Button>
+        <TemplateMenu
+          client={client}
+          draftId={draftId}
+          editor={editor}
+          disabled={!canAttach}
+          run={runAttachment}
+          onManage={openManageSignatures}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger
             render={

@@ -16,7 +16,7 @@ pub struct AiModelTarget {
     pub(crate) model_id: String,
     /// The model's output limit in tokens, when the catalog knows it.
     pub(crate) output_length: Option<u32>,
-    /// The model's context window in tokens, when the catalog knows it.
+    /// The model's context window in tokens, when known.
     pub(crate) context_length: Option<u32>,
     /// Whether the model supports tool calls; `None` when unknown.
     pub(crate) tool_call: Option<bool>,

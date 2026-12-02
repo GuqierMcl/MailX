@@ -92,24 +92,43 @@ pub(crate) fn focus_existing_main_window<R: Runtime>(app: &AppHandle<R>) -> bool
 pub(crate) fn focus_main_window(app: &AppHandle) {
     crate::lifecycle::cancel_releasing(app);
     if focus_existing_main_window(app) {
+        main_window_shown(app);
         return;
     }
     if crate::compose::is_quitting(app) || !crate::lifecycle::can_recreate_main_window(app) {
         return;
     }
+    // Never build the WebView inside the caller. On the main thread
+    // `run_on_main_thread` runs the task inline, and on Windows the
+    // single-instance handler is a cross-process SendMessage (WM_COPYDATA):
+    // WebView2 cannot finish creating there, so the new window never appears
+    // and the main thread hangs. Posting from a worker queues the task on the
+    // event loop, so it runs after the caller has returned.
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if crate::compose::is_quitting(&handle) {
-            return;
-        }
-        if focus_existing_main_window(&handle) {
-            return;
-        }
-        if create_main_window(&handle, true).is_ok() {
-            #[cfg(target_os = "macos")]
-            let _ = handle.show();
-        }
+    tauri::async_runtime::spawn(async move {
+        let main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if crate::compose::is_quitting(&main) {
+                return;
+            }
+            if focus_existing_main_window(&main) {
+                main_window_shown(&main);
+                return;
+            }
+            if create_main_window(&main, true).is_ok() {
+                #[cfg(target_os = "macos")]
+                let _ = main.show();
+            }
+        });
     });
+}
+
+/// The main window was just shown or brought forward, possibly without a
+/// focus event (one created already focused gets none): a tray flash has
+/// been seen, and on Windows the new taskbar button needs the unread overlay.
+fn main_window_shown(app: &AppHandle) {
+    crate::tray::stop_flashing(app);
+    crate::badge::reapply(app);
 }
 
 /// Traffic light inset for the 40px title bar. wry treats `y` as the height of
@@ -212,6 +231,7 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
                 {
                     let _ = window.show();
                     let _ = window.set_focus();
+                    main_window_shown(window.app_handle());
                 }
             }),
     );
@@ -234,6 +254,7 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             {
                 let _ = window.show();
                 let _ = window.set_focus();
+                main_window_shown(&fallback_app);
             }
         });
     }
@@ -396,6 +417,11 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         // ignores repeats, so reporting on every one of them is cheap.
         if let Some(state) = app.try_state::<crate::state::DesktopState>() {
             state.set_activity(app_activity(&app, &label, focused));
+        }
+        // The main window in front: a tray flash has been seen, and on
+        // Windows a taskbar button that came back needs its overlay again.
+        if label == MAIN_WINDOW && focused == Some(true) {
+            main_window_shown(&app);
         }
         let state = read_state(&window, focused);
         let Ok(mut last) = last.lock() else {

@@ -28,7 +28,7 @@ Linux 的 AppIndicator 对象创建成功不证明有可用宿主。后台操作
 
 ## 应用图标未读角标
 
-macOS 在 Dock 图标、Linux 在启动器图标上显示统一收件箱的未读数；数字和设置在核心，桌面在后台按事件重算并合并短时间内的多次变化，主窗口隐藏时照常更新，规则见[应用接口](../contracts/app-api.md#应用图标未读角标)。Windows 的 `set_badge_count` 不生效，暂不显示角标，设置仍保存，以后可改用任务栏叠加图标；`badgeAvailable` 让设置页只在 macOS 与 Linux 显示该分组。
+macOS 在 Dock 图标、Linux 在启动器图标、Windows 在任务栏按钮的叠加图标上显示统一收件箱的未读数，Windows 托盘图标另以蓝点提示；数字和设置在核心，桌面在后台按事件重算并合并短时间内的多次变化，主窗口隐藏时照常更新，规则见[应用接口](../contracts/app-api.md#应用图标未读角标)。Windows 的 `set_badge_count` 不生效，改由宿主绘制叠加图标，并在主窗口获得焦点时重新设置。Windows 托盘图标还可按设置在新邮件到达时闪烁，直到主窗口回到前台，规则见[应用接口](../contracts/app-api.md#托盘图标闪烁)。
 
 Linux 依赖 tao 运行时加载的 `libunity`（Unity LauncherEntry），安装包不携带它；系统缺少该库或桌面不提供 Unity 启动器接口时静默不显示。Tauri 以 `MailX.desktop` 定位启动器条目，与 deb / rpm / AppImage 实际安装的 desktop 文件名是否一致尚待实机核对。
 

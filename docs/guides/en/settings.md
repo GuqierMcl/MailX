@@ -3,14 +3,14 @@ title: Appearance, notifications & shortcuts
 description: Customize theme and layout, control notifications and background behavior, and view keyboard shortcuts.
 ---
 
-Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** from the app menu, to tailor MailX to your workflow.
+Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** from the app menu, to tailor MailX to your workflow. Click **MailX and the version number** at the bottom left of Settings to see updates and project information.
 
 ## Appearance and layout
 
 Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
-- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, and choose whether multi-account views show a mailbox name or a small account icon.
+- **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable) and **Message preview lines**, and choose whether multi-account views show a mailbox name or a small account icon.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
 
 ## Notifications and unread badge
@@ -18,14 +18,15 @@ Under **Settings → Appearance**:
 Under **Settings → Notifications**:
 
 - **Show notification contents**: shows senders, subjects and quick-copy verification code buttons in system notifications. Turn this off if you prefer private notifications on lock screens or during screen sharing.
-- **App icon badge**: shows the unified inbox unread count on the macOS Dock and supported Linux launchers. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge** (not yet available on Windows).
+- **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
+- **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
 
 ## Running in the background and launch at login
 
 Under **Settings → General**:
 
 - **When closing the main window**: asks by default whether to keep running in the background or quit, or you can set a fixed choice. Staying in the background keeps new-mail alerts and external AI tool connections working.
-- **Release UI memory in background**: off by default. When enabled, closing the main window to the background or starting silently keeps only the mail core running to lower memory usage; reopening the window reloads the interface and takes slightly longer.
+- **Background power saving**: off by default. When enabled, closing the main window to the background or starting silently keeps only mail receiving and sync running to lower memory usage; reopening the window reloads the interface and takes slightly longer.
 - **Launch at login**: off by default. When enabled, you can also turn on **Start silently** so MailX starts quietly in the background.
 - **Menu bar icon (macOS)**: on by default so you can reopen MailX from the top menu bar anytime.
 

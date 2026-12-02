@@ -26,9 +26,13 @@ mod secret_vault;
 mod signatures;
 mod state;
 mod storage_location;
+mod templates;
 mod tray;
 #[cfg(target_os = "linux")]
 mod tray_support;
+// Only Windows draws its own unread pictures; tests run everywhere.
+#[cfg(any(target_os = "windows", test))]
+mod unread_icons;
 mod updater;
 mod verification_codes;
 mod window_access;
@@ -250,6 +254,7 @@ fn main() {
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
                         auto_copy::new_mail(&handle, mail);
+                        tray::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
                             mail.clone(),
@@ -494,11 +499,20 @@ fn main() {
             signatures::signatures_add_image_bytes,
             signatures::signatures_image_preview,
             signatures::drafts_apply_signature,
+            templates::templates_list,
+            templates::templates_save,
+            templates::templates_save_from_draft,
+            templates::templates_delete,
+            templates::templates_set_default,
+            templates::templates_set_account_default,
+            templates::templates_image_preview,
+            templates::drafts_apply_template,
             compose::drafts_delete,
             compose::outbox_queue_send,
             compose::outbox_list,
             compose::outbox_get,
             compose::outbox_cancel,
+            compose::outbox_delete_failed,
             compose::outbox_retry_now,
             compose::outbox_resolve_unknown,
             compose::outbox_remove_local_copy,

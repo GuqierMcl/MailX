@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowLeft01Icon, InboxIcon, Search01Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -88,6 +88,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   /** Messages in scope whose body is in the local search index; shown as a hint while searching. */
   indexedBodies?: number
   selectedId: string | null
+  /** Row vertical spacing and padding, from the appearance settings. */
+  listDensity?: ListDensity
   /** Lines of body preview per row, from the appearance settings. */
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
@@ -210,17 +212,18 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
+  const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
   const showSkeleton = useDelayedFlag(pending)
   if (pending || showSkeleton) {
     // Nothing for the first moments: local data usually arrives before a
     // placeholder would be worth showing, and a flash is worse than a blink of blank.
     return showSkeleton ? (
-      <div className="flex animate-in flex-col gap-2 px-3 pt-3 duration-150 fade-in-0" role="status" aria-label={t('mail:loadingMail')}>
+      <div className={cn('flex animate-in flex-col px-3 pt-3 duration-150 fade-in-0', metrics.skeletonGap)} role="status" aria-label={t('mail:loadingMail')}>
         {Array.from({ length: 6 }, (_, index) => (
-          <Skeleton key={index} className="h-20 w-full" />
+          <Skeleton key={index} className={cn('w-full', metrics.skeletonHeight)} />
         ))}
       </div>
     ) : <div className="min-h-0 flex-1" />
@@ -280,7 +283,7 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
   }
   return (
     <VirtualRows
-      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       moving={moving}
@@ -296,13 +299,23 @@ function EmailRows({ moving, contact, initialScrollTop, onScrollOffset, onViewCo
   )
 }
 
-// Every row has the same height for a given preview setting (sender and subject are
-// single-line, the preview slot is reserved), so the virtualizer can be told exactly.
-// Row: py-3 (1.5rem) + sender line text-sm (1.25rem) + gap-1 (0.25rem) + subject
-// line text-xs (1rem) = 4rem; with a preview, gap-2 (0.5rem) + one 1rem per line.
+// Every row has the same height for a given density + preview setting (sender and
+// subject are single-line, the preview slot is reserved), so the virtualizer can be told
+// exactly: row vertical padding + sender text-sm (1.25rem) + header gap + subject
+// text-xs (1rem); with a preview, preview gap + one 1rem per line.
 const PREVIEW_ROWS: Record<PreviewLines, number> = { none: 0, one: 1, two: 2, three: 3 }
+const DENSITY_METRICS: Record<ListDensity, {
+  baseRem: number
+  previewGapRem: number
+  rowGap: number
+  skeletonGap: string
+  skeletonHeight: string
+}> = {
+  compact: { baseRem: 3.125, previewGapRem: 0.125, rowGap: 2, skeletonGap: 'gap-0.5', skeletonHeight: 'h-16' },
+  default: { baseRem: 3.375, previewGapRem: 0.25, rowGap: 4, skeletonGap: 'gap-1', skeletonHeight: 'h-[74px]' },
+  comfortable: { baseRem: 4, previewGapRem: 0.5, rowGap: 8, skeletonGap: 'gap-2', skeletonHeight: 'h-20' },
+}
 const DATE_HEADING_REM = 1.25 // h-5
-const ROW_GAP = 8
 const LIST_PADDING = 12
 const OVERSCAN = 8
 /** Ask for the next page once the last visible row is this close to the end. */
@@ -335,6 +348,7 @@ type VirtualRowsProps = {
   accounts: Account[] | null
   stale: boolean
   selectedId: string | null
+  listDensity: ListDensity
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
   groupByDate: boolean
@@ -368,7 +382,7 @@ type VirtualRowsProps = {
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -415,7 +429,8 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     (range: Range) => [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b),
     [pinned],
   )
-  const emailRem = 4 + (previewLines === 'none' ? 0 : 0.5 + PREVIEW_ROWS[previewLines])
+  const metrics = DENSITY_METRICS[listDensity]
+  const emailRem = metrics.baseRem + (previewLines === 'none' ? 0 : metrics.previewGapRem + PREVIEW_ROWS[previewLines])
   const estimateSize = (index: number) => rootPixels('heading' in rows[index] ? DATE_HEADING_REM : emailRem)
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -426,7 +441,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     estimateSize,
     // A row that is not laid out (zero height) keeps the estimate instead of collapsing.
     measureElement: (element) => element.getBoundingClientRect().height || estimateSize(Number(element.dataset.index)),
-    gap: ROW_GAP,
+    gap: metrics.rowGap,
     paddingStart: LIST_PADDING,
     paddingEnd: LIST_PADDING,
     overscan: OVERSCAN,
@@ -447,7 +462,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
       if (index !== undefined && row && 'email' in row) {
         const mailDelta = row.position - previous.position
         const headingDelta = index - previous.index - mailDelta
-        offset += mailDelta * (rootPixels(emailRem) + ROW_GAP) + headingDelta * (rootPixels(DATE_HEADING_REM) + ROW_GAP)
+        offset += mailDelta * (rootPixels(emailRem) + metrics.rowGap) + headingDelta * (rootPixels(DATE_HEADING_REM) + metrics.rowGap)
         virtualizer.scrollToOffset(offset)
       }
     }
@@ -480,11 +495,11 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
     return () => viewport.removeEventListener('scroll', onScroll)
   }, [onScrollOffset])
 
-  // Row heights follow the preview setting and the root font size (rem), so a change
-  // to either drops the cached sizes.
+  // Row heights follow density, preview setting and root font size (rem), so a change
+  // to any of them drops the cached sizes.
   useEffect(() => {
     virtualizer.measure()
-  }, [virtualizer, previewLines])
+  }, [virtualizer, listDensity, previewLines])
   useEffect(() => {
     let fontSize = getComputedStyle(document.documentElement).fontSize
     const observer = new MutationObserver(() => {
@@ -629,6 +644,7 @@ function VirtualRows({ moving, sentView, emails, accounts, stale, selectedId, pr
                 sentView={sentView}
                 account={accounts?.find((account) => account.id === email.accountId) ?? null}
                 selected={!email.senderGroup && email.id === selectedId}
+                listDensity={listDensity}
                 previewLines={previewLines}
                 mailboxLabel={mailboxLabel}
                 onFlag={onFlag}

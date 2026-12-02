@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@/test/render'
+import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -14,7 +14,7 @@ function show(patch: Partial<LifecycleSnapshot> = {}) {
     confirmBackgroundRelease: vi.fn(), cancelBackgroundRelease: vi.fn(),
     onDesktopAction: vi.fn(), setDesktopReady: vi.fn(),
   }
-  const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable: true, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false, ...patch }
+  const snapshot: LifecycleSnapshot = { revision: 0, platform: 'windows', backgroundAvailable: true, badgeAvailable: true, trayFlashAvailable: true, closeRequestId: null, releaseRequestId: null, quitRequestId: null, quitting: false, quitTimedOut: false, ...patch }
   render(<LifecycleContext.Provider value={{ client: lifecycle, snapshot }}><GeneralPane client={client} /></LifecycleContext.Provider>)
   return { client, lifecycle }
 }
@@ -38,17 +38,17 @@ describe('general window behavior settings', () => {
 
   it('saves which page opens at startup', async () => {
     const { client } = show()
-    const select = await screen.findByRole('combobox', { name: '启动时打开' })
-    await waitFor(() => expect(select).not.toBeDisabled())
-    expect(select).toHaveTextContent('收件箱')
-    await userEvent.click(select)
-    await userEvent.click(await screen.findByRole('option', { name: '此刻' }))
+    const group = await screen.findByRole('radiogroup', { name: '启动时打开' })
+    const inbox = within(group).getByRole('radio', { name: '收件箱' })
+    await waitFor(() => expect(inbox).not.toBeDisabled())
+    expect(inbox).toBeChecked()
+    await userEvent.click(within(group).getByRole('radio', { name: '此刻' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, silentStart: false, singleKeyShortcuts: true, startupView: 'now' } }))
   })
 
   it('toggles releasing UI memory in background and disables it when background is unavailable', async () => {
     const { client } = show()
-    const toggle = await screen.findByRole('switch', { name: '后台运行时释放界面内存' })
+    const toggle = await screen.findByRole('switch', { name: '后台节能模式' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)

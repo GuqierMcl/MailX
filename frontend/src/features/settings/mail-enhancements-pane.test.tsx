@@ -45,7 +45,7 @@ describe('mail enhancement settings', () => {
     const toggle = await screen.findByRole('switch', { name: '复制验证码后移到已删除' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).not.toBeChecked()
-    expect(screen.getByText(/邮件列表、阅读区或系统通知/)).toBeInTheDocument()
+    expect(screen.getByText(/不会永久删除/)).toBeInTheDocument()
     await userEvent.click(toggle)
     await waitFor(() => expect(toggle).toBeChecked())
     expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { autoCopyVerificationCodes: false, trashVerificationMailAfterCopy: true, syncWindow: 'days30', detectActionItems: true } })

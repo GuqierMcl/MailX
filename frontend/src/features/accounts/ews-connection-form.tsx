@@ -7,11 +7,16 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { FieldDescription, FieldSet } from '@/components/ui/field'
-import { SettingsGroup, SettingsPage } from '@/features/settings/settings-layout'
+import { toast } from '@/components/ui/toast'
+import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsPage } from '@/features/settings/settings-layout'
 import { clientFailure, MailxClientError, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
 import { changeDraft, clearSecrets, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { PasswordField, RouteFields, TextField } from './connection-form'
 import { ConnectionVerificationReport } from './connection-verification'
+import { PlaintextConfirmDialog } from './connection-security'
+import { shortFingerprint } from './connection-trust'
+import { failureText } from './use-connection-verification'
 
 type Props = {
   client: MailxClient
@@ -34,7 +39,10 @@ function ewsDraft(account: Account | null): AccountDraft {
   const credential = account?.authentication.kind === 'ewsNtlm' ? account.authentication.credential : null
   return {
     ...draft,
-    ews: account && 'ews' in account ? { ...account.ews, manual: true } : { url: '', username: '', manual: false },
+    // A saved plain HTTP endpoint was confirmed when it was set up.
+    ews: account && 'ews' in account
+      ? { ...account.ews, manual: true, ...(account.ews.url.startsWith('http:') ? { plaintextUrl: account.ews.url } : {}) }
+      : { url: '', username: '', manual: false },
     sharedPassword: { replace: !credential?.passwordConfigured, value: '' },
   }
 }
@@ -49,16 +57,24 @@ function ewsConnection(draft: AccountDraft, account: Account | null): Connection
   const ews = draft.ews
   let url: URL
   try { url = new URL(ews?.url.trim() ?? '') } catch { failure('ews.url', t('accounts:ewsInvalidUrl')) }
-  if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.search || url.hash) failure('ews.url', t('accounts:ewsInvalidUrl'))
+  if (!['https:', 'http:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) failure('ews.url', t('accounts:ewsInvalidUrl'))
   const username = ews?.username.trim() ?? ''
   if (!username) failure('ews.username', t('accounts:ewsLoginRequired'))
   if (draft.sharedPassword.replace && !draft.sharedPassword.value) failure('sharedPassword', t('accounts:passwordRequired'))
   return {
-    backend: 'ews', ews: { url: url.href, username }, emailAddress,
+    backend: 'ews', ews: { url: url.href, username, ...(url.protocol === 'https:' && ews?.trustedCertificate ? { trustedCertificate: ews.trustedCertificate } : {}) }, emailAddress,
     providerId: account?.providerId ?? 'exchange-self-hosted',
     authentication: { kind: 'password', mode: 'shared', password: draft.sharedPassword.replace ? { action: 'replace', value: draft.sharedPassword.value } : { action: 'keep' } },
     route: draftToRoute(draft),
   }
+}
+
+/** The plain `http` URL that still needs the user's confirmation, if any. */
+function unconfirmedPlaintext(draft: AccountDraft): string | null {
+  const value = draft.ews?.url.trim() ?? ''
+  let url: URL
+  try { url = new URL(value) } catch { return null }
+  return url.protocol === 'http:' && draft.ews?.plaintextUrl !== url.href ? url.href : null
 }
 
 /** An independent EWS path. Address edits never reconfigure another protocol. */
@@ -72,6 +88,8 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
   const [saving, setSaving] = useState(false)
   const [report, setReport] = useState<DraftConnectionVerification | null>(null)
   const [testing, setTesting] = useState(false)
+  // A test or save waiting for the user to confirm an unencrypted URL.
+  const [pendingPlaintext, setPendingPlaintext] = useState<{ url: string; then: 'test' | 'save' } | null>(null)
   const seq = useRef(0)
   const alive = useRef(true)
   const test = useRef<AbortController | null>(null)
@@ -108,7 +126,21 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
       onDirtyChange(true)
       return
     }
-    change('ews', { url: draft.ews?.url ?? '', username: draft.ews?.username ?? '', manual, [key]: value })
+    const current = draft.ews
+    const next = { url: current?.url ?? '', username: current?.username ?? '', manual, [key]: value }
+    // A trusted certificate and a confirmation belong to one exact URL.
+    const sameUrl = key !== 'url' || value === current?.url
+    change('ews', {
+      ...next,
+      ...(sameUrl && current?.trustedCertificate ? { trustedCertificate: current.trustedCertificate } : {}),
+      ...(current?.plaintextUrl ? { plaintextUrl: current.plaintextUrl } : {}),
+    })
+  }
+  function untrust() {
+    if (!draft.ews) return
+    const rest = { ...draft.ews }
+    delete rest.trustedCertificate
+    change('ews', rest)
   }
   function setManual(value: boolean) {
     change('ews', { url: draft.ews?.url ?? '', username: draft.ews?.username || draft.emailAddress.trim(), manual: value })
@@ -144,10 +176,12 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
       if (alive.current && mine === seq.current) { setFinding(false); onBusyChange(false) }
     }
   }
-  async function testLogin() {
+  async function testLogin(current: AccountDraft = draft) {
     if (testing || saving) return
+    const plaintext = unconfirmedPlaintext(current)
+    if (plaintext) { setPendingPlaintext({ url: plaintext, then: 'test' }); return }
     let connection
-    try { connection = ewsConnection(draft, account) } catch (cause) { reportFailure('test', cause); return }
+    try { connection = ewsConnection(current, account) } catch (cause) { reportFailure('test', cause); return }
     const controller = new AbortController()
     test.current = controller
     setTesting(true)
@@ -155,24 +189,38 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
     setReport(null)
     try {
       const result = await client.verifyDraftConnection(connection, controller.signal)
-      if (alive.current && test.current === controller && !controller.signal.aborted) setReport(result)
+      if (alive.current && test.current === controller && !controller.signal.aborted) {
+        const passed = result.ews ? result.ews.status === 'verified' : result.imap.status === 'verified' && result.smtp.status === 'verified'
+        if (passed) {
+          toast.success(t('accounts:verificationPassed'), { description: t('accounts:ewsVerificationSucceeded') })
+          setReport(null)
+        } else {
+          toast.error(t('accounts:verificationNotPassed'), { description: failureText(result.ews?.code ?? result.imap.code) })
+          setReport(result)
+        }
+      }
     } catch (cause) {
-      if (alive.current && test.current === controller && !controller.signal.aborted) reportFailure('test', cause)
+      if (alive.current && test.current === controller && !controller.signal.aborted) {
+        toast.error(errorText(clientFailure(cause)))
+        reportFailure('test', cause)
+      }
     } finally {
       if (alive.current && test.current === controller) { test.current = null; setTesting(false) }
     }
   }
-  async function save() {
+  async function save(current: AccountDraft = draft) {
     if (submission.current) return
     if (!manual) { await discover(); return }
+    const plaintext = unconfirmedPlaintext(current)
+    if (plaintext) { setPendingPlaintext({ url: plaintext, then: 'save' }); return }
     let connection
-    try { connection = ewsConnection(draft, account) } catch (cause) { reportFailure('save', cause); return }
+    try { connection = ewsConnection(current, account) } catch (cause) { reportFailure('save', cause); return }
     submission.current = true
     setProblem(null)
     setSaving(true)
     onBusyChange(true)
     test.current?.abort()
-    const submitted = draft
+    const submitted = current
     setDraft(clearSecrets)
     try { await onSubmit(connection, submitted); onDirtyChange(false) }
     catch (cause) { if (alive.current) reportFailure('save', cause) }
@@ -181,50 +229,92 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
 
   const notice = error && <ErrorNotice message={errorText(error)} actionLabel={t('accounts:reloadSettings')}
     onAction={error.code === 'conflict' ? onReload : undefined} />
-  return <SettingsPage footerNotice={problem?.operation === 'save' && notice} footer={<>
-    <FieldDescription>{saving ? t('accounts:savingSecurely') : t('accounts:credentialsNotDisplayed')}</FieldDescription>
+  return <SettingsPage footerNotice={(problem?.operation === 'save' || problem?.operation === 'test') && notice} footer={<>
+    {manual && !account ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="outline" disabled={testing || saving || !client.available} onClick={() => void testLogin()}>{t(testing ? 'accounts:testingLogin' : 'accounts:testLogin')}</Button>
+        {testing && <Button variant="ghost" onClick={() => {
+          test.current?.abort()
+          test.current = null
+          setTesting(false)
+          toast.info(t('accounts:verificationCancelled'))
+        }}>{t('accounts:cancelLoginTest')}</Button>}
+      </div>
+    ) : (
+      <FieldDescription>{saving ? t('accounts:savingSecurely') : t('accounts:credentialsNotDisplayed')}</FieldDescription>
+    )}
     <div className="flex shrink-0 gap-2">
       {onBack && <Button variant="outline" disabled={saving} onClick={onBack}>{t('accounts:back')}</Button>}
       <Button disabled={saving || finding || !client.available} onClick={() => void save()}>{saving ? submittingLabel : submitLabel}</Button>
     </div>
   </>}>
-    <Alert role="status"><AlertTitle>{t('accounts:ewsSetupTitle')}</AlertTitle><AlertDescription>{t('accounts:ewsSetupDescription')}</AlertDescription></Alert>
-    <FieldSet disabled={saving} aria-label={t('accounts:emailAccountSettings')} className="gap-6">
-      <SettingsGroup title={t('accounts:emailAddress')}>
+    <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
+      <p className="text-sm font-medium">{t('accounts:ewsSetupTitle')}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:ewsSetupDescription')}</p>
+    </div>
+    <FieldSet disabled={saving} aria-label={t('accounts:emailAccountSettings')} className="gap-5">
+      <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-5 p-4')}>
         <TextField id="emailAddress" label={t('accounts:emailAddress')} value={draft.emailAddress} onChange={(value) => change('emailAddress', value)} placeholder="you@company.com" inputMode="email" error={error} />
-      </SettingsGroup>
+        <div className="border-t border-(--settings-divider) pt-5">
+          {credential?.trust === 'needsConfirmation' && <FieldDescription role="status" className="mb-3">{t('accounts:ewsConnectionUntrusted')}</FieldDescription>}
+          <PasswordField id="sharedPassword" label={t('accounts:ewsPasswordLabel')} value={draft.sharedPassword} onChange={(value) => change('sharedPassword', value)} canKeep={!!credential?.passwordConfigured} error={error} />
+        </div>
+      </div>
       {manual ? <SettingsGroup title={t('accounts:ewsSettingsTitle')} description={t('accounts:ewsNtlmHint')}>
         <TextField id="ews.url" label={t('accounts:ewsUrlLabel')} value={draft.ews?.url ?? ''} onChange={(value) => server('url', value)} placeholder="https://mail.example.com/EWS/Exchange.asmx" description={t('accounts:ewsUrlHint')} error={error} />
+        {draft.ews?.url.trim().toLowerCase().startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:ewsPlaintextWarning')}</p>}
+        {draft.ews?.trustedCertificate && !draft.ews.url.trim().toLowerCase().startsWith('http:') && <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+          <span>{t('accounts:trustedCertificateNote', { fingerprint: shortFingerprint(draft.ews.trustedCertificate) })}</span>
+          <Button variant="link" size="sm" className="h-auto px-0 text-xs" onClick={untrust}>{t('accounts:untrustCertificate')}</Button>
+        </div>}
         <TextField id="ews.username" label={t('accounts:ewsUsernameLabel')} value={draft.ews?.username ?? ''} onChange={(value) => server('username', value)} description={t('accounts:ewsUsernameHint')} error={error} />
-        {!account && <Button variant="ghost" className="w-fit" onClick={() => setManual(false)}>{t('accounts:ewsAutomaticSetup')}</Button>}
+        {!account && <div><Button variant="ghost" size="sm" className="-ml-2 w-fit" onClick={() => setManual(false)}>{t('accounts:ewsAutomaticSetup')}</Button></div>}
       </SettingsGroup> : <SettingsGroup title={t('accounts:ewsSettingsTitle')}>
-        <Button variant="outline" className="w-fit" disabled={finding || !client.available} onClick={() => void discover()}>{t(finding ? 'accounts:ewsFindingServer' : 'accounts:ewsFindServer')}</Button>
-        <Button variant="ghost" className="w-fit" onClick={() => setManual(true)}>{t('accounts:ewsManualSetup')}</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" disabled={finding || !client.available} onClick={() => void discover()}>{t(finding ? 'accounts:ewsFindingServer' : 'accounts:ewsFindServer')}</Button>
+          <Button variant="ghost" size="sm" onClick={() => setManual(true)}>{t('accounts:ewsManualSetup')}</Button>
+        </div>
         {problem?.operation === 'discover' && !lookup?.targetGrant && notice}
       </SettingsGroup>}
-      {!manual && lookup?.targetGrant && <SettingsGroup title={t('accounts:ewsUsernameLabel')}>
+      {!manual && lookup?.targetGrant && <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
         <TextField id="ews.username" label={t('accounts:ewsUsernameLabel')} value={draft.ews?.username || draft.emailAddress.trim()} onChange={(value) => server('username', value)} description={t('accounts:ewsUsernameHint')} error={error} />
-      </SettingsGroup>}
-      <SettingsGroup title={t('accounts:credentials')}>
-        {credential?.trust === 'needsConfirmation' && <FieldDescription role="status">{t('accounts:ewsConnectionUntrusted')}</FieldDescription>}
-        <PasswordField id="sharedPassword" label={t('accounts:ewsPasswordLabel')} value={draft.sharedPassword} onChange={(value) => change('sharedPassword', value)} canKeep={!!credential?.passwordConfigured} error={error} />
-      </SettingsGroup>
+      </div>}
       <RouteFields draft={draft} change={change} error={error} oldProxyAuth={oldProxyAuth} />
     </FieldSet>
-    {finding && <p role="status" className="text-sm text-muted-foreground">{t('accounts:ewsFindingServer')}</p>}
+    {finding && <p role="status" className="text-xs text-muted-foreground">{t('accounts:ewsFindingServer')}</p>}
     {lookup && <Alert role="status"><AlertTitle>{t(`accounts:ewsDiscoveryStatus${lookup.status}`)}</AlertTitle>
       {lookup.source && <AlertDescription>{t('accounts:ewsDiscoverySource', { source: lookup.source })}</AlertDescription>}
       {lookup.targetGrant && <>
         <AlertDescription>{t('accounts:ewsDiscoveryConsent', { target: lookup.source ?? '' })}</AlertDescription>
-        <Button className="mt-3 w-fit" variant="outline" disabled={finding || !client.available} onClick={() => void discover(lookup)}>{t('accounts:ewsContinueDiscovery')}</Button>
+        <Button className="mt-3 w-fit" variant="outline" size="sm" disabled={finding || !client.available} onClick={() => void discover(lookup)}>{t('accounts:ewsContinueDiscovery')}</Button>
       </>}
     </Alert>}
     {problem?.operation === 'discover' && lookup?.targetGrant && notice}
-    {manual && !account && <SettingsGroup title={t('accounts:testLogin')} description={t('accounts:draftVerificationHint')}>
-      <div className="flex gap-2"><Button variant="outline" disabled={testing || saving || !client.available} onClick={() => void testLogin()}>{t(testing ? 'accounts:testingLogin' : 'accounts:testLogin')}</Button>
-        {testing && <Button variant="ghost" onClick={() => { test.current?.abort(); test.current = null; setTesting(false) }}>{t('accounts:cancelLoginTest')}</Button>}</div>
-      {report && <ConnectionVerificationReport report={report} client={client} providerId="exchange-self-hosted" />}
-      {problem?.operation === 'test' && notice}
-    </SettingsGroup>}
+    {manual && !account && report && (
+      <div role="status" aria-live="polite" className={cn(SETTINGS_CARD_CLASS, 'p-4 text-sm')}>
+        <ConnectionVerificationReport report={report} client={client} providerId="exchange-self-hosted"
+          hosts={{ ews: (() => { try { return new URL(draft.ews?.url.trim() ?? '').hostname } catch { return '' } })() }}
+          onTrustCertificate={(_, sha256) => {
+            if (!draft.ews) return
+            const trusted = { ...draft, ews: { ...draft.ews, trustedCertificate: sha256 } }
+            invalidate(true)
+            setDraft(trusted)
+            onDirtyChange(true)
+            // Check again right away with the certificate trusted.
+            void testLogin(trusted)
+          }} />
+      </div>
+    )}
+    <PlaintextConfirmDialog name="Exchange" open={pendingPlaintext !== null}
+      onCancel={() => setPendingPlaintext(null)}
+      onConfirm={() => {
+        const pending = pendingPlaintext
+        setPendingPlaintext(null)
+        if (!pending || !draft.ews) return
+        const confirmed = { ...draft, ews: { ...draft.ews, plaintextUrl: pending.url } }
+        setDraft(confirmed)
+        if (pending.then === 'test') void testLogin(confirmed)
+        else void save(confirmed)
+      }} />
   </SettingsPage>
 }

@@ -179,6 +179,7 @@ export function OutboxDetail({ client, item, accounts, onEdit }: OutboxDetailPro
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirmResend, setConfirmResend] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const refresh = () => void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
   const act = useMutation({
     mutationFn: (action: () => Promise<unknown>) => action(),
@@ -206,7 +207,14 @@ export function OutboxDetail({ client, item, accounts, onEdit }: OutboxDetailPro
       <>
         {item.state === 'queued' && <Button disabled={act.isPending} onClick={undo}>{t('composer:action.undo')}</Button>}
         {canRetry && <Button variant="outline" disabled={act.isPending} onClick={() => act.mutate(() => client.retryOutboxNow(item.id))}>{t('composer:detail.retryNow')}</Button>}
-        {item.state === 'failed' && <Button disabled={!item.draftId} title={item.draftId ? undefined : t('composer:detail.draftGone')} onClick={(event) => item.draftId && onEdit(item.draftId, openIntent(event))}>{t('composer:detail.editResend')}</Button>}
+        {item.state === 'failed' && (
+          <>
+            <Button disabled={!item.draftId} title={item.draftId ? undefined : t('composer:detail.draftGone')} onClick={(event) => item.draftId && onEdit(item.draftId, openIntent(event))}>{t('composer:detail.editResend')}</Button>
+            <IconButton label={t('composer:action.delete')} disabled={act.isPending} onClick={() => setConfirmDelete(true)}>
+              <HugeiconsIcon icon={Delete02Icon} />
+            </IconButton>
+          </>
+        )}
         {item.state === 'unknown' && (
           <>
             <Button disabled={act.isPending} onClick={() => resolve('markSent')}>{t('composer:detail.markSent')}</Button>
@@ -272,6 +280,18 @@ export function OutboxDetail({ client, item, accounts, onEdit }: OutboxDetailPro
           <AlertDialogFooter>
             <AlertDialogCancel>{t('composer:action.cancel')}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => { setConfirmResend(false); resolve('resend') }}>{t('composer:detail.resend')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('composer:detail.deleteFailedTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{item.draftId ? t('composer:detail.deleteFailedDescription') : t('composer:detail.deleteFailedNoDraftDescription')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('composer:action.cancel')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => { setConfirmDelete(false); act.mutate(() => client.deleteFailedOutbox(item.id)) }}>{t('composer:action.delete')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

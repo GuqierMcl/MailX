@@ -12,7 +12,15 @@ type EndpointField = 'host' | 'port' | 'tls'
 export type AccountDraft = {
   emailAddress: string
   /** Only used by the separate Exchange form; never interpreted by IMAP/SMTP. */
-  ews?: { url: string; username: string; manual: boolean }
+  ews?: {
+    url: string
+    username: string
+    manual: boolean
+    /** The trusted certificate of this exact URL; dropped when the URL changes. */
+    trustedCertificate?: string
+    /** The plain `http` URL whose missing encryption the user confirmed. */
+    plaintextUrl?: string
+  }
   imap: ConnectionDraft
   smtp: ConnectionDraft
   /** Track explicit edits only for new presets with domain-specific defaults. */
@@ -69,9 +77,12 @@ export function changeDraft<K extends keyof AccountDraft>(draft: AccountDraft, k
   return changed
 }
 
+/** A trusted certificate belongs to one server address and port, over TLS; changing any of them drops it. */
 export function changeDraftServer<K extends keyof ConnectionDraft>(draft: AccountDraft, protocol: Protocol, field: K, value: ConnectionDraft[K]): AccountDraft {
-  const next = { ...draft, [protocol]: { ...draft[protocol], [field]: value } }
-  if (draft.endpointOverrides && field !== 'username') {
+  const server: ConnectionDraft = { ...draft[protocol], [field]: value }
+  if (field !== 'username' && field !== 'trustedCertificate' && value !== draft[protocol][field]) delete server.trustedCertificate
+  const next = { ...draft, [protocol]: server }
+  if (draft.endpointOverrides && field !== 'username' && field !== 'trustedCertificate') {
     next.endpointOverrides = { ...draft.endpointOverrides, [protocol]: { ...draft.endpointOverrides[protocol], [field]: true } }
   }
   return next

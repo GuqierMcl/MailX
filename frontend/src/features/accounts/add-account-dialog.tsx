@@ -3,12 +3,11 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useRef, useState } from 'react'
 import type { Account, ConnectionInput } from '@/generated/accounts'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { FieldDescription } from '@/components/ui/field'
-import { SettingsPage } from '@/features/settings/settings-layout'
+import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { clearSecrets, type AccountDraft } from './account-draft'
@@ -193,10 +192,10 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
           guard.leave(onClose, unsaved)
         }
       }}>
-        <DialogContent className="flex h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 md:max-w-[640px]">
+        <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl bg-(--settings-canvas) p-0 md:max-w-[660px]">
           <DialogDescription className="sr-only">{t('accounts:addAccountDescription')}</DialogDescription>
-          <header className="flex shrink-0 items-baseline gap-2 px-6 py-4 pr-12">
-            <DialogTitle className="shrink-0 text-base font-semibold">{t('accounts:addAccount')}</DialogTitle>
+          <header className="flex shrink-0 items-baseline gap-2 px-6 pt-5 pb-3 pr-12">
+            <DialogTitle className="shrink-0 text-lg font-semibold tracking-tight">{t('accounts:addAccount')}</DialogTitle>
             {step.kind !== 'method' && <span className="min-w-0 truncate text-sm text-muted-foreground">{step.method.name}</span>}
             <span className="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{t('accounts:stepProgress', { step: stepNumber, total: STEP_COUNT })}</span>
           </header>
@@ -209,7 +208,7 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
               <>
                 <ProviderPicker selected={step.selected} query={providerQuery} onQueryChange={setProviderQuery}
                   onSelect={(selected) => setStep({ kind: 'method', selected })} onAdvance={showConnection} />
-                <footer className="flex shrink-0 items-center justify-end gap-4 px-6 py-3">
+                <footer className="flex shrink-0 items-center justify-end gap-4 border-t border-(--settings-divider) bg-(--settings-canvas)/95 px-6 py-3.5 backdrop-blur-xs">
                   <Button disabled={!selectedMethod} onClick={() => selectedMethod && showConnection(selectedMethod)}>{t('accounts:next')}</Button>
                 </footer>
               </>
@@ -292,31 +291,33 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
                     <Button onClick={() => void finish()} disabled={saving || !client.available}>{saving ? t('accounts:savingEllipsis') : t('accounts:finish')}</Button>
                   </div>
                 </>}>
-                  <Alert role="status">
-                    <AlertTitle>{t('accounts:nameMailbox')}</AlertTitle>
-                    <AlertDescription>{t('accounts:nameMailboxDescription')}</AlertDescription>
-                  </Alert>
-                  <ProfileFields
-                    displayName={displayName}
-                    color={color}
-                    providerId={step.method.id}
-                    useProviderIcon={useProviderIcon}
-                    onUseProviderIconChange={setUseProviderIcon}
-                    nameError={nameError}
-                    senderName={senderName}
-                    senderNameError={senderNameError}
-                    onSenderNameChange={(value) => {
-                      setSenderName(value)
-                      setSenderNameError(null)
-                    }}
-                    disabled={saving}
-                    onDisplayNameChange={(value) => {
-                      setDisplayName(value)
-                      setNameTouched(true)
-                      setNameError(null)
-                    }}
-                    onColorChange={setColorChoice}
-                  />
+                  <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
+                    <p className="text-sm font-medium">{t('accounts:nameMailbox')}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:nameMailboxDescription')}</p>
+                  </div>
+                  <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
+                    <ProfileFields
+                      displayName={displayName}
+                      color={color}
+                      providerId={step.method.id}
+                      useProviderIcon={useProviderIcon}
+                      onUseProviderIconChange={setUseProviderIcon}
+                      nameError={nameError}
+                      senderName={senderName}
+                      senderNameError={senderNameError}
+                      onSenderNameChange={(value) => {
+                        setSenderName(value)
+                        setSenderNameError(null)
+                      }}
+                      disabled={saving}
+                      onDisplayNameChange={(value) => {
+                        setDisplayName(value)
+                        setNameTouched(true)
+                        setNameError(null)
+                      }}
+                      onColorChange={setColorChoice}
+                    />
+                  </div>
                 </SettingsPage>
               </div>
             )}
