@@ -111,7 +111,18 @@ impl Shared {
 }
 
 /// An account's task and the signal that wakes it.
-type Worker = (JoinHandle<()>, Arc<Notify>);
+struct Worker {
+    task: JoinHandle<()>,
+    send: Arc<Notify>,
+    copy: Arc<Notify>,
+}
+
+impl Worker {
+    fn wake(&self) {
+        self.send.notify_one();
+        self.copy.notify_one();
+    }
+}
 
 pub(crate) struct OutboxManager {
     pub(crate) shared: Arc<Shared>,
@@ -172,8 +183,8 @@ impl OutboxManager {
             .unwrap_or_else(|error| error.into_inner())
             .paused = false;
         if let Ok(workers) = self.workers.lock() {
-            for (_, wake) in workers.values() {
-                wake.notify_one();
+            for worker in workers.values() {
+                worker.wake();
             }
         }
     }
@@ -193,19 +204,25 @@ impl OutboxManager {
         let Ok(mut workers) = self.workers.lock() else {
             return;
         };
-        if let Some((handle, wake)) = workers.get(account_id)
-            && !handle.is_finished()
+        if let Some(worker) = workers.get(account_id)
+            && !worker.task.is_finished()
         {
-            wake.notify_one();
+            worker.wake();
             return;
         }
-        let wake = Arc::new(Notify::new());
-        let handle = self.runtime.spawn(run(
+        let send = Arc::new(Notify::new());
+        let copy = Arc::new(Notify::new());
+        let sender = run(
             self.shared.clone(),
             account_id.to_owned(),
-            wake.clone(),
-        ));
-        workers.insert(account_id.to_owned(), (handle, wake));
+            send.clone(),
+            copy.clone(),
+        );
+        let copier = copies::run(self.shared.clone(), account_id.to_owned(), copy.clone());
+        let task = self.runtime.spawn(async move {
+            tokio::join!(sender, copier);
+        });
+        workers.insert(account_id.to_owned(), Worker { task, send, copy });
     }
 
     /// New item, cancel, retry now or account change: look at the queue again.
@@ -221,13 +238,13 @@ impl OutboxManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         retired.insert(account_id.to_owned());
-        if let Some((worker, _)) = self
+        if let Some(worker) = self
             .workers
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(account_id)
         {
-            worker.abort();
+            worker.task.abort();
         }
     }
 }
@@ -238,9 +255,9 @@ impl OutboxManager {
     pub(crate) fn shutdown(&self) -> Vec<tokio::task::AbortHandle> {
         let mut stopped = Vec::new();
         if let Ok(mut workers) = self.workers.lock() {
-            for (_, (handle, _)) in workers.drain() {
-                handle.abort();
-                stopped.push(handle.abort_handle());
+            for (_, worker) in workers.drain() {
+                worker.task.abort();
+                stopped.push(worker.task.abort_handle());
             }
         }
         stopped
@@ -266,7 +283,9 @@ async fn blocking<T: Send + 'static>(
     .map_err(|_| AppError::new(ErrorCode::Internal))?
 }
 
-async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
+mod copies;
+
+async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>, copy_wake: Arc<Notify>) {
     let clock = shared.config.clock.clone();
     loop {
         let Some(service) = shared.service.upgrade() else {
@@ -396,6 +415,7 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>) {
                     outcome,
                 )
                 .await;
+                copy_wake.notify_one();
             }
         }
     }
@@ -420,14 +440,20 @@ async fn send_claimed(
         .ok_or_else(|| OutboxError::reason("snapshotMissing"))?;
     let id = job.item.account_id.clone();
     let from = job.envelope.from.clone();
+    let item_id = job.item.id.clone();
     // Resolve ownership and its current endpoint together. An alias edit can
     // commit while the frozen message is being read.
-    let plan = match blocking(service, move |service| Ok(service.submit_plan(&id, &from)))
-        .await
-        .map_err(PlanError::from)
-        .and_then(std::convert::identity)
+    let plan = match blocking(service, move |service| {
+        Ok(service.submit_plan(&id, &from, &item_id))
+    })
+    .await
+    .map_err(PlanError::from)
+    .and_then(std::convert::identity)
     {
         Ok(plan) => plan,
+        Err(PlanError::Account(error)) if error.field.as_deref() == Some("sentFolder") => {
+            return Err(OutboxError::reason("sentFolderUnavailable"));
+        }
         Err(PlanError::Account(error))
             if matches!(
                 error.code,
@@ -440,7 +466,9 @@ async fn send_claimed(
     };
     let hook = data_started(shared, service, job.item.id.clone());
     match plan {
-        SubmitPlan::Ews { plan, .. } => Ok(send_via_ews(&plan, &mime, &job.envelope, hook).await),
+        SubmitPlan::Ews { plan, saved_folder } => {
+            Ok(send_via_ews(&plan, &mime, &job.envelope, saved_folder.as_deref(), hook).await)
+        }
         SubmitPlan::Smtp {
             plan,
             account_server,
@@ -474,6 +502,7 @@ async fn send_via_ews(
     plan: &EwsPlan,
     mime: &[u8],
     envelope: &crate::smtp::message::SmtpEnvelope,
+    saved_folder: Option<&str>,
     hook: DataStarted,
 ) -> SubmitOutcome {
     use crate::smtp::{FailureReason, PreDataFailure};
@@ -505,7 +534,7 @@ async fn send_via_ews(
                 });
             }
         };
-    match client.send(mime, envelope, hook).await {
+    match client.send(mime, envelope, saved_folder, hook).await {
         Ok(()) => SubmitOutcome::Accepted,
         Err(EwsError::DataMarkFailed) => {
             SubmitOutcome::Failed(OutboxError::reason("dataMarkFailed"))

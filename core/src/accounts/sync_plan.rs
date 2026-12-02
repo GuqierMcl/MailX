@@ -44,6 +44,7 @@ pub(crate) enum SubmitPlan {
     },
     Ews {
         plan: EwsPlan,
+        saved_folder: Option<String>,
     },
 }
 
@@ -117,6 +118,7 @@ impl AccountService {
         &self,
         account_id: &str,
         from: &str,
+        item_id: &str,
     ) -> Result<SubmitPlan, PlanError> {
         let identities = self.storage.identities_of_account(account_id)?;
         let sender = crate::identities::sender_identity(&identities, from)
@@ -129,7 +131,8 @@ impl AccountService {
                 account_server: false,
             })
         } else if let Some(plan) = self.ews_plan(account_id)? {
-            Ok(SubmitPlan::Ews { plan })
+            let saved_folder = self.storage.ews_saved_folder(account_id, item_id)?;
+            Ok(SubmitPlan::Ews { plan, saved_folder })
         } else {
             Ok(SubmitPlan::Smtp {
                 plan: self.smtp_plan(account_id)?,

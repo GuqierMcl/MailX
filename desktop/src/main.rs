@@ -526,6 +526,7 @@ fn main() {
             compose::outbox_cancel,
             compose::outbox_delete_failed,
             compose::outbox_retry_now,
+            compose::outbox_retry_sent_copy,
             compose::outbox_resolve_unknown,
             compose::outbox_remove_local_copy,
             compose::composer_open,

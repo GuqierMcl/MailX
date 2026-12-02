@@ -183,6 +183,7 @@ fn main() {
             "outbox_cancel",
             "outbox_delete_failed",
             "outbox_retry_now",
+            "outbox_retry_sent_copy",
             "outbox_resolve_unknown",
             "outbox_remove_local_copy",
             "composer_open",

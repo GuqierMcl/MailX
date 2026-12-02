@@ -173,7 +173,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
     {
       id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, bcc: [], isWildcard: false, hidden: false, isPrimary: true,
+      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, sentFolder: null, bcc: [], isWildcard: false, hidden: false, isPrimary: true,
       isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
       ...clone(primarySettings.get(account.id) ?? {}),
     },
@@ -1589,7 +1589,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         Object.assign(existing, fields)
       } else {
         if (aliases.filter((alias) => alias.accountId === account.id).length >= 100) throw invalidIdentity('address')
-        aliases.push({ id: crypto.randomUUID(), accountId: account.id, smtp: null, isPrimary: false, isDefault: false, ...fields })
+        aliases.push({ id: crypto.randomUUID(), accountId: account.id, smtp: null, sentFolder: null, isPrimary: false, isDefault: false, ...fields })
       }
       return emitIdentities()
     },
@@ -2876,7 +2876,7 @@ function createMockOutbox(stepMs: number, ownsSender: (item: OutboxItem) => bool
         id, draftId: input.draftId, accountId: input.accountId, senderEmailAddress: input.senderEmailAddress, messageId: `<mock-${id}@mock.invalid>`, subject: input.subject,
         recipients: input.recipients, recipientCount: input.recipientCount, state: 'queued',
         notBefore: new Date(now.getTime() + input.undoMs).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null,
-        firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null,
+        firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
         resolution: null, supersededBy: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
       }
       items.set(id, item)

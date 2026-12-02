@@ -221,6 +221,7 @@ fn main() {
         AttachmentOrigin,
         AttachmentPolicy,
         OutboxState,
+        SentCopyStatus,
         OutboxResolution,
         UnknownResolution,
         RejectedRecipientInfo,

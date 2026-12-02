@@ -330,6 +330,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["identity_smtp", "secret_gc"],
         sql: include_str!("migrations/0049_identity_smtp.sql"),
     },
+    Migration {
+        version: 50,
+        description: "sent-copy destinations and durable IMAP writes",
+        required_tables: &["accounts", "sender_identities", "outbox"],
+        sql: include_str!("migrations/0050_sent_copy_targets.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -774,6 +780,40 @@ mod tests {
     }
 
     #[test]
+    fn v50_preserves_earlier_sent_copies_without_scheduling_an_upload() {
+        let (directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(49)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','me@example.org','src','t','t');
+             INSERT INTO sender_identities(id,account_id,address,created_at,updated_at)
+             VALUES ('alias','a','alias@example.org','t','t');
+             INSERT INTO outbox(id,account_id,client_mutation_id,queue_canonical,message_id,envelope,
+                subject,recipients_preview,recipient_count,state,not_before,first_queued_at,accepted_at,created_at,updated_at)
+             VALUES ('11111111-1111-1111-1111-111111111111','a','22222222-2222-2222-2222-222222222222','{}',
+                '<msg@local>','{}','','[]',1,'accepted','t','t','t','t','t');",
+        ).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert!(
+            db.query_row(
+                "SELECT state='accepted' AND copy_status='notNeeded' AND copy_attempts=0
+            AND copy_source_id IS NULL AND copy_folder_id IS NULL FROM outbox",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        drop(db);
+        let s = crate::storage::Storage::open(directory.path()).unwrap();
+        assert!(
+            s.identities_of_account("a")
+                .unwrap()
+                .iter()
+                .all(|i| i.sent_folder.is_none())
+        );
+    }
+
+    #[test]
     fn v49_preserves_pending_credential_cleanup_for_removed_accounts() {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(48)).unwrap();
@@ -863,7 +903,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 49);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 50);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1779,7 +1819,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            49
+            50
         );
     }
 

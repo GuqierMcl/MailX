@@ -605,7 +605,7 @@ describe('sender picker', () => {
 
   const alias = (address: string, extra: Partial<SenderIdentity> = {}): SenderIdentity => ({
     id: `id-${address}`, accountId: account.id, address, senderName: null, replyTo: null,
-    signature: { mode: 'followAccount' }, smtp: null, bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
+    signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
   })
   const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
 

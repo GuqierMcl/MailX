@@ -26,7 +26,8 @@ use crate::{
 const COLUMNS: &str = "id, draft_id, account_id, message_id, subject, recipients_preview,
     COALESCE(json_extract(envelope, '$.explicitRecipientCount'), recipient_count), state, not_before, data_started_at, attempts, next_attempt_at,
     first_queued_at, last_error, accepted_at, server_reply, server_copy_message_id,
-    resolution, superseded_by, created_at, updated_at, json_extract(envelope, '$.from')";
+    resolution, superseded_by, created_at, updated_at, json_extract(envelope, '$.from'),
+    json_quote(copy_status), copy_error";
 
 /// A draft is held by the queue while one of its items is in flight, waiting,
 /// or an `unknown` the user has not settled.
@@ -64,6 +65,13 @@ pub(crate) struct FrozenDraft {
     pub attachment_ids: Vec<String>,
 }
 
+struct SentCopyTarget {
+    source: String,
+    folder: Option<String>,
+    status: crate::SentCopyStatus,
+    error: Option<&'static str>,
+}
+
 /// What the worker needs to attempt one item.
 pub(crate) struct ClaimedJob {
     pub item: OutboxItem,
@@ -94,6 +102,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<OutboxItem, AppError>> {
     let reply: Option<String> = row.get(15)?;
     let resolution: Option<String> = row.get(17)?;
     let sender_email_address: String = row.get(21)?;
+    let copy_status: String = row.get(22)?;
+    let copy_error = row.get(23)?;
     let base = (
         row.get(0)?,
         row.get(1)?,
@@ -152,6 +162,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<OutboxItem, AppError>> {
             accepted_at: base.11,
             server_reply: reply.map(|text| decode(&text)).transpose()?,
             server_copy_message_id: base.12,
+            copy_status: decode(&copy_status)?,
+            copy_error,
             resolution: resolution
                 .map(|text| {
                     OutboxResolution::parse(&text)
@@ -230,8 +242,10 @@ pub(super) fn reconcile_sent_copies(
 ) -> Result<usize, AppError> {
     let pending: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM outbox WHERE account_id = ?1 AND state = 'accepted'
-         AND server_copy_message_id IS NULL)",
-        [account_id],
+         AND server_copy_message_id IS NULL AND (?2 IS NULL OR copy_folder_id = ?2
+             OR (copy_folder_id IS NULL AND copy_status = 'notNeeded'
+                 AND EXISTS(SELECT 1 FROM folders WHERE id = ?2 AND role = 'sent'))))",
+        params![account_id, folder_id],
         |row| row.get(0),
     )?;
     if !pending {
@@ -257,10 +271,14 @@ pub(super) fn reconcile_sent_copies(
                  AND f.mailbox_source_id = m.mailbox_source_id
                JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                WHERE m.account_id = o.account_id AND (?3 IS NULL OR m.folder_id = ?3)
-                 AND f.role = 'sent' AND f.selectable = 1
+                 AND f.selectable = 1 AND f.role NOT IN ('junk','trash')
+                 AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id)
+                 AND (f.id = o.copy_folder_id OR
+                      (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
                  AND m.remote_state = 'present'
                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                 AND (m.message_id_header = trim(o.message_id, '<>')
+                 AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
+                   OR m.message_id_header = trim(o.message_id, '<>')
                    OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
                      AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
                      AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
@@ -275,7 +293,9 @@ pub(super) fn reconcile_sent_copies(
     for id in &ids {
         tx.execute(
             "UPDATE outbox SET server_copy_message_id = message_id, snapshot_hash = NULL,
-             snapshot_size = NULL, snapshot_released_at = ?2
+             snapshot_size = NULL, snapshot_released_at = ?2, updated_at = ?2,
+             copy_status = CASE WHEN copy_status = 'notNeeded' THEN 'notNeeded' ELSE 'written' END,
+             copy_error = NULL, copy_next_attempt_at = NULL
              WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL",
             params![id, now],
         )?;
@@ -434,7 +454,7 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(22)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>("queue_canonical")?)),
             )
             .optional()?;
         found
@@ -444,7 +464,45 @@ impl Storage {
 
     /// Inserts a queued item and, in the same transaction, fails if the draft
     /// already has a live one. The draft is thereby locked.
+    fn sent_copy_target(&self, account_id: &str, from: &str) -> Result<SentCopyTarget, AppError> {
+        let identities = self.identities_of_account(account_id)?;
+        let sender = sender_identity(&identities, from)
+            .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
+        let (source, ews, alias_server): (String, bool, bool) = self.db.query_row(
+            "SELECT mailbox_source_id, mail_backend='ews',
+                    EXISTS(SELECT 1 FROM identity_smtp WHERE identity_id=?2 AND account_id=?1)
+             FROM accounts WHERE id=?1",
+            params![account_id, sender.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let mut folder = sender.sent_folder.clone();
+        let write = !ews && (folder.is_some() || alias_server);
+        if write && folder.is_none() {
+            folder = self
+                .db
+                .query_row(
+                    "SELECT id FROM folders WHERE account_id=?1 AND mailbox_source_id=?2
+                 AND role='sent' AND selectable=1 ORDER BY id LIMIT 1",
+                    params![account_id, source],
+                    |r| r.get(0),
+                )
+                .optional()?;
+        }
+        let (status, error) = match (write, folder.is_some()) {
+            (false, _) => (crate::SentCopyStatus::NotNeeded, None),
+            (true, true) => (crate::SentCopyStatus::Pending, None),
+            (true, false) => (crate::SentCopyStatus::Failed, Some("noFolder")),
+        };
+        Ok(SentCopyTarget {
+            source,
+            folder,
+            status,
+            error,
+        })
+    }
+
     pub(crate) fn insert_outbox(&mut self, new: &NewOutbox<'_>) -> Result<OutboxItem, AppError> {
+        let target = self.sent_copy_target(new.account_id, &new.envelope.from)?;
         let tx = self.db.transaction()?;
         if let Some(draft_id) = new.draft_id
             && live_for_draft(&tx, draft_id)?
@@ -484,9 +542,9 @@ impl Storage {
             "INSERT INTO outbox (id, draft_id, account_id, client_mutation_id, queue_canonical,
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
                 recipient_count, state, not_before, attempts, first_queued_at, created_at,
-                updated_at, preview, attachment_count)
+                updated_at, preview, attachment_count, copy_folder_id, copy_source_id, copy_status, copy_error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?11, 'queued', ?12, 0, ?13, ?13, ?13,
-                ?15, ?16)",
+                ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 new.id,
                 new.draft_id,
@@ -504,6 +562,7 @@ impl Storage {
                 i64::try_from(new.snapshot.size).unwrap_or(i64::MAX),
                 new.preview,
                 i64::from(new.attachment_count),
+                target.folder, target.source, super::enum_name(&target.status)?, target.error,
             ],
         )?;
         if let Some(draft_id) = new.draft_id {
@@ -519,8 +578,35 @@ impl Storage {
         item_in(&self.db, id)
     }
 
+    /// EWS saves the copy in the same CreateItem request as delivery. Resolve
+    /// the frozen local ID to its remote ID while the send plan is being built.
+    pub(crate) fn ews_saved_folder(
+        &self,
+        account_id: &str,
+        item_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        let (same_source, selected, remote): (bool, bool, Option<String>) = self.db.query_row(
+            "SELECT o.copy_source_id IS NULL OR o.copy_source_id=a.mailbox_source_id,
+                    o.copy_folder_id IS NOT NULL, f.remote_name
+             FROM outbox o JOIN accounts a ON a.id=o.account_id
+             LEFT JOIN folders f ON f.id=o.copy_folder_id AND f.account_id=a.id
+               AND f.mailbox_source_id=o.copy_source_id AND f.mailbox_source_id=a.mailbox_source_id
+               AND f.selectable=1 AND f.role NOT IN ('trash','junk')
+             WHERE o.account_id=?1 AND o.id=?2",
+            params![account_id, item_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if !same_source {
+            return Err(AppError::new(ErrorCode::SenderUnavailable));
+        }
+        if selected && remote.is_none() {
+            return Err(AppError::validation("sentFolder"));
+        }
+        Ok(remote)
+    }
+
     /// Newest first. Without `include_all`: items still needing attention or
-    /// time (queued, sending, failed, unsettled unknown).
+    /// time, including outstanding writes for accepted mail.
     pub(crate) fn list_outbox(
         &self,
         account_id: Option<&str>,
@@ -530,6 +616,7 @@ impl Storage {
             "SELECT {COLUMNS} FROM outbox
              WHERE (?1 IS NULL OR account_id = ?1)
                AND (?2 OR state IN ('queued', 'sending', 'failed')
+                    OR (state = 'accepted' AND copy_status IN ('pending','failed'))
                     OR (state = 'unknown' AND resolution IS NULL))
              ORDER BY created_at DESC, id DESC"
         ))?;
@@ -553,6 +640,7 @@ impl Storage {
             "SELECT {COLUMNS} FROM outbox
              WHERE (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
                AND ((?2 IS NULL AND (state IN ('queued', 'sending', 'failed')
+                    OR (state = 'accepted' AND copy_status IN ('pending','failed'))
                     OR (state = 'unknown' AND resolution IS NULL)))
                     OR state IN (SELECT value FROM json_each(?2)))
                AND (?3 IS NULL OR (created_at, id) < (?3, ?4))
@@ -873,8 +961,11 @@ impl Storage {
         let tx = self.db.unchecked_transaction()?;
         let stamped = stamp(now);
         let rows = tx.execute(
-            "UPDATE outbox SET deleted_locally_at = ?2, snapshot_hash = NULL, snapshot_size = NULL,
-                    snapshot_released_at = ?2, updated_at = ?2
+            "UPDATE outbox SET deleted_locally_at = ?2,
+                    snapshot_hash = CASE WHEN copy_status IN ('pending','failed') THEN snapshot_hash END,
+                    snapshot_size = CASE WHEN copy_status IN ('pending','failed') THEN snapshot_size END,
+                    snapshot_released_at = CASE WHEN copy_status NOT IN ('pending','failed') THEN ?2 END,
+                    updated_at = ?2
              WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL
                AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL",
             params![id, stamped],
@@ -1002,10 +1093,11 @@ impl Storage {
             "INSERT INTO outbox (id, draft_id, account_id, client_mutation_id, queue_canonical,
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
                 recipient_count, state, not_before, attempts, first_queued_at, created_at,
-                updated_at)
+                updated_at, copy_folder_id, copy_source_id, copy_status, copy_error)
              SELECT ?2, draft_id, account_id, ?3, ?4, message_id, snapshot_hash, snapshot_size,
                     envelope, subject,
-                    recipients_preview, recipient_count, 'queued', ?5, 0, ?5, ?5, ?5
+                    recipients_preview, recipient_count, 'queued', ?5, 0, ?5, ?5, ?5,
+                    copy_folder_id, copy_source_id, copy_status, copy_error
              FROM outbox WHERE id = ?1",
             params![id, new_id, mutation_id, canonical, stamp_now],
         )?;

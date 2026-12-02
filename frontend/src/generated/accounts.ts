@@ -1228,7 +1228,11 @@ isDefault: boolean,
 /**
  * The alias's own outgoing server. Primary addresses always use the account connection.
  */
-smtp: IdentitySmtpSummary | null, };
+smtp: IdentitySmtpSummary | null,
+/**
+ * Local folder ID for the server's sent copy. Null uses the default.
+ */
+sentFolder: string | null, };
 
 export type IdentitySmtpSummary = { passwordConfigured: boolean, trust: CredentialTrust, host: string, port: number, tls: TlsMode, username: string,
 /**
@@ -1244,9 +1248,9 @@ export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
-export type SaveIdentityRequest = { accountId: string, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
+export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature, hidden?: boolean, };
 
-export type SavePrimaryIdentityRequest = { accountId: string,
+export type SavePrimaryIdentityRequest = { accountId: string, sentFolder?: string | null,
 /**
  * Omit to keep the address, or use `null` to clear it.
  */
@@ -1334,6 +1338,8 @@ serverLimitMb: number | null, };
 
 export type OutboxState = "queued" | "sending" | "accepted" | "failed" | "unknown" | "canceled";
 
+export type SentCopyStatus = "notNeeded" | "pending" | "written" | "failed";
+
 export type OutboxResolution = "markedSent" | "resent";
 
 export type UnknownResolution = "markSent" | "resend";
@@ -1388,7 +1394,11 @@ attempts: number, nextAttemptAt: string | null, firstQueuedAt: string, error: Ou
 /**
  * The server's copy in a synced folder, once matched by Message-ID.
  */
-serverCopyMessageId: string | null,
+serverCopyMessageId: string | null, copyStatus: SentCopyStatus,
+/**
+ * Fixed reason for a failed or deferred server-copy write.
+ */
+copyError: string | null,
 /**
  * Set on an `unknown` item the user has settled; it is then not live.
  */

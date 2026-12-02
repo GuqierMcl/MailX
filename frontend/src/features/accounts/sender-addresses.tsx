@@ -49,7 +49,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
   const own = (identities.data ?? []).filter((identity) => identity.accountId === account.id)
   const primary: SenderIdentity = own.find((identity) => identity.isPrimary) ?? {
     id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null, bcc: [],
-    smtp: null, isWildcard: false, signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
+    smtp: null, sentFolder: null, isWildcard: false, signature: { mode: 'followAccount' }, hidden: false, isPrimary: true, isDefault: true,
   }
   const aliases = own.filter((identity) => !identity.isPrimary)
   const busy = !client.available || setDefault.isPending || remove.isPending

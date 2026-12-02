@@ -762,6 +762,7 @@ impl AccountService {
 
 #[cfg(test)]
 mod tests {
+    mod sent_folders;
     use std::sync::Arc;
 
     use chrono::TimeZone;

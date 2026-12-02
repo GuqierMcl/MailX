@@ -173,6 +173,10 @@ frontend/src/features/startup/
 
 原有 `credential_journal` 可记录账号配置快照或单个别名服务器的写入意图。更新账号连接只替换账号收发使用的认证配置。迁移保留 `secret_gc` 中的待清理项，并解除对账号移除收据的外键依赖，使仍存在的账号也可在移除别名服务器时登记待清理的密码。
 
+### 已发送副本的目标与写入进度
+
+`0050_sent_copy_targets.sql` 在 `accounts` 和 `sender_identities` 增加可空的 `sent_folder`。发件箱用 `copy_folder_id` 和 `copy_source_id` 记录入队时的目标和邮箱来源。目标没有删除时置空的外键，以免丢失用户原先的选择。`copy_status`、`copy_error`、`copy_attempts` 和 `copy_next_attempt_at` 保存独立于 SMTP 的写入状态与重试进度。`copy_uid_validity`、`copy_uid` 保存远端匹配凭据。部分索引覆盖已接受且待写入的行。旧地址沿用默认值，旧发件箱项为 `notNeeded`；升级不会补写历史邮件。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

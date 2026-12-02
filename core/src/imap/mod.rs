@@ -1,5 +1,7 @@
-//! Read-only IMAP operations for folder/header synchronization and body loading.
+//! IMAP sessions for synchronization, message reads and mailbox writes.
 
+mod append;
+pub(crate) use append::SentCopySearch;
 mod body;
 mod idle;
 #[cfg(test)]
@@ -1223,6 +1225,14 @@ impl Session {
         // servers (iCloud) send only the tagged OK then. Read that as no
         // matches unless the folder was replaced during the command, when
         // the reply may describe a different generation.
+        if kind == ImapSearchKind::SentCopy
+            && (uid_validity_changed || (batches.is_empty() && !confirmed_empty))
+        {
+            emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
+            return Err(ImapError::Protocol(
+                "inconclusive APPEND identity search".into(),
+            ));
+        }
         if batches.is_empty() && !confirmed_empty && uid_validity_changed {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Mailbox(

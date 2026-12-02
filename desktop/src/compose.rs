@@ -595,6 +595,21 @@ pub(crate) async fn outbox_retry_now(
     }))
 }
 
+/// Retry the server-copy write of an accepted message.
+#[tauri::command]
+pub(crate) async fn outbox_retry_sent_copy(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<OutboxItem>, ()> {
+    let args =
+        authorize(&window, "outbox_retry_sent_copy").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state.run(move |core| core.retry_sent_copy(&args.id)).await,
+        Err(error) => Err(error),
+    }))
+}
+
 /// Settles an `unknown` item. Allowed from the main window (the outbox view)
 /// as interactive UI; `resend` is the user's explicit decision there.
 #[tauri::command]

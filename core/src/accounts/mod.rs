@@ -17,6 +17,7 @@ pub(crate) mod oauth_sessions;
 pub(crate) mod outbox;
 pub(crate) mod received_as;
 mod removal;
+pub(crate) mod sent_copies;
 mod signatures;
 mod templates;
 mod translations;

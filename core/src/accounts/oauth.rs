@@ -1149,7 +1149,7 @@ mod tests {
             plan,
             account_server: false,
         } = service
-            .submit_plan(&account.id, &job.envelope.from)
+            .submit_plan(&account.id, &job.envelope.from, &job.item.id)
             .unwrap()
         else {
             panic!("expected alias SMTP")

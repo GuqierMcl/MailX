@@ -4,7 +4,7 @@
 
 use std::future::Future;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::{ImapLogin, Session, test_session};
@@ -15,6 +15,14 @@ use crate::secrets::SecretValue;
 pub(crate) struct TestPeer(BufReader<DuplexStream>);
 
 impl TestPeer {
+    /// Read a literal including its separate command terminator.
+    pub(crate) async fn expect_literal(&mut self, expected: &[u8]) {
+        let mut received = vec![0; expected.len() + 2];
+        self.0.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received[..expected.len()], expected);
+        assert_eq!(&received[expected.len()..], b"\r\n");
+    }
+
     /// Reads one client line; returns `(tag, command)`. An untagged line such
     /// as `DONE` has an empty tag.
     pub(crate) async fn line(&mut self) -> Option<(String, String)> {

@@ -1303,6 +1303,13 @@ impl MailxCore {
         Ok(item)
     }
 
+    /// Retries filing an accepted message's server copy.
+    pub fn retry_sent_copy(&self, id: &str) -> Result<OutboxItem, AppError> {
+        let item = self.accounts()?.retry_sent_copy(id, self.outbox.now())?;
+        self.outbox.wake(&item.account_id);
+        Ok(item)
+    }
+
     /// Settles an `unknown` item (interactive callers only: the composer or the
     /// main window): `MarkSent` accepts it; `Resend` queues a new
     /// attempt with the same Message-ID and bytes and returns that new item.

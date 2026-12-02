@@ -135,6 +135,7 @@ impl AccountService {
         let id = request.id.clone().unwrap_or_else(new_id);
         self.storage.save_sender_identity(
             &IdentityRow {
+                sent_folder: request.sent_folder.as_ref().map(Option::as_deref),
                 id: &id,
                 account_id: &request.account_id,
                 address: &address,
@@ -165,6 +166,7 @@ impl AccountService {
             &request.account_id,
             reply_to.as_ref().map(Option::as_deref),
             bcc.as_deref(),
+            request.sent_folder.as_ref().map(Option::as_deref),
         )?;
         self.identities_after_change()
     }

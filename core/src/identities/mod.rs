@@ -65,6 +65,8 @@ pub struct SenderIdentity {
     pub is_default: bool,
     /// The alias's own outgoing server. Primary addresses always use the account connection.
     pub smtp: Option<IdentitySmtpSummary>,
+    /// Local folder ID for the server's sent copy. Null uses the default.
+    pub sent_folder: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -107,6 +109,9 @@ impl SenderIdentity {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveIdentityRequest {
     pub account_id: String,
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub sent_folder: Option<Option<String>>,
     #[serde(default)]
     #[ts(optional)]
     pub id: Option<String>,
@@ -133,6 +138,9 @@ pub struct SaveIdentityRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SavePrimaryIdentityRequest {
     pub account_id: String,
+    #[serde(default, deserialize_with = "crate::drafts::types::present")]
+    #[ts(optional)]
+    pub sent_folder: Option<Option<String>>,
     /// Omit to keep the address, or use `null` to clear it.
     #[serde(default, deserialize_with = "crate::drafts::types::present")]
     #[ts(optional)]

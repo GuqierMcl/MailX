@@ -147,6 +147,7 @@ mod tests {
         SenderIdentity {
             id: None,
             smtp: None,
+            sent_folder: None,
             account_id: String::new(),
             address: address.into(),
             sender_name: None,

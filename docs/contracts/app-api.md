@@ -406,6 +406,10 @@ Web OAuth、附件上传和后续设置细分接口在对应实现任务中补�
 
 仅主窗口可调用 `identities_save_primary { request: SavePrimaryIdentityRequest { accountId, replyTo?, bcc? } }`。省略的字段保留原值；`replyTo` 传 `null` 或空白字符串清除回复地址，`bcc` 传 `[]` 清空自动密送。校验规则和错误字段与别名相同，成功时返回完整发件地址列表并广播 `mailx://identities-changed`。主地址的名称和签名仍由账号设置管理。
 
+每个地址的 `SenderIdentity.sentFolder` 为同账号当前来源的文件夹 ID，或为 `null`（默认）。`identities_save` 与 `identities_save_primary` 均接受可选的 `sentFolder`，省略保留原值，传 `null` 清除。文件夹必须可选，不能是垃圾箱或垃圾邮件；无效选择返回 `validation`，字段为 `sentFolder`。
+
+发件箱项的 `copyStatus` 为 `notNeeded | pending | written | failed`，`copyError` 为固定原因码或 `null`。例如 `noFolder` 表示默认目标尚未找到，`sourceChanged` 表示来源已变更，`folderUnavailable` 表示原目标已失效。已接受邮件可通过主窗口命令 `outbox_retry_sent_copy { id }` 重试失败的 IMAP 写入，返回更新后的 `OutboxItem`。它不会再次提交邮件。
+
 主窗口可以为 IMAP / SMTP 账号的具体别名或通配别名设置单独的发信服务器。Exchange 账号返回 `unsupported`。主地址仍通过账号连接设置修改。`SenderIdentity.smtp` 在主地址和未设置服务器的别名上为 `null`，有配置时为 `{ host, port, tls, username, trustedCertificate?, passwordConfigured, trust }`。`trust` 表示密码是否可用于当前端点，证书指纹另存于 `trustedCertificate`。
 
 | 主窗口命令 | 请求与结果 |
@@ -439,7 +443,7 @@ v9 为旧草稿增加可空 `body_html`；读取旧草稿时由核心把纯文�
 **发件箱核心、桌面 IPC 与界面已实现；MCP 工具见[发送与附件工具](../architecture/mail-send-tools.md)，HTTP 未开放**（`core/src/send/`）。`MailxCore` 方法：
 
 - `queue_send(caller, QueueSendRequest { draftId, expectedRevision, clientMutationId }, undo_send_seconds) -> OutboxItem`：`caller` 由宿主提供，`Caller::Composer` / `MainWindow`（主窗口内写信）/ `Mcp` / `Model` 都可入队；工具发送经 `queue_send_scoped` 同时检查首次请求和幂等重放的账号范围；`undo_send_seconds` 只能是 0 / 5 / 10 / 20 / 30（`validation`，字段 `undoSendSeconds`）。版本不符 `conflict`，没有收件人 `validation`（字段 `draft.recipients`），草稿已被队列占用 `draftLocked`。同一 `clientMutationId` 且同草稿同版本返回同一项；其他内容 `idempotencyConflict`。发件人地址、名称与回复地址取入队时草稿所选发件地址的当前值（别名未设名称时用账号的发件人名称），`MAIL FROM` 与 `From` 相同，Message-ID 此时生成并使用该地址的域名；地址已不属于账号时返回 `senderUnavailable`。排队中的项在发送前若发件地址已不属于账号（主地址改变或别名被删除），按 `accountChanged` 失败。
-- `list_outbox(account_id?, include_all)`：默认只含 `queued` / `sending` / `failed` / 未处理的 `unknown`；`include_all` 加上 `accepted`、`canceled` 与已处理的 `unknown`。新到旧。`outbox_read(id)`。条目 `OutboxItem` 不含 MIME、正文，只有 `senderEmailAddress`（入队时冻结的 SMTP 发件地址，不随账号设置变化）、主题、最多 3 个收件人与总数、状态、时间、尝试次数、`error { reason, smtpCode, text, rejected[] }`、`serverReply`、`serverCopyMessageId`（已对上的服务器副本，按 Message-ID 匹配后写入；尚未对上的 `accepted` 项作为本机副本出现在已发送文件夹列表中，见发信设计第 9 节）、`resolution`、`supersededBy`。
+- `list_outbox(account_id?, include_all)`：默认包含 `queued` / `sending` / `failed` / 未处理的 `unknown`，以及副本写入等待中或失败的 `accepted` 项；`include_all` 加上 `accepted`、`canceled` 与已处理的 `unknown`。新到旧。`outbox_read(id)`。条目 `OutboxItem` 不含 MIME、正文，只有 `senderEmailAddress`（入队时冻结的 SMTP 发件地址，不随账号设置变化）、主题、最多 3 个收件人与总数、状态、时间、尝试次数、`error { reason, smtpCode, text, rejected[] }`、`serverReply`、`serverCopyMessageId`（已对上的服务器副本，按 Message-ID 匹配后写入；尚未对上的 `accepted` 项作为本机副本出现在已发送文件夹列表中，见发信设计第 9 节）、`resolution`、`supersededBy`。
 - `outbox_delete_failed(id)`：见上表；`draft_delete` 与 `accepted` 删除草稿时同样带走该草稿的 `failed` / `canceled` 行。
 - `outbox_cancel(id)`：仅 `queued`；`sending` 返回 `alreadySending`，其他状态 `conflict`。`retry_outbox_now(id)`：仅 `queued`，清除退避等待并唤醒（等待期内的 `notBefore` 不跳过，要提前发请用撤销后重新入队）。`resolve_unknown(caller, { id, resolution: markSent | resend, clientMutationId })`：接受 `Caller::Composer` 与 `Caller::MainWindow`（两者都是交互 UI；`Mcp` / `Model` 为 `forbidden`），只对未处理的 `unknown` 生效，`resend` 返回新项。
 - 新错误码：`draftLocked`、`forbidden`、`alreadySending`（均已生成到 `ErrorCode`）。`unknown` 永不自动重发。
