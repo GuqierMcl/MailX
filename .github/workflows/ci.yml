@@ -64,6 +64,7 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -108,6 +109,12 @@ jobs:
               kind=site
             elif is_release "$BASE" "$HEAD"; then
               kind=release
+            fi
+            if [ -f "$base_scripts/check-changelog-pr.mjs" ]; then
+              if ! bun "$base_scripts/check-changelog-pr.mjs" "$BASE" "$HEAD" "$kind" "$PR_LABELS"; then
+                echo "::error::Regular pull requests must not edit CHANGELOG.md. Release notes are compiled during the release PR."
+                exit 1
+              fi
             fi
             finish
           fi

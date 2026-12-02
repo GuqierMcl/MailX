@@ -8,9 +8,18 @@ import { resolve } from "node:path";
 import { isPrerelease } from "./version.mjs";
 
 export const CHANGELOG_FILE = "CHANGELOG.md";
+export const CHANGELOG_FIX_LABEL = "changelog-fix";
+export const CHANGELOG_CATEGORIES = [
+  "### 🚀 Feature",
+  "### ✨ Optimization",
+  "### 🩹 Fixed",
+  "### 🔐 Security",
+  "### 🔄 Changed",
+];
 const HEADING = /^## \[([^\]]+)\].*$/gm;
 // Where a section ends: the next section, or the link definitions at the end.
 const SECTION_END = /^(?:## \[|\[[^\]]+\]:\s)/m;
+const TRAILING_LINKS = /\(\s*\[[^\]]+\]\(https?:\/\/[^\s)]+\)(?:\s*,\s*\[[^\]]+\]\(https?:\/\/[^\s)]+\))*\s*\)$/;
 
 const headings = (text) => [...text.matchAll(HEADING)];
 
@@ -50,12 +59,88 @@ export function stampRelease(text, version, date, repoUrl) {
     : `${stamped.replace(/\n*$/, "")}\n\n${links}\n`;
 }
 
+/** Format problems within a single changelog section body. */
+export function sectionFormatProblems(body, name) {
+  const problems = [];
+  const cleaned = body.replace(/<!--[\s\S]*?-->/g, "");
+  let lastCategoryIndex = -1;
+  const seenCategories = new Set();
+
+  for (const rawLine of cleaned.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.startsWith("### ")) {
+      const idx = CHANGELOG_CATEGORIES.indexOf(line);
+      if (idx < 0) {
+        problems.push(
+          `CHANGELOG.md 的 [${name}] 包含不支持的分类标题 "${line}"（仅允许：${CHANGELOG_CATEGORIES.join("、")}）`,
+        );
+        continue;
+      }
+      if (seenCategories.has(line)) {
+        problems.push(`CHANGELOG.md 的 [${name}] 包含重复的分类标题 "${line}"`);
+        continue;
+      }
+      if (idx < lastCategoryIndex) {
+        problems.push(
+          `CHANGELOG.md 的 [${name}] 分类标题 "${line}" 顺序错误（必须按 ${CHANGELOG_CATEGORIES.join(" → ")} 排列）`,
+        );
+      }
+      seenCategories.add(line);
+      lastCategoryIndex = idx;
+      continue;
+    }
+
+    if (/^[-*] \S/.test(line)) {
+      const content = line.slice(2).trim();
+      const preview = content.length > 60 ? `${content.slice(0, 60)}...` : content;
+      const splitIdx = content.indexOf(" / ");
+      if (splitIdx <= 0 || !content.slice(splitIdx + 3).trim()) {
+        problems.push(`CHANGELOG.md 的 [${name}] 条目缺少中英双语分隔符 " / "："${preview}"`);
+      }
+      if (!TRAILING_LINKS.test(content)) {
+        problems.push(
+          `CHANGELOG.md 的 [${name}] 条目末尾缺少完整的 Markdown PR / Issue 链接（如 ([#123](https://...))）："${preview}"`,
+        );
+      }
+    }
+  }
+
+  return problems;
+}
+
 /** Reasons this version cannot be released from the current changelog. */
 export function releaseProblems(text, version) {
   const name = isPrerelease(version) ? "Unreleased" : version;
-  return hasEntries(sectionBody(text, name))
-    ? []
-    : [`CHANGELOG.md 的 [${name}] 小节没有任何条目（以 "- " 开头的列表项）`];
+  const body = sectionBody(text, name);
+  if (!hasEntries(body)) {
+    return [`CHANGELOG.md 的 [${name}] 小节没有任何条目（以 "- " 开头的列表项）`];
+  }
+  return sectionFormatProblems(body, name);
+}
+
+/**
+ * Policy check for pull requests: regular PRs must not edit CHANGELOG.md.
+ * Release PRs and PRs carrying the `changelog-fix` label are allowed.
+ */
+export function checkChangelogPrPolicy({ files, isRelease = false, labels = [] }) {
+  if (!files.includes(CHANGELOG_FILE)) {
+    return { allowed: true, reason: "CHANGELOG.md unchanged" };
+  }
+  if (isRelease) {
+    return { allowed: true, reason: "Release PR may update CHANGELOG.md" };
+  }
+  if (labels.some((label) => String(label).toLowerCase() === CHANGELOG_FIX_LABEL)) {
+    return { allowed: true, reason: `Exempted by "${CHANGELOG_FIX_LABEL}" label` };
+  }
+  return {
+    allowed: false,
+    reason:
+      `Regular pull requests must not edit ${CHANGELOG_FILE}. Release notes are compiled during the release PR from merged PRs since the last tag. ` +
+      `(Add the "${CHANGELOG_FIX_LABEL}" label only for standalone historical changelog fixes.)\n` +
+      `普通 PR 请勿修改 ${CHANGELOG_FILE}。更新日志会在发版 PR 中根据上一个版本标签以来的合并记录统一汇总。（仅修复历史日志错字时可添加 "${CHANGELOG_FIX_LABEL}" 标签豁免。）`,
+  };
 }
 
 const PRERELEASE_NOTICE =
