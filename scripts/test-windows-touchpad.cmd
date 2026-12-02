@@ -11,7 +11,7 @@ if not defined vsdir exit /b 1
 call "%vsdir%\Common7\Tools\VsDevCmd.bat" -arch=%arch%
 if errorlevel 1 exit /b 1
 set "out=%TEMP%\MailX-contact-test-%RANDOM%"
-cl /nologo /std:c11 /TC "%~dp0..\desktop\src\trackpad\contacts_test.c" /Fo"%out%.obj" /Fe"%out%.exe" hid.lib comctl32.lib user32.lib
+cl /nologo /std:c11 "%~dp0..\desktop\src\trackpad\contacts_test.c" /Fo"%out%.obj" /Fe"%out%.exe" /link hid.lib comctl32.lib user32.lib
 if errorlevel 1 exit /b 1
 "%out%.exe"
 set "result=%errorlevel%"
