@@ -20,7 +20,7 @@ gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
 
 ### 2. 收集上一个版本标签以来的改动
 
-运行收集脚本，获取 `<上一个 v* tag>..HEAD` 的提交、PR 标题、可选 `## Release note` 提示、正文摘要与改动区域：
+运行收集脚本，获取 `<上一个 v* tag>..HEAD` 的提交、PR 标题、正文摘要与改动区域：
 
 ```sh
 bun run release:collect
@@ -40,7 +40,9 @@ bun run release:collect
 
 按以下规则将收集结果整理成用户可读的中英双语条目，写入 `CHANGELOG.md` 的 `## [Unreleased]` 下：
 
-1. **只写用户可见变化**：跳过纯 CI、测试、重构、依赖小版本升级、内部文档等改动；若 PR 的 `## Release note` 明确写 `none`，默认跳过。
+1. **严格只写用户可见变化**：
+   - 必须跳过：CI / 工作流、测试、重构、代码格式化、开发脚本、Agent Skill / 协作文档、内部文档、以及不带来用户行为变化的依赖升级；
+   - 从“用户在使用 MailX 时能感知到什么变化”出发来写，不暴露内部模块名、函数名或实现细节。
 2. **同类合并**：同一功能拆成多个 PR 时，优先合并为 1 条精炼条目，末尾附上所有相关 PR 的完整链接，例如 `([#253](https://github.com/GuqierMcl/MailX/pull/253), [#272](https://github.com/GuqierMcl/MailX/pull/272))`。
 3. **固定分类与顺序**（空分类省略）：
    - `### 🚀 Feature`
