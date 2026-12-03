@@ -29,7 +29,7 @@ export type MailSidebarProps = {
   syncStates: Record<string, AccountSyncState>
   mailbox: Mailbox
   onSelect: (mailbox: Mailbox) => void
-  onOpenAccounts: () => void
+  onOpenAccounts: (accountId?: string) => void
   onOpenSettings: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
@@ -39,4 +39,6 @@ export type MailSidebarProps = {
   outboxCount: number
   /** Starts the account's next sync round now. */
   onRefresh: (accountId: string) => Promise<void>
+  /** Updates the account's identification color directly from the sidebar menu. */
+  onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
 }

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
@@ -1168,6 +1168,25 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next !== listWidth) saveLayout({ listWidth: next })
   }
 
+  const changeAccountColor = async (account: Account, color: string | null) => {
+    if (account.color === color) return
+    try {
+      await client.updateProfile({
+        accountId: account.id,
+        profile: {
+          displayName: account.displayName,
+          color,
+          senderName: account.senderName,
+          useProviderIcon: account.useProviderIcon,
+          syncWindow: account.syncWindow,
+        },
+      })
+      refreshAccounts()
+    } catch (cause) {
+      toast.error(t('mail:accountMenu.colorUpdateFailed'), { description: errorText(cause) })
+    }
+  }
+
   // What the full sidebar and its icon rail both show.
   const sidebarProps = {
     accounts: displayAccounts,
@@ -1175,11 +1194,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     syncStates: currentSyncStates,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
-    onOpenAccounts: () => setAccountsTarget({}),
+    onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
     outboxCount,
+    onRefresh: (accountId: string) => client.refreshSync(accountId),
+    onChangeAccountColor: changeAccountColor,
   }
 
   return (
@@ -1194,7 +1215,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         menuBlocked={menuBlocked}
         navActions={<RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />}
         onNavChange={saveLayout}
-        nav={<MailSidebar {...sidebarProps} loading={treeLoading} onRefresh={(accountId) => client.refreshSync(accountId)} />}
+        nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
         rail={<MailRail {...sidebarProps} />}
         asideRoom={assistantShown ? { aside: assistantWidth, content: mailView ? READER_MIN : LIST_MIN + READER_MIN } : undefined}
         aside={assistantShown ? (overlay) => (

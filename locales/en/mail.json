@@ -524,5 +524,17 @@
   "actionItemFallbackCopy": "Copy task text instead",
   "actionItemIcsSaved": "Saved .ics file",
   "actionItemTaskCopied": "Copied task text",
-  "actionItemActionFailed": "Action failed"
+  "actionItemActionFailed": "Action failed",
+  "accountMenu": {
+    "label": "{{label}} account menu",
+    "syncNow": "Sync now",
+    "syncing": "Syncing…",
+    "composeFrom": "New message from this account",
+    "copyAddress": "Copy email address",
+    "addressCopied": "Email address copied",
+    "copyFailed": "Could not copy email address",
+    "color": "Identification color",
+    "colorUpdateFailed": "Could not update identification color",
+    "settings": "Account settings…"
+  }
 }

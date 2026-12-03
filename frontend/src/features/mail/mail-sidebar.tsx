@@ -49,9 +49,10 @@ import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
+import { AccountContextMenu } from './account-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor }: MailSidebarProps) {
   useTranslation()
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const toggle = (id: string, open: boolean) => {
@@ -273,11 +274,20 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                   return (
                     <SidebarMenuItem key={account.id}>
                       <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                      <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
-                        <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
-                        {avatar}
-                        <span>{account.displayName}</span>
-                      </SidebarMenuButton>
+                      <AccountContextMenu
+                        account={account}
+                        sync={sync}
+                        onRefresh={onRefresh}
+                        onCompose={onCompose}
+                        onOpenAccounts={onOpenAccounts}
+                        onChangeAccountColor={onChangeAccountColor}
+                      >
+                        <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
+                          <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
+                          {avatar}
+                          <span>{account.displayName}</span>
+                        </SidebarMenuButton>
+                      </AccountContextMenu>
                       {status}
                       <SidebarMenuSub>
                         <SidebarMenuItem>
@@ -300,11 +310,20 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                     render={<SidebarMenuItem />}
                   >
                     <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                    <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
-                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                      {avatar}
-                      <span>{account.displayName}</span>
-                    </CollapsibleTrigger>
+                    <AccountContextMenu
+                      account={account}
+                      sync={sync}
+                      onRefresh={onRefresh}
+                      onCompose={onCompose}
+                      onOpenAccounts={onOpenAccounts}
+                      onChangeAccountColor={onChangeAccountColor}
+                    >
+                      <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
+                        <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
+                        {avatar}
+                        <span>{account.displayName}</span>
+                      </CollapsibleTrigger>
+                    </AccountContextMenu>
                     {status}
                     <CollapsibleContent>
                       <SidebarMenuSub>
@@ -343,7 +362,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton onClick={onOpenAccounts}>
+            <SidebarMenuButton onClick={() => onOpenAccounts()}>
               <HugeiconsIcon icon={AtSignIcon} />
               <span>{t('mail:accounts')}</span>
             </SidebarMenuButton>
