@@ -32,6 +32,9 @@ use crate::net::NetError;
 use crate::settings::SyncWindow;
 
 const FOLDER_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Bounded retry attempts when IMAP refuses an OAuth login while the grant
+/// itself is still valid (enough rounds to span multiple refresh cooldowns).
+pub(super) const MAX_OAUTH_REJECTION_RETRIES: u32 = 8;
 /// Retry delay after consecutive transient failures: exponential from 1s,
 /// capped at 5 minutes, with jitter so accounts do not retry in lockstep
 /// (docs/architecture/mail-sync.md §2).
@@ -604,6 +607,7 @@ impl SyncManager {
         let signal = wake.clone();
         let handle = self.runtime.spawn(async move {
             let mut failures = 0u32;
+            let mut oauth_rejections = 0u32;
             loop {
                 signal.notified().await;
                 loop {
@@ -620,8 +624,9 @@ impl SyncManager {
                         return;
                     }
                     let end = writeback::run_round(&service, &account).await;
-                    if let writeback::RoundEnd::Done(report) | writeback::RoundEnd::Retry(report) =
-                        &end
+                    if let writeback::RoundEnd::Done(report)
+                    | writeback::RoundEnd::Retry(report)
+                    | writeback::RoundEnd::OAuthRejected(report) = &end
                     {
                         if report.has_news() {
                             shared.writeback_done(&token, report);
@@ -640,6 +645,7 @@ impl SyncManager {
                     match end {
                         writeback::RoundEnd::Done(report) => {
                             failures = 0;
+                            oauth_rejections = 0;
                             // Read / starred changes made while a message was
                             // moving wait for it to land; send them now.
                             if report.moved > 0 {
@@ -664,6 +670,18 @@ impl SyncManager {
                                 () = signal.notified() => {}
                             }
                         }
+                        writeback::RoundEnd::OAuthRejected(_) => {
+                            if oauth_rejections >= MAX_OAUTH_REJECTION_RETRIES {
+                                break;
+                            }
+                            oauth_rejections = oauth_rejections.saturating_add(1);
+                            let wait = writeback::retry_delay(failures);
+                            failures = failures.saturating_add(1);
+                            tokio::select! {
+                                () = tokio::time::sleep(wait) => {}
+                                () = signal.notified() => {}
+                            }
+                        }
                         writeback::RoundEnd::Blocked => break,
                         writeback::RoundEnd::ProviderPolicy => {
                             shared.block_policy(&token);
@@ -676,20 +694,37 @@ impl SyncManager {
         writers.insert(account_id.to_owned(), (handle, wake));
     }
 
+    fn oauth_grant_still_usable(&self, account_id: &str) -> bool {
+        let Some(service) = self.shared.service.upgrade() else {
+            return false;
+        };
+        let service = crate::accounts::lock_service(&service);
+        service.oauth_grant_usable(account_id)
+    }
+
     /// Starts the next round of an account's worker now instead of after its
-    /// wait or backoff. A recognized provider policy is explicitly retried by
-    /// starting a fresh generation, including flag write-back. Other stopped
-    /// login/setup failures still require a connection settings change.
+    /// wait or backoff. A recognized provider policy—or a stopped
+    /// `signInRequired` failure whose OAuth grant still has a usable refresh
+    /// token—is explicitly retried by starting a fresh generation, including
+    /// flag write-back. Other stopped login/setup failures still require a
+    /// connection settings or sign-in change.
     pub(crate) fn refresh(&self, account_id: &str) -> bool {
-        let policy = self.shared.states.lock().is_ok_and(|states| {
+        let stopped_code = self.shared.states.lock().ok().and_then(|states| {
             states
                 .get(account_id)
                 .and_then(|state| state.failure.as_ref())
-                .is_some_and(|failure| failure.code == SyncFailureCode::ProviderPolicy)
+                .filter(|failure| !failure.will_retry)
+                .map(|failure| failure.code)
         });
-        if policy {
+        let should_restart = match stopped_code {
+            Some(SyncFailureCode::ProviderPolicy) => true,
+            Some(SyncFailureCode::SignInRequired) => self.oauth_grant_still_usable(account_id),
+            _ => false,
+        };
+        if should_restart {
             // This is the explicit user recovery path. New flags and activity
-            // changes never restart a worker stopped by a security policy.
+            // changes never restart a worker stopped by a security policy or
+            // exhausted OAuth rejections.
             self.restart(account_id);
             return true;
         }
@@ -713,7 +748,8 @@ impl SyncManager {
     }
 
     /// Automation may only wake an existing normal worker. In particular it
-    /// cannot invoke the interactive provider-policy recovery in `refresh`.
+    /// cannot invoke the interactive provider-policy or `signInRequired`
+    /// recovery in `refresh`.
     pub(crate) fn refresh_for_agent(&self, account_id: &str) -> bool {
         let allowed = self.shared.states.lock().is_ok_and(|states| {
             !states
@@ -724,6 +760,7 @@ impl SyncManager {
                         failure.code,
                         SyncFailureCode::ProviderPolicy
                             | SyncFailureCode::Authentication
+                            | SyncFailureCode::SignInRequired
                             | SyncFailureCode::CredentialMissing
                             | SyncFailureCode::CredentialUntrusted
                     )
@@ -1011,10 +1048,30 @@ pub(super) enum Outcome {
     Partial(SyncFailure),
     /// Retry after backoff.
     Transient(SyncFailure),
+    /// Server rejected OAuth while the grant may still be valid; retried up to
+    /// `MAX_OAUTH_REJECTION_RETRIES` rounds before stopping as `SignInRequired`.
+    OAuthRejected,
     /// Wait for the account to change; retrying cannot help and may lock the account.
     Blocked(SyncFailure),
     /// The account no longer exists.
     Gone,
+}
+
+fn resolve_oauth_rejection(outcome: Outcome, oauth_rejections: &mut u32) -> Outcome {
+    match outcome {
+        Outcome::OAuthRejected if *oauth_rejections < MAX_OAUTH_REJECTION_RETRIES => {
+            *oauth_rejections = oauth_rejections.saturating_add(1);
+            Outcome::Transient(failure(
+                SyncFailureCode::Protocol,
+                Some(ImapError::OAuthRejected.to_string()),
+                true,
+            ))
+        }
+        Outcome::OAuthRejected => {
+            Outcome::Blocked(failure(SyncFailureCode::SignInRequired, None, false))
+        }
+        other => other,
+    }
 }
 
 /// What the worker does after a round: wait the schedule's time, or retry a
@@ -1061,6 +1118,7 @@ async fn run(
     mut idle_health: tokio::sync::watch::Receiver<IdleHealth>,
 ) {
     let mut failures = 0u32;
+    let mut oauth_rejections = 0u32;
     let mut last_folder_refresh = None;
     let mut memory = messages::FolderMemory::new();
     let mut cadence = Cadence::default();
@@ -1082,15 +1140,18 @@ async fn run(
         if let (Some(log), Some(previous)) = (&diagnostics, failed_at) {
             log.retry(previous.elapsed());
         }
-        let outcome = sync_once(
-            &shared,
-            &token,
-            &mut last_folder_refresh,
-            &mut memory,
-            reconcile,
-            diagnostics.as_ref(),
-        )
-        .await;
+        let outcome = resolve_oauth_rejection(
+            sync_once(
+                &shared,
+                &token,
+                &mut last_folder_refresh,
+                &mut memory,
+                reconcile,
+                diagnostics.as_ref(),
+            )
+            .await,
+            &mut oauth_rejections,
+        );
         if let Some(log) = &diagnostics {
             match &outcome {
                 Outcome::Synced if failed_at.take().is_some() => log.recovered(),
@@ -1106,6 +1167,7 @@ async fn run(
         let pause = match outcome {
             Outcome::Synced => {
                 failures = 0;
+                oauth_rejections = 0;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 shared.update(&token, |state| {
                     state.phase = SyncPhase::Idle;
@@ -1118,6 +1180,7 @@ async fn run(
             }
             Outcome::Partial(failure) => {
                 failures = 0;
+                oauth_rejections = 0;
                 shared.update(&token, |state| {
                     state.phase = SyncPhase::Failed;
                     state.failure = Some(failure);
@@ -1140,6 +1203,9 @@ async fn run(
                     state.failure_since.get_or_insert_with(now_rfc3339);
                 });
                 Pause::Backoff(wait)
+            }
+            Outcome::OAuthRejected => {
+                unreachable!("resolve_oauth_rejection maps OAuthRejected before matching")
             }
             Outcome::Blocked(failure) => {
                 shared.update(&token, |state| {
@@ -1577,6 +1643,7 @@ pub(super) fn classify(error: ImapError) -> Outcome {
         ImapError::SignInRequired => {
             Outcome::Blocked(failure(SyncFailureCode::SignInRequired, None, false))
         }
+        ImapError::OAuthRejected => Outcome::OAuthRejected,
         ImapError::Unsupported(_) => {
             Outcome::Blocked(failure(SyncFailureCode::Unsupported, detail, false))
         }
@@ -2226,6 +2293,7 @@ mod tests {
     fn login_and_setup_problems_wait_for_the_user_instead_of_retrying() {
         for error in [
             ImapError::Authentication("NO".into()),
+            ImapError::SignInRequired,
             ImapError::ProviderPolicy,
             ImapError::Unsupported("STARTTLS".into()),
         ] {
@@ -2237,6 +2305,10 @@ mod tests {
                 })
             ));
         }
+        assert!(matches!(
+            classify(ImapError::OAuthRejected),
+            Outcome::OAuthRejected
+        ));
         for error in [
             ImapError::Net(NetError::Connect("refused".into())),
             ImapError::Net(NetError::Proxy("refused".into())),
@@ -2251,6 +2323,182 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn oauth_rejection_retries_up_to_cap_then_escalates_to_signin_required() {
+        let mut rejections = 0;
+        for round in 0..MAX_OAUTH_REJECTION_RETRIES {
+            let resolved = resolve_oauth_rejection(Outcome::OAuthRejected, &mut rejections);
+            assert!(
+                matches!(
+                    resolved,
+                    Outcome::Transient(SyncFailure {
+                        code: SyncFailureCode::Protocol,
+                        will_retry: true,
+                        ..
+                    })
+                ),
+                "round {round}"
+            );
+        }
+        assert_eq!(rejections, MAX_OAUTH_REJECTION_RETRIES);
+        let escalated = resolve_oauth_rejection(Outcome::OAuthRejected, &mut rejections);
+        assert!(matches!(
+            escalated,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::SignInRequired,
+                will_retry: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_restarts_stopped_signin_required_only_when_oauth_grant_is_usable() {
+        use crate::accounts::types::{AccountConfigInput, MailConnection, RouteInput};
+        use crate::auth::{GrantBinding, TokenSet, VerifiedAuthorization};
+        let directory = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut service = AccountService::open(directory.path(), secrets.clone()).unwrap();
+        let registration = crate::providers::oauth::lookup("microsoft-personal")
+            .unwrap()
+            .registration()
+            .clone();
+        let (imap, smtp) = registration.mail_connections("lin@outlook.com");
+        let request = crate::accounts::types::CreateAccountRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            config: AccountConfigInput {
+                display_name: "Outlook".into(),
+                color: None,
+                sender_name: None,
+                use_provider_icon: true,
+                sync_window: None,
+                email_address: "lin@outlook.com".into(),
+                provider_id: Some(registration.id.clone()),
+                connection: MailConnection::ImapSmtp { imap, smtp },
+                authentication: crate::accounts::types::AuthenticationInput::OAuth2 {
+                    configuration: crate::accounts::types::OAuth2Configuration {
+                        provider_id: registration.id.clone(),
+                        issuer: "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0".into(),
+                        client_registration_id: registration.registration_id.clone(),
+                        authorization_subject: Some("9188040d-6c67-4c5b-b112-36a304b66dad/00000000-0000-0000-0000-000000000001".into()),
+                        target_mailbox_resource: Some("lin@outlook.com".into()),
+                    },
+                },
+                route: RouteInput::Direct,
+            },
+        };
+        let authorization = VerifiedAuthorization {
+            binding: GrantBinding {
+                provider_id: registration.id.clone(),
+                issuer:
+                    "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+                        .into(),
+                client_registration_id: registration.registration_id.clone(),
+                client_id: registration.client_id.clone(),
+                subject:
+                    "9188040d-6c67-4c5b-b112-36a304b66dad/00000000-0000-0000-0000-000000000001"
+                        .into(),
+                mailbox: "lin@outlook.com".into(),
+                grant_id: uuid::Uuid::new_v4().to_string(),
+                generation: 1,
+                resource: registration.resource.clone(),
+                scopes: registration.scopes.clone(),
+            },
+            tokens: TokenSet {
+                access_token: SecretValue::new("access".into()),
+                refresh_token: Some(SecretValue::new("refresh".into())),
+                expires_at: 3600,
+                target: None,
+                scopes: registration.scopes.clone(),
+            },
+        };
+        let account = service
+            .create_oauth(request, authorization, registration.clone())
+            .unwrap();
+        assert!(service.oauth_grant_usable(&account.id));
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&account.id);
+        let initial_gen = manager.states().pop().unwrap().generation;
+        // Simulate worker exhausted retries and stopped with SignInRequired
+        // while the stored refresh token is still intact.
+        let worker = manager.workers.lock().unwrap().remove(&account.id).unwrap();
+        worker.abort();
+        let _ = worker.await;
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&account.id).unwrap();
+            state.phase = SyncPhase::Failed;
+            state.failure = Some(failure(SyncFailureCode::SignInRequired, None, false));
+        }
+
+        assert!(!manager.refresh_for_agent(&account.id));
+        assert!(manager.refresh(&account.id));
+        let restarted = manager.states().pop().unwrap();
+        assert!(restarted.generation > initial_gen);
+        assert!(restarted.failure.is_none());
+
+        // When the grant itself has no refresh token (simulating a persisted
+        // invalid_grant cleanup), refresh must NOT restart a stopped
+        // SignInRequired worker.
+        let revoked_auth = VerifiedAuthorization {
+            binding: GrantBinding {
+                provider_id: registration.id.clone(),
+                issuer:
+                    "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+                        .into(),
+                client_registration_id: registration.registration_id.clone(),
+                client_id: registration.client_id.clone(),
+                subject:
+                    "9188040d-6c67-4c5b-b112-36a304b66dad/00000000-0000-0000-0000-000000000001"
+                        .into(),
+                mailbox: "lin@outlook.com".into(),
+                grant_id: uuid::Uuid::new_v4().to_string(),
+                generation: 1,
+                resource: registration.resource.clone(),
+                scopes: registration.scopes.clone(),
+            },
+            tokens: TokenSet {
+                access_token: SecretValue::new(String::new()),
+                refresh_token: None,
+                expires_at: 0,
+                target: None,
+                scopes: registration.scopes.clone(),
+            },
+        };
+        let revoked_account = {
+            let mut service = crate::accounts::lock_service(&service);
+            let updated = service
+                .reauthorize_oauth(&account.id, account.revision, revoked_auth, registration)
+                .unwrap();
+            assert!(!service.oauth_grant_usable(&account.id));
+            updated
+        };
+        let _ = revoked_account;
+        let worker = manager.workers.lock().unwrap().remove(&account.id);
+        if let Some(worker) = worker {
+            worker.abort();
+            let _ = worker.await;
+        }
+        let gen_before_revoked = manager.states().pop().unwrap().generation;
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&account.id).unwrap();
+            state.phase = SyncPhase::Failed;
+            state.failure = Some(failure(SyncFailureCode::SignInRequired, None, false));
+        }
+        assert!(!manager.refresh(&account.id));
+        assert_eq!(
+            manager.states().pop().unwrap().generation,
+            gen_before_revoked
+        );
+        manager.shutdown();
     }
 
     #[test]

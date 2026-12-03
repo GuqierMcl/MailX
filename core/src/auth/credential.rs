@@ -37,10 +37,7 @@ impl ProtocolCredential {
     /// the original managed credential again can produce a different token.
     pub(crate) fn reject(&self) -> bool {
         match self {
-            Self::OAuth2Guarded(secret, manager) => {
-                manager.reject_access_token(secret);
-                manager.is_valid() && !manager.needs_reauthorization()
-            }
+            Self::OAuth2Guarded(secret, manager) => manager.reject_access_token(secret),
             _ => false,
         }
     }

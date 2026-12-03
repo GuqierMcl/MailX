@@ -680,7 +680,7 @@ fn imap_failure(error: ImapError) -> ProtocolVerification {
         ImapError::Net(NetError::Tls(_)) => (S::Tls, C::Tls),
         ImapError::Net(NetError::Connect(_)) => (S::Connection, C::Network),
         ImapError::Timeout | ImapError::Net(NetError::Timeout) => (S::Connection, C::Timeout),
-        ImapError::Authentication(_) | ImapError::SignInRequired => {
+        ImapError::Authentication(_) | ImapError::SignInRequired | ImapError::OAuthRejected => {
             (S::Authentication, C::Authentication)
         }
         ImapError::ProviderPolicy => (S::Authentication, C::ProviderPolicy),

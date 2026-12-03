@@ -172,6 +172,7 @@ where
     F: Future<Output = Result<Session, ConnectFailure>>,
 {
     let mut failures = 0u32;
+    let mut oauth_rejections = 0u32;
     loop {
         let attempt = tokio::select! {
             biased;
@@ -179,7 +180,10 @@ where
             attempt = connect() => attempt,
         };
         let session = match attempt {
-            Ok(session) => session,
+            Ok(session) => {
+                oauth_rejections = 0;
+                session
+            }
             Err(ConnectFailure::Stop) => return,
             Err(ConnectFailure::Disable) => {
                 context.set_health(IdleHealth::Disabled);
@@ -188,6 +192,17 @@ where
             Err(ConnectFailure::Imap(error)) if disables(&error) => {
                 context.set_health(IdleHealth::Disabled);
                 return;
+            }
+            Err(ConnectFailure::Imap(ImapError::OAuthRejected)) => {
+                if oauth_rejections >= super::manager::MAX_OAUTH_REJECTION_RETRIES {
+                    context.set_health(IdleHealth::Disabled);
+                    return;
+                }
+                oauth_rejections = oauth_rejections.saturating_add(1);
+                if !backoff(&context, &mut failures).await {
+                    return;
+                }
+                continue;
             }
             Err(ConnectFailure::Imap(_) | ConnectFailure::Retry) => {
                 if !backoff(&context, &mut failures).await {

@@ -149,6 +149,7 @@ async fn round(shared: &Arc<Shared>, token: &WorkerToken) -> Result<Outcome, Syn
                         });
                         return Ok(Outcome::Blocked(failure));
                     }
+                    Outcome::OAuthRejected => return Ok(Outcome::OAuthRejected),
                     Outcome::Gone => return Err(SyncError::Stale),
                     Outcome::Synced => unreachable!(),
                 };
