@@ -21,8 +21,8 @@ export function useOutbox(client: MailxClient) {
   })
 }
 
-/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. */
-export type OpenIntent = { flip?: boolean }
+/** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. */
+export type OpenIntent = { flip?: boolean; accountId?: string }
 
 /**
  * The intent of a click: Shift with the mouse flips the open mode (sending.md
@@ -79,7 +79,8 @@ export function useComposeActions(
   }, [client, exclusive, inline, place, queryClient])
 
   const compose = useCallback((intent?: OpenIntent) => run(async () => {
-    const known = contextAccountId && accounts.some((account) => account.id === contextAccountId) ? contextAccountId : null
+    const requested = intent?.accountId ?? contextAccountId
+    const known = requested && accounts.some((account) => account.id === requested) ? requested : null
     const draft = await client.createDraft({
       accountId: known, to: [], cc: [], bcc: [], subject: '', bodyHtml: '', clientMutationId: crypto.randomUUID(),
     })

@@ -33,6 +33,7 @@ import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { buildFolderTree, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
+import { AccountContextMenu } from './account-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 
 /** A small number on an icon; past 99 it stops growing. */
@@ -109,7 +110,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount }: Omit<MailSidebarProps, 'loading' | 'onRefresh'>) {
+export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -170,67 +171,77 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
           const active = (mailbox.kind === 'folder' && mailbox.folder.accountId === account.id) || (mailbox.kind === 'archived' && mailbox.accountId === account.id)
           const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
           return (
-            <div key={account.id} className="relative flex w-full items-center justify-center">
-              <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full" />
-              <DropdownMenu>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={(
-                      <DropdownMenuTrigger
-                        // An avatar is not a glyph: the account in use stays on the light tint.
-                        render={<button type="button" aria-label={name} data-active={active || undefined} className={cn(railBase, active ? 'bg-sidebar-accent hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent' : railIdle)} />}
-                      />
-                    )}
-                  >
-                    <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
-                    {(failure || unread > 0) && <RailDot alert={failure} />}
-                  </TooltipTrigger>
-                  <TooltipContent side="right">{name}</TooltipContent>
-                </Tooltip>
-                <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel className="truncate" title={account.emailAddress}>{account.displayName}</DropdownMenuLabel>
-                    {tree.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
-                    {flatten(tree).flatMap(({ node, depth }) => {
-                      const { folder } = node
-                      const row = (
-                        <MenuRow
-                          key={folder.id}
-                          icon={ROLE_ICONS[folder.role]}
-                          label={folderLabel(folder)}
-                          depth={depth}
-                          disabled={!folder.selectable}
-                          count={folder.role === 'junk' ? 0 : folder.selectable ? folder.unreadCount : 0}
-                          dot={folder.role === 'junk' && folder.selectable && folder.unreadCount > 0}
-                          active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
-                          onClick={choose({ kind: 'folder', folder })}
+            <AccountContextMenu
+              key={account.id}
+              account={account}
+              sync={syncStates[account.id]}
+              onRefresh={onRefresh}
+              onCompose={onCompose}
+              onOpenAccounts={onOpenAccounts}
+              onChangeAccountColor={onChangeAccountColor}
+            >
+              <div className="relative flex w-full items-center justify-center">
+                <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full" />
+                <DropdownMenu>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={(
+                        <DropdownMenuTrigger
+                          // An avatar is not a glyph: the account in use stays on the light tint.
+                          render={<button type="button" aria-label={name} data-active={active || undefined} className={cn(railBase, active ? 'bg-sidebar-accent hover:bg-sidebar-accent data-popup-open:bg-sidebar-accent' : railIdle)} />}
                         />
-                      )
-                      if (folder.role !== 'inbox' || !folder.selectable) return [row]
-                      // Locally archived inbox mail, right after the inbox as in the full sidebar.
-                      return [row, (
-                        <MenuRow
-                          key={`${folder.id}:archived`}
-                          icon={Archive03Icon}
-                          label={t('mail:archivedFolder')}
-                          depth={depth}
-                          count={folder.archivedUnreadCount}
-                          active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                          onClick={choose({ kind: 'archived', accountId: account.id })}
-                        />
-                      )]
-                    })}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                      )}
+                    >
+                      <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
+                      {(failure || unread > 0) && <RailDot alert={failure} />}
+                    </TooltipTrigger>
+                    <TooltipContent side="right">{name}</TooltipContent>
+                  </Tooltip>
+                  <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-56">
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel className="truncate" title={account.emailAddress}>{account.displayName}</DropdownMenuLabel>
+                      {tree.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:noFolders')}</div>}
+                      {flatten(tree).flatMap(({ node, depth }) => {
+                        const { folder } = node
+                        const row = (
+                          <MenuRow
+                            key={folder.id}
+                            icon={ROLE_ICONS[folder.role]}
+                            label={folderLabel(folder)}
+                            depth={depth}
+                            disabled={!folder.selectable}
+                            count={folder.role === 'junk' ? 0 : folder.selectable ? folder.unreadCount : 0}
+                            dot={folder.role === 'junk' && folder.selectable && folder.unreadCount > 0}
+                            active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
+                            onClick={choose({ kind: 'folder', folder })}
+                          />
+                        )
+                        if (folder.role !== 'inbox' || !folder.selectable) return [row]
+                        // Locally archived inbox mail, right after the inbox as in the full sidebar.
+                        return [row, (
+                          <MenuRow
+                            key={`${folder.id}:archived`}
+                            icon={Archive03Icon}
+                            label={t('mail:archivedFolder')}
+                            depth={depth}
+                            count={folder.archivedUnreadCount}
+                            active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                            onClick={choose({ kind: 'archived', accountId: account.id })}
+                          />
+                        )]
+                      })}
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </AccountContextMenu>
           )
         })}
       </div>
       <div className="flex flex-col items-center gap-1 pt-1">
         <RailItem
           icon={AtSignIcon} label={t('mail:accounts')} name={hasSyncFailure ? `${t('mail:accounts')} · ${t('mail:someAccountsSyncFailed')}` : undefined}
-          onClick={onOpenAccounts} mark={hasSyncFailure && <RailDot alert />}
+          onClick={() => onOpenAccounts()} mark={hasSyncFailure && <RailDot alert />}
         />
         <RailItem icon={Settings01Icon} label={t('mail:settings')} onClick={onOpenSettings} />
       </div>

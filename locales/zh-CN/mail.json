@@ -485,5 +485,17 @@
   "actionItemFallbackCopy": "改为复制待办文本",
   "actionItemIcsSaved": "已保存 .ics 文件",
   "actionItemTaskCopied": "已复制待办文本",
-  "actionItemActionFailed": "无法完成操作"
+  "actionItemActionFailed": "无法完成操作",
+  "accountMenu": {
+    "label": "{{label}} 的邮箱菜单",
+    "syncNow": "立即同步",
+    "syncing": "正在同步…",
+    "composeFrom": "用此邮箱写邮件",
+    "copyAddress": "复制邮箱地址",
+    "addressCopied": "已复制邮箱地址",
+    "copyFailed": "无法复制邮箱地址",
+    "color": "标识颜色",
+    "colorUpdateFailed": "无法更新标识颜色",
+    "settings": "邮箱设置…"
+  }
 }
