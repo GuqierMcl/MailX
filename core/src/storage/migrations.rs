@@ -348,6 +348,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_identities", "identity_templates"],
         sql: include_str!("migrations/0052_identity_templates.sql"),
     },
+    Migration {
+        version: 53,
+        description: "signature editor mode",
+        required_tables: &["signatures"],
+        sql: include_str!("migrations/0053_signature_editor_mode.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -937,7 +943,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 52);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 53);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1853,7 +1859,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            52
+            53
         );
     }
 
@@ -1978,6 +1984,41 @@ mod tests {
         );
         assert!(set("http://mail.example.test/EWS/Exchange.asmx", None).is_ok());
         assert!(set("https://mail.example.test/EWS/Exchange.asmx", Some("ABC")).is_err());
+    }
+
+    #[test]
+    fn signature_editor_mode_migration_defaults_existing_rows_and_constrains_values() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(52)).unwrap();
+        db.execute(
+            "INSERT INTO signatures (id, name, body_html, body_text, created_at, updated_at)
+             VALUES ('s1', 'Work', '<p>Hi</p>', 'Hi', 't', 't')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let mode: String = db
+            .query_row(
+                "SELECT editor_mode FROM signatures WHERE id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(mode, "visual");
+        assert!(
+            db.execute(
+                "UPDATE signatures SET editor_mode = 'source' WHERE id = 's1'",
+                [],
+            )
+            .is_ok()
+        );
+        assert!(
+            db.execute(
+                "UPDATE signatures SET editor_mode = 'markdown' WHERE id = 's1'",
+                [],
+            )
+            .is_err()
+        );
     }
 
     #[test]

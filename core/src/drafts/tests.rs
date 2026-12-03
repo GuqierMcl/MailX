@@ -2340,6 +2340,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
             id: None,
             name: "Work".into(),
             body_html: "<p><strong>Alice</strong></p><p>Product Design</p>".into(),
+            editor_mode: None,
             staged_images: vec![],
         })
         .unwrap();
@@ -2352,6 +2353,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
             id: None,
             name: "Personal".into(),
             body_html: "<p>Best, Alice</p>".into(),
+            editor_mode: None,
             staged_images: vec![],
         })
         .unwrap();
@@ -2499,6 +2501,185 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
     let state = f.core.delete_signature(&sig_work).unwrap();
     assert_eq!(state.signatures.len(), 1);
     assert!(state.account_defaults.is_empty());
+}
+
+#[tokio::test]
+async fn signature_editor_mode_defaults_to_visual_and_survives_an_omitted_update() {
+    // The IPC shape is camelCase and the mode is optional.
+    let request: crate::SaveSignatureRequest = serde_json::from_value(serde_json::json!({
+        "id": null, "name": "Work", "bodyHtml": "<p>Work</p>", "editorMode": "source",
+    }))
+    .unwrap();
+    assert_eq!(
+        request.editor_mode,
+        Some(crate::SignatureEditorMode::Source)
+    );
+    let request: crate::SaveSignatureRequest = serde_json::from_value(serde_json::json!({
+        "id": null, "name": "Work", "bodyHtml": "<p>Work</p>",
+    }))
+    .unwrap();
+    assert_eq!(request.editor_mode, None);
+
+    let f = fixture(&[plain("Original body")]);
+
+    // A new signature without a mode is a visual one.
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Work".into(),
+            body_html: "<p>Work</p>".into(),
+            editor_mode: None,
+            staged_images: vec![],
+        })
+        .unwrap();
+    assert_eq!(
+        state.signatures[0].editor_mode,
+        crate::SignatureEditorMode::Visual
+    );
+    let id = state.signatures[0].id.clone();
+
+    // An explicit mode is stored.
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: Some(id.clone()),
+            name: "Work".into(),
+            body_html: "<p>Work</p>".into(),
+            editor_mode: Some(crate::SignatureEditorMode::Source),
+            staged_images: vec![],
+        })
+        .unwrap();
+    assert_eq!(
+        state.signatures[0].editor_mode,
+        crate::SignatureEditorMode::Source
+    );
+
+    // An older client that omits the mode must not downgrade a source signature.
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: Some(id),
+            name: "Work renamed".into(),
+            body_html: "<p>Work</p>".into(),
+            editor_mode: None,
+            staged_images: vec![],
+        })
+        .unwrap();
+    assert_eq!(
+        state.signatures[0].editor_mode,
+        crate::SignatureEditorMode::Source
+    );
+}
+
+#[tokio::test]
+async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
+    let f = fixture(&[]);
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "HTML".into(),
+            body_html: "<table width=\"600\" style=\"border-collapse:collapse\"><tr><td style=\"padding:0\">Alice</td><td>Example</td></tr></table>".into(),
+            editor_mode: Some(crate::SignatureEditorMode::Source),
+            staged_images: vec![],
+        })
+        .unwrap();
+    let signature_id = state.signatures[0].id.clone();
+    assert!(state.signatures[0].body_html.contains("<table"));
+    assert_eq!(
+        state.signatures[0].editor_mode,
+        crate::SignatureEditorMode::Source
+    );
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(signature_id.clone()),
+        })
+        .unwrap();
+
+    let draft = f.core.draft_create(f.blank(Some(&f.account)), "").unwrap();
+    assert!(
+        draft
+            .body_html
+            .contains("data-mailx-signature-mode=\"source\"")
+    );
+    assert!(draft.body_html.contains("<table"));
+    assert_eq!(draft.body_text, "\n\nAlice Example");
+
+    // A client sends the whole body back with its own edit: the signature's
+    // table and styles survive the draft profile.
+    let updated = f
+        .core
+        .draft_update(crate::UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: draft.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: String::new(),
+            body_html: format!("<p>Hello</p>{}", draft.body_html),
+        })
+        .unwrap();
+    assert!(
+        updated.body_html.contains("<table"),
+        "{}",
+        updated.body_html
+    );
+    assert!(updated.body_html.contains("style=\"padding:0\""));
+    assert_eq!(updated.body_text, "Hello\n\n\nAlice Example");
+    let resaved = f
+        .core
+        .draft_update(crate::UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: updated.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: String::new(),
+            body_html: updated.body_html.clone(),
+        })
+        .unwrap();
+    assert_eq!(resaved.body_html, updated.body_html);
+
+    // A client that drops the block's mode attribute cannot flatten a stored
+    // source signature: the saved editor mode restores the profile and marker.
+    let without_mode = updated
+        .body_html
+        .replace(" data-mailx-signature-mode=\"source\"", "");
+    let restored = f
+        .core
+        .draft_update(crate::UpdateDraftRequest {
+            id: draft.id.clone(),
+            expected_revision: resaved.revision,
+            account_id: None,
+            sender_address: None,
+            to: vec![],
+            cc: vec![],
+            bcc: vec![],
+            subject: String::new(),
+            body_html: without_mode,
+        })
+        .unwrap();
+    assert!(
+        restored.body_html.contains("<table"),
+        "{}",
+        restored.body_html
+    );
+    assert!(
+        restored
+            .body_html
+            .contains("data-mailx-signature-mode=\"source\"")
+    );
+
+    // The message drops every application attribute but keeps the layout.
+    let email = crate::drafts::body::email_document(&restored.body_html);
+    assert!(!email.contains("data-mailx"), "{email}");
+    assert!(email.contains("<table"), "{email}");
+    assert!(email.contains("white-space:normal"), "{email}");
 }
 
 #[path = "template_tests.rs"]
@@ -3306,6 +3487,7 @@ async fn an_alias_can_start_with_its_own_signature() {
             id: None,
             name: "Work".into(),
             body_html: "<p>Work</p>".into(),
+            editor_mode: None,
             staged_images: vec![],
         })
         .unwrap();
@@ -3316,6 +3498,7 @@ async fn an_alias_can_start_with_its_own_signature() {
             id: None,
             name: "Sales".into(),
             body_html: "<p>Sales team</p>".into(),
+            editor_mode: None,
             staged_images: vec![],
         })
         .unwrap();

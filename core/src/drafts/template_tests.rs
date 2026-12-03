@@ -289,6 +289,7 @@ async fn switching_templates_replaces_only_what_the_user_writes() {
             id: None,
             name: "Sig".into(),
             body_html: "<p>Alice Example</p>".into(),
+            editor_mode: None,
             staged_images: vec![],
         })
         .unwrap()

@@ -134,7 +134,7 @@ describe('the template follows an untouched draft', () => {
     const workSignature = '<div data-mailx-signature="sig-work"><p>工作签名</p></div>'
     const client = testClient([work, home])
     client.listSignatures.mockResolvedValue({
-      signatures: [{ id: 'sig-work', name: '工作', bodyHtml: '<p>工作签名</p>', bodyText: '工作签名', images: [], isDefault: true, createdAt: 't', updatedAt: 't' }],
+      signatures: [{ id: 'sig-work', name: '工作', bodyHtml: '<p>工作签名</p>', bodyText: '工作签名', editorMode: 'visual', images: [], isDefault: true, createdAt: 't', updatedAt: 't' }],
       accountDefaults: [{ accountId: home.id, selection: { mode: 'none' } }],
     })
     const order: string[] = []

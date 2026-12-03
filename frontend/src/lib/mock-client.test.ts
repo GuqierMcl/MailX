@@ -1125,3 +1125,82 @@ describe('mock assistant', () => {
     await expect(client.assistantStart(chat('   '))).rejects.toMatchObject({ failure: { code: 'validation', field: 'message' } })
   })
 })
+
+describe('mock signature blocks', () => {
+  it('replaces a source block that contains nested divs without cutting the body', async () => {
+    const client = createMockClient()
+    const [account] = await client.listAccounts()
+    const oldId = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
+    const draft = await client.createDraft({
+      accountId: account.id, to: [{ address: 'test@example.org', name: null }], cc: [], bcc: [], subject: 'Nested',
+      bodyHtml: `<p>Hi</p><div data-mailx-signature="${oldId}" data-mailx-signature-mode="source"><div>Inner</div><p>Old</p></div><p>After</p>`,
+      clientMutationId: 'nested-signature-block',
+      signature: { mode: 'none' },
+    })
+    expect(draft.bodyHtml).toContain('<p>After</p>')
+
+    const saved = await client.saveSignature({ id: null, name: '新签名', bodyHtml: '<p>New</p>', editorMode: 'visual', stagedImages: [] })
+    const signature = saved.signatures.find((item) => item.name === '新签名')!
+    const applied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: draft.revision, signatureId: signature.id })
+
+    const template = document.createElement('template')
+    template.innerHTML = applied.bodyHtml
+    expect(template.content.querySelectorAll('div[data-mailx-signature]')).toHaveLength(1)
+    expect(template.content.querySelector(`div[data-mailx-signature="${signature.id}"]`)?.getAttribute('data-mailx-signature-mode')).toBe('visual')
+    expect(template.content.textContent).toContain('After')
+    expect(template.content.textContent).not.toContain('Inner')
+    expect(template.content.textContent).not.toContain('Old')
+  })
+})
+
+describe('mock source signatures', () => {
+  it('keeps tables and inline styles when a source signature is saved', async () => {
+    const client = createMockClient()
+    const state = await client.saveSignature({
+      id: null,
+      name: '表格签名',
+      bodyHtml: '<table border="1" cellpadding="4"><tbody><tr><td style="color:#2563eb" colspan="2">你好</td></tr></tbody></table>',
+      editorMode: 'source',
+      stagedImages: [],
+    })
+    const signature = state.signatures.find((item) => item.name === '表格签名')!
+    expect(signature.editorMode).toBe('source')
+    expect(signature.bodyHtml).toContain('<table border="1" cellpadding="4">')
+    expect(signature.bodyHtml).toContain('<td style="color:#2563eb" colspan="2">')
+  })
+
+  it('still cleans a visual signature with the strict composer profile', async () => {
+    const client = createMockClient()
+    const state = await client.saveSignature({
+      id: null,
+      name: '普通签名',
+      bodyHtml: '<p style="color:red">Plain</p><table><tbody><tr><td>Cell</td></tr></tbody></table>',
+      editorMode: 'visual',
+      stagedImages: [],
+    })
+    const signature = state.signatures.find((item) => item.name === '普通签名')!
+    expect(signature.bodyHtml).toBe('<p>Plain</p>Cell')
+  })
+
+  it('keeps the stored mode and cleans with it when the request omits the mode', async () => {
+    const client = createMockClient()
+    const created = await client.saveSignature({
+      id: null,
+      name: '源签名',
+      bodyHtml: '<table border="1"><tbody><tr><td>Base</td></tr></tbody></table>',
+      editorMode: 'source',
+      stagedImages: [],
+    })
+    const id = created.signatures.find((item) => item.name === '源签名')!.id
+    // An older client sends no mode: the stored one decides both the cleaning profile and the result.
+    const updated = await client.saveSignature({
+      id,
+      name: '源签名',
+      bodyHtml: '<table border="1"><tbody><tr><td style="color:red">Kept</td></tr></tbody></table>',
+      stagedImages: [],
+    })
+    const signature = updated.signatures.find((item) => item.id === id)!
+    expect(signature.editorMode).toBe('source')
+    expect(signature.bodyHtml).toContain('<td style="color:red">Kept</td>')
+  })
+})

@@ -743,7 +743,7 @@ describe('sender picker', () => {
     const initial = draft({ subject: 'Before', bodyHtml: '<p>Original</p>' + oldSignature })
     const { client } = setup(initial, [account], {
       identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
-      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
     })
     const editor = await body()
     let finish!: (draft: Draft) => void

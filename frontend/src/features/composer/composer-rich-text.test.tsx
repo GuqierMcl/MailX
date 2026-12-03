@@ -1,8 +1,9 @@
 import { StrictMode } from 'react'
+import userEvent from '@testing-library/user-event'
 import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Draft, DraftAttachmentSummary } from '@/generated/accounts'
+import type { Draft, DraftAttachmentSummary, Signature } from '@/generated/accounts'
 import { mockDraftBody } from '@/lib/mock-draft-body'
 import { Composer, type ComposerController } from './composer'
 
@@ -15,9 +16,10 @@ function attachment(id: string, fileName: string, contentId: string | null): Dra
   return { id, fileName, mediaType: contentId ? 'image/png' : 'application/pdf', size: 4, origin: 'user', inline: contentId !== null, contentId, fromTemplate: false }
 }
 
-function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] = []) {
+function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] = [], signatures: Signature[] = []) {
   const account = exampleAccount()
   const client = testClient([account])
+  client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
   let saved: Draft = {
     id: 'rich-draft', accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null,
     to: [{ address: 'test@example.org', name: null }], cc: [], bcc: [], subject: 'Rich text',
@@ -38,7 +40,7 @@ function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] 
     saved = { ...saved, revision: saved.revision + 1, attachments: [...saved.attachments, ...inserted.map((image) => attachment(image.attachmentId, image.fileName, image.contentId))] }
     return { draft: structuredClone(saved), inserted }
   }
-  return { client, controller, host, saved: () => saved }
+  return { client, controller, host, saved: () => saved, setSaved: (next: Draft) => { saved = next } }
 }
 
 describe('rich editor and composer integration', () => {
@@ -140,5 +142,58 @@ describe('rich editor and composer integration', () => {
     await screen.findByRole('button', { name: '确认发送' })
     expect(screen.getByText('有 1 张图片已丢失，将不会发出')).toBeInTheDocument()
     expect(client.queueSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('source signature in the writing area', () => {
+  const firstId = '5c0b0a54-4b0a-4f0b-9a9e-5c1a2b3c4d5e'
+  const secondId = '7d1c2b65-5c1b-4a1c-8b0f-6d2b3c4d5e6f'
+  const block = (id: string, inner: string) => `<div data-mailx-signature="${id}" data-mailx-signature-mode="source">${inner}</div>`
+  const signature = (id: string, name: string, inner: string): Signature => ({
+    id, name, bodyHtml: inner, bodyText: inner.replace(/<[^>]+>/g, ''), editorMode: 'source', images: [], isDefault: false, createdAt: '', updatedAt: '',
+  })
+
+  it('shows a source signature as one read-only block and saves it unchanged', async () => {
+    const signatureHtml = '<table border="1"><tbody><tr><td style="color:red">签名</td></tr></tbody></table>'
+    const source = block(firstId, signatureHtml)
+    const { client, controller } = setup(`<p>Hello</p>${source}`, [], [signature(firstId, '源码签名', signatureHtml)])
+    const body = await screen.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
+
+    const rendered = body.querySelector<HTMLElement>(`div[data-mailx-signature="${firstId}"]`)!
+    expect(rendered.getAttribute('data-mailx-signature-mode')).toBe('source')
+    expect(rendered.contentEditable).toBe('false')
+    expect(rendered.querySelector('table')?.getAttribute('border')).toBe('1')
+    // Displayed through the CSSOM (CSP blocks the style attribute); the saved HTML below is untouched.
+    expect(rendered.querySelector<HTMLElement>('td')?.style.color).toBe('red')
+
+    // An ordinary edit elsewhere must leave the signature's markup exactly as the core wrote it.
+    fireEvent.mouseDown(screen.getByRole('button', { name: '无序列表' }))
+    fireEvent.click(screen.getByRole('button', { name: '无序列表' }))
+    await waitFor(() => expect(body.querySelector('ul li')).toHaveTextContent('Hello'))
+    await act(async () => { await controller.current?.flush() })
+    expect(client.updateDraft.mock.lastCall?.[0].bodyHtml).toContain(source)
+  })
+
+  it('replaces a source signature as a whole when another one is chosen', async () => {
+    const first = block(firstId, '<p>First</p>')
+    const second = block(secondId, '<table border="1"><tbody><tr><td>Second</td></tr></tbody></table>')
+    const { client, saved, setSaved } = setup(`<p>Hello</p>${first}`, [], [
+      signature(firstId, '第一个签名', '<p>First</p>'),
+      signature(secondId, '第二个签名', '<table border="1"><tbody><tr><td>Second</td></tr></tbody></table>'),
+    ])
+    const body = await screen.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
+    client.applyDraftSignature.mockImplementation(async (request) => {
+      const next: Draft = { ...saved(), bodyHtml: `<p>Hello</p>${second}`, revision: request.expectedRevision + 1 }
+      setSaved(next)
+      return structuredClone(next)
+    })
+
+    await userEvent.click(await screen.findByRole('button', { name: '当前签名：第一个签名' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '第二个签名' }))
+
+    await waitFor(() => expect(body.querySelector(`div[data-mailx-signature="${secondId}"]`)).not.toBeNull())
+    expect(body.querySelector(`div[data-mailx-signature="${firstId}"]`)).toBeNull()
+    expect(body.querySelector('div[data-mailx-signature-mode="source"] table td')).toHaveTextContent('Second')
+    expect(body).toHaveTextContent('Hello')
   })
 })

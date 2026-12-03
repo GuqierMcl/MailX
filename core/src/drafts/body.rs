@@ -11,7 +11,8 @@ use scraper::{ElementRef, Html, Node};
 use url::Url;
 
 use crate::SupportedLocale;
-use crate::drafts::signatures::MAX_SIGNATURE_HTML_BYTES;
+use crate::drafts::signature_profile;
+use crate::drafts::signatures::{MAX_SIGNATURE_HTML_BYTES, SignatureEditorMode};
 use crate::drafts::templates::MAX_TEMPLATE_HTML_BYTES;
 use crate::drafts::types::DraftKind;
 use crate::drafts::variables::{
@@ -95,6 +96,42 @@ fn signature_id_attr(value: &str) -> Option<Cow<'_, str>> {
     Uuid::parse_str(trimmed)
         .ok()
         .map(|id| Cow::Owned(id.to_string()))
+}
+
+/// The canonical id of a `<div data-mailx-signature>` whose id is a non-empty
+/// UUID. An empty id is an ordinary div: it never gets the signature profile.
+fn signature_block_id(element: ElementRef<'_>) -> Option<String> {
+    if element.value().name() != "div" {
+        return None;
+    }
+    let raw = element.value().attr("data-mailx-signature")?;
+    let id = Uuid::parse_str(raw.trim()).ok()?;
+    Some(id.to_string())
+}
+
+/// Whether the block itself declares the HTML-source editor. Only the exact
+/// value counts; every other spelling is an ordinary visual block.
+fn signature_block_declares_source(element: ElementRef<'_>) -> bool {
+    element.value().attr("data-mailx-signature-mode") == Some("source")
+}
+
+/// A top-level block that may carry tables and controlled inline styles.
+/// `source_ids` holds saved signatures whose editor is the HTML source one, so
+/// a block whose mode attribute went missing still keeps its content. A forged
+/// block only changes its own appearance: its contents still pass the same
+/// profile, which cannot script, load a remote resource or position anything.
+fn source_signature_block(
+    element: ElementRef<'_>,
+    source_ids: Option<&HashSet<String>>,
+) -> Option<String> {
+    let id = signature_block_id(element)?;
+    (signature_block_declares_source(element) || source_ids.is_some_and(|ids| ids.contains(&id)))
+        .then_some(id)
+}
+
+/// Tags shared by the composer and a source signature.
+fn signature_tag_allowed(tag: &str) -> bool {
+    TAGS.contains(&tag) || signature_profile::EXTRA_TAGS.contains(&tag)
 }
 
 /// Returns the Content-ID (without angle brackets) when `src` is a `cid:`
@@ -248,12 +285,21 @@ pub(crate) fn rewrite_cids(html: &str, mapping: &HashMap<String, String>) -> Str
 }
 
 /// Wraps normalized signature HTML in a controlled signature block container.
-pub(crate) fn signature_block_html(signature_id: &str, sig_body_html: &str) -> String {
+/// The mode tells the draft and outgoing serializers whether the contents may
+/// use the source profile.
+pub(crate) fn signature_block_html(
+    signature_id: &str,
+    sig_body_html: &str,
+    mode: SignatureEditorMode,
+) -> String {
     let trimmed = sig_body_html.trim();
     if trimmed.is_empty() {
         return String::new();
     }
-    format!("<div data-mailx-signature=\"{signature_id}\">{trimmed}</div>")
+    format!(
+        "<div data-mailx-signature=\"{signature_id}\" data-mailx-signature-mode=\"{}\">{trimmed}</div>",
+        mode.as_str()
+    )
 }
 
 fn is_empty_paragraph(node: ego_tree::NodeRef<'_, Node>) -> bool {
@@ -523,7 +569,9 @@ pub(crate) fn outgoing_body(
 ) -> Result<NormalizedBody, AppError> {
     let known: HashSet<&str> = images.iter().map(|(cid, _)| cid.as_str()).collect();
     let document = Html::parse_fragment(html);
-    let html = serialize(&document, Mode::Draft, None, usize::MAX, Some(&known), None);
+    // Source signature blocks keep their own tags, attributes and styles; a
+    // dangling `cid:` image is removed there too.
+    let html = serialize_document_with_signatures(&document, Mode::Draft, Some(&known));
     let document = Html::parse_fragment(&html);
     let names = |cid: &str| {
         images
@@ -540,19 +588,69 @@ pub(crate) struct NormalizedBody {
     pub text: String,
 }
 
+/// Test entry point: a draft with no known source signatures.
+#[cfg(test)]
 pub(crate) fn normalize(html: &str) -> Result<NormalizedBody, AppError> {
+    normalize_with_source_ids(html, &HashSet::new())
+}
+
+/// Normalizes a draft body. Top-level source signature blocks keep their own
+/// profile (tables, controlled styles); everything else, including a signature
+/// block that is not top level, still crosses the strict composer profile.
+pub(crate) fn normalize_with_source_ids(
+    html: &str,
+    source_signature_ids: &HashSet<String>,
+) -> Result<NormalizedBody, AppError> {
     if html.len() > MAX_HTML_BYTES || html.contains('\0') {
         return Err(AppError::validation("draft.bodyHtml"));
     }
-    let clean = sanitize(html);
-    // Canonical aliases keep a save/reopen cycle stable with the editor schema.
-    let document = Html::parse_fragment(&clean);
-    let html = serialize(&document, Mode::Draft, None, usize::MAX, None, None);
+    let document = Html::parse_fragment(html);
+    let nodes = top_level_nodes(&document);
+    let partitioned = nodes.iter().any(|node| {
+        ElementRef::wrap(*node)
+            .and_then(|el| source_signature_block(el, Some(source_signature_ids)))
+            .is_some()
+    });
+    let html = if partitioned {
+        let mut out = String::new();
+        let mut run = String::new();
+        for node in &nodes {
+            if let Some(element) = ElementRef::wrap(*node)
+                && let Some(id) = source_signature_block(element, Some(source_signature_ids))
+            {
+                if !run.is_empty() {
+                    out.push_str(&normalize_run(&run));
+                    run.clear();
+                }
+                out.push_str(&serialize_source_block(*node, &id, Mode::Draft, None));
+            } else {
+                run.push_str(&serialize_subtree(*node));
+            }
+        }
+        if !run.is_empty() {
+            out.push_str(&normalize_run(&run));
+        }
+        out
+    } else {
+        // Without a source block this is exactly one sanitize + serialize pass,
+        // so existing drafts keep their byte-for-byte canonical form.
+        let clean = sanitize(html);
+        let document = Html::parse_fragment(&clean);
+        serialize(&document, Mode::Draft, None, usize::MAX, None, None)
+    };
     if html.len() > MAX_HTML_BYTES {
         return Err(AppError::validation("draft.bodyHtml"));
     }
+    let document = Html::parse_fragment(&html);
     let text = plain_text(&document, &|_| None)?;
     Ok(NormalizedBody { html, text })
+}
+
+/// The strict pass over a run of ordinary top-level nodes.
+fn normalize_run(raw: &str) -> String {
+    let clean = sanitize(raw);
+    let document = Html::parse_fragment(&clean);
+    serialize(&document, Mode::Draft, None, usize::MAX, None, None)
 }
 
 fn sanitize(html: &str) -> String {
@@ -583,7 +681,10 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
     .into_iter()
     .collect::<HashMap<_, _>>();
     if allow_signature_block {
-        tag_attrs.insert("div", HashSet::from(["data-mailx-signature"]));
+        tag_attrs.insert(
+            "div",
+            HashSet::from(["data-mailx-signature", "data-mailx-signature-mode"]),
+        );
     }
     Builder::new()
         .tags(TAGS.iter().copied().collect())
@@ -595,6 +696,11 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
         .link_rel(None)
         .attribute_filter(move |tag, attribute, value| match (tag, attribute) {
             ("div", "data-mailx-signature") if allow_signature_block => signature_id_attr(value),
+            // Only a visual block keeps its mode through the strict pass: a
+            // source block never reaches it, and a nested one must not.
+            ("div", "data-mailx-signature-mode") if allow_signature_block => {
+                (value == "visual").then_some(Cow::Borrowed("visual"))
+            }
             ("a", "href") => allowed_href(value).map(Cow::Borrowed),
             ("ol", "start") => value
                 .trim()
@@ -624,8 +730,31 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
 }
 
 /// Normalizes a standalone signature's HTML body (no nested signature blocks).
-pub(crate) fn normalize_signature(html: &str) -> Result<NormalizedBody, AppError> {
-    normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml")
+/// Visual signatures stay inside the composer whitelist they were written with;
+/// source signatures keep layout tags, table attributes and controlled inline
+/// styles. Which profile applies comes from the stored editor mode.
+pub(crate) fn normalize_signature(
+    html: &str,
+    mode: SignatureEditorMode,
+) -> Result<NormalizedBody, AppError> {
+    match mode {
+        SignatureEditorMode::Visual => {
+            normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml")
+        }
+        SignatureEditorMode::Source => {
+            if html.len() > MAX_SIGNATURE_HTML_BYTES || html.contains('\0') {
+                return Err(AppError::validation("signature.bodyHtml"));
+            }
+            let document = Html::parse_fragment(html);
+            let html = serialize_signature_children(document.tree.root(), None);
+            if html.len() > MAX_SIGNATURE_HTML_BYTES {
+                return Err(AppError::validation("signature.bodyHtml"));
+            }
+            let document = Html::parse_fragment(&html);
+            let text = plain_text(&document, &|_| None)?;
+            Ok(NormalizedBody { html, text })
+        }
+    }
 }
 
 /// A template body: the composer whitelist without signature blocks.
@@ -771,7 +900,9 @@ fn quote(
 /// constants and never inherited from draft HTML or an original email.
 pub(crate) fn email_document(fragment: &str) -> String {
     let document = Html::parse_fragment(fragment);
-    let body = serialize(&document, Mode::Email, None, usize::MAX, None, None);
+    // A source signature block becomes a plain div that resets the outer
+    // `pre-wrap`: its own table layout must not inherit editor whitespace.
+    let body = serialize_document_with_signatures(&document, Mode::Email, None);
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><div style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;line-height:1.5;white-space:pre-wrap\">{body}</div></body></html>"
     )
@@ -823,12 +954,15 @@ fn block_tag(tag: &str) -> bool {
             | "ol"
             | "li"
             | "table"
+            | "caption"
+            | "colgroup"
             | "tbody"
             | "thead"
             | "tfoot"
             | "tr"
             | "td"
             | "th"
+            | "center"
             | "pre"
             | "h1"
             | "h2"
@@ -868,11 +1002,32 @@ fn serialize(
     // images that are kept.
     images: Option<&HashMap<String, String>>,
 ) -> String {
+    serialize_nodes(
+        &top_level_nodes(document),
+        mode,
+        links,
+        limit,
+        known,
+        images,
+    )
+}
+
+fn serialize_nodes(
+    nodes: &[ego_tree::NodeRef<'_, Node>],
+    mode: Mode,
+    links: Option<&[String]>,
+    limit: usize,
+    known: Option<&HashSet<&str>>,
+    // Old Content-ID to the forward's own copy of that image, for quoted
+    // images that are kept.
+    images: Option<&HashMap<String, String>>,
+) -> String {
     let quoting = matches!(mode, Mode::Quote(..));
     let mut output = String::new();
     let mut reserved = 0usize;
     let mut full = false;
-    let mut pending = vec![(document.tree.root(), None::<String>)];
+    let mut pending: Vec<(ego_tree::NodeRef<'_, Node>, Option<String>)> =
+        nodes.iter().rev().map(|node| (*node, None)).collect();
     while let Some((node, close)) = pending.pop() {
         if let Some(close) = close {
             reserved -= close.len();
@@ -1029,6 +1184,9 @@ fn serialize(
                     open.push_str(" data-mailx-signature=\"");
                     escape_into(sig_id, &mut open, usize::MAX);
                     open.push('"');
+                    if element.value().attr("data-mailx-signature-mode") == Some("visual") {
+                        open.push_str(" data-mailx-signature-mode=\"visual\"");
+                    }
                 }
                 let href = if tag == "a" {
                     let cached = links.and_then(|links| {
@@ -1181,6 +1339,297 @@ fn serialize(
     output
 }
 
+/// Serializes top-level nodes, letting source signature blocks use their own
+/// profile. Without one it is the same single pass as `serialize`.
+fn serialize_document_with_signatures(
+    document: &Html,
+    mode: Mode,
+    known: Option<&HashSet<&str>>,
+) -> String {
+    let nodes = top_level_nodes(document);
+    if !nodes.iter().any(|node| {
+        ElementRef::wrap(*node)
+            .and_then(|el| source_signature_block(el, None))
+            .is_some()
+    }) {
+        return serialize(document, mode, None, usize::MAX, known, None);
+    }
+    let mut output = String::new();
+    let mut run: Vec<ego_tree::NodeRef<'_, Node>> = Vec::new();
+    for node in nodes {
+        if let Some(element) = ElementRef::wrap(node)
+            && let Some(id) = source_signature_block(element, None)
+        {
+            if !run.is_empty() {
+                output.push_str(&serialize_nodes(&run, mode, None, usize::MAX, known, None));
+                run.clear();
+            }
+            output.push_str(&serialize_source_block(node, &id, mode, known));
+        } else {
+            run.push(node);
+        }
+    }
+    if !run.is_empty() {
+        output.push_str(&serialize_nodes(&run, mode, None, usize::MAX, known, None));
+    }
+    output
+}
+
+/// The signature block itself. A draft keeps the identifier that tells a later
+/// save which profile to use; a sent message keeps the block but none of the
+/// application's attributes.
+fn serialize_source_block(
+    node: ego_tree::NodeRef<'_, Node>,
+    id: &str,
+    mode: Mode,
+    known: Option<&HashSet<&str>>,
+) -> String {
+    let inner = serialize_signature_children(node, known);
+    match mode {
+        Mode::Email => format!("<div style=\"white-space:normal\">{inner}</div>"),
+        _ => format!(
+            "<div data-mailx-signature=\"{id}\" data-mailx-signature-mode=\"source\">{inner}</div>"
+        ),
+    }
+}
+
+/// Source formatting in a signature (indentation and line breaks between tags)
+/// is not text the author wrote. Outside `<pre>`, a whitespace run that holds a
+/// line break becomes one space, and is dropped at the start or end of its
+/// parent, so a pretty-printed signature leaves no blank lines in its text.
+fn collapse_source_whitespace(text: &str, trim_start: bool, trim_end: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
+        if !character.is_ascii_whitespace() {
+            out.push(character);
+            continue;
+        }
+        let mut end = index + character.len_utf8();
+        while let Some(&(next, following)) = chars.peek() {
+            if !following.is_ascii_whitespace() {
+                break;
+            }
+            end = next + following.len_utf8();
+            chars.next();
+        }
+        let run = &text[index..end];
+        if run.contains(['\n', '\r']) {
+            let at_start = index == 0 && trim_start;
+            let at_end = end == text.len() && trim_end;
+            if !at_start && !at_end {
+                out.push(' ');
+            }
+        } else {
+            out.push_str(run);
+        }
+    }
+    out
+}
+
+/// Rebuilds a source signature's descendants from a passive vocabulary. Text is
+/// escaped; only allowlisted tags, validated attributes and sanitized styles
+/// come out. A `data-mailx-signature` on a nested div is dropped, so blocks
+/// never nest.
+fn serialize_signature_children(
+    root: ego_tree::NodeRef<'_, Node>,
+    known: Option<&HashSet<&str>>,
+) -> String {
+    let mut output = String::new();
+    let mut pending: Vec<(ego_tree::NodeRef<'_, Node>, Option<String>)> =
+        root.children().rev().map(|child| (child, None)).collect();
+    while let Some((node, close)) = pending.pop() {
+        if let Some(close) = close {
+            output.push_str(&close);
+            continue;
+        }
+        if let Node::Text(text) = node.value() {
+            if layout_whitespace(
+                &text.text,
+                node.parent().and_then(ElementRef::wrap),
+                node.prev_sibling().and_then(ElementRef::wrap),
+                node.next_sibling().and_then(ElementRef::wrap),
+            ) {
+                continue;
+            }
+            let preformatted = node
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|ancestor| ancestor.value().name() == "pre");
+            if preformatted {
+                escape_into(&text.text, &mut output, usize::MAX);
+            } else {
+                let collapsed = collapse_source_whitespace(
+                    &text.text,
+                    node.prev_sibling().is_none(),
+                    node.next_sibling().is_none(),
+                );
+                escape_into(&collapsed, &mut output, usize::MAX);
+            }
+            continue;
+        }
+        let Some(element) = ElementRef::wrap(node) else {
+            pending.extend(node.children().rev().map(|child| (child, None)));
+            continue;
+        };
+        let original = element.value().name();
+        if DROP_CONTENT.contains(&original) {
+            continue;
+        }
+        if original == "img" {
+            // A signature image must resolve to a staged copy; a remote or
+            // malformed source leaves no stub behind.
+            let cid = element.value().attr("src").and_then(cid_of);
+            if cid.is_none_or(|cid| known.is_some_and(|known| !known.contains(cid))) {
+                continue;
+            }
+        }
+        let tag = canonical_tag(original);
+        let mut open = String::new();
+        let mut close = String::new();
+        if signature_tag_allowed(tag) {
+            open.push('<');
+            open.push_str(tag);
+            for (name, value) in element.value().attrs() {
+                if let Some(value) = signature_attribute(tag, name, value) {
+                    open.push(' ');
+                    open.push_str(name);
+                    open.push_str("=\"");
+                    escape_into(&value, &mut open, usize::MAX);
+                    open.push('"');
+                }
+            }
+            open.push('>');
+            if !signature_profile::VOID_TAGS.contains(&tag) {
+                close = format!("</{tag}>");
+            }
+        }
+        output.push_str(&open);
+        if !close.is_empty() {
+            pending.push((node, Some(close)));
+        }
+        pending.extend(node.children().rev().map(|child| (child, None)));
+    }
+    output
+}
+
+/// Attributes allowed on a source signature, with their values validated.
+fn signature_attribute<'a>(tag: &str, name: &str, value: &'a str) -> Option<Cow<'a, str>> {
+    if name == "style" {
+        return signature_profile::STYLE_TAGS
+            .contains(&tag)
+            .then(|| signature_profile::style(value))
+            .flatten()
+            .map(Cow::Owned);
+    }
+    match (tag, name) {
+        ("a", "href") => allowed_href(value).map(Cow::Borrowed),
+        ("ol", "start") => value
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .map(|n| Cow::Owned(n.to_string())),
+        ("img", "src") => cid_of(value).map(|_| Cow::Borrowed(value)),
+        ("img", "alt") => Some(Cow::Owned(image_alt(value))),
+        ("img" | "table" | "td" | "th", "width" | "height") => {
+            signature_dimension(value).map(Cow::Owned)
+        }
+        ("table", "border") => bounded_digits(value, 0, 100),
+        ("table", "cellpadding" | "cellspacing") => bounded_digits(value, 0, 1000),
+        ("table" | "td" | "th", "align") => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "left" | "center" | "right" | "justify"
+        )
+        .then(|| Cow::Borrowed(value.trim())),
+        ("td" | "th", "valign") => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "top" | "middle" | "bottom" | "baseline"
+        )
+        .then(|| Cow::Borrowed(value.trim())),
+        ("table" | "td" | "th", "bgcolor") => clean_color(value).map(Cow::Owned),
+        ("td" | "th", "colspan" | "rowspan") => bounded_digits(value, 1, 1000),
+        ("td" | "th", "nowrap") => {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "" | "nowrap")
+                .then_some(Cow::Borrowed("nowrap"))
+        }
+        ("font", "color") => clean_color(value).map(Cow::Owned),
+        ("font", "size") => clean_font_size(value).map(Cow::Owned),
+        ("font", "face") => clean_font_family(value).map(Cow::Owned),
+        _ => None,
+    }
+}
+
+fn bounded_digits(value: &str, min: u32, max: u32) -> Option<Cow<'_, str>> {
+    let value = value.trim();
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = value.parse::<u32>().ok()?;
+    (min..=max)
+        .contains(&number)
+        .then(|| Cow::Owned(number.to_string()))
+}
+
+/// `600`, `100%` or the same in pixels; bounded so a table cannot claim an
+/// absurd canvas.
+fn signature_dimension(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some(percent) = value.strip_suffix('%') {
+        let number = bounded_digits(percent, 1, 1000)?;
+        return Some(format!("{number}%"));
+    }
+    if let Some(px) = value
+        .strip_suffix("px")
+        .or_else(|| value.strip_suffix("PX"))
+        && !px.is_empty()
+    {
+        return bounded_digits(px, 1, 4096).map(|n| format!("{n}px"));
+    }
+    bounded_digits(value, 1, 4096).map(Cow::into_owned)
+}
+
+fn clean_color(value: &str) -> Option<String> {
+    if value.contains(';') || value.len() > 128 {
+        return None;
+    }
+    let cleaned = signature_profile::style(&format!("color:{value}"))?;
+    cleaned
+        .strip_prefix("color:")
+        .map(|value| value.trim().to_owned())
+}
+
+fn clean_font_size(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (sign, digits) = match value.strip_prefix('+') {
+        Some(digits) => ('+', digits),
+        None => match value.strip_prefix('-') {
+            Some(digits) => ('-', digits),
+            None => (' ', value),
+        },
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = digits.parse::<u8>().ok()?;
+    (1..=7).contains(&number).then(|| {
+        if sign == ' ' {
+            number.to_string()
+        } else {
+            format!("{sign}{number}")
+        }
+    })
+}
+
+fn clean_font_family(value: &str) -> Option<String> {
+    if value.len() > 256 || value.contains(';') {
+        return None;
+    }
+    let cleaned = signature_profile::style(&format!("font-family:{value}"))?;
+    cleaned
+        .strip_prefix("font-family:")
+        .map(|value| value.trim().to_owned())
+}
+
 fn truncate(value: &str, max: usize) -> &str {
     let mut end = max.min(value.len());
     while !value.is_char_boundary(end) {
@@ -1218,6 +1667,8 @@ struct TextWriter {
     quote_depth: usize,
     lists: Vec<Option<i64>>,
     items: Vec<ListItem>,
+    /// A table cell ended: the next text on this line is separated by one space.
+    pending_space: bool,
 }
 
 struct ListItem {
@@ -1232,6 +1683,13 @@ impl TextWriter {
             if character == '\n' {
                 self.flush(true)?;
             } else {
+                if self.pending_space {
+                    self.pending_space = false;
+                    if !self.line.is_empty() {
+                        self.check(self.line.len() + 1)?;
+                        self.line.push(' ');
+                    }
+                }
                 self.line.push(if character == '\u{a0}' {
                     ' '
                 } else {
@@ -1242,6 +1700,12 @@ impl TextWriter {
             }
         }
         Ok(())
+    }
+
+    /// Separates the next text on this line, without trailing whitespace when
+    /// nothing follows on it (a table cell boundary).
+    fn space(&mut self) {
+        self.pending_space = true;
     }
 
     fn check(&self, additional: usize) -> Result<(), AppError> {
@@ -1286,6 +1750,7 @@ impl TextWriter {
         self.output.push_str(&self.line);
         self.line.clear();
         self.lines += 1;
+        self.pending_space = false;
         if let Some(item) = self.items.last_mut() {
             item.first_line = false;
         }
@@ -1319,6 +1784,11 @@ fn plain_text(
         if exiting {
             match tag {
                 "p" | "h1" | "h2" | "h3" => writer.flush(true)?,
+                // Table text: cells on one line, one row per line.
+                "td" | "th" => writer.space(),
+                "tr" => writer.flush(false)?,
+                "table" => writer.flush(false)?,
+                "caption" => writer.flush(true)?,
                 "blockquote" => {
                     writer.flush(false)?;
                     writer.quote_depth -= 1;
@@ -1357,6 +1827,7 @@ fn plain_text(
         }
         match tag {
             "p" | "h1" | "h2" | "h3" => writer.flush(false)?,
+            "table" | "caption" => writer.flush(false)?,
             "br" => writer.flush(true)?,
             "img" if element.value().attr("src").and_then(cid_of).is_some() => {
                 let alt = element
@@ -1428,6 +1899,53 @@ mod tests {
         locale: SupportedLocale,
     ) -> String {
         quote_cached_source(html, links, text, locale).html
+    }
+
+    #[test]
+    fn source_signature_indentation_and_line_breaks_do_not_leak_into_text() {
+        let pretty = "<p>\n    Alice\n  </p>\n<p>\n    <b style=\"color:red\">Bold</b>\n    and more\n  </p>";
+        let saved = normalize_signature(pretty, SignatureEditorMode::Source).unwrap();
+        assert_eq!(
+            saved.html,
+            "<p>Alice</p><p><strong style=\"color:red\">Bold</strong> and more</p>"
+        );
+        assert_eq!(saved.text, "Alice\nBold and more");
+        assert_eq!(
+            normalize_signature(&saved.html, SignatureEditorMode::Source).unwrap(),
+            saved
+        );
+
+        // The same markup in a draft's signature block reaches the message
+        // without blank or space-only lines in either part.
+        let id = "3f2b8c1e-5a47-4d0b-9c1e-7a6d2e4f8b10";
+        let block = format!(
+            "<div data-mailx-signature=\"{id}\" data-mailx-signature-mode=\"source\">{pretty}</div>"
+        );
+        let outgoing = outgoing_body(&block, &[]).unwrap();
+        assert_eq!(outgoing.text, "Alice\nBold and more");
+        assert!(!outgoing.html.contains('\n'), "{}", outgoing.html);
+
+        // Inside <pre> the author's line breaks and indentation are kept.
+        let pre = normalize_signature("<pre>a\n  b</pre>", SignatureEditorMode::Source).unwrap();
+        assert_eq!(pre.html, "<pre>a\n  b</pre>");
+        assert_eq!(pre.text, "a\n  b");
+    }
+
+    #[test]
+    fn source_signature_keeps_style_on_renamed_tags_and_drops_priority() {
+        let body = normalize_signature(
+            "<p style=\"color:red !important\"><b style=\"font-weight:700\">x</b><i style=\"color:#333\">y</i><del style=\"color:#999\">z</del></p>",
+            SignatureEditorMode::Source,
+        )
+        .unwrap();
+        assert_eq!(
+            body.html,
+            "<p style=\"color:red\"><strong style=\"font-weight:700\">x</strong><em style=\"color:#333\">y</em><s style=\"color:#999\">z</s></p>"
+        );
+        assert_eq!(
+            normalize_signature(&body.html, SignatureEditorMode::Source).unwrap(),
+            body
+        );
     }
 
     #[test]
@@ -1911,5 +2429,272 @@ mod tests {
         assert!(!out.html.contains(c));
         assert!(out.html.contains(a) && out.html.contains(b));
         assert_eq!(out.text, "hi[cat.png][alt text]");
+    }
+
+    const SIG_ID: &str = "6f1f7f5e-0f4a-4f77-9a3e-6b6f0f1d2c3b";
+
+    fn source_signature(html: &str) -> NormalizedBody {
+        normalize_signature(html, SignatureEditorMode::Source).unwrap()
+    }
+
+    fn source_block(inner: &str) -> String {
+        format!(
+            "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"source\">{inner}</div>"
+        )
+    }
+
+    #[test]
+    fn source_signatures_keep_tables_fonts_centering_and_controlled_styles() {
+        let body = source_signature(
+            r##"<table width="600" cellpadding="0" cellspacing="4" border="1" align="center" bgcolor="#ffffff" style="border-collapse:collapse;width:600px">
+                 <tr><td width="100%" height="40" align="left" valign="middle" bgcolor="#f5f5f5" colspan="2" style="padding:0 12px;background-color:#f5f5f5">
+                   <font color="#333333" face="Arial" size="2"><center><big>Alice</big> <small>Example</small></center></font>
+                 </td></tr>
+                 <tr><td>one</td><td>two</td></tr>
+               </table>
+               <p style="margin:0;color:#333;font-family:'Helvetica Neue',Arial;line-height:1.4">Product Design</p>"##,
+        );
+        for expected in [
+            "<table align=\"center\" bgcolor=\"#ffffff\" border=\"1\" cellpadding=\"0\" cellspacing=\"4\" style=\"border-collapse:collapse;width:600px\" width=\"600\">",
+            "<td align=\"left\" bgcolor=\"#f5f5f5\" colspan=\"2\" height=\"40\" style=\"padding:0 12px;background-color:#f5f5f5\" valign=\"middle\" width=\"100%\">",
+            "<font color=\"#333333\" face=\"Arial\" size=\"2\"><center><big>Alice</big> <small>Example</small></center></font>",
+            "<p style=\"margin:0;color:#333;font-family:&quot;Helvetica Neue&quot;,Arial;line-height:1.4\">Product Design</p>",
+        ] {
+            assert!(body.html.contains(expected), "{expected}\n{}", body.html);
+        }
+        assert!(!body.html.contains("data-mailx"), "{}", body.html);
+        // Saving the same source twice produces the same bytes.
+        assert_eq!(source_signature(&body.html), body);
+    }
+
+    #[test]
+    fn source_signatures_drop_layout_hiding_and_resource_constructs() {
+        let body = source_signature(&format!(
+            concat!(
+                r#"<p onclick="steal()" style="position:fixed;top:0;z-index:9;color:red">Keep</p>"#,
+                r#"<p style="display:none;opacity:0">Hidden</p>"#,
+                r#"<p style="background-image:url(https://tracker.example/p.gif)">Text</p>"#,
+                r#"<p style="width:expression(alert(1))">Scriptish</p>"#,
+                r#"<a href="javascript:alert(1)">link</a><a href="https://example.com" target="_blank">site</a>"#,
+                r#"<img src="https://tracker.example/a.png" alt="remote">"#,
+                r#"<img src="data:image/png;base64,AAAA" alt="inline">"#,
+                r#"<img src="{}" alt="kept" onerror="steal()">"#,
+                r#"<span data-mailx-var="date">{{date}}</span>"#,
+                r#"<script>alert(1)</script><style>p{{color:red}}</style>"#,
+            ),
+            CID
+        ));
+        assert!(
+            body.html.contains("<p style=\"color:red\">Keep</p>"),
+            "{}",
+            body.html
+        );
+        assert!(body.html.contains("<p>Hidden</p>"), "{}", body.html);
+        assert!(body.html.contains("<p>Text</p>"), "{}", body.html);
+        assert!(body.html.contains("<p>Scriptish</p>"), "{}", body.html);
+        assert!(
+            body.html
+                .contains("<a href=\"https://example.com\">site</a>")
+        );
+        assert!(!body.html.contains("javascript:"));
+        assert!(!body.html.contains("target"));
+        assert!(!body.html.contains("tracker.example"));
+        assert!(!body.html.contains("base64"));
+        assert!(!body.html.contains("data-mailx"));
+        assert!(!body.html.contains("script") && !body.html.contains("style>"));
+        assert_eq!(
+            body.text,
+            "Keep\nHidden\nText\nScriptish\nlinksite <https://example.com>[kept]{date}"
+        );
+    }
+
+    #[test]
+    fn nested_signature_blocks_lose_their_marker_and_profile() {
+        let id = "11111111-2222-4333-8444-555555555555";
+        let body = source_signature(&format!(
+            "<div><div data-mailx-signature=\"{id}\" data-mailx-signature-mode=\"source\"><table><tr><td>nested</td></tr></table></div></div>"
+        ));
+        assert!(!body.html.contains("data-mailx"), "{}", body.html);
+        // The outer div unwraps too; only the table content remains.
+        assert_eq!(
+            body.html,
+            "<div><div><table><tbody><tr><td>nested</td></tr></tbody></table></div></div>"
+        );
+        assert_eq!(body.text, "nested");
+    }
+
+    #[test]
+    fn draft_source_blocks_keep_layout_while_visual_blocks_stay_strict() {
+        let source = source_block("<table><tr><td>A</td><td>B</td></tr></table>");
+        let visual = format!(
+            "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"visual\"><table><tr><td>A</td><td>B</td></tr></table><p>Vi</p></div>"
+        );
+        let body = normalize(&format!("<p>Hello</p>{source}{visual}")).unwrap();
+        assert!(
+            body.html
+                .contains("<table><tbody><tr><td>A</td><td>B</td></tr></tbody></table>"),
+            "{}",
+            body.html
+        );
+        assert!(body.html.contains(&format!(
+            "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"source\">"
+        )));
+        assert!(body.html.contains(&format!(
+            "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"visual\">"
+        )));
+        // Everything inside the visual block crosses the strict profile.
+        assert!(!body.html.contains("visual\"><table"), "{}", body.html);
+        assert!(
+            body.html.contains("visual\">AB<p>Vi</p></div>"),
+            "{}",
+            body.html
+        );
+        assert_eq!(body.text, "Hello\nA B\nAB\nVi");
+        assert_eq!(normalize(&body.html).unwrap(), body);
+    }
+
+    #[test]
+    fn source_profile_needs_a_real_id_either_on_the_block_or_in_storage() {
+        let inner = "<table><tr><td>A</td><td>B</td></tr></table>";
+        let set: HashSet<String> = [SIG_ID.to_owned()].into_iter().collect();
+        // No mode on the block, but the id is a stored source signature.
+        let id_only = format!("<div data-mailx-signature=\"{SIG_ID}\">{inner}</div><p>x</p>");
+        let body = normalize_with_source_ids(&id_only, &set).unwrap();
+        assert!(body.html.contains("<table>"), "{}", body.html);
+        assert!(body.html.contains("data-mailx-signature-mode=\"source\""));
+        // Unknown and empty ids are ordinary divs: strict profile.
+        let unknown = format!(
+            "<div data-mailx-signature=\"22222222-2222-4222-8222-222222222222\">{inner}</div>"
+        );
+        assert!(!normalize(&unknown).unwrap().html.contains("<table>"));
+        let empty = format!(
+            "<div data-mailx-signature=\"\" data-mailx-signature-mode=\"source\">{inner}</div>"
+        );
+        assert!(!normalize(&empty).unwrap().html.contains("<table>"));
+        // The mode attribute alone is enough, as a self-declared block.
+        let declared = source_block(inner);
+        assert!(normalize(&declared).unwrap().html.contains("<table>"));
+    }
+
+    #[test]
+    fn a_source_block_below_the_top_level_is_just_content() {
+        let inner = format!(
+            "<div class=\"frame\">{}</div>",
+            source_block("<table><tr><td>A</td></tr></table>")
+        );
+        let body = normalize(&inner).unwrap();
+        assert!(!body.html.contains("<table>"), "{}", body.html);
+        assert!(!body.html.contains("data-mailx-signature-mode"));
+        assert_eq!(body.text, "A");
+    }
+
+    #[test]
+    fn sent_signatures_keep_layout_but_no_application_attributes_or_default_styles() {
+        let body = normalize(&format!(
+            "<p>Hi</p>{}",
+            source_block(
+                "<table width=\"600\" style=\"border-collapse:collapse\"><tr><td style=\"padding:0\">A</td><td>B</td></tr></table><p style=\"margin:0;color:#333\">Sig</p><p></p>"
+            )
+        ))
+        .unwrap();
+        let html = email_document(&body.html);
+        assert!(!html.contains("data-mailx"), "{html}");
+        assert!(
+            html.contains("<div style=\"white-space:normal\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<table style=\"border-collapse:collapse\" width=\"600\">"),
+            "{html}"
+        );
+        assert!(html.contains("<td style=\"padding:0\">A</td>"), "{html}");
+        assert!(
+            html.contains("<p style=\"margin:0;color:#333\">Sig</p>"),
+            "{html}"
+        );
+        // No application defaults inside the block: the author's empty
+        // paragraph stays empty and its paragraphs keep their own styles.
+        assert!(html.contains("</p><p></p></div>"), "{html}");
+        assert!(!html.contains("max-width: 100%"), "{html}");
+        assert_eq!(normalize(&body.html).unwrap(), body);
+    }
+
+    #[test]
+    fn outgoing_source_signature_drops_dangling_images_keeps_styles_and_reads_tables() {
+        let a = "0123456789abcdef0123456789abcdef@x.io";
+        let b = "fedcba9876543210fedcba9876543210@x.io";
+        let block = source_block(&format!(
+            "<table><tr><td style=\"color:#333\">W</td><td>X</td></tr><tr><td>Y</td><td>Z</td></tr></table><img src=\"cid:{a}\"><img src=\"cid:{b}\" alt=\"gone\">"
+        ));
+        let body = normalize(&format!("<p>Hi</p>{block}")).unwrap();
+        assert!(body.html.contains(&format!("cid:{a}")) && body.html.contains(&format!("cid:{b}")));
+        assert_eq!(body.text, "Hi\nW X\nY Z\n[image][gone]");
+        let out = outgoing_body(&body.html, &[(a.to_owned(), "logo.png".to_owned())]).unwrap();
+        assert!(
+            out.html.contains(a) && !out.html.contains(b),
+            "{}",
+            out.html
+        );
+        assert!(out.html.contains("style=\"color:#333\""));
+        assert_eq!(out.text, "Hi\nW X\nY Z\n[logo.png]");
+        // The intermediate draft form keeps the marker so the final serializer
+        // knows which profile the block uses; the message itself has none.
+        assert!(out.html.contains("data-mailx-signature-mode=\"source\""));
+        let html = email_document(&out.html);
+        assert!(
+            !html.contains("data-mailx") && html.contains("<table>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<div style=\"white-space:normal\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn quoted_source_still_uses_the_strict_profile_when_it_has_tables_and_styles() {
+        let html = quote_source(
+            Some(
+                "<table><tr><td style='color:red'>A</td><td>B</td></tr></table><p style='font-size:40px'>C</p>",
+            ),
+            "",
+        );
+        assert!(
+            !html.contains("<table") && !html.contains("style="),
+            "{html}"
+        );
+        assert_eq!(normalize(&html).unwrap().text, "A\nB\nC");
+    }
+
+    #[test]
+    fn visual_signatures_keep_their_palette_and_alignment() {
+        let body = normalize_signature(
+            "<p data-align=\"center\"><span data-color=\"red\"><mark data-highlight=\"yellow\"><strong>Alice</strong></mark></span></p>",
+            SignatureEditorMode::Visual,
+        )
+        .unwrap();
+        assert_eq!(
+            body.html,
+            "<p data-align=\"center\"><span data-color=\"red\"><mark data-highlight=\"yellow\"><strong>Alice</strong></mark></span></p>"
+        );
+        assert!(email_document(&body.html).contains(
+            "<p style=\"margin:0;text-align:center\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\"><strong>Alice</strong></mark></span></p>"
+        ));
+    }
+
+    #[test]
+    fn signature_block_writer_records_the_editor_mode() {
+        assert!(
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Source)
+                .contains("data-mailx-signature-mode=\"source\"")
+        );
+        assert!(
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Visual)
+                .contains("data-mailx-signature-mode=\"visual\"")
+        );
+        assert_eq!(
+            signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source),
+            ""
+        );
     }
 }

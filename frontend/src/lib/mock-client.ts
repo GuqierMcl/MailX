@@ -301,12 +301,20 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return [...signatures.values()].find((sig) => sig.isDefault) ?? null
   }
   const replaceSignatureBlock = (bodyHtml: string, sig: Signature | null): string => {
-    const stripped = bodyHtml.replace(/<div data-mailx-signature="[^"]*">[\s\S]*?<\/div>/g, '')
-    if (!sig || !sig.bodyHtml.trim()) return stripped
-    const block = `<div data-mailx-signature="${sig.id}">${sig.bodyHtml}</div>`
-    const trimmed = stripped.trim()
+    // DOM, not a regex: a source signature may contain nested divs and tables, which a lazy
+    // `</div>` match would cut in half and leave the rest of the body inside the signature.
+    const template = document.createElement('template')
+    template.innerHTML = bodyHtml
+    template.content.querySelectorAll('div[data-mailx-signature]').forEach((block) => block.remove())
+    if (!sig || !sig.bodyHtml.trim()) return template.innerHTML
+    const wrapper = document.createElement('div')
+    wrapper.setAttribute('data-mailx-signature', sig.id)
+    wrapper.setAttribute('data-mailx-signature-mode', sig.editorMode)
+    wrapper.innerHTML = sig.bodyHtml
+    const block = wrapper.outerHTML
+    const trimmed = template.innerHTML.trim()
     if (!trimmed || trimmed === '<p></p>') return `<p></p><p></p>${block}`
-    return `${stripped}<p></p>${block}`
+    return `${template.innerHTML}<p></p>${block}`
   }
   const templates = new Map<string, Template>()
   const templateDefaults = new Map<DraftKind, string>()
@@ -1684,7 +1692,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const id = request.id ?? crypto.randomUUID()
       const existing = request.id ? signatures.get(request.id) : undefined
       if (request.id && !existing) throw notFound()
-      const body = mockDraftBody(request.bodyHtml)
+      // Resolve the mode first: an omitted mode keeps the stored one (or starts visual), and the
+      // same mode must clean the body, otherwise the mock could store HTML the core would never
+      // produce for that editor mode.
+      const editorMode = request.editorMode ?? existing?.editorMode ?? 'visual'
+      // A source signature is saved as a fragment; its tables and inline styles are its own profile.
+      const body = mockDraftBody(request.bodyHtml, { sourceSignature: editorMode === 'source' })
       const images = [
         ...(existing?.images ?? []),
         ...(request.stagedImages ?? []).map((img) => ({
@@ -1700,6 +1713,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         name,
         bodyHtml: body.bodyHtml,
         bodyText: body.bodyText,
+        editorMode,
         images,
         isDefault: existing?.isDefault ?? false,
         createdAt: existing?.createdAt ?? nowIso,

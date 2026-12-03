@@ -4,6 +4,7 @@
 pub mod attachments;
 pub(crate) mod body;
 pub(crate) mod compose;
+pub(crate) mod signature_profile;
 pub mod signatures;
 pub mod templates;
 pub mod types;
