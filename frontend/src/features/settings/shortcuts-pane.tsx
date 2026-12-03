@@ -17,7 +17,7 @@ export function ShortcutsPane({ client }: { client: MailxClient }) {
     <SettingsGroup title={t('shortcutsSwitchGroup')}>
       <SettingsRow label={t('singleKeyShortcuts')} description={t('singleKeyShortcutsHint')} htmlFor="general.singleKeyShortcuts">
         <Switch id="general.singleKeyShortcuts" checked={enabled}
-          disabled={!settings.data || update.isPending}
+          disabled={!settings.data}
           onCheckedChange={(singleKeyShortcuts) => update.mutate({ singleKeyShortcuts })} />
       </SettingsRow>
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}

@@ -23,7 +23,7 @@ export function SecurityPane({ client }: { client: MailxClient }) {
   return <SettingsPage>
     <SettingsGroup title={t('settings:images')}>
       <SettingsRow label={t('settings:remoteImages')} htmlFor="security.remoteImages" description={t('settings:remoteImagesDescription')}>
-        <Select value={settings.data.settings.security.remoteImages} items={POLICIES} disabled={update.isPending}
+        <Select value={settings.data.settings.security.remoteImages} items={POLICIES}
           onValueChange={(remoteImages: RemoteImagePolicy | null) => { if (remoteImages) update.mutate({ remoteImages }) }}>
           <SelectTrigger id="security.remoteImages" className="w-36"><SelectValue /></SelectTrigger>
           <SelectContent>{Object.entries(POLICIES).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
@@ -31,7 +31,7 @@ export function SecurityPane({ client }: { client: MailxClient }) {
       </SettingsRow>
       <SettingsRow label={t('settings:avatars')} htmlFor="security.senderAvatars"
         description={t('settings:avatarsDescription')}>
-        <Switch id="security.senderAvatars" checked={settings.data.settings.security.senderAvatars} disabled={update.isPending}
+        <Switch id="security.senderAvatars" checked={settings.data.settings.security.senderAvatars}
           onCheckedChange={(senderAvatars) => update.mutate({ senderAvatars })} />
       </SettingsRow>
       <SettingsRow label={t('settings:savedImages')}>
