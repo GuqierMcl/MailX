@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { t } from '@/i18n'
 import type { Account } from '@/generated/accounts'
 
@@ -42,4 +43,9 @@ function luminance(color: string): number | null {
 export function accountTextColor(color: string): '#ffffff' | '#000000' {
   const value = luminance(color)
   return value !== null && value > 0.3 ? '#000000' : '#ffffff'
+}
+
+/** Sets `--account-color` for `.account-bar` and `.account-tag-*` CSS rules. */
+export function accountColorStyle(color: string | null): CSSProperties | undefined {
+  return color ? ({ '--account-color': color } as CSSProperties) : undefined
 }

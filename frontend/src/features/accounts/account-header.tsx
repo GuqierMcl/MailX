@@ -8,6 +8,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { SETTINGS_CARD_CLASS } from '@/features/settings/settings-layout'
 import { AccountAvatar } from './account-avatar'
+import { AccountBar } from './account-mark'
 import type { accountIssues } from './account-status'
 import { ProviderAuthHelp } from './provider-auth-help'
 import { ProviderBadge } from './provider-badge'
@@ -30,7 +31,8 @@ export function AccountHeader({ client, account, profile, sync, issues }: {
   return (
     <header className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 p-4')}>
       <div className="flex items-center gap-3.5">
-        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} className="size-12 text-base" />
+        {profile.color && <AccountBar color={profile.color} className="h-8 w-[3px]" />}
+        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} showColorRing={false} className="size-12 text-base" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold tracking-tight">{profile.displayName}</h2>
           <p className="truncate text-xs text-muted-foreground">{account.emailAddress}</p>

@@ -3,6 +3,7 @@ import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { rowClass } from '../mail-row-card'
 import type { NowModule } from './types'
 
@@ -21,7 +22,10 @@ export const attentionModule: NowModule = {
         <li key={item.id}>
           <button type="button" onClick={item.onClick} className={rowClass}>
             {item.avatar ? (
-              <AccountAvatar displayName={item.avatar.displayName} color={item.avatar.color} providerId={item.avatar.providerId} useProviderIcon={item.avatar.useProviderIcon} className="size-5 text-[10px]" />
+              <span className="flex shrink-0 items-center gap-1.5">
+                <AccountBar color={item.avatar.color} className="h-4 w-[2px]" />
+                <AccountAvatar displayName={item.avatar.displayName} color={item.avatar.color} providerId={item.avatar.providerId} useProviderIcon={item.avatar.useProviderIcon} showColorRing={false} className="size-[20px] text-[10px]" />
+              </span>
             ) : <HugeiconsIcon icon={item.icon} className={cn('size-4 shrink-0 text-muted-foreground', item.tone === 'alert' && 'text-destructive')} />}
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
             {item.avatar && <HugeiconsIcon icon={Alert02Icon} className="size-4 shrink-0 text-destructive" />}

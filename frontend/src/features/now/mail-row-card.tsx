@@ -3,6 +3,7 @@ import { Archive02Icon, MailOpen01Icon, StarIcon } from '@hugeicons/core-free-ic
 import { t } from '@/i18n'
 import type { EmailSummary } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { cn } from '@/lib/utils'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
 import { displayName } from '@/features/mail/format'
@@ -31,10 +32,12 @@ export type MailRowQuickActions = {
  * mail cards in the assistant's replies share it (`card` gives it the card fill). `isNew` adds the "new" tag; `unread` a dot before the time.
  * When `quickActions` is provided, hovering or focusing the row reveals inline star, mark-read and archive controls.
  */
-export function MailRowCard({ email, language, now, isNew = false, unread = false, card = false, quickActions, onOpen, label, className }: {
+export function MailRowCard({ email, language, now, accountColor = null, accountName, isNew = false, unread = false, card = false, quickActions, onOpen, label, className }: {
   email: EmailSummary
   language: string
   now: number
+  accountColor?: string | null
+  accountName?: string
   isNew?: boolean
   unread?: boolean
   /** Stands alone (an assistant reply) rather than in a list. */
@@ -48,7 +51,10 @@ export function MailRowCard({ email, language, now, isNew = false, unread = fals
   const subject = email.subject || t('mail:noSubject')
   if (!quickActions) {
     return (
-      <button type="button" aria-label={label} onClick={() => onOpen(email)} className={cn(card ? cardClass : rowClass, className)}>
+      <button type="button" aria-label={label} onClick={() => onOpen(email)} className={cn('relative', card ? cardClass : rowClass, className)}>
+        {accountColor && (
+          <AccountBar data-slot="mailbox-bar" color={accountColor} title={accountName} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
+        )}
         <SenderAvatar sender={email.from} accountId={email.accountId} size="sm" />
         {/* Side by side when there is room, stacked in a narrow window. */}
         <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
@@ -64,6 +70,9 @@ export function MailRowCard({ email, language, now, isNew = false, unread = fals
 
   return (
     <div className={cn('group/row relative flex items-center rounded-lg transition-colors duration-150 hover:bg-foreground/5 focus-within:bg-foreground/5 motion-reduce:transition-none', className)}>
+      {accountColor && (
+        <AccountBar data-slot="mailbox-bar" color={accountColor} title={accountName} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
+      )}
       <button
         type="button"
         aria-label={label}

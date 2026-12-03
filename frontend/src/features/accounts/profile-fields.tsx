@@ -168,7 +168,7 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
       <Field data-invalid={!!nameError}>
         <FieldLabel htmlFor="displayName" className="text-sm leading-snug font-medium">{t('accounts:accountName')}</FieldLabel>
         <div className="flex items-center gap-3">
-          <AccountAvatar displayName={displayName} color={color} providerId={providerId} useProviderIcon={useProviderIcon} className="size-8 text-sm" />
+          <AccountAvatar displayName={displayName} color={color} providerId={providerId} useProviderIcon={useProviderIcon} className="size-[32px] text-sm" />
           <Input id="displayName" value={displayName} disabled={disabled} placeholder={t('accounts:accountNamePlaceholder')}
             className="h-8"
             aria-invalid={!!nameError} aria-describedby={nameError ? 'displayName-error' : undefined}

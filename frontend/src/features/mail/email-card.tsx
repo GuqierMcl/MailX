@@ -13,6 +13,7 @@ import { displayName, formatListTime, recipientsLabel } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
@@ -27,11 +28,18 @@ const PREVIEW_HEIGHT: Record<Exclude<PreviewLines, 'none'>, string> = {
   three: 'h-12',
 }
 
+const BAR_HEIGHT: Record<ListDensity, string> = {
+  compact: 'h-[56%]',
+  default: 'h-[58%]',
+  comfortable: 'h-[60%]',
+}
+
 const ROW_DENSITY: Record<ListDensity, {
   row: string
   content: string
   header: string
   avatar: string | undefined
+  mailboxBadge: string
   actions: string
   groupArrow: string
 }> = {
@@ -40,6 +48,7 @@ const ROW_DENSITY: Record<ListDensity, {
     content: 'gap-0.5',
     header: 'gap-0.5',
     avatar: 'size-7 [&_[data-slot=avatar-fallback]]:text-xs',
+    mailboxBadge: 'size-[16px] text-[8px]',
     actions: 'top-0.5',
     groupArrow: 'bottom-1.5',
   },
@@ -48,6 +57,7 @@ const ROW_DENSITY: Record<ListDensity, {
     content: 'gap-1',
     header: 'gap-0.5',
     avatar: undefined,
+    mailboxBadge: 'size-[18px] text-[9px]',
     actions: 'top-1',
     groupArrow: 'bottom-2',
   },
@@ -56,6 +66,7 @@ const ROW_DENSITY: Record<ListDensity, {
     content: 'gap-2',
     header: 'gap-1',
     avatar: undefined,
+    mailboxBadge: 'size-[18px] text-[9px]',
     actions: 'top-2',
     groupArrow: 'bottom-3',
   },
@@ -220,8 +231,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const starMarker = email.isStarred && !group && (
     <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />
   )
-  // In a view spanning accounts the owning mailbox is named after the sender or,
-  // when the user prefers it, marked by a small badge on the avatar.
+  // In a view spanning accounts the owning mailbox is named after the sender,
+  // shown as a leading vertical color bar, or marked by a badge on the avatar.
+  const mailboxNameMode = account && !group && mailboxLabel === 'name'
+  const mailboxBar = account && !group && mailboxLabel === 'bar'
   const mailboxBadge = account && !group && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
   const hideTime = hasActions && actionsVisible
@@ -298,6 +311,18 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         )
       })}
       <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3 pl-1', density.row)}>
+        {mailboxBar && account.color && (
+          <AccountBar
+            data-slot="mailbox-bar"
+            color={account.color}
+            title={mailboxName}
+            className={cn(
+              'pointer-events-none absolute top-1/2 w-[3px] -translate-y-1/2',
+              BAR_HEIGHT[listDensity],
+              selectionMode ? 'left-1' : 'left-0.5',
+            )}
+          />
+        )}
         {selectionMode && !group && (
           // The check, not only the colour, says the row is picked.
           <span aria-hidden className="mail-pick-mark pointer-events-none absolute top-0 right-0 z-10 size-[22px] rounded-tr-lg">
@@ -313,6 +338,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
           className="order-2 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
+          {mailboxBar && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
           <span className="relative shrink-0">
             <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
             {mailboxBadge && account && (
@@ -320,19 +346,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 role="img"
                 aria-label={t('mail:mailboxLabel', { name: mailboxName })}
                 title={mailboxName}
-                className="row-backing absolute -right-1 -bottom-1 inline-flex rounded-full p-px"
+                className="row-backing absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px"
               >
-                <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-3.5 text-[8px]" />
+                <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
               </span>
             )}
           </span>
           <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
             <div className={cn('flex w-full flex-col', density.header)}>
-              <div className="flex items-center gap-2 pr-16">
-                {/* Sender first; in a view that spans accounts, the owning mailbox follows it,
-                    muted, and gives way to the sender before the time ever does. */}
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="truncate font-normal">{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
+              <div className={cn('flex items-center gap-2', (!mailboxNameMode || email.localOnly || email.archived) ? 'pr-16' : 'pr-1')}>
+                {/* Sender first; in cross-account name mode, sender + mailbox flow as one
+                    stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
+                <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
+                  <span className={cn('font-normal', mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate')}>{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
                   {group && (
                     <>
                       <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
@@ -341,15 +367,18 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       )}
                     </>
                   )}
-                  {account && !group && !mailboxBadge && (
-                    <>
-                      <span aria-hidden className="shrink-0 text-xs text-muted-foreground">|</span>
-                      <span className="min-w-0 truncate text-xs text-muted-foreground" title={account.emailAddress}>{account.displayName}</span>
-                    </>
+                  {mailboxNameMode && (
+                    <AccountTag
+                      name={account.displayName}
+                      color={account.color}
+                      title={mailboxName}
+                      variant="inline"
+                      className="shrink-0"
+                    />
                   )}
                 </span>
-                {email.localOnly && !group && <LocalOnlyMarker className="ml-auto" />}
-                {email.archived && !group && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
+                {email.localOnly && !group && <LocalOnlyMarker className="shrink-0" />}
+                {email.archived && !group && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
               <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
@@ -380,7 +409,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             dateTime={email.receivedAt}
             aria-hidden={hideTime || undefined}
             className={cn(
-              'shrink-0 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',
+              'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center pl-1.5 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',
               hideTime ? 'opacity-0' : 'opacity-100',
               selected ? 'text-foreground' : 'text-muted-foreground',
             )}

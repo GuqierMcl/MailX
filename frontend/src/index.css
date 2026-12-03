@@ -308,7 +308,8 @@ html[data-translucent].dark .app-canvas {
   background: var(--row-backing);
 }
 /* A short fade on the left edge lets the text underneath trail off instead of being cut. */
-.row-actions::before {
+.row-actions::before,
+.row-time::before {
   content: '';
   position: absolute;
   inset-block: 0;
@@ -346,6 +347,29 @@ html[data-translucent].dark .app-canvas {
   .mail-pick-mark {
     transition: none;
   }
+}
+
+/* Account identification primitives driven by --account-color; bars and tinted
+   tags replace solid dots so dots stay reserved for unread/sync state. */
+.account-bar {
+  background-color: var(--account-color);
+}
+.dark .account-bar {
+  background-color: color-mix(in oklab, var(--account-color) 84%, white);
+}
+.account-tag-pill {
+  background-color: color-mix(in oklab, var(--account-color) 11%, transparent);
+  color: color-mix(in oklab, var(--account-color) 72%, var(--foreground));
+}
+.dark .account-tag-pill {
+  background-color: color-mix(in oklab, var(--account-color) 20%, transparent);
+  color: color-mix(in oklab, var(--account-color) 62%, white);
+}
+.account-tag-text {
+  color: color-mix(in oklab, var(--account-color) 60%, var(--muted-foreground));
+}
+.dark .account-tag-text {
+  color: color-mix(in oklab, var(--account-color) 55%, var(--muted-foreground));
 }
 
 /* Base UI hides native scrollbars under its own with an injected <style> tag,

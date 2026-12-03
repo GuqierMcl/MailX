@@ -14,6 +14,7 @@ describe('account avatar', () => {
     expect(logo).toHaveAttribute('aria-hidden', 'true')
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
     expect(avatar).toHaveStyle({ borderColor: '#2563eb' })
+    expect(avatar).toHaveClass('border-2', 'p-px')
     expect(avatar).not.toHaveStyle({ backgroundColor: '#2563eb' })
     expect(avatar).not.toHaveClass('bg-background')
     expect(avatar).toHaveClass('size-[18px]')
@@ -83,5 +84,13 @@ describe('account avatar', () => {
     expect(accountTextColor('#000000')).toBe('#ffffff')
     const { container } = render(<AccountAvatar displayName="浅色" color="#fde68a" providerId={null} />)
     expect(container.querySelector('[data-slot="account-avatar"]')).toHaveStyle({ backgroundColor: '#fde68a', color: '#000000' })
+  })
+
+  it('omits the border ring around a provider logo when showColorRing is false', () => {
+    const { container } = render(<AccountAvatar displayName="工作邮箱" color="#2563eb" providerId="qq" showColorRing={false} />)
+    const avatar = container.querySelector('[data-slot="account-avatar"]')!
+    expect(avatar.querySelector('img')).toHaveAttribute('src', QQ_PROVIDER.logo)
+    expect(avatar).not.toHaveAttribute('style')
+    expect(avatar).not.toHaveClass('border-2', 'p-px')
   })
 })

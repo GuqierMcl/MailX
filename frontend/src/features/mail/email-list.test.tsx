@@ -277,16 +277,48 @@ describe('inbox trackpad actions', () => {
 })
 
 describe('which mailbox a message belongs to', () => {
-  it('sits after the sender in a muted, small line, not under the card', () => {
-    const [row] = renderList([email('a')], [work, home])
+  it('sits after the sender with a vertical bar tag, not under the card', () => {
+    const coloredWork = { ...work, color: '#2563eb' }
+    const [row] = renderList([email('a')], [coloredWork, home])
     const senderLine = within(row).getByText('GitHub').parentElement!
-    // "GitHub | 工作邮箱" on one line, the mailbox name muted and small.
+    const tag = senderLine.querySelector('[data-slot="account-tag"]')!
+    expect(tag).toHaveStyle({ '--account-color': '#2563eb' })
+    expect(tag.querySelector('[data-slot="account-bar"]')).toHaveClass('account-bar')
     const owner = within(senderLine).getByText('工作邮箱')
-    expect(owner).toHaveClass('text-muted-foreground', 'text-xs')
-    expect(senderLine.textContent).toMatch(/GitHub\s*\|\s*工作邮箱/)
+    expect(owner).toHaveClass('account-tag-text')
+    expect(tag).toHaveClass('text-xs')
+    expect(senderLine.textContent).toMatch(/GitHub\s*工作邮箱/)
     // The mailbox is named, not addressed, and no badge sits below the preview any more.
     expect(within(row).queryByText('lin.wei@example.com')).not.toBeInTheDocument()
     expect(row.querySelector('[data-slot="badge"]')).toBeNull()
+  })
+
+  it('shows a leading vertical bar and accessible mailbox label when set to bar', () => {
+    const coloredWork = { ...work, color: '#2563eb' }
+    const [first, second] = renderList(
+      [email('a'), email('b', { accountId: home.id })],
+      [coloredWork, home],
+      'one',
+      false,
+      { mailboxLabel: 'bar' },
+    )
+    const bar = first.querySelector('[data-slot="mailbox-bar"]')!
+    expect(bar).toHaveClass('account-bar')
+    expect(bar).toHaveStyle({ '--account-color': '#2563eb' })
+    expect(within(first).getByText('所属邮箱：工作邮箱 <lin.wei@example.com>')).toHaveClass('sr-only')
+    // Uncolored account hides the visual bar while retaining the sr-only label.
+    expect(second.querySelector('[data-slot="mailbox-bar"]')).toBeNull()
+    expect(within(second).getByText('所属邮箱：个人邮箱 <linwei.home@example.org>')).toHaveClass('sr-only')
+  })
+
+  it('shows no leading bar in a single-account view even when set to bar', () => {
+    const coloredWork = { ...work, color: '#2563eb' }
+    const [row] = renderList([email('a')], null, 'one', false, { account: coloredWork, mailboxLabel: 'bar' })
+    expect(row.querySelector('[data-slot="mailbox-bar"]')).toBeNull()
+    const header = screen.getByRole('heading', { name: '全部收件箱' }).parentElement!
+    const tag = header.querySelector('[data-slot="account-tag"]')!
+    expect(tag).toHaveStyle({ '--account-color': '#2563eb' })
+    expect(within(header).getByText('工作邮箱')).toBeInTheDocument()
   })
 
   it('names the right account for each message', () => {
@@ -308,8 +340,23 @@ describe('which mailbox a message belongs to', () => {
     const row = screen.getByRole('listitem')
     const badge = within(row).getByRole('img', { name: /工作邮箱/ })
     expect(badge).toHaveAttribute('title', '工作邮箱 <lin.wei@example.com>')
+    expect(badge.querySelector('[data-slot="account-avatar"]')).toHaveClass('size-[18px]')
     expect(within(row).queryByText('工作邮箱')).not.toBeInTheDocument()
     expect(row.textContent).not.toContain('|')
+  })
+
+  it('sizes the icon badge to fixed 16px integer dimensions in compact density', () => {
+    render(
+      <EmailList
+        title="全部收件箱" emails={[email('a')]} accounts={[work, home]} loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
+        filter="all" search="" selectedId={null} listDensity="compact" previewLines="one" mailboxLabel="icon"
+        onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
+      />,
+    )
+    const badge = within(screen.getByRole('listitem')).getByRole('img', { name: /工作邮箱/ })
+    expect(badge.querySelector('[data-slot="account-avatar"]')).toHaveClass('size-[16px]')
   })
 
   it('shows no badge in a single-account view even when set to icon', () => {
@@ -340,13 +387,16 @@ describe('which mailbox a message belongs to', () => {
     expect(row.textContent).not.toContain('|')
   })
 
-  it('keeps the time and truncates the sender and mailbox name instead of pushing it out', () => {
+  it('keeps the time layered over a continuous sender + mailbox stream without double truncation', () => {
     const [row] = renderList([email('a', { from: { name: 'A very long sender name that cannot fit', address: 'x@y.z' } })], [work])
-    // The time is always there and never shrinks; only the names give way.
+    // The time stays on top with a backing fade; sender + mailbox flow as one clipped stream underneath.
     const time = within(row).getByText(formatListTime('2026-10-20T00:00:00Z'))
-    expect(time).toHaveClass('shrink-0')
-    expect(within(row).getByText(/A very long sender/)).toHaveClass('truncate')
-    expect(within(row).getByText('工作邮箱')).toHaveClass('truncate')
+    expect(time).toHaveClass('shrink-0', 'row-backing', 'row-time')
+    const sender = within(row).getByText(/A very long sender/)
+    const tag = row.querySelector('[data-slot="account-tag"]')!
+    expect(sender.parentElement).toHaveClass('flex-1', 'overflow-hidden', 'whitespace-nowrap')
+    expect(sender).toHaveClass('shrink-0')
+    expect(tag).toHaveClass('shrink-0')
   })
 })
 

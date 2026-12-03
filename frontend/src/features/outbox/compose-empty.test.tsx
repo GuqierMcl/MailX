@@ -1,4 +1,5 @@
 import type { DraftSummary, OutboxItem } from '@/generated/accounts'
+import { exampleAccount } from '@/features/accounts/test-fixtures'
 import { render, screen } from '@/test/render'
 import { describe, expect, it } from 'vitest'
 import { DraftPlaceholder, OutboxPlaceholder } from './compose-details'
@@ -95,5 +96,25 @@ describe('compose lists follow list density', () => {
     expect(screen.getByRole('list', { name: '发件箱列表' })).toHaveClass(listGap)
     expect(screen.getByRole('listitem')).toHaveAttribute('data-density', listDensity)
     expect(screen.getByRole('listitem')).toHaveClass(rowPadding)
+  })
+
+  it('shows account ownership in DraftList and OutboxList across name, bar, and icon modes', () => {
+    const account = exampleAccount({ id: 'acc-1', displayName: '工作邮箱', emailAddress: 'work@example.com', color: '#2563eb' })
+    const { container, rerender } = render(
+      <DraftList drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="name" onSelect={() => undefined} />,
+    )
+    expect(container.querySelector('[data-slot="account-tag"]')).toHaveStyle({ '--account-color': '#2563eb' })
+    expect(screen.getByText('工作邮箱')).toBeInTheDocument()
+
+    rerender(
+      <DraftList drafts={[draft]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="bar" onSelect={() => undefined} />,
+    )
+    expect(container.querySelector('[data-slot="mailbox-bar"]')).toHaveStyle({ '--account-color': '#2563eb' })
+    expect(screen.getByText('所属邮箱：工作邮箱 <work@example.com>')).toHaveClass('sr-only')
+
+    rerender(
+      <OutboxList items={[outboxItem]} loading={false} error={null} accounts={[account]} selectedId={null} mailboxLabel="icon" onSelect={() => undefined} />,
+    )
+    expect(screen.getByRole('img', { name: /工作邮箱/ })).toBeInTheDocument()
   })
 })

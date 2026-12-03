@@ -118,6 +118,7 @@
   "previewLines": "Message preview lines",
   "mailboxLabel": "Show mailbox as",
   "mailboxLabelName": "Name",
+  "mailboxLabelBar": "Color bar",
   "mailboxLabelIcon": "Icon",
   "conversation": "Conversations",
   "threadOrder": "Message order in a conversation",

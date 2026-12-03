@@ -118,6 +118,7 @@
   "previewLines": "邮件预览行数",
   "mailboxLabel": "所属邮箱显示为",
   "mailboxLabelName": "名称",
+  "mailboxLabelBar": "色条",
   "mailboxLabelIcon": "图标",
   "conversation": "对话",
   "threadOrder": "对话内的邮件顺序",

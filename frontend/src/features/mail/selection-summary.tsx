@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MailsIcon } from '@hugeicons/core-free-icons'
 import type { Account, SelectedEmail } from '@/generated/accounts'
+import { AccountTag } from '@/features/accounts/account-mark'
 import { t } from '@/i18n'
 
 /**
@@ -18,9 +19,18 @@ export function SelectionSummary({ items, accounts }: { items: SelectedEmail[]; 
       <HugeiconsIcon icon={MailsIcon} className="size-10 text-muted-foreground" aria-hidden />
       <p className="text-base font-medium">{t('mail:selectionSummary', { count: items.length })}</p>
       {perAccount.length > 0 && (
-        <p className="text-sm text-muted-foreground">
-          {perAccount.map(({ account, count }) => `${account.displayName} ${count}`).join(' · ')}
-        </p>
+        <div className="flex max-w-md flex-wrap items-center justify-center gap-2">
+          {perAccount.map(({ account, count }) => (
+            <AccountTag
+              key={account.id}
+              variant="pill"
+              name={account.displayName}
+              color={account.color}
+              count={count}
+              title={account.emailAddress}
+            />
+          ))}
+        </div>
       )}
     </div>
   )

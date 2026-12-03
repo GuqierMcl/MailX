@@ -44,6 +44,7 @@ import { cn } from '@/lib/utils'
 import { buildFolderTree, countedUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
@@ -266,13 +267,14 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                     {failure && <SyncFailureAction failure={failure} />}
                   </>
                 )
-                const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[10px]" />
+                const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
                 // Before its first folder listing an account has nothing to fold: say why it is empty.
                 if (own.length === 0) {
                   return (
                     <SidebarMenuItem key={account.id}>
-                      <SidebarMenuButton render={<div />} title={account.emailAddress} className="font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
-                        <span aria-hidden className="size-4 shrink-0" />
+                      <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+                      <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
+                        <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
                         {avatar}
                         <span>{account.displayName}</span>
                       </SidebarMenuButton>
@@ -297,8 +299,9 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                     onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
                     render={<SidebarMenuItem />}
                   >
-                    <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="font-medium" style={rowStyle} />}>
-                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
+                    <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+                    <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
+                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
                       {avatar}
                       <span>{account.displayName}</span>
                     </CollapsibleTrigger>
@@ -435,9 +438,10 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
         <CollapsibleContent>
           <SidebarMenuSub>
             {accounts.map((child) => (
-              <SidebarMenuItem key={child.account.id}>
+              <SidebarMenuItem key={child.account.id} className="pl-1.5">
+                <AccountBar color={child.account.color} className="pointer-events-none absolute top-1/2 left-0 h-3 w-[2px] -translate-y-1/2" />
                 <SidebarMenuButton isActive={child.active} title={child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
-                  <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} className="size-4 text-[9px]" />
+                  <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} showColorRing={false} className="size-4 text-[9px]" />
                   <span>{child.account.displayName}</span>
                 </SidebarMenuButton>
                 {child.badge != null && <SidebarMenuBadge>{child.badge}</SidebarMenuBadge>}

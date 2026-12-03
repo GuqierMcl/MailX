@@ -130,7 +130,7 @@ describe('add account wizard', () => {
   })
 
   it.each(['123456789@qq.com', 'synthetic@qq.com', 'synthetic@vip.qq.com', 'Synthetic@VIP.QQ.COM', 'synthetic@foxmail.com'])('saves %s with the QQ preset from only an address and authorization code', async (emailAddress) => {
-    const { client, dialog, onCreated } = renderDialog()
+    const { client, dialog, onCreated } = renderDialog(testClient(), [])
     await chooseQq(dialog, emailAddress.split('@')[1])
     expect(within(dialog).getByText('高级设置')).toBeInTheDocument()
     expect(within(dialog).queryByLabelText('收发密码')).not.toBeInTheDocument()
@@ -147,6 +147,20 @@ describe('add account wizard', () => {
       smtp: { host: 'smtp.qq.com', port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'syntheticcodeabc' } },
       route: { kind: 'direct' },
+    })
+  })
+
+  it('auto-picks an unused identification color when adding a second known-provider account', async () => {
+    const { client, dialog, onCreated } = renderDialog()
+    await chooseQq(dialog, 'qq')
+    fillQqConnection(dialog, 'second@qq.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+    await within(dialog).findByLabelText('账号名称')
+    expect(within(dialog).getByRole('radio', { name: '绿' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    expect(client.createAccount.mock.calls[0][0].config).toMatchObject({
+      emailAddress: 'second@qq.com', providerId: 'qq', color: '#16a34a', useProviderIcon: true,
     })
   })
 
@@ -288,9 +302,9 @@ describe('add account wizard', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
     const preference = await within(dialog).findByRole('switch', { name: '使用服务商图标' })
     expect(preference).toBeChecked()
-    expect(within(dialog).getByRole('radio', { name: '不标识' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog).getByRole('radio', { name: '绿' })).toHaveAttribute('aria-checked', 'true')
     await userEvent.click(preference)
-    expect(within(dialog).getByRole('radio', { name: '不标识' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(dialog).getByRole('radio', { name: '绿' })).toHaveAttribute('aria-checked', 'true')
     await userEvent.click(within(dialog).getByRole('button', { name: '上一步' }))
     expect(within(dialog).getByLabelText('邮箱地址')).toHaveValue(emailAddress)
     expect(within(dialog).getByLabelText('授权码')).toHaveValue('syntheticcodeabc')
@@ -300,7 +314,7 @@ describe('add account wizard', () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
     expect(client.createAccount).toHaveBeenCalledOnce()
     expect(client.createAccount.mock.calls[0][0].config).toMatchObject({
-      emailAddress, providerId: provider.id, color: null, useProviderIcon: false,
+      emailAddress, providerId: provider.id, color: '#16a34a', useProviderIcon: false,
       imap: { host: `imap.${domain}`, port: 993, tls: 'implicit', username: emailAddress },
       smtp: { host: `smtp.${domain}`, port: 465, tls: 'implicit', username: emailAddress },
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'syntheticcodeabc' } },
@@ -387,14 +401,14 @@ describe('add account wizard', () => {
     expect(await within(dialog).findByRole('switch', { name: '使用服务商图标' })).not.toBeChecked()
     await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
-    expect(client.createAccount.mock.calls[0][0].config).toMatchObject({ providerId: 'qq', color: null, useProviderIcon: false })
+    expect(client.createAccount.mock.calls[0][0].config).toMatchObject({ providerId: 'qq', color: '#16a34a', useProviderIcon: false })
   })
 
   it.each([
-    { initial: 'manual' as const, initialColor: '绿', next: 'qq' as const, nextColor: '不标识', expectedColor: null },
-    { initial: 'qq' as const, initialColor: '不标识', next: 'manual' as const, nextColor: '绿', expectedColor: '#16a34a' },
-  ])('updates the untouched color default when switching from $initial to $next', async ({ initial, initialColor, next, nextColor, expectedColor }) => {
-    const { client, dialog, onCreated } = renderDialog()
+    { initial: 'manual' as const, initialColor: '蓝', next: 'qq' as const, nextColor: '不标识', expectedColor: null },
+    { initial: 'qq' as const, initialColor: '不标识', next: 'manual' as const, nextColor: '蓝', expectedColor: '#2563eb' },
+  ])('updates the untouched color default when adding the first account and switching from $initial to $next', async ({ initial, initialColor, next, nextColor, expectedColor }) => {
+    const { client, dialog, onCreated } = renderDialog(testClient(), [])
     await toProfile(dialog, initial)
     expect(within(dialog).getByRole('radio', { name: initialColor })).toHaveAttribute('aria-checked', 'true')
     await backToProviders(dialog)
@@ -425,7 +439,7 @@ describe('add account wizard', () => {
   })
 
   it.each([
-    { method: 'qq' as const, choice: '紫', defaultColor: '不标识' },
+    { method: 'qq' as const, choice: '紫', defaultColor: '绿' },
     { method: 'manual' as const, choice: '不标识', defaultColor: '绿' },
   ])('resets an explicit $choice choice on a fresh $method opening', async ({ method, choice, defaultColor }) => {
     const props = { client: testClient(), accounts: [exampleAccount({ color: '#2563eb' })], onClose: vi.fn(), onCreated: vi.fn() }
@@ -668,7 +682,7 @@ describe('add account wizard', () => {
     it.each([[MICROSOFT_PERSONAL_PROVIDER, 'lin@outlook.com'], [MICROSOFT_WORK_PROVIDER, 'lin@contoso.com']])('learns the address from the sign-in for %s, names the account after it and creates it from the session', async (provider, address) => {
       const client = testClient()
       client.finishOAuthAccount.mockResolvedValue({ kind: 'verified', emailAddress: address })
-      const { dialog, onCreated } = renderDialog(client)
+      const { dialog, onCreated } = renderDialog(client, [])
       await userEvent.click(await toSignInStep(dialog, provider))
       expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
       expect(client.beginOAuthAccount).toHaveBeenCalledExactlyOnceWith({ providerId: provider.id, route: { kind: 'direct' } })

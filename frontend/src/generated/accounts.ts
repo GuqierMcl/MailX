@@ -768,7 +768,7 @@ export type ListDensity = "compact" | "default" | "comfortable";
 
 export type PreviewLines = "none" | "one" | "two" | "three";
 
-export type MailboxLabel = "name" | "icon";
+export type MailboxLabel = "name" | "bar" | "icon";
 
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
 

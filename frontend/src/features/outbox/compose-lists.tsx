@@ -2,10 +2,12 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
-import type { Account, DraftSummary, ListDensity, OutboxItem } from '@/generated/accounts'
+import type { Account, DraftSummary, ListDensity, MailboxLabel, OutboxItem } from '@/generated/accounts'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
+import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { formatListTime } from '@/features/mail/format'
 import { copyStatusText, recipientsPreview, STATE_LABELS } from './outbox-text'
 
@@ -15,9 +17,9 @@ const LIST_DENSITY_STYLES: Record<ListDensity, { listGap: string; row: string }>
   comfortable: { listGap: 'gap-2', row: 'gap-1 py-3' },
 }
 
-type RowProps = { selected: boolean; listDensity: ListDensity; onSelect: () => void; children: React.ReactNode }
+type RowProps = { selected: boolean; listDensity: ListDensity; barColor?: string | null; barTitle?: string; onSelect: () => void; children: React.ReactNode }
 
-function Row({ selected, listDensity, onSelect, children }: RowProps) {
+function Row({ selected, listDensity, barColor, barTitle, onSelect, children }: RowProps) {
   return (
     <button
       type="button"
@@ -26,11 +28,19 @@ function Row({ selected, listDensity, onSelect, children }: RowProps) {
       aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
       className={cn(
-        'flex w-full flex-col items-start rounded-lg px-3 text-left text-sm transition-colors hover:bg-foreground/5',
+        'relative flex w-full flex-col items-start rounded-lg px-3 text-left text-sm transition-colors hover:bg-foreground/5',
         LIST_DENSITY_STYLES[listDensity].row,
         selected && 'mail-selected',
       )}
     >
+      {barColor && (
+        <AccountBar
+          data-slot="mailbox-bar"
+          color={barColor}
+          title={barTitle}
+          className="pointer-events-none absolute top-1/2 left-0.5 h-[58%] w-[3px] -translate-y-1/2"
+        />
+      )}
       {children}
     </button>
   )
@@ -65,7 +75,22 @@ function ListShell({ title, label, listDensity, children }: { title: string; lab
   )
 }
 
-const accountName = (accounts: Account[] | null, id: string) => accounts?.find((account) => account.id === id)?.displayName
+const accountFor = (accounts: Account[] | null, id: string) => accounts?.find((account) => account.id === id) ?? null
+
+function RowAccountMark({ account, mailboxLabel }: { account: Account; mailboxLabel: MailboxLabel }) {
+  const full = `${account.displayName} <${account.emailAddress}>`
+  if (mailboxLabel === 'bar') {
+    return <span className="sr-only">{t('mail:mailboxLabel', { name: full })}</span>
+  }
+  if (mailboxLabel === 'icon') {
+    return (
+      <span role="img" aria-label={t('mail:mailboxLabel', { name: full })} title={full} className="shrink-0">
+        <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[9px]" />
+      </span>
+    )
+  }
+  return <AccountTag name={account.displayName} color={account.color} title={full} variant="inline" className="min-w-0 shrink" />
+}
 
 type DraftListProps = {
   drafts: DraftSummary[] | undefined
@@ -74,11 +99,12 @@ type DraftListProps = {
   accounts: Account[] | null
   selectedId: string | null
   listDensity?: ListDensity
+  mailboxLabel?: MailboxLabel
   onSelect: (id: string) => void
 }
 
-export function DraftList({ drafts, loading, error, accounts, selectedId, listDensity = 'default', onSelect }: DraftListProps) {
-  useTranslation('composer')
+export function DraftList({ drafts, loading, error, accounts, selectedId, listDensity = 'default', mailboxLabel = 'name', onSelect }: DraftListProps) {
+  useTranslation(['composer', 'mail'])
   if (error) return <EmptyShell title={t('composer:list.drafts')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
   if (!drafts || drafts.length === 0) {
@@ -98,12 +124,13 @@ export function DraftList({ drafts, loading, error, accounts, selectedId, listDe
     <ListShell title={t('composer:list.drafts')} label={t('composer:list.draftsLabel')} listDensity={listDensity}>
       {drafts.map((draft) => {
         const to = draft.to.map((item) => item.name || item.address).join('、')
-        const account = accountName(accounts, draft.accountId)
+        const account = accountFor(accounts, draft.accountId)
+        const barTitle = account ? `${account.displayName} <${account.emailAddress}>` : undefined
         return (
-          <Row key={draft.id} selected={draft.id === selectedId} listDensity={listDensity} onSelect={() => onSelect(draft.id)}>
+          <Row key={draft.id} selected={draft.id === selectedId} listDensity={listDensity} barColor={mailboxLabel === 'bar' ? account?.color : null} barTitle={barTitle} onSelect={() => onSelect(draft.id)}>
             <div className="flex w-full items-center gap-2">
               <span className={cn('min-w-0 truncate', to ? 'font-semibold' : 'font-normal text-muted-foreground')}>{to || t('composer:list.noRecipients')}</span>
-              {account && <span className="min-w-0 shrink truncate text-xs text-muted-foreground">| {account}</span>}
+              {account && <RowAccountMark account={account} mailboxLabel={mailboxLabel} />}
               {draft.origin === 'mcp' && <span className="shrink-0 text-xs text-muted-foreground">{t('composer:draft.createdViaMcp')}</span>}
               {draft.origin === 'ai' && <span className="shrink-0 text-xs text-muted-foreground">{t('composer:draft.createdViaAi')}</span>}
               <span className="ml-auto shrink-0 text-xs text-muted-foreground">{formatListTime(draft.updatedAt)}</span>
@@ -124,6 +151,7 @@ type OutboxListProps = {
   accounts: Account[] | null
   selectedId: string | null
   listDensity?: ListDensity
+  mailboxLabel?: MailboxLabel
   onSelect: (id: string) => void
 }
 
@@ -132,8 +160,8 @@ const STATE_TONE: Record<string, string> = {
   unknown: 'text-amber-600 dark:text-amber-400',
 }
 
-export function OutboxList({ items, loading, error, accounts, selectedId, listDensity = 'default', onSelect }: OutboxListProps) {
-  useTranslation('composer')
+export function OutboxList({ items, loading, error, accounts, selectedId, listDensity = 'default', mailboxLabel = 'name', onSelect }: OutboxListProps) {
+  useTranslation(['composer', 'mail'])
   if (error) return <EmptyShell title={t('composer:list.outbox')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
   if (!items || items.length === 0) {
@@ -152,12 +180,13 @@ export function OutboxList({ items, loading, error, accounts, selectedId, listDe
   return (
     <ListShell title={t('composer:list.outbox')} label={t('composer:list.outboxLabel')} listDensity={listDensity}>
       {items.map((item) => {
-        const account = accountName(accounts, item.accountId)
+        const account = accountFor(accounts, item.accountId)
+        const barTitle = account ? `${account.displayName} <${account.emailAddress}>` : undefined
         return (
-          <Row key={item.id} selected={item.id === selectedId} listDensity={listDensity} onSelect={() => onSelect(item.id)}>
+          <Row key={item.id} selected={item.id === selectedId} listDensity={listDensity} barColor={mailboxLabel === 'bar' ? account?.color : null} barTitle={barTitle} onSelect={() => onSelect(item.id)}>
             <div className="flex w-full items-center gap-2">
               <span className="min-w-0 truncate font-semibold">{recipientsPreview(item) || t('composer:list.noRecipients')}</span>
-              {account && <span className="min-w-0 shrink truncate text-xs text-muted-foreground">| {account}</span>}
+              {account && <RowAccountMark account={account} mailboxLabel={mailboxLabel} />}
               <span className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', STATE_TONE[item.state] ?? 'text-muted-foreground')}>
                 {STATE_LABELS[item.state]}{item.state === 'accepted' && ` · ${copyStatusText(item)}`}
               </span>
