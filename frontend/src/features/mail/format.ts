@@ -1,4 +1,4 @@
-import { t } from '@/i18n'
+import { i18n, t } from '@/i18n'
 import type { EmailListQuery, EmailRecipients, MailAddress } from '@/generated/accounts'
 
 export function emailQuery(query: Partial<EmailListQuery>): EmailListQuery {
@@ -56,21 +56,41 @@ export function avatarImageClass(kind: 'photo' | 'icon') {
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 
-/** List timestamps: time today, "昨天", weekday this week, otherwise a date. */
+const activeLocale = () => i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
+
+/**
+ * Relative label for very recent messages (< 1 hour old, allowing up to 2 minutes
+ * of forward clock skew from a sender's server). Older timestamps return `null`
+ * so callers fall back to their normal clock/date format.
+ */
+export function formatRecentRelativeTime(date: Date, now: Date): string | null {
+  const elapsed = now.getTime() - date.getTime()
+  if (elapsed >= -120_000 && elapsed < 60_000) return t('mail:justNow')
+  if (elapsed >= 60_000 && elapsed < 3_600_000) {
+    return t('mail:minutesAgo', { count: Math.floor(elapsed / 60_000) })
+  }
+  return null
+}
+
+/** List timestamps: "刚刚" / "N 分钟前" within an hour, time today, "昨天", weekday this week, otherwise a date. */
 export function formatListTime(value: string, now = new Date()) {
   const date = new Date(value)
-  if (sameDay(date, now)) return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  if (Number.isNaN(date.getTime())) return ''
+  const recent = formatRecentRelativeTime(date, now)
+  if (recent) return recent
+  const locale = activeLocale()
+  if (sameDay(date, now)) return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
   const yesterday = new Date(now)
   yesterday.setDate(now.getDate() - 1)
   if (sameDay(date, yesterday)) return t('mail:yesterday')
   const days = (now.getTime() - date.getTime()) / 86_400_000
-  if (days < 7) return date.toLocaleDateString('zh-CN', { weekday: 'short' })
-  if (date.getFullYear() === now.getFullYear()) return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
-  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' })
+  if (days >= 0 && days < 7) return date.toLocaleDateString(locale, { weekday: 'short' })
+  if (date.getFullYear() === now.getFullYear()) return date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
+  return date.toLocaleDateString(locale, { year: 'numeric', month: 'numeric', day: 'numeric' })
 }
 
 export function formatFullTime(value: string) {
-  return new Date(value).toLocaleString('zh-CN', {
+  return new Date(value).toLocaleString(activeLocale(), {
     year: 'numeric',
     month: 'long',
     day: 'numeric',

@@ -9,7 +9,7 @@ import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, Sn
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { displayName, formatListTime, recipientsLabel } from './format'
+import { displayName, formatFullTime, formatListTime, recipientsLabel } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
@@ -407,6 +407,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
           <time
             dateTime={email.receivedAt}
+            title={formatFullTime(email.receivedAt)}
             aria-hidden={hideTime || undefined}
             className={cn(
               'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center pl-1.5 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',

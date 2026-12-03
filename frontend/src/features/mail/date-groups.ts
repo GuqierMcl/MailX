@@ -1,4 +1,5 @@
 import type { WeekStartsOn } from '@/generated/accounts'
+import { formatRecentRelativeTime } from './format'
 
 export type DateGroup = 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'earlier' | 'future'
 
@@ -50,9 +51,13 @@ export function emailDateGroup(receivedAt: string, bounds: DateGroupBoundaries):
   return 'earlier'
 }
 
-export function formatGroupedListTime(receivedAt: string, group: DateGroup, bounds: DateGroupBoundaries, locale: string) {
+export function formatGroupedListTime(receivedAt: string, group: DateGroup, bounds: DateGroupBoundaries, locale: string, now?: Date) {
   const date = new Date(receivedAt)
   if (Number.isNaN(date.getTime())) return ''
+  if (now) {
+    const recent = formatRecentRelativeTime(date, now)
+    if (recent) return recent
+  }
   if (group === 'today' || group === 'yesterday') {
     return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
   }

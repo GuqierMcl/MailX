@@ -15,6 +15,8 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
+import { formatListTime } from './format'
+import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick } from './email-card'
 import { AccountTag } from '@/features/accounts/account-mark'
@@ -410,6 +412,8 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     }
     return { rows, indexes }
   }, [emails, boundaries])
+  const minuteNow = useMinuteClock()
+  const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLParagraphElement>(null)
   const dateLayout = groupByDate ? `${weekStartsOn}:${dates.today}` : ''
@@ -659,7 +663,9 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
                 count={emails.length}
                 style={style}
                 email={email}
-                timeLabel={group && boundaries ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN') : undefined}
+                timeLabel={group && boundaries
+                  ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                  : formatListTime(email.receivedAt, now)}
                 dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                 sentView={sentView}
                 account={accounts?.find((account) => account.id === email.accountId) ?? null}

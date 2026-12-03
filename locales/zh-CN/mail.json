@@ -129,6 +129,8 @@
   "retry": "重试",
   "bodyTruncated": "正文过长，当前仅显示截断后的内容。",
   "bodyEmpty": "这封邮件没有正文内容。",
+  "justNow": "刚刚",
+  "minutesAgo": "{{count}} 分钟前",
   "yesterday": "昨天",
   "dateGroupToday": "今天",
   "dateGroupYesterday": "昨天",

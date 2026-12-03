@@ -129,6 +129,8 @@
   "retry": "Retry",
   "bodyTruncated": "The message body is too long. Only part of it is shown.",
   "bodyEmpty": "This message has no body.",
+  "justNow": "Just now",
+  "minutesAgo": "{{count}}m ago",
   "yesterday": "Yesterday",
   "dateGroupToday": "Today",
   "dateGroupYesterday": "Yesterday",
