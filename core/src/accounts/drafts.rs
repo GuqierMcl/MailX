@@ -130,14 +130,18 @@ impl AccountService {
         origin: DraftOrigin,
     ) -> Result<Draft, AppError> {
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
-        let base_content = validate::normalize(DraftContent {
-            to: request.to,
-            cc: request.cc,
-            bcc: request.bcc,
-            subject: request.subject,
-            body_html: request.body_html,
-            body_text: String::new(),
-        })?;
+        let source_signature_ids = self.storage.source_signature_ids()?;
+        let base_content = validate::normalize(
+            DraftContent {
+                to: request.to,
+                cc: request.cc,
+                bcc: request.bcc,
+                subject: request.subject,
+                body_html: request.body_html,
+                body_text: String::new(),
+            },
+            &source_signature_ids,
+        )?;
         let mut canonical_value = serde_json::json!({
             "op": "create", "accountId": request.account_id, "content": content_json(&base_content),
             "signature": request.signature, "template": request.template,
@@ -194,7 +198,7 @@ impl AccountService {
             }
             _ => Vec::new(),
         };
-        let content = validate::normalize(content)?;
+        let content = validate::normalize(content, &source_signature_ids)?;
         // Content the app made on its own: until it changes, nothing is written.
         let template_files = template.as_ref().map_or(0, |t| t.files.len());
         let fingerprint = app_made.then(|| {
@@ -334,6 +338,7 @@ impl AccountService {
             headers,
             forwarded,
         } = source;
+        let source_signature_ids = self.storage.source_signature_ids()?;
         let text = detail
             .body
             .as_ref()
@@ -439,7 +444,7 @@ impl AccountService {
             }
             _ => Vec::new(),
         };
-        let content = validate::normalize(content)?;
+        let content = validate::normalize(content, &source_signature_ids)?;
         let template_files = template.as_ref().map_or(0, |t| t.files.len());
         let fingerprint = (!has_intro).then(|| {
             crate::drafts::body::untouched_fingerprint(
@@ -534,6 +539,7 @@ impl AccountService {
 
     pub fn draft_update(&mut self, request: UpdateDraftRequest) -> Result<Draft, AppError> {
         validate_uuid(&request.id, "draftId")?;
+        let source_signature_ids = self.storage.source_signature_ids()?;
         let current = self.storage.get_draft(&request.id)?;
         let unchanged_body = request.body_html == current.body_html;
         let content = DraftContent {
@@ -547,7 +553,7 @@ impl AccountService {
         let content = if unchanged_body {
             validate::normalize_headers(content)?
         } else {
-            validate::normalize(content)?
+            validate::normalize(content, &source_signature_ids)?
         };
         if let Some(account_id) = &request.account_id {
             self.check_account(account_id)?;
@@ -623,10 +629,13 @@ impl AccountService {
             if filled == content.body_html {
                 content
             } else {
-                let content = validate::normalize(DraftContent {
-                    body_html: filled,
-                    ..content
-                })?;
+                let content = validate::normalize(
+                    DraftContent {
+                        body_html: filled,
+                        ..content
+                    },
+                    &source_signature_ids,
+                )?;
                 if was_untouched {
                     refreshed_fingerprint = Some(crate::drafts::body::untouched_fingerprint(
                         &content.subject,

@@ -183,6 +183,10 @@ frontend/src/features/startup/
 
 `0051_sent_copy_generation.sql` 增加 `copy_remote_name` 和 `copy_target_uid_validity`。有待写入的 IMAP 副本在入队时记录已知目标名和 UIDVALIDITY，尚未知的世代在首次远端检查时固定。升级 v50 时用已有 APPENDUID 或目标文件夹的已知世代补齐；升级前从未记录过的历史世代无法追溯。v50 迁移及其校验和保持原样。
 
+### 签名的编辑来源
+
+`0053_signature_editor_mode.sql` 为 `signatures` 增加 `editor_mode TEXT NOT NULL DEFAULT 'visual'`（`visual` / `source`），记录签名由可视化编辑器还是 HTML 源码编辑器保存。已有签名都记为 `visual`，继续按写信区白名单清洗；旧版本忽略这一列，能正常读取，保存时按可视化签名处理。保存请求省略该字段时，更新保留库中原值，新建记为 `visual`。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

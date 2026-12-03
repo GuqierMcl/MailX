@@ -631,14 +631,17 @@ impl AccountService {
         } else {
             draft.subject
         };
-        let content = validate::normalize(DraftContent {
-            to: draft.to,
-            cc: draft.cc,
-            bcc: draft.bcc,
-            subject,
-            body_html,
-            body_text: String::new(),
-        })?;
+        let content = validate::normalize(
+            DraftContent {
+                to: draft.to,
+                cc: draft.cc,
+                bcc: draft.bcc,
+                subject,
+                body_html,
+                body_text: String::new(),
+            },
+            &self.storage.source_signature_ids()?,
+        )?;
         let template_files = prepared.as_ref().map_or(0, |t| t.files.len());
         let fingerprint =
             untouched_fingerprint(&content.subject, &content.body_html, template_files);

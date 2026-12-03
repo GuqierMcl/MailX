@@ -1,6 +1,8 @@
 import { Editor } from '@tiptap/core'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DraftAttachmentSummary } from '@/generated/accounts'
 import { mailEditorOptions } from './mail-body-editor-schema'
+import { InlineImageController } from './inline-image'
 import {
   MAIL_COLORS, MAIL_HIGHLIGHTS,
   type MailColor, type MailHighlight, type MailTextAlign,
@@ -156,5 +158,103 @@ describe('heading, alignment and palette mail schema', () => {
     editor.view.pasteHTML('<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2><p data-align="right"><span data-color="red" style="color:blue">Red</span><mark data-highlight="yellow">Yellow</mark></p><p data-align="justify" align="right">No alignment</p><div data-align="center">Container</div><blockquote data-align="right"><p>Quote</p></blockquote><p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>', new Event('paste') as ClipboardEvent)
     expect(editor.getHTML()).toBe('<h2 data-align="center">Title</h2><p data-align="right">RedYellow</p><p>No alignment</p><p>Container</p><blockquote><p>Quote</p></blockquote><p>No attributes</p>')
     expect(editor.getHTML()).not.toMatch(/style=|class=|data-color=|data-highlight=|<span|<mark/)
+  })
+})
+
+describe('signature block authoring mode', () => {
+  it('keeps the source mode attribute across a parse and render round trip', () => {
+    const editor = engine('<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>Hi</p></div>')
+    const html = editor.getHTML()
+    expect(html).toContain('data-mailx-signature="sig-1"')
+    expect(html).toContain('data-mailx-signature-mode="source"')
+  })
+
+  it('treats a missing mode attribute as visual and does not add one', () => {
+    const editor = engine('<div data-mailx-signature="sig-1"><p>Hi</p></div>')
+    const html = editor.getHTML()
+    expect(html).toContain('data-mailx-signature="sig-1"')
+    expect(html).not.toContain('data-mailx-signature-mode')
+  })
+})
+
+const SOURCE_SIGNATURE_HTML = '<table border="1" cellpadding="4" width="100%"><tbody><tr><td style="color:#2563eb;font-family:Inter">你好</td><td><font color="red">Red</font></td></tr></tbody></table><p><img src="cid:logo@x.test" alt="Logo" width="60"></p>'
+const sourceBlock = (id = 'sig-1') => `<div data-mailx-signature="${id}" data-mailx-signature-mode="source">${SOURCE_SIGNATURE_HTML}</div>`
+
+function sourceEngine(content: string, images: InlineImageController | null = null) {
+  const editor = new Editor({ ...mailEditorOptions(images), content })
+  editors.push(editor)
+  return editor
+}
+
+describe('source signature atom', () => {
+  it('parses a source block as one read-only atom and keeps its markup verbatim', () => {
+    const editor = sourceEngine(sourceBlock())
+    const node = editor.state.doc.firstChild!
+    expect(node.type.name).toBe('sourceSignatureBlock')
+    expect(node.attrs).toMatchObject({ signatureId: 'sig-1', mode: 'source', html: SOURCE_SIGNATURE_HTML })
+    // Opening a draft and saving it again must not rewrite the signature.
+    expect(editor.getHTML()).toBe(sourceBlock())
+
+    const dom = editor.view.dom.querySelector<HTMLElement>('div[data-mailx-signature-mode="source"]')!
+    expect(dom.contentEditable).toBe('false')
+    expect(dom.querySelector('table')?.getAttribute('border')).toBe('1')
+    // The displayed copy applies styles through the CSSOM (the packaged app's CSP blocks the style
+    // attribute), which normalizes their text; getHTML above still serializes the original markup.
+    const cell = dom.querySelector<HTMLElement>('td')!
+    expect(cell.style.color).toBe('rgb(37, 99, 235)')
+    expect(cell.style.fontFamily).toBe('Inter')
+    expect(dom.querySelector('font')?.getAttribute('color')).toBe('red')
+  })
+
+  it('keeps a source block intact when other text is typed around it', () => {
+    const editor = sourceEngine(`${sourceBlock()}<p>Body</p>`)
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+    editor.commands.insertContent('!')
+    expect(editor.getHTML()).toBe(`${sourceBlock()}<p>Body!</p>`)
+  })
+
+  it('deletes the whole block at once and leaves the rest of the body', () => {
+    const editor = sourceEngine(`${sourceBlock()}<p>After</p>`)
+    editor.commands.setNodeSelection(0)
+    expect(editor.state.selection.$from.nodeAfter?.type.name).toBe('sourceSignatureBlock')
+    editor.commands.deleteSelection()
+    expect(editor.getHTML()).toBe('<p>After</p>')
+  })
+
+  it('replaces the block as a whole when another signature is applied', () => {
+    const editor = sourceEngine(`${sourceBlock('sig-1')}<p>Body</p>`)
+    const next = `<div data-mailx-signature="sig-2" data-mailx-signature-mode="source"><p>New</p></div>`
+    editor.commands.setContent(`${next}<p>Body</p>`, { emitUpdate: false })
+    expect(editor.getHTML()).toBe(`${next}<p>Body</p>`)
+  })
+
+  it('never lets the editable signature rule claim a source block', () => {
+    const source = engine(sourceBlock())
+    expect(source.state.doc.firstChild!.type.name).toBe('sourceSignatureBlock')
+    for (const editable of ['<div data-mailx-signature="sig-1"><p>Hi</p></div>', '<div data-mailx-signature="sig-1" data-mailx-signature-mode="visual"><p>Hi</p></div>']) {
+      expect(engine(editable).state.doc.firstChild!.type.name).toBe('signatureBlock')
+    }
+  })
+})
+
+describe('source signature images', () => {
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:signature-logo') as unknown as typeof URL.createObjectURL
+    URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL
+  })
+
+  it('shows a cid image from the draft attachments inside the read-only block', async () => {
+    const attachment: DraftAttachmentSummary = { id: 'att-1', fileName: 'logo.png', mediaType: 'image/png', size: 4, origin: 'user', inline: true, contentId: 'logo@x.test', fromTemplate: false }
+    const images = new InlineImageController()
+    const loadPreview = vi.fn().mockResolvedValue(new ArrayBuffer(4))
+    images.setLoader(loadPreview)
+    images.update([attachment])
+    const editor = sourceEngine(sourceBlock(), images)
+    await vi.waitFor(() => {
+      expect(editor.view.dom.querySelector<HTMLImageElement>('.mail-source-signature img')?.getAttribute('src')).toBe('blob:signature-logo')
+    })
+    expect(loadPreview).toHaveBeenCalledWith('att-1')
+    // The preview URL never leaks into the saved HTML.
+    expect(editor.getHTML()).toContain('src="cid:logo@x.test"')
   })
 })

@@ -44,13 +44,153 @@ export const SignatureBlock = Node.create({
         parseHTML: (element) => element.getAttribute('data-mailx-signature') ?? '',
         renderHTML: (attributes) => ({ 'data-mailx-signature': String(attributes.signatureId ?? '') }),
       },
+      // The backend writes how the signature is authored. Keep it across a parse/render round trip so
+      // saving a draft from the rich editor does not downgrade a source signature; absent means visual.
+      signatureMode: {
+        default: 'visual',
+        parseHTML: (element) => (element.getAttribute('data-mailx-signature-mode') === 'source' ? 'source' : 'visual'),
+        renderHTML: (attributes) => (attributes.signatureMode === 'source' ? { 'data-mailx-signature-mode': 'source' } : {}),
+      },
     }
   },
   parseHTML() {
-    return [{ tag: 'div[data-mailx-signature]' }]
+    return [{
+      tag: 'div[data-mailx-signature]',
+      // A source signature is the read-only atom below. It never enters the editable schema, where
+      // Tiptap would rewrite its tables and inline styles into ordinary paragraphs and marks.
+      getAttrs: (element) => (element.getAttribute('data-mailx-signature-mode') === 'source' ? false : null),
+    }]
   },
   renderHTML({ HTMLAttributes }) {
     return ['div', mergeAttributes(HTMLAttributes), 0]
+  },
+})
+
+export type SourceSignatureOptions = { controller: InlineImageController | null }
+
+/**
+ * Re-apply every inline style through the CSSOM. The packaged app's CSP allows only `style-src
+ * 'self'` (desktop/tauri.conf.json), which blocks a `style` attribute parsed from markup but not
+ * properties assigned through `element.style` — React's `style` prop depends on the same rule.
+ * Without this pass a source signature would lose its colors and spacing in the app while the
+ * sent copy kept them.
+ */
+function reapplyInlineStyles(root: HTMLElement) {
+  for (const element of Array.from(root.querySelectorAll<HTMLElement>('[style]'))) {
+    const cssText = element.getAttribute('style') ?? ''
+    element.removeAttribute('style')
+    element.style.cssText = cssText
+  }
+}
+
+/**
+ * The `<div data-mailx-signature-mode="source">` element for a node, contents included.
+ * This element is what `getHTML()` and clipboard copy serialize, so its markup stays verbatim.
+ * The node view below paints the copy that is actually displayed and applies the CSP-proof
+ * styles there (see `reapplyInlineStyles`).
+ */
+function sourceSignatureElement(signatureId: unknown, html: unknown): HTMLElement {
+  const dom = document.createElement('div')
+  dom.setAttribute('data-mailx-signature', String(signatureId ?? ''))
+  dom.setAttribute('data-mailx-signature-mode', 'source')
+  // The core already cleaned this fragment with the signature profile. Assigning it through
+  // innerHTML does not execute script elements, and the atom is never editable. (Inline event
+  // handler attributes could still fire, which is what filterClipboardHtml strips for pasted copy.)
+  dom.innerHTML = String(html ?? '')
+  return dom
+}
+
+/**
+ * A signature written as HTML source, shown as one read-only atom. Its markup is kept verbatim:
+ * tables, `font`/`center` and controlled inline styles never pass through the rich-text schema.
+ * The block can be selected, deleted or replaced as a whole, not edited inside.
+ */
+export const SourceSignatureBlock = Node.create<SourceSignatureOptions>({
+  name: 'sourceSignatureBlock',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addOptions() {
+    return { controller: null }
+  },
+  addAttributes() {
+    return {
+      signatureId: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-mailx-signature') ?? '',
+        renderHTML: () => ({}),
+      },
+      mode: {
+        default: 'source',
+        parseHTML: () => 'source',
+        renderHTML: () => ({}),
+      },
+      html: {
+        default: '',
+        parseHTML: (element) => element.innerHTML,
+        renderHTML: () => ({}),
+      },
+    }
+  },
+  parseHTML() {
+    // Higher priority than SignatureBlock, and only the exact source spelling.
+    return [{ tag: 'div[data-mailx-signature][data-mailx-signature-mode="source"]', priority: 60 }]
+  },
+  renderHTML({ node }) {
+    return sourceSignatureElement(node.attrs.signatureId, node.attrs.html)
+  },
+  addNodeView() {
+    const controller = this.options.controller
+    return ({ node }) => {
+      let current = node
+      // Bumped on every repaint so a slow preview never lands in a newer block.
+      let token = 0
+      const dom = document.createElement('div')
+      dom.className = 'mail-source-signature'
+
+      // `cid:` references resolve to the draft's inline attachments, exactly like the body's own images.
+      const hydrateImages = () => {
+        const mine = ++token
+        if (!controller) return
+        for (const image of Array.from(dom.querySelectorAll<HTMLImageElement>('img[src^="cid:"]'))) {
+          const cid = (image.getAttribute('src') ?? '').slice('cid:'.length)
+          if (!controller.has(cid)) continue
+          void controller.load(cid).then((url) => {
+            if (mine !== token || !url) return
+            image.setAttribute('src', url)
+          })
+        }
+      }
+      const paint = () => {
+        dom.setAttribute('data-mailx-signature', String(current.attrs.signatureId ?? ''))
+        dom.setAttribute('data-mailx-signature-mode', 'source')
+        dom.innerHTML = String(current.attrs.html ?? '')
+        // Repaint rebuilds the markup, so the CSP-proof styles have to be re-applied too.
+        reapplyInlineStyles(dom)
+        hydrateImages()
+      }
+      paint()
+      const unsubscribe = controller?.subscribe(paint)
+
+      return {
+        dom,
+        update(next) {
+          if (next.type !== current.type) return false
+          const changed = next.attrs.signatureId !== current.attrs.signatureId || next.attrs.html !== current.attrs.html
+          current = next
+          if (changed) paint()
+          return true
+        },
+        selectNode() { dom.classList.add('ProseMirror-selectednode') },
+        deselectNode() { dom.classList.remove('ProseMirror-selectednode') },
+        ignoreMutation: () => true,
+        destroy() {
+          token += 1
+          unsubscribe?.()
+        },
+      }
+    }
   },
 })
 
@@ -161,6 +301,8 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       }),
       MailHardBreak,
       MailLink,
+      // Before SignatureBlock: the source rule must win for its own blocks.
+      SourceSignatureBlock.configure({ controller: images }),
       SignatureBlock,
       InlineImageNode.configure({ controller: images }),
       TemplateVariableNode.configure({ host: variables }),

@@ -42,6 +42,8 @@ type RichFragmentEditorProps = {
   ariaLabel: string
   /** Height classes for the editing area. */
   heightClassName?: string
+  /** Images staged before this mount (for example after a mode switch that unmounted the editor). */
+  initialStagedImages?: StagedSignatureImage[]
   onProblem: (message: string | null) => void
   handleRef: Ref<FragmentEditorHandle>
   /** Templates: offer variables (toolbar button and typing `{{`). */
@@ -62,9 +64,9 @@ const toSummary = (img: FragmentImage): DraftAttachmentSummary => ({ ...img, ori
  * The composer's rich-text whitelist with a compact single-row toolbar, for short reusable fragments
  * (signatures and templates). Images are staged through the signature image commands.
  */
-export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage, ariaLabel, heightClassName, onProblem, handleRef, variables = false, extraTools }: RichFragmentEditorProps) {
+export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage, ariaLabel, heightClassName, initialStagedImages, onProblem, handleRef, variables = false, extraTools }: RichFragmentEditorProps) {
   useTranslation('composer')
-  const [stagedImages, setStagedImages] = useState<StagedSignatureImage[]>([])
+  const [stagedImages, setStagedImages] = useState<StagedSignatureImage[]>(initialStagedImages ?? [])
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkHref, setLinkHref] = useState('')
   const [linkInvalid, setLinkInvalid] = useState(false)
@@ -93,10 +95,16 @@ export function RichFragmentEditor({ client, initialHtml, savedImages, loadImage
   }, [images])
 
   const pasteRef = useRef<(files: File[]) => void>(() => undefined)
+  // The rich editor keeps its own attributes and paste handler, but everything else — notably
+  // transformPastedHTML: filterClipboardHtml — must come from the composer's options. A plain
+  // override here would let pasted or dragged markup (including a source signature block) reach
+  // the schema unfiltered and be rebuilt from its own HTML.
+  const baseOptions = mailEditorOptions(images, variableHost)
   const editor = useEditor({
-    ...mailEditorOptions(images, variableHost),
+    ...baseOptions,
     content: initialHtml || '<p></p>',
     editorProps: {
+      ...baseOptions.editorProps,
       attributes: {
         role: 'textbox',
         'aria-multiline': 'true',

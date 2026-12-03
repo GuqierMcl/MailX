@@ -78,10 +78,15 @@ fn clean_list(list: &[MailAddress], field: &str) -> Result<Vec<MailAddress>, App
         .collect()
 }
 
-/// Validates client input and returns its canonical form.
-pub(crate) fn normalize(content: DraftContent) -> Result<DraftContent, AppError> {
+/// Validates client input and returns its canonical form. `source_signature_ids`
+/// are the stored signatures whose editor is the HTML source one; their blocks
+/// keep layout when the mode attribute on the block is absent.
+pub(crate) fn normalize(
+    content: DraftContent,
+    source_signature_ids: &std::collections::HashSet<String>,
+) -> Result<DraftContent, AppError> {
     let mut content = normalize_headers(content)?;
-    let body = super::body::normalize(&content.body_html)?;
+    let body = super::body::normalize_with_source_ids(&content.body_html, source_signature_ids)?;
     content.body_html = body.html;
     content.body_text = body.text;
     Ok(content)

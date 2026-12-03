@@ -79,8 +79,8 @@ pub use drafts::signatures::{
     AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
     DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
     MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, MAX_SIGNATURES, SaveSignatureRequest,
-    SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureImage,
-    SignaturesState, StagedSignatureImage,
+    SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
+    SignatureImage, SignaturesState, StagedSignatureImage,
 };
 pub use drafts::templates::{
     AccountTemplateDefault, AccountTemplateMode, ApplyDraftTemplateRequest, DraftTemplateSelection,

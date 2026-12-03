@@ -4,6 +4,23 @@ const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
 const ALLOWED = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
 const DROP_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'SVG', 'MATH', 'NOSCRIPT', 'HEAD', 'TITLE'])
 
+/**
+ * The core's signature profile (core/src/drafts/body.rs and drafts/signature_profile.rs),
+ * approximated for the browser preview. A source signature keeps layout tags, table
+ * attributes and controlled inline styles; a visual one stays inside the composer whitelist.
+ */
+const SIGNATURE_TAGS = new Set([...ALLOWED, 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION', 'COLGROUP', 'COL', 'HR', 'SMALL', 'FONT', 'CENTER', 'BIG', 'SUB', 'SUP', 'PRE'])
+const SIGNATURE_STYLE_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'SPAN', 'TABLE', 'TD', 'TH', 'TR'])
+const SIGNATURE_STYLE_PROPERTIES = new Set([
+  'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
+  'line-height', 'letter-spacing', 'word-spacing', 'text-align', 'text-decoration', 'text-indent',
+  'text-transform', 'white-space', 'word-break', 'overflow-wrap', 'vertical-align', 'width', 'height',
+  'min-width', 'max-width', 'min-height', 'max-height', 'border', 'border-color', 'border-style',
+  'border-width', 'border-collapse', 'border-spacing', 'border-radius', 'table-layout', 'list-style-type',
+  'list-style-position', 'direction', 'display',
+])
+const SIGNATURE_DISPLAY = new Set(['block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell'])
+
 function safeHref(value: string): string | null {
   const href = value.trim()
   if (!/^(https?:\/\/|mailto:)/i.test(href) || Array.from(href).some((character) => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127)) return null
@@ -15,13 +32,130 @@ function safeHref(value: string): string | null {
   }
 }
 
+function signatureProperty(name: string): boolean {
+  return SIGNATURE_STYLE_PROPERTIES.has(name)
+    || name === 'margin' || name.startsWith('margin-')
+    || name === 'padding' || name.startsWith('padding-')
+    || (name.startsWith('border-') && !name.startsWith('border-image'))
+}
+
+/** An approximation of the core's cssparser pass: keep known declarations, drop active or escaping values. */
+function signatureStyle(value: string): string | null {
+  if (value.length > 8 * 1024) return null
+  const kept: string[] = []
+  for (const declaration of value.split(';')) {
+    const colon = declaration.indexOf(':')
+    if (colon < 0) continue
+    const name = declaration.slice(0, colon).trim().toLowerCase()
+    let raw = declaration.slice(colon + 1).trim()
+    if (!name || !raw || raw.length > 200 || !signatureProperty(name)) continue
+    // Mirror the core: the priority is dropped, the value is kept.
+    raw = raw.replace(/\s*!\s*important\s*$/i, '').trim()
+    if (!raw) continue
+    if (/url\(|image-set\(|expression|behavior|-moz-binding|var\(|[\\@<>"]/i.test(raw)) continue
+    if (name === 'display' && !SIGNATURE_DISPLAY.has(raw.toLowerCase())) continue
+    if (name === 'direction' && !/^(ltr|rtl)$/i.test(raw)) continue
+    // Negative lengths on layout properties can move the block over the message.
+    if (name !== 'letter-spacing' && name !== 'word-spacing' && /(^|[\s,(])-\d/.test(raw)) continue
+    kept.push(`${name}:${raw}`)
+  }
+  return kept.length ? kept.join(';') : null
+}
+
+function digits(value: string, min: number, max: number): string | null {
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const number = Number(trimmed)
+  return number >= min && number <= max ? String(number) : null
+}
+
+function signatureDimension(value: string): string | null {
+  const trimmed = value.trim()
+  const percent = /^(\d+)%$/.exec(trimmed)
+  if (percent) return digits(percent[1], 1, 1000) ? `${Number(percent[1])}%` : null
+  const pixels = /^(\d+)(?:px|PX)$/.exec(trimmed)
+  if (pixels) return digits(pixels[1], 1, 4096) ? `${Number(pixels[1])}px` : null
+  return digits(trimmed, 1, 4096)
+}
+
+function signatureColor(value: string): string | null {
+  return value.includes(';') || value.length > 128 ? null : value.trim() || null
+}
+
+function signatureAttribute(tag: string, name: string, value: string): string | null {
+  if (name === 'style') return SIGNATURE_STYLE_TAGS.has(tag) ? signatureStyle(value) : null
+  switch (`${tag}:${name}`) {
+    case 'A:href': return safeHref(value)
+    case 'OL:start': return /^-?\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value.trim())) ? String(Number(value.trim())) : null
+    case 'IMG:src': return value.trim().startsWith('cid:') ? value.trim() : null
+    case 'IMG:alt': return value.slice(0, 256)
+    case 'IMG:width': case 'IMG:height': return signatureDimension(value)
+    case 'TABLE:width': case 'TABLE:height': case 'TD:width': case 'TD:height': case 'TH:width': case 'TH:height': return signatureDimension(value)
+    case 'TABLE:border': return digits(value, 0, 100)
+    case 'TABLE:cellpadding': case 'TABLE:cellspacing': return digits(value, 0, 1000)
+    case 'TABLE:align': case 'TD:align': case 'TH:align': {
+      const align = value.trim().toLowerCase()
+      return ['left', 'center', 'right', 'justify'].includes(align) ? align : null
+    }
+    case 'TD:valign': case 'TH:valign': {
+      const valign = value.trim().toLowerCase()
+      return ['top', 'middle', 'bottom', 'baseline'].includes(valign) ? valign : null
+    }
+    case 'TABLE:bgcolor': case 'TD:bgcolor': case 'TH:bgcolor': case 'FONT:color': return signatureColor(value)
+    case 'TD:colspan': case 'TD:rowspan': case 'TH:colspan': case 'TH:rowspan': return digits(value, 1, 1000)
+    case 'TD:nowrap': case 'TH:nowrap': return 'nowrap'
+    case 'FONT:size': return /^[+-]?\d{1,2}$/.test(value.trim()) ? value.trim() : null
+    case 'FONT:face': return value.trim().slice(0, 128) || null
+    default: return null
+  }
+}
+
+/** Top-level `div[data-mailx-signature]` with a non-empty id: the only element that may carry a signature profile. */
+function signatureBlockId(node: Element): string | null {
+  if (node.tagName !== 'DIV') return null
+  const id = node.getAttribute('data-mailx-signature')?.trim() ?? ''
+  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id) ? id : null
+}
+
 /** Browser-preview approximation only. Production HTML/text are owned by Rust. */
-export function mockDraftBody(html: string): { bodyHtml: string; bodyText: string } {
+export function mockDraftBody(html: string, { sourceSignature = false }: { sourceSignature?: boolean } = {}): { bodyHtml: string; bodyText: string } {
   const template = document.createElement('template')
   template.innerHTML = html
+
+  // A block that declares the HTML-source editor keeps tables and inline styles; a visual block does not.
+  const signatureRoots = new Set<Element>()
+  for (const block of Array.from(template.content.children)) {
+    if (signatureBlockId(block) && block.getAttribute('data-mailx-signature-mode') === 'source') signatureRoots.add(block)
+  }
+  const signatureScopes = new Set<Element>()
+  for (const root of signatureRoots) {
+    signatureScopes.add(root)
+    for (const element of Array.from(root.querySelectorAll('*'))) signatureScopes.add(element)
+  }
+  // A source signature is saved as a bare fragment: the whole body is its signature profile.
+  if (sourceSignature) for (const element of Array.from(template.content.querySelectorAll('*'))) signatureScopes.add(element)
+
   for (const node of Array.from(template.content.querySelectorAll('*'))) {
     if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || DROP_CONTENT.has(node.tagName)) {
       node.remove()
+      continue
+    }
+    if (signatureScopes.has(node)) {
+      const root = signatureRoots.has(node)
+      const kept: [string, string][] = []
+      for (const attribute of Array.from(node.attributes)) {
+        const value = root && attribute.name === 'data-mailx-signature'
+          ? signatureBlockId(node)
+          : root && attribute.name === 'data-mailx-signature-mode'
+            ? (attribute.value === 'source' || attribute.value === 'visual' ? attribute.value : null)
+            : signatureAttribute(node.tagName, attribute.name, attribute.value)
+        if (value !== null) kept.push([attribute.name, value])
+      }
+      for (const attribute of Array.from(node.attributes)) node.removeAttribute(attribute.name)
+      for (const [name, value] of kept) node.setAttribute(name, value)
+      // A signature image must resolve to a staged copy; a remote one leaves no stub behind.
+      if (node.tagName === 'IMG' && !node.getAttribute('src')?.startsWith('cid:')) node.remove()
+      else if (!SIGNATURE_TAGS.has(node.tagName)) node.replaceWith(...node.childNodes)
       continue
     }
     const href = node.tagName === 'A' ? safeHref(node.getAttribute('href') ?? '') : null
@@ -29,8 +163,8 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     const align = BLOCKS.has(node.tagName) ? node.getAttribute('data-align') : null
     const cid = node.tagName === 'IMG' && node.getAttribute('src')?.startsWith('cid:') ? node.getAttribute('src') : null
     const alt = cid ? node.getAttribute('alt') : null
-    const signature = node.tagName === 'DIV' ? node.getAttribute('data-mailx-signature')?.trim() : null
-    const signatureBlock = signature != null && (signature === '' || /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(signature))
+    const signature = signatureBlockId(node)
+    const signatureMode = signature && ['source', 'visual'].includes(node.getAttribute('data-mailx-signature-mode') ?? '') ? node.getAttribute('data-mailx-signature-mode') : null
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
     const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
@@ -46,7 +180,8 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (href) node.setAttribute('href', href)
     if (cid) node.setAttribute('src', cid)
     if (cid && alt) node.setAttribute('alt', alt)
-    if (signatureBlock) node.setAttribute('data-mailx-signature', signature)
+    if (signature) node.setAttribute('data-mailx-signature', signature)
+    if (signatureMode) node.setAttribute('data-mailx-signature-mode', signatureMode)
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
@@ -55,7 +190,7 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
     if (value !== null) node.setAttribute('data-mailx-value', value)
     if (fallback) node.setAttribute('data-fallback', fallback)
     if (filled) node.setAttribute('data-mailx-filled', '')
-    if ((!ALLOWED.has(node.tagName) && !signatureBlock) || (node.tagName === 'SPAN' && !isMailColor(color) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if ((!ALLOWED.has(node.tagName) && !signature) || (node.tagName === 'SPAN' && !isMailColor(color) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }
@@ -75,6 +210,9 @@ export function mockDraftBody(html: string): { bodyHtml: string; bodyText: strin
       const number = Number(parent?.getAttribute('start') ?? 1) + (parent ? Array.from(parent.children).indexOf(node) : 0)
       return `${parent?.tagName === 'OL' ? `${number}. ` : '- '}${inside.replace(/\n$/, '')}\n`
     }
+    // Tables read row by row: cells separated by a space, rows on their own lines.
+    if (node.tagName === 'TD' || node.tagName === 'TH') return inside.trim() ? `${inside.trim()} ` : ''
+    if (node.tagName === 'TR' || node.tagName === 'TABLE') return `${inside.trimEnd()}\n`
     return inside + (BLOCKS.has(node.tagName) ? '\n' : '')
   }
   return { bodyHtml: template.innerHTML, bodyText: text(template.content).replace(/\n$/, '') }

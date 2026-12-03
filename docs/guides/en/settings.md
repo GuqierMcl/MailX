@@ -30,6 +30,20 @@ Under **Settings → General**:
 - **Launch at login**: off by default. When enabled, you can also turn on **Start silently** so MailX starts quietly in the background.
 - **Menu bar icon (macOS)**: click to open the menu. With the menu bar icon enabled, you can also turn on **Hide from Dock while running in the background**. Closing the main window then removes MailX from the Dock and Cmd+Tab. The menu bar shows the configured unread count. Choose **Open MailX** from the menu or launch the app again.
 
+## Email signatures
+
+When you create or edit a signature under **Settings → Sending**, you can pick one of two editing modes:
+
+- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures.
+- **HTML source**: write or paste HTML directly, good for layouts from an online signature generator or copied from another mail app. Tables and common inline styles (colors, fonts, spacing, borders and so on) are kept, so the sent message looks the way you wrote it.
+
+A few things to know about source signatures:
+
+- While writing a message, a source signature is one read-only block: you can delete it as a whole or swap it for another signature, but you can't edit inside it. To change it, edit it in Settings.
+- Switching a source signature back to Visual discards its tables and custom styles, and they can't be recovered once saved. MailX asks you to confirm first.
+- Pictures embedded directly in the code are turned into the signature's inline images when you save. Pictures that point to a web address are not kept; download them and add them to the signature instead.
+- Scripts, hidden content and floating positioning, which are unsafe or could cover the message, are removed automatically.
+
 ## Keyboard shortcuts
 
 When you are not typing in a text box in the main window, press `?` anytime to see every shortcut:

@@ -189,6 +189,7 @@ fn main() {
         SignatureImage,
         StagedSignatureImage,
         Signature,
+        SignatureEditorMode,
         AccountSignatureMode,
         AccountSignatureDefault,
         SignaturesState,
