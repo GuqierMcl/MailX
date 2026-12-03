@@ -973,6 +973,12 @@ pub struct GeneralSettings {
     /// also for files written before the setting existed) or the unified inbox
     /// (now-page.md section 2).
     pub startup_view: StartupView,
+    /// Host-chosen default folder for saving attachments. Ignored by general
+    /// settings patches and only updated through the native folder picker.
+    pub download_directory: Option<String>,
+    /// Prompt with the system save dialog before saving an attachment. When
+    /// false and `download_directory` is set, attachments save directly there.
+    pub ask_download_location: bool,
 }
 
 /// How far back in time each account's folders are synchronized.
@@ -1099,8 +1105,21 @@ impl Default for GeneralSettings {
             silent_start: false,
             single_key_shortcuts: true,
             startup_view: StartupView::Now,
+            download_directory: None,
+            ask_download_location: true,
         }
     }
+}
+
+fn normalize_download_directory(value: Option<String>) -> Option<String> {
+    let path = value?;
+    if path.trim().is_empty() || path.contains('\0') {
+        return None;
+    }
+    if !Path::new(&path).is_absolute() {
+        return None;
+    }
+    Some(path)
 }
 
 fn valid_language(value: &str) -> bool {
@@ -1309,10 +1328,18 @@ impl AppSettings {
                 ..self.mail
             },
             general: if valid_language(&self.general.language) {
-                self.general
+                GeneralSettings {
+                    download_directory: normalize_download_directory(
+                        self.general.download_directory,
+                    ),
+                    ..self.general
+                }
             } else {
                 GeneralSettings {
                     language: GeneralSettings::default().language,
+                    download_directory: normalize_download_directory(
+                        self.general.download_directory,
+                    ),
                     ..self.general
                 }
             },
@@ -1558,9 +1585,15 @@ impl SettingsStore {
     pub fn patch(&self, patch: SettingsPatch) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let settings = AppSettings {
-            general: patch
-                .general
-                .unwrap_or_else(|| state.settings.general.clone()),
+            general: match patch.general {
+                // Only the host's native folder picker may change the download
+                // directory; whatever a patch carries for it is ignored.
+                Some(general) => GeneralSettings {
+                    download_directory: state.settings.general.download_directory.clone(),
+                    ..general
+                },
+                None => state.settings.general.clone(),
+            },
             mail: patch.mail.unwrap_or_else(|| state.settings.mail.clone()),
             appearance: patch
                 .appearance
@@ -1615,6 +1648,45 @@ impl SettingsStore {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.general.close_behavior = close_behavior;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
+    /// Sets or clears the host-selected default attachment download folder.
+    /// This is the only writer of `general.download_directory`; `patch` and
+    /// `update` keep the stored value.
+    pub fn set_download_directory(
+        &self,
+        directory: Option<String>,
+    ) -> Result<SettingsSnapshot, AppError> {
+        let normalized = match directory {
+            Some(raw) => Some(
+                normalize_download_directory(Some(raw))
+                    .ok_or_else(|| AppError::validation("general.downloadDirectory"))?,
+            ),
+            None => None,
+        };
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        let had_directory = settings.general.download_directory.is_some();
+        match normalized {
+            Some(dir) => {
+                settings.general.download_directory = Some(dir);
+                if !had_directory {
+                    settings.general.ask_download_location = false;
+                }
+            }
+            None => {
+                settings.general.download_directory = None;
+                settings.general.ask_download_location = true;
+            }
+        }
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),
@@ -1697,6 +1769,10 @@ impl SettingsStore {
     pub fn update(&self, settings: AppSettings) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let settings = AppSettings {
+            general: GeneralSettings {
+                download_directory: state.settings.general.download_directory.clone(),
+                ..settings.general
+            },
             mcp: state.settings.mcp,
             ai: state.settings.ai.clone(),
             assistant: AssistantSettings {
@@ -1861,10 +1937,17 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         "hideDockInBackground",
                         "silentStart",
                         "singleKeyShortcuts",
+                        "askDownloadLocation",
                     ] {
                         if general.get(key).is_some_and(|value| !value.is_boolean()) {
                             general.remove(key);
                         }
+                    }
+                    if general
+                        .get("downloadDirectory")
+                        .is_some_and(|value| !value.is_null() && !value.is_string())
+                    {
+                        general.remove("downloadDirectory");
                     }
                     if general.get("closeBehavior").is_some_and(|value| {
                         serde_json::from_value::<CloseBehavior>(value.clone()).is_err()

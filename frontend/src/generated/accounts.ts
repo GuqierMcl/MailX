@@ -878,7 +878,17 @@ singleKeyShortcuts: boolean,
  * also for files written before the setting existed) or the unified inbox
  * (now-page.md section 2).
  */
-startupView: StartupView, };
+startupView: StartupView,
+/**
+ * Host-chosen default folder for saving attachments. Ignored by general
+ * settings patches and only updated through the native folder picker.
+ */
+downloadDirectory: string | null,
+/**
+ * Prompt with the system save dialog before saving an attachment. When
+ * false and `download_directory` is set, attachments save directly there.
+ */
+askDownloadLocation: boolean, };
 
 export type SwipeAction = "none" | "read" | "archive" | "delete" | "star" | "summary" | "aiTranslate";
 
