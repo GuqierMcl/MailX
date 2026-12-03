@@ -8,7 +8,8 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
-import { formatListTime } from '@/features/mail/format'
+import { formatFullTime, formatListTime } from '@/features/mail/format'
+import { useMinuteClock } from '@/features/now/visit'
 import { copyStatusText, recipientsPreview, STATE_LABELS } from './outbox-text'
 
 const LIST_DENSITY_STYLES: Record<ListDensity, { listGap: string; row: string }> = {
@@ -105,6 +106,8 @@ type DraftListProps = {
 
 export function DraftList({ drafts, loading, error, accounts, selectedId, listDensity = 'default', mailboxLabel = 'name', onSelect }: DraftListProps) {
   useTranslation(['composer', 'mail'])
+  const minuteNow = useMinuteClock()
+  const now = new Date(minuteNow)
   if (error) return <EmptyShell title={t('composer:list.drafts')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.draftsFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !drafts) return <div className="min-h-0 flex-1" />
   if (!drafts || drafts.length === 0) {
@@ -133,7 +136,7 @@ export function DraftList({ drafts, loading, error, accounts, selectedId, listDe
               {account && <RowAccountMark account={account} mailboxLabel={mailboxLabel} />}
               {draft.origin === 'mcp' && <span className="shrink-0 text-xs text-muted-foreground">{t('composer:draft.createdViaMcp')}</span>}
               {draft.origin === 'ai' && <span className="shrink-0 text-xs text-muted-foreground">{t('composer:draft.createdViaAi')}</span>}
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{formatListTime(draft.updatedAt)}</span>
+              <time dateTime={draft.updatedAt} title={formatFullTime(draft.updatedAt)} className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatListTime(draft.updatedAt, now)}</time>
             </div>
             <span className="w-full truncate text-xs text-foreground/75">{draft.subject || t('composer:list.noSubject')}</span>
             {draft.preview && <span className="line-clamp-1 w-full text-xs text-muted-foreground">{draft.preview}</span>}

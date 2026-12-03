@@ -59,4 +59,18 @@ describe('mail list date groups', () => {
     expect(emailDateGroup('invalid', bounds)).toBe('earlier')
     expect(formatGroupedListTime('invalid', 'earlier', bounds, 'en')).toBe('')
   })
+
+  it('shows relative times within the last hour when now is provided, then falls back to HH:mm', () => {
+    const now = new Date(2026, 10, 23, 12, 30, 0)
+    const bounds = dateGroupBoundaries(now, 'monday')
+    const ago = (seconds: number) => new Date(now.getTime() - seconds * 1000).toISOString()
+
+    expect(formatGroupedListTime(ago(0), 'today', bounds, 'zh-CN', now)).toBe('刚刚')
+    expect(formatGroupedListTime(ago(45), 'today', bounds, 'zh-CN', now)).toBe('刚刚')
+    // Tolerates minor forward clock skew from a sender's server.
+    expect(formatGroupedListTime(ago(-60), 'today', bounds, 'zh-CN', now)).toBe('刚刚')
+    expect(formatGroupedListTime(ago(60), 'today', bounds, 'zh-CN', now)).toBe('1 分钟前')
+    expect(formatGroupedListTime(ago(59 * 60 + 59), 'today', bounds, 'zh-CN', now)).toBe('59 分钟前')
+    expect(formatGroupedListTime(ago(60 * 60), 'today', bounds, 'zh-CN', now)).toBe('11:30')
+  })
 })
