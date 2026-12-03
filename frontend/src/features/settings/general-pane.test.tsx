@@ -123,4 +123,28 @@ describe('general window behavior settings', () => {
     await waitFor(() => expect(askSwitch).toHaveAttribute('aria-disabled', 'true'))
     expect(askSwitch).toBeChecked()
   })
+
+  it('keeps sibling controls enabled while a general setting save is in flight', async () => {
+    const { client } = show({ platform: 'macos' })
+    const releaseSwitch = await screen.findByRole('switch', { name: '后台节能模式' })
+    const menuBarSwitch = screen.getByRole('switch', { name: '在菜单栏显示 MailX' })
+    const languageSelect = screen.getByRole('combobox', { name: '语言' })
+    await waitFor(() => expect(releaseSwitch).not.toHaveAttribute('aria-disabled', 'true'))
+
+    const originalUpdate = client.updateSettings.getMockImplementation()!
+    let releaseSave!: () => void
+    client.updateSettings.mockImplementationOnce(async (patch) => {
+      await new Promise<void>((resolve) => { releaseSave = resolve })
+      return originalUpdate(patch)
+    })
+
+    await userEvent.click(releaseSwitch)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledTimes(1))
+    expect(menuBarSwitch).not.toHaveAttribute('aria-disabled', 'true')
+    expect(languageSelect).not.toBeDisabled()
+    expect(releaseSwitch).not.toHaveAttribute('aria-disabled', 'true')
+
+    releaseSave()
+    await waitFor(() => expect(releaseSwitch).toBeChecked())
+  })
 })

@@ -51,7 +51,7 @@ export function AutostartSettings({ client }: { client: MailxClient }) {
     {known && !status.data.available && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('autostartUnavailable')}</p>}
     <SettingsRow label={t('silentStart')} description={t('silentStartHint')} htmlFor="general.silentStart">
       <Switch id="general.silentStart" checked={settings.data?.settings.general.silentStart ?? false}
-        disabled={!enabled || !status.data?.available || pending || !settings.data || general.isPending}
+        disabled={!enabled || !status.data?.available || pending || !settings.data}
         onCheckedChange={(silentStart) => general.mutate({ silentStart })} />
     </SettingsRow>
     <SettingsSaveError update={general} message={t('autostartSaveFailed')} />

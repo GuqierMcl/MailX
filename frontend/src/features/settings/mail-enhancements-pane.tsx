@@ -26,7 +26,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (
         <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}>
           <Select value={settings.data?.settings.mail[direction] ?? DEFAULT_MAIL_SETTINGS[direction]}
-            items={swipeOptions} disabled={!settings.data || update.isPending}
+            items={swipeOptions} disabled={!settings.data}
             onValueChange={(value) => { if (value) update.mutate({ [direction]: value }) }}>
             <SelectTrigger id={`mail.${direction}`} aria-label={t(direction)} className="w-44"><SelectValue /></SelectTrigger>
             <SelectContent>{SWIPE_ACTIONS.map((action) => (
@@ -39,7 +39,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
     </SettingsGroup>
     <SettingsGroup title={t('syncHistory')}>
       <SettingsRow label={t('syncWindow')} description={t('syncWindowDescription')} htmlFor="mail.syncWindow">
-        <Select value={syncWindow} items={syncWindowItems} disabled={!settings.data || update.isPending}
+        <Select value={syncWindow} items={syncWindowItems} disabled={!settings.data}
           onValueChange={(value) => { if (value) update.mutate({ syncWindow: value as SyncWindow }) }}>
           <SelectTrigger id="mail.syncWindow" aria-label={t('syncWindow')} className="w-40">
             <SelectValue />
@@ -55,19 +55,19 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
     <SettingsGroup title={t('actionItemsDetection')}>
       <SettingsRow label={t('detectActionItems')} description={t('detectActionItemsHint')} htmlFor="mail.detectActionItems">
         <Switch id="mail.detectActionItems" checked={settings.data?.settings.mail.detectActionItems ?? true}
-          disabled={!settings.data || update.isPending}
+          disabled={!settings.data}
           onCheckedChange={(detectActionItems) => update.mutate({ detectActionItems })} />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={t('verificationCodes')}>
       <SettingsRow label={t('autoCopyVerificationCodes')} description={t('autoCopyVerificationCodesHint')} htmlFor="mail.autoCopyVerificationCodes">
         <Switch id="mail.autoCopyVerificationCodes" checked={settings.data?.settings.mail.autoCopyVerificationCodes ?? false}
-          disabled={!settings.data || update.isPending}
+          disabled={!settings.data}
           onCheckedChange={(autoCopyVerificationCodes) => update.mutate({ autoCopyVerificationCodes })} />
       </SettingsRow>
       <SettingsRow label={t('trashVerificationMailAfterCopy')} description={t('trashVerificationMailAfterCopyHint')} htmlFor="mail.trashVerificationMailAfterCopy">
         <Switch id="mail.trashVerificationMailAfterCopy" checked={settings.data?.settings.mail.trashVerificationMailAfterCopy ?? false}
-          disabled={!settings.data || update.isPending}
+          disabled={!settings.data}
           onCheckedChange={(trashVerificationMailAfterCopy) => update.mutate({ trashVerificationMailAfterCopy })} />
       </SettingsRow>
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}
