@@ -97,6 +97,8 @@ fn focus(app: &AppHandle, label: &str) -> tauri::Result<()> {
             return Ok(());
         }
         crate::lifecycle::cancel_releasing(app);
+        #[cfg(target_os = "macos")]
+        crate::tray::foreground(app);
     }
     #[cfg(target_os = "macos")]
     app.show()?;

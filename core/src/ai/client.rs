@@ -35,6 +35,7 @@ const MAX_MODEL_ID_BYTES: usize = 512;
 
 /// Where a request goes and what it signs with.
 pub(crate) struct Endpoint<'a> {
+    pub thinking: Option<&'a super::thinking::RequestedThinking>,
     pub protocol: AiProtocol,
     /// Normalized: no trailing `/`, no query.
     pub base_url: &'a str,
@@ -55,6 +56,7 @@ impl fmt::Debug for Endpoint<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProviderModel {
+    pub reasoning: Option<super::ThinkingCapabilities>,
     pub id: String,
     pub name: Option<String>,
     pub owned_by: Option<String>,
@@ -186,6 +188,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ProviderModel>, ErrorCode> {
             u32::try_from(tokens).ok().filter(|&n| n > 0)
         });
         models.push(ProviderModel {
+            reasoning: super::ThinkingCapabilities::provider(entry),
             id,
             name,
             owned_by,
@@ -233,7 +236,21 @@ async fn chat(
             ("/messages", body)
         }
     };
-    let reply = request(endpoint, Method::POST, suffix, Some(&body), timeout).await?;
+    let proposed = endpoint
+        .thinking
+        .and_then(|thinking| thinking.body(endpoint.protocol, &body));
+    let mut reply = request(
+        endpoint,
+        Method::POST,
+        suffix,
+        Some(proposed.as_ref().unwrap_or(&body)),
+        timeout,
+    )
+    .await?;
+    let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
+    if retry_plain {
+        reply = request(endpoint, Method::POST, suffix, Some(&body), timeout).await?;
+    }
     if reply.status != 200 {
         return Err(status_error(reply.status, true));
     }
@@ -244,6 +261,9 @@ async fn chat(
         AiProtocol::Anthropic => "content",
     };
     if value.get(shape).is_some_and(Value::is_array) {
+        if retry_plain && let Some(thinking) = endpoint.thinking {
+            thinking.remember_rejection();
+        }
         Ok(value)
     } else {
         Err(ErrorCode::AiInvalidResponse)

@@ -977,6 +977,8 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             crate::lifecycle::finish_main_destroy(&app);
         }
         (WindowEvent::Destroyed, WindowKind::Composer(_)) => {
+            #[cfg(target_os = "macos")]
+            crate::tray::refresh(&app);
             if let Some(dropped) = app.try_state::<crate::compose_files::DroppedFiles>() {
                 dropped.forget(&label);
             }

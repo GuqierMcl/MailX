@@ -19,6 +19,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys } from '@/lib/query-client'
 import { AiProviderIcon } from './ai-provider-icon'
 import { AiProviderDialog } from './ai-provider-dialog'
+import { ThinkingSettings } from './thinking-settings'
 import { AssistantGroup } from './assistant-group'
 import { useAiCatalog, useAiState } from './ai-queries'
 import { ModelList } from './ai-model-picker'
@@ -83,6 +84,7 @@ export function AiPane({ client, assistantChat = false }: { client: MailxClient;
       <DefaultModelRow client={client} ai={ai} onPick={(model) => attempt('model', client.aiSetDefaultModel(model))} />
       {failure?.area === 'model' && <ErrorNotice message={t('settings:saveFailedTitle')} detail={failure.text} />}
     </SettingsGroup>
+    <ThinkingSettings client={client} ai={ai} />
     <AssistantGroup client={client} ai={ai} chat={assistantChat} />
     <SettingsDisclosure title={t('settings:aiAdvanced')}
       summary={ai.route.kind === 'proxy' ? t('settings:translationAdvancedProxy', { host: ai.route.host, port: ai.route.port }) : t('settings:translationNetworkDirect')}>

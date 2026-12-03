@@ -555,7 +555,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - `attachment_info(emailId, attachmentId)` → `{ fileName, mimeType, size }`；`attachment_content(emailId, attachmentId)` → 同样的 `info` 加解码后的字节。字节从本地保存的原始邮件取，**不联网**，邮件正文尚未下载时返回 `notFound`。附件 id 沿用详情里列出的 `<emailId>:<部件序号>`，只接受该邮件列出的非内联附件：正文、内联图片、容器部件、其他邮件的 id、格式不对或越界的 id 一律 `notFound`。返回字节前会再核对原始邮件仍是读取时的那一份，已删除或重新同步的邮件不会放出内容。
 - `fileName` 由核心清洗，是单个路径分量：只取最后一段（`/`、`\` 都当分隔符）；`< > : " / \ | ? *`、控制字符以及能让扩展名视觉反转的文字方向控制符变为 `_`；去掉开头结尾的点和空格；Windows 设备名（`CON`、`NUL`、`COM1`……含带扩展名的 `NUL.txt`）前加 `_`；长度不超过 200 字节且在字符边界截断，保留扩展名；没有可用名字时用 `attachment`，并按声明的类型补常见扩展名。`mimeType` 只是发件人的声明，宿主不得据此决定打开或渲染方式，列表界面也不显示它。文本类附件由 MIME 解析器按声明的字符集转成 UTF-8，其他类型是传输解码后的原样字节。
 
-桌面宿主的 `attachments_save`，`{ emailId, attachmentId }` → `'saved' | 'cancelled'`：核心取到字节后由 Rust 弹出系统“另存为”对话框（初始文件名为清洗后的名字），用户确认的路径只在 Rust 内使用，**请求里没有路径**，页面最多只能让用户看到一个保存对话框。写入先写同目录下的临时文件再重命名，失败不留半个文件；目标是符号链接或目录时拒绝，不穿过链接写入。关闭对话框返回 `cancelled`，不算错误。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
+桌面宿主的 `attachments_save` 接受单个附件 `{ emailId, attachmentId }` 或 ZIP 选择 `{ emailId, attachmentIds }`。ZIP 从一份本地原文快照读取非内嵌附件，清洗文件名，重名时添加序号，采用 Stored 格式，所选附件解码后合计上限 20 MiB。两种调用 → `'saved' | 'cancelled'`：核心取到字节后由 Rust 弹出系统“另存为”对话框（初始文件名为清洗后的名字），用户确认的路径只在 Rust 内使用，**请求里没有路径**，页面最多只能让用户看到一个保存对话框。写入先写同目录下的临时文件再重命名，失败不留半个文件；目标是符号链接或目录时拒绝，不穿过链接写入。关闭对话框返回 `cancelled`，不算错误。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
 
 服务器宿主将通过 HTTP 下载提供同一份内容：响应使用 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`，内容类型一律 `application/octet-stream`，文件名用同一个清洗结果；该宿主尚未实现。
 
@@ -1209,7 +1209,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 `mailx://lifecycle` 向 main 推送同形快照；先订阅再读快照，按 revision 丢弃旧结果。closeRequestId 为 null 或当前待处理请求的编号，重复关窗不建立第二个弹窗。过期或重复提交返回 conflict。后台不可用时不能选择 background；能力在保存期间消失也保留窗口。取消不写偏好；勾选记住后选择后台或退出才原子更新 `general.closeBehavior`，并发送既有 settings-changed 事件。保存失败保留弹窗，不隐藏也不退出。
 
-`general.closeBehavior` 为 `ask`（默认）、`background`、`quit`；`general.showMenuBarIcon` 默认 true，仅 macOS 使用。旧文件自动补默认值，已经保存的 `false` 仍保留，设置仅影响下一次关窗。macOS 的 background 依靠 Dock 恢复，无须菜单栏图标；Windows/Linux 需要托盘入口，Linux 还检查 AppIndicator 运行库与当前桌面宿主。运行库加载失败时主窗口仍可使用，`backgroundAvailable` 为 false。已记住 background 但当前不可用时重新询问，保留原偏好，不静默退出。
+`general.closeBehavior` 为 `ask`（默认）、`background`、`quit`；`general.showMenuBarIcon` 默认 true，仅 macOS 使用。旧文件自动补默认值，已经保存的 `false` 仍保留，设置仅影响下一次关窗。macOS 默认通过 Dock 恢复。`general.hideDockInBackground` 默认 false，开启后仅在菜单栏入口可用时隐藏 Dock；Windows/Linux 需要托盘入口，Linux 还检查 AppIndicator 运行库与当前桌面宿主。运行库加载失败时主窗口仍可使用，`backgroundAvailable` 为 false。已记住 background 但当前不可用时重新询问，保留原偏好，不静默退出。
 
 `mailx://desktop-action` 定向发送给主工作台。托盘动作载荷为 `"settings"` 或 `"compose"`，应用菜单跨窗口转发的载荷为 `{ menuCommand: id }`，两者复用同一订阅和 ready 确认。主窗口收到转发后按当前界面状态执行命令，操作不可用时给出提示。托盘的打开窗口、立即同步和退出由 Rust 宿主执行。普通最小化保留平台原生行为，关窗隐藏不暂停收发任务。
 

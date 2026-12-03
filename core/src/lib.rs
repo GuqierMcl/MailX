@@ -37,7 +37,8 @@ pub use accounts::AccountService;
 pub use accounts::types::*;
 pub use ai::{
     AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
-    AiProtocol, AiProviderIcon, AiSettings, AiTestResult,
+    AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
+    ThinkingLevel,
 };
 pub use app::{
     AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
@@ -114,13 +115,13 @@ pub use net::images::ImageFetchError;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
-    AssistantSendMode, AssistantSettings, BadgeSettings, CloseBehavior, ComposeOpenMode,
-    ComposeSettings, FontSize, GeneralSettings, LayoutSettings, LayoutSettingsPatch, ListDensity,
-    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationSettings, NotificationSound,
-    NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings,
-    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
-    WeekStartsOn, mail_body_css,
+    AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
+    ComposeOpenMode, ComposeSettings, FontSize, GeneralSettings, LayoutSettings,
+    LayoutSettingsPatch, ListDensity, MailSettings, MailTheme, MailboxLabel, McpSettings,
+    NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
+    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
+    TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

@@ -195,6 +195,7 @@ async fn model_turn(
     let target = &ready.target;
     let origin = origin(target);
     let endpoint = Endpoint {
+        thinking: target.thinking.as_ref(),
         protocol: target.protocol,
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),

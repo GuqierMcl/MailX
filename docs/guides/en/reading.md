@@ -72,4 +72,4 @@ Automatic copying replaces your current clipboard; within a batch, the newest su
 
 - **Search**: press `/` to search subjects, senders, previews, downloaded message bodies and attachment names on this computer. Unopened older bodies and text inside attachments are not searched.
 - **Remote images**: to protect your privacy, images hosted on external websites ask before loading by default.
-- **Attachments**: click any attachment in a message to save it to your computer.
+- **Attachments**: save individual files, choose **Save ZIP** for all attachments, or use **Select files…** to pack a subset. Each ZIP holds up to 20 MiB of attachment data. Choose the destination in the system save dialog. Under **Settings → Appearance → Reading pane**, choose the full list (default), a compact summary or a list that opens on hover or click.

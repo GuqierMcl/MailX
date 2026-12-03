@@ -1,4 +1,9 @@
 {
+  "attachmentsTotal": "共 {{size}}",
+  "hideFiles": "收起",
+  "showFiles": "查看全部",
+  "chooseAttachments": "选择下载…",
+  "saveZip": "打包下载",
   "calendarBack": "返回搜索",
   "calendarPrevious": "上一页",
   "calendarNext": "下一页",

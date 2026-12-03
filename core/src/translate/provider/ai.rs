@@ -180,6 +180,7 @@ pub(super) async fn translate(
         language_name(request.target).ok_or(ErrorCode::TranslationLanguageUnsupported)?;
     let target: &AiModelTarget = context.ai.ok_or(ErrorCode::TranslationNotConfigured)?;
     let endpoint = Endpoint {
+        thinking: target.thinking.as_ref(),
         protocol: target.protocol,
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),

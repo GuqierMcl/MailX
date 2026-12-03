@@ -90,31 +90,13 @@ pub struct SavedAiConnection {
     pub models: Option<Vec<AiModel>>,
 }
 
-/// What a request needs from a connection, whether saved or about to be.
-struct Target {
-    provider_id: String,
-    protocol: AiProtocol,
-    base_url: String,
-    use_proxy: bool,
-}
-
-impl Target {
-    fn of(connection: &AiConnection) -> Self {
-        Self {
-            provider_id: connection.provider_id.clone(),
-            protocol: connection.protocol,
-            base_url: connection.base_url.clone(),
-            use_proxy: connection.use_proxy,
-        }
-    }
-}
-
 pub struct AiService {
     settings: Arc<SettingsStore>,
     secrets: Arc<dyn SecretStore>,
     cache_directory: PathBuf,
     catalog_url: Url,
     icon_base_url: String,
+    rejected_thinking: crate::ai::thinking::Rejections,
     /// The catalog file, read once and replaced when a refresh writes it.
     catalog_cache: Mutex<Option<Arc<catalog::CatalogData>>>,
     /// One refresh at a time.
@@ -156,6 +138,7 @@ impl AiService {
             cache_directory: data_directory.join(CACHE_DIRECTORY),
             catalog_url: Url::parse(catalog::CATALOG_URL).expect("constant URL"),
             icon_base_url: icons::ICON_BASE_URL.to_owned(),
+            rejected_thinking: Default::default(),
             catalog_cache: Mutex::new(None),
             refresh: tokio::sync::Mutex::new(()),
             failed_icons: Mutex::default(),
@@ -291,8 +274,7 @@ impl AiService {
                 (None, Some(id)) => self.stored_key(id).await?.unwrap_or_default(),
                 (None, None) => String::new(),
             };
-            self.list_models_for(&Target::of(&connection), &key, &ai.route)
-                .await?
+            self.list_models_for(&connection, &key, &ai.route).await?
         } else {
             None
         };
@@ -507,12 +489,13 @@ impl AiService {
     /// provider has no list, not that it has no models.
     async fn list_models_for(
         self: &Arc<Self>,
-        target: &Target,
+        target: &AiConnection,
         key: &str,
         ai_route: &ServiceRoute,
     ) -> Result<Option<Vec<AiModel>>, AppError> {
         let route = self.route(ai_route, target.use_proxy).await?;
         let endpoint = Endpoint {
+            thinking: None,
             protocol: target.protocol,
             base_url: &target.base_url,
             key: Some(key),
@@ -524,12 +507,13 @@ impl AiService {
         else {
             return Ok(None);
         };
-        let provider_id = target.provider_id.clone();
+        let connection = target.clone();
         self.blocking(move |this| {
             let data = this.catalog_data();
             Ok(Some(models::enrich(
+                &connection,
                 listed,
-                catalog_provider(data.as_deref(), &provider_id),
+                catalog_provider(data.as_deref(), &connection.provider_id),
             )))
         })
         .await
@@ -543,8 +527,7 @@ impl AiService {
         match source {
             AiModelSource::Provider => {
                 let (connection, key, route) = self.load(connection_id).await?;
-                self.list_models_for(&Target::of(&connection), &key, &route)
-                    .await
+                self.list_models_for(&connection, &key, &route).await
             }
             AiModelSource::Catalog => {
                 // Browsing presets does not contact the connection or open the secret store.
@@ -557,10 +540,10 @@ impl AiService {
                         .find(|connection| connection.id == id)
                         .ok_or_else(not_configured)?;
                     let data = this.catalog_data();
-                    Ok(Some(models::from_catalog(catalog_provider(
-                        data.as_deref(),
-                        &connection.provider_id,
-                    ))))
+                    Ok(Some(models::from_catalog(
+                        connection,
+                        catalog_provider(data.as_deref(), &connection.provider_id),
+                    )))
                 })
                 .await
             }
@@ -579,6 +562,7 @@ impl AiService {
         let (connection, key, ai_route) = self.load(connection_id).await?;
         let route = self.route(&ai_route, connection.use_proxy).await?;
         let endpoint = Endpoint {
+            thinking: None,
             protocol: connection.protocol,
             base_url: &connection.base_url,
             key: Some(&key),
@@ -607,6 +591,7 @@ impl AiService {
         let (connection, key, ai_route) = self.load(connection_id).await?;
         let route = self.route(&ai_route, connection.use_proxy).await?;
         let endpoint = Endpoint {
+            thinking: None,
             protocol: connection.protocol,
             base_url: &connection.base_url,
             key: Some(&key),
@@ -658,17 +643,31 @@ impl AiService {
     /// Everything a translation call needs. `AiNotConfigured` when no model
     /// is usable.
     pub async fn translation_target(self: &Arc<Self>) -> Result<AiModelTarget, AppError> {
-        let (connection, model, key, ai_route) = self
+        let (connection, model, key, ai_route, thinking) = self
             .blocking(|this| {
-                let ai = this.ai_settings()?;
+                let settings = this.settings.get()?.settings;
+                let ai = &settings.ai;
                 let (model, connection) =
-                    Self::translation_choice(&ai).ok_or_else(not_configured)?;
+                    Self::translation_choice(ai).ok_or_else(not_configured)?;
                 let key = this
                     .secrets
                     .get(&key_secret(&connection.id))?
                     .map(|key| key.expose_secret().to_owned())
                     .unwrap_or_default();
-                Ok((connection.clone(), model.clone(), key, ai.route.clone()))
+                let thinking = crate::ai::thinking::RequestedThinking::resolve(
+                    connection,
+                    model,
+                    settings.translation.reasoning.as_ref(),
+                    crate::ai::ThinkingLevel::None,
+                    this.rejected_thinking.clone(),
+                );
+                Ok((
+                    connection.clone(),
+                    model.clone(),
+                    key,
+                    ai.route.clone(),
+                    thinking,
+                ))
             })
             .await?;
         let route = self.route(&ai_route, connection.use_proxy).await?;
@@ -683,7 +682,8 @@ impl AiService {
             model.output_length,
             key,
             route,
-        ))
+        )
+        .with_thinking(thinking))
     }
 
     // ---------------------------------------------------------- assistant
@@ -747,18 +747,32 @@ impl AiService {
     /// Everything an assistant call needs. `AiNotConfigured` when no model is
     /// usable.
     pub async fn assistant_target(self: &Arc<Self>) -> Result<AiModelTarget, AppError> {
-        let (connection, model, key, ai_route) = self
+        let (connection, model, key, ai_route, thinking) = self
             .blocking(|this| {
-                let ai = this.ai_settings()?;
-                let own = this.settings.get()?.settings.assistant.model;
+                let settings = this.settings.get()?.settings;
+                let ai = &settings.ai;
+                let own = &settings.assistant.model;
                 let (model, connection) =
-                    Self::assistant_choice(&ai, own.as_ref()).ok_or_else(not_configured)?;
+                    Self::assistant_choice(ai, own.as_ref()).ok_or_else(not_configured)?;
                 let key = this
                     .secrets
                     .get(&key_secret(&connection.id))?
                     .map(|key| key.expose_secret().to_owned())
                     .unwrap_or_default();
-                Ok((connection.clone(), model.clone(), key, ai.route.clone()))
+                let thinking = crate::ai::thinking::RequestedThinking::resolve(
+                    connection,
+                    model,
+                    settings.assistant.reasoning.as_ref(),
+                    crate::ai::ThinkingLevel::Default,
+                    this.rejected_thinking.clone(),
+                );
+                Ok((
+                    connection.clone(),
+                    model.clone(),
+                    key,
+                    ai.route.clone(),
+                    thinking,
+                ))
             })
             .await?;
         let route = self.route(&ai_route, connection.use_proxy).await?;
@@ -774,6 +788,7 @@ impl AiService {
             key,
             route,
         )
+        .with_thinking(thinking)
         .with_context_length(model.context_length)
         .with_tool_call(model.tool_call))
     }

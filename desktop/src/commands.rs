@@ -867,9 +867,20 @@ pub(crate) fn web_link(text: &str) -> Option<tauri::Url> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentArgs {
-    email_id: String,
-    attachment_id: String,
+#[serde(untagged)]
+enum AttachmentArgs {
+    Single {
+        #[serde(rename = "emailId")]
+        email_id: String,
+        #[serde(rename = "attachmentId")]
+        attachment_id: String,
+    },
+    Archive {
+        #[serde(rename = "emailId")]
+        email_id: String,
+        #[serde(rename = "attachmentIds")]
+        attachment_ids: Vec<String>,
+    },
 }
 
 /// Shows the system save dialog and writes the attachment where the user says.
@@ -889,9 +900,22 @@ pub(crate) async fn attachments_save(
         let args = args?;
         let core = state.core()?;
         // Reads the local copy; the metadata is checked before any dialog opens.
-        let file = core
-            .attachment_content(args.email_id, args.attachment_id)
-            .await?;
+        let (name, bytes) = match args {
+            AttachmentArgs::Single {
+                email_id,
+                attachment_id,
+            } => {
+                let file = core.attachment_content(email_id, attachment_id).await?;
+                (file.info.file_name, file.bytes)
+            }
+            AttachmentArgs::Archive {
+                email_id,
+                attachment_ids,
+            } => (
+                "attachments.zip".to_owned(),
+                core.attachment_archive(email_id, attachment_ids).await?,
+            ),
+        };
         // The callback form never blocks the event loop; the wait happens on the
         // blocking pool. A dropped sender (the dialog could not open) reads as
         // "cancelled".
@@ -899,8 +923,7 @@ pub(crate) async fn attachments_save(
         app.dialog()
             .file()
             .set_parent(&window)
-            .set_title("保存附件")
-            .set_file_name(&file.info.file_name)
+            .set_file_name(&name)
             .set_can_create_directories(true)
             .save_file(move |path| {
                 let _ = reply.send(path);
@@ -914,7 +937,7 @@ pub(crate) async fn attachments_save(
         let destination = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &file.bytes))
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
         Ok(SaveOutcome::Saved)

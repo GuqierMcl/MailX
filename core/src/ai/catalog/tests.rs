@@ -70,6 +70,7 @@ fn trimming_reduces_models_to_the_fields_mailx_uses() {
             name: "GPT A".into(),
             context: Some(400_000),
             output: Some(128_000),
+            reasoning: Default::default(),
             tool_call: Some(true),
             text: true,
         }

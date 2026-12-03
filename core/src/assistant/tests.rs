@@ -325,6 +325,7 @@ fn model_ref(connection_id: &str, model_id: &str, context: Option<u32>) -> AiMod
         name: model_id.into(),
         context_length: context,
         output_length: None,
+        reasoning: Default::default(),
         tool_call: None,
     }
 }

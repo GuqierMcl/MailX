@@ -106,7 +106,7 @@ EWS 使用共用账号路由、SecretStore、消息缓存和发送队列。协�
 本文的服务商模块针对邮箱。AI 连接只区分两种协议（OpenAI 兼容、Anthropic 兼容），流式客户端与智能体循环里没有按 AI 服务商品牌分支的判断；目录里的服务商 id 只用于名称、图标和默认地址。
 
 - **思考（推理）按协议处理。** OpenAI 兼容读 `delta.reasoning_content` 或字符串形式的 `delta.reasoning`，Anthropic 读 `thinking` / `redacted_thinking` 块。回传规则是“服务器发来什么就原样发回什么，别的不加”：OpenAI 兼容用收到时的同一字段名放回那条助手消息，从没发过思考的服务器收不到这个字段；Anthropic 的思考块连同签名与 `data` 原样放回原位置。只回传给产生它的同一协议、连接、地址与模型。细节见 [AI Runtime](../ai-runtime/README.md) 第 3 节。
-- **没有服务商专属的思考开关。** 请求不带 `thinking`、`reasoning_effort` 等只有部分服务商认识的参数；「此刻」概述同样不发。需要按服务商调整时，先确认无法在协议层解决，再按本文的模块化约定增加中立扩展点并记录验证。
+- **按声明请求思考等级。** 连接自报的能力优先于目录。OpenAI 兼容协议按声明发送开关或强度，DashScope 按服务商 ID 使用 `enable_thinking`。Anthropic 使用小于输出上限的思考预算。带字段的请求遇到 400 或 422 后按原请求重试一次，成功后在本次运行中记住该来源、模型和档位的降级。
 - 真实服务商的实测结果写入[验证指引](../development/validation.md)；自动测试只覆盖协议样例。
 
 ## 7. 连接 TLS 实现

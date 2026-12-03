@@ -9,6 +9,8 @@ pub(crate) mod models;
 pub(crate) mod reasoning;
 pub mod settings;
 pub mod target;
+pub mod thinking;
+pub use thinking::{ModelThinking, ThinkingCapabilities, ThinkingLevel};
 pub(crate) mod validation;
 
 pub use catalog::{AiCatalog, AiCatalogProvider};

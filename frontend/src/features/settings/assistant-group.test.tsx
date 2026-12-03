@@ -45,7 +45,7 @@ describe('AI settings: assistant', () => {
     await setup()
     await screen.findByRole('switch', { name: '启用助手' })
     const headings = [...document.querySelectorAll('legend')].map((legend) => legend.textContent)
-    expect(headings).toEqual(['服务商', '默认模型', '助手'])
+    expect(headings).toEqual(['服务商', '默认模型', '模型思考', '助手'])
   })
 
   it('leaves out the rows only the chat uses when the pane is not given the chat', async () => {

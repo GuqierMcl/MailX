@@ -37,7 +37,7 @@ pub(crate) const CATALOG_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub(crate) const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 /// A cache older than this is reported as stale.
 pub(crate) const STALE_AFTER_SECONDS: i64 = 24 * 60 * 60;
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const MAX_MODELS_PER_PROVIDER: usize = 3000;
 const MAX_PROVIDER_NAME_CHARS: usize = 64;
 const MAX_ETAG_BYTES: usize = 256;
@@ -200,6 +200,8 @@ pub(crate) struct CatalogModel {
     pub context: Option<u32>,
     pub output: Option<u32>,
     pub tool_call: Option<bool>,
+    #[serde(default)]
+    pub reasoning: super::ThinkingCapabilities,
     /// False for models that do not output text (embedding, image, speech).
     /// They are only kept by id, to be left out of lists.
     pub text: bool,
@@ -320,6 +322,9 @@ struct RawModalities {
 #[serde(default)]
 struct RawModel {
     #[serde(deserialize_with = "lenient")]
+    reasoning: Option<bool>,
+    reasoning_options: serde_json::Value,
+    #[serde(deserialize_with = "lenient")]
     id: Option<String>,
     #[serde(deserialize_with = "lenient")]
     name: Option<String>,
@@ -397,6 +402,7 @@ fn trim_model(raw: RawModel) -> Option<CatalogModel> {
             context: None,
             output: None,
             tool_call: None,
+            reasoning: Default::default(),
             text: false,
         });
     }
@@ -410,6 +416,7 @@ fn trim_model(raw: RawModel) -> Option<CatalogModel> {
         context: number(limit.context),
         output: number(limit.output),
         tool_call: raw.tool_call,
+        reasoning: super::ThinkingCapabilities::catalog(raw.reasoning, &raw.reasoning_options),
         text: true,
     })
 }

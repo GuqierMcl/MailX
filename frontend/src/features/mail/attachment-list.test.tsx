@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@/test/render'
+import { act, render, screen, within, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -36,6 +36,29 @@ describe('attachment list', () => {
     expect(screen.getByText('1.2 MB')).toBeInTheDocument()
     expect(screen.queryByText('legacy message must not be shown')).not.toBeInTheDocument()
     expect(client.saveAttachment).toHaveBeenCalledTimes(1)
+  })
+
+  it('archives exactly the selected files and keeps inline parts out of the ZIP action', async () => {
+    const client = testClient()
+    render(<AttachmentList client={client} emailId="mail-1" mode="compact" attachments={[report, notes, { ...notes, id: 'mail-1:4', isInline: true }]} />)
+    expect(screen.queryByText('notes.txt')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '打包下载' }))
+    expect(client.saveAttachmentArchive).toHaveBeenLastCalledWith('mail-1', [report.id, notes.id])
+    await userEvent.click(screen.getByRole('button', { name: '选择下载…' }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'notes.txt' }))
+    const dialog = screen.getByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '打包下载' }))
+    expect(client.saveAttachmentArchive).toHaveBeenLastCalledWith('mail-1', [notes.id])
+    await userEvent.click(screen.getByRole('button', { name: '查看全部' }))
+    expect(await screen.findByRole('button', { name: '保存附件 notes.txt' })).toBeEnabled()
+  })
+
+  it('opens the hover list from its keyboard trigger', async () => {
+    const client = testClient()
+    render(<AttachmentList client={client} emailId="mail-1" mode="hover" attachments={[notes]} />)
+    screen.getByRole('button', { name: '查看全部' }).focus()
+    await userEvent.keyboard('{Enter}')
+    expect(await screen.findByRole('button', { name: '保存附件 notes.txt' })).toBeEnabled()
   })
 
   it('lists name and size without the sender-claimed type', () => {
@@ -106,10 +129,10 @@ describe('attachment list', () => {
     expect(alert).toHaveTextContent('通信中断')
   })
 
-  it('clears the saved note after a moment', async () => {
+  it('clears the saved note after a ZIP download', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     setup()
-    await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
+    await userEvent.click(screen.getByRole('button', { name: '打包下载' }))
     expect(await screen.findByRole('status')).toHaveTextContent('已保存')
     await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
     expect(screen.queryByRole('status')).not.toBeInTheDocument()

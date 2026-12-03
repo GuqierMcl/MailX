@@ -286,10 +286,9 @@ export interface MailxClient {
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
   /** `null` unless the user enabled sender avatars and the sender has one. */
   getAvatar(accountId: string, address: string): Promise<AvatarImage | null>
-  /**
-   * Opens the system save dialog and writes the attachment where the user picks.
-   * No path crosses this boundary: the page only names the attachment.
-   */
+  /** Saves the selected attachments as a ZIP through the system save dialog. */
+  saveAttachmentArchive(emailId: string, attachmentIds: string[]): Promise<'saved' | 'cancelled'>
+  /** Saves one attachment through the system save dialog. */
   saveAttachment(emailId: string, attachmentId: string): Promise<'saved' | 'cancelled'>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
@@ -818,6 +817,7 @@ export function createDesktopClient(): MailxClient {
     controlBackfill: (accountId, action) => call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
     onBackfill: (listener) => subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     getAvatar: (accountId, address) => call<AvatarImage | null>('avatars_get', { accountId, address }),
+    saveAttachmentArchive: (emailId, attachmentIds) => call<'saved' | 'cancelled'>('attachments_save', { emailId, attachmentIds }),
     saveAttachment: (emailId, attachmentId) => call<'saved' | 'cancelled'>('attachments_save', { emailId, attachmentId }),
     clearImageCache: () => call<void>('image_cache_clear'),
     translationStatus: (emailId) => call<TranslationStatus>('translation_status', { emailId }),

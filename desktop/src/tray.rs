@@ -12,11 +12,18 @@ use tauri::{
 
 use crate::{lifecycle, state::DesktopState, window_chrome};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{background, foreground, unread};
+
 const ID: &str = "mailx-tray";
 
 #[derive(Default)]
 pub(crate) struct TrayState {
     menu: Mutex<Option<TrayMenu>>,
+    #[cfg(target_os = "macos")]
+    mac: macos::Status,
     #[cfg(target_os = "linux")]
     host_available: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "linux")]
@@ -139,6 +146,11 @@ fn refresh_on_main(app: &AppHandle) {
         let _ = menu.sync.set_enabled(desktop_ready && !quitting);
         let _ = menu.quit.set_enabled(!quitting);
     }
+    #[cfg(target_os = "macos")]
+    let menu_visible = app
+        .tray_by_id(ID)
+        .is_some_and(|icon| icon.set_visible(wanted).is_ok() && wanted);
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.tray_by_id(ID) {
         let _ = icon.set_visible(wanted);
     }
@@ -159,7 +171,9 @@ fn refresh_on_main(app: &AppHandle) {
     let available = {
         let _ = created;
         true
-    }; // Dock is always retained.
+    }; // The Dock is restored whenever the menu bar cannot provide recovery.
+    #[cfg(target_os = "macos")]
+    macos::apply(app, &state.mac, menu_visible);
     lifecycle::set_background_available(app, available, checked);
 }
 

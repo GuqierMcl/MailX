@@ -30,6 +30,8 @@ struct Inner {
     settings_revision: u64,
     locale: SupportedLocale,
     show_menu_bar_icon: bool,
+    #[cfg(target_os = "macos")]
+    hide_dock: Option<bool>,
     background_available: bool,
     background_checked: bool,
     desktop_ready: bool,
@@ -74,6 +76,8 @@ impl Default for LifecycleState {
             // Keep the native tray hidden until persisted settings load. This
             // avoids briefly showing it for users who explicitly turned it off.
             show_menu_bar_icon: false,
+            #[cfg(target_os = "macos")]
+            hide_dock: None,
             background_available: cfg!(target_os = "macos"),
             background_checked: false,
             desktop_ready: false,
@@ -259,6 +263,8 @@ fn enter_background(app: &AppHandle) -> Result<(), AppError> {
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    #[cfg(target_os = "macos")]
+    crate::tray::background(app);
     // Keep the hidden page alive until it acknowledges its saves. A page still
     // starting up will pick up the same generation in app_get_lifecycle.
     let release = {
@@ -328,6 +334,10 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
         inner.release_ui_in_background = snapshot.settings.general.release_ui_in_background;
         inner.locale = snapshot.effective_locale;
         inner.show_menu_bar_icon = snapshot.settings.general.show_menu_bar_icon;
+        #[cfg(target_os = "macos")]
+        {
+            inner.hide_dock = Some(snapshot.settings.general.hide_dock_in_background);
+        }
         drop(inner);
         crate::tray::refresh(app);
     }
@@ -365,7 +375,14 @@ pub(crate) fn can_recreate_main_window(app: &AppHandle) -> bool {
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn hide_background_dock(app: &AppHandle) -> Option<bool> {
+    app.state::<LifecycleState>().lock().hide_dock
+}
+
 pub(crate) fn set_login_startup_deferred(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::tray::background(app);
     if let Some(state) = app.try_state::<LifecycleState>() {
         state.lock().login_deferred = true;
     }
@@ -574,6 +591,16 @@ pub(crate) fn setup(app: &AppHandle) {
         let state = app.state::<DesktopState>().inner().clone();
         if let Ok(snapshot) = state.settings(|store| store.get()).await {
             settings_changed(&app, &snapshot);
+        } else {
+            // A failed settings read during login must still leave the Dock available.
+            #[cfg(target_os = "macos")]
+            {
+                app.state::<LifecycleState>()
+                    .lock()
+                    .hide_dock
+                    .get_or_insert(false);
+                crate::tray::refresh(&app);
+            }
         }
     });
 }
