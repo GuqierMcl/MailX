@@ -111,8 +111,10 @@ export function AddAccountDialog({ client, open, accounts, onClose, onCreated }:
   const stepNumber = step.kind === 'method' ? 1 : step.kind === 'profile' ? 3 : 2
   const selectedMethod = step.kind === 'method' && step.selected && filterProviders([step.selected], providerQuery).length > 0
     ? step.selected : null
-  const color = colorChoice !== undefined ? colorChoice
-    : step.kind !== 'method' && (step.method.id === null || step.method.connectionKind === 'ews') ? nextAccountColor(accounts) : null
+  const autoColor = step.kind !== 'method' && (
+    accounts.length > 0 || step.method.id === null || step.method.connectionKind === 'ews'
+  )
+  const color = colorChoice !== undefined ? colorChoice : autoColor ? nextAccountColor(accounts) : null
 
   const showConnection = (method: MailProvider, resume?: AccountDraft, error?: ClientFailure, way: 'forward' | 'back' = 'forward') => {
     setDirection(way)

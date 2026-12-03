@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import type { Account, SenderIdentity } from '@/generated/accounts'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { isValidSenderAddress, resolveSenderIdentity } from '@/lib/sender-identities'
 
 /** The sending address a draft uses: `senderAddress` `null` is the account's primary address. */
@@ -44,13 +45,14 @@ function senderOptions(accounts: Account[], identities: SenderIdentity[] | undef
 }
 
 function Avatar({ account }: { account: Account }) {
-  return <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-5 text-[10px]" />
+  return <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />
 }
 
-/** Avatar, account name, then the sending address in small muted text; the address gives way first. */
+/** Vertical color bar, avatar, account name, then the sending address in small muted text; the address gives way first. */
 function AccountLine({ account, address }: { account: Account; address: string }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
+      <AccountBar color={account.color} className="h-3.5 w-[2px]" />
       <Avatar account={account} />
       {/* The name never shrinks while the address can: the address truncates and then disappears first.
           The cap (row minus the avatar) lets the name itself truncate once it is all that is left. */}
@@ -136,6 +138,7 @@ export function SenderPicker({ accounts, identities, value, current, wildcard, o
             <SelectItem key={group.options[0].key} value={group.options[0].key} className="py-1.5 pr-8">
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="flex min-w-0 items-center gap-2">
+                  <AccountBar color={group.account.color} className="h-3.5 w-[2px]" />
                   <Avatar account={group.account} />
                   <span className="truncate text-sm">{group.account.displayName}</span>
                 </span>
@@ -147,6 +150,7 @@ export function SenderPicker({ accounts, identities, value, current, wildcard, o
             // An account with aliases: its name heads the group and each address is a row of its own.
             <SelectGroup key={group.account.id}>
               <SelectLabel className="flex min-w-0 items-center gap-2 text-sm text-foreground">
+                <AccountBar color={group.account.color} className="h-3.5 w-[2.5px]" />
                 <Avatar account={group.account} />
                 <span className="truncate">{group.account.displayName}</span>
               </SelectLabel>

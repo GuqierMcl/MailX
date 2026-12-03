@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/spinner'
 import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
+import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 
@@ -61,6 +62,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   ]
   const MAILBOX_LABEL_OPTIONS: { value: MailboxLabel; label: string }[] = [
     { value: 'name', label: t('settings:mailboxLabelName') },
+    { value: 'bar', label: t('settings:mailboxLabelBar') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
   ]
   const THREAD_ORDER_OPTIONS: { value: ThreadOrder; label: string }[] = [
@@ -477,11 +479,14 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
             <div
               key={index}
               className={cn(
-                'flex items-center gap-2.5 rounded-lg px-2',
+                'relative flex items-center gap-2.5 rounded-lg px-2',
                 density.row,
                 index === 0 && 'bg-(--settings-card) shadow-[0_1px_2px_rgb(0_0_0/0.03)] ring-1 ring-foreground/[0.05] dark:shadow-none',
               )}
             >
+              {mailboxLabel === 'bar' && (
+                <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
+              )}
               <span className="flex w-2 shrink-0 justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
               </span>
@@ -489,7 +494,7 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
                 {row.initial}
                 {mailboxLabel === 'icon' && (
                   <span
-                    className="absolute -right-0.5 -bottom-0.5 flex size-3 items-center justify-center rounded-full text-[7px] font-semibold text-white ring-2 ring-(--settings-card)"
+                    className="absolute -right-0.5 -bottom-0.5 flex size-[14px] items-center justify-center rounded-full text-[7px] font-semibold text-white ring-2 ring-(--settings-card)"
                     style={{ backgroundColor: row.mailboxColor }}
                   >
                     {row.mailbox.slice(0, 1)}
@@ -497,10 +502,10 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
                 )}
               </span>
               <div className={cn('flex min-w-0 flex-1 flex-col', density.contentGap)}>
-                <div className="flex items-baseline gap-1.5">
+                <div className="flex items-center gap-1.5">
                   <span className="truncate font-medium text-foreground">{row.sender}</span>
                   {mailboxLabel === 'name' && (
-                    <span className="truncate text-[11px] text-muted-foreground">· {row.mailbox}</span>
+                    <AccountTag name={row.mailbox} color={row.mailboxColor} variant="inline" className="shrink-0 text-[11px]" />
                   )}
                   <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>

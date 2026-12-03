@@ -1,5 +1,8 @@
 import { t } from '@/i18n'
+import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { accountColorStyle } from '@/features/accounts/account-color'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { canArchive } from '@/features/mail/use-archive-email'
 import { MailRowCard } from '../mail-row-card'
 import { StatButton, ViewAllUnread } from './inbox-view'
@@ -37,17 +40,25 @@ export const inboxModule: NowModule = {
                   type="button"
                   onClick={() => actions.onSelectMailbox({ kind: 'folder', folder })}
                   aria-label={t('now:accountUnreadLabel', { account: account.displayName, count })}
-                  className="flex max-w-44 items-center gap-1.5 rounded-full bg-muted/40 py-1 pr-2.5 pl-1.5 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  style={accountColorStyle(account.color)}
+                  className={cn(
+                    'flex max-w-44 items-center gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                    account.color
+                      ? 'account-tag-pill hover:brightness-95 dark:hover:brightness-110'
+                      : 'bg-muted/40 text-muted-foreground hover:bg-foreground/8 hover:text-foreground',
+                  )}
                 >
+                  <AccountBar color={account.color} className="ml-0.5 h-3 w-[2px]" />
                   <AccountAvatar
                     displayName={account.displayName}
                     color={account.color}
                     providerId={account.providerId}
                     useProviderIcon={account.useProviderIcon}
-                    className="size-4 text-[9px]"
+                    showColorRing={false}
+                    className="size-[16px] text-[9px]"
                   />
                   <span className="truncate">{account.displayName}</span>
-                  <span className="shrink-0 font-semibold tabular-nums text-foreground">{count}</span>
+                  <span className={cn('shrink-0 font-semibold tabular-nums', !account.color && 'text-foreground')}>{count}</span>
                 </button>
               ))}
             </div>
@@ -55,23 +66,30 @@ export const inboxModule: NowModule = {
         </div>
         {rows.length > 0 && (
           <ul className="flex flex-col">
-            {rows.map((email) => (
-              <li key={email.id}>
-                <MailRowCard
-                  email={email}
-                  language={language}
-                  now={minute}
-                  isNew={Date.parse(email.receivedAt) > sinceTime}
-                  onOpen={actions.onOpenEmail}
-                  quickActions={mailActions && !email.localOnly ? {
-                    busy: mailActions.busy.has(email.id),
-                    onMarkRead: () => void mailActions.markRead(email),
-                    onToggleStar: () => void mailActions.toggleStar(email),
-                    onArchive: canArchive(email, folders) ? () => void mailActions.archive(email) : undefined,
-                  } : undefined}
-                />
-              </li>
-            ))}
+            {rows.map((email) => {
+              const owner = accountUnread.length > 1
+                ? accountUnread.find((item) => item.account.id === email.accountId)?.account
+                : undefined
+              return (
+                <li key={email.id}>
+                  <MailRowCard
+                    email={email}
+                    language={language}
+                    now={minute}
+                    accountColor={owner?.color}
+                    accountName={owner?.displayName}
+                    isNew={Date.parse(email.receivedAt) > sinceTime}
+                    onOpen={actions.onOpenEmail}
+                    quickActions={mailActions && !email.localOnly ? {
+                      busy: mailActions.busy.has(email.id),
+                      onMarkRead: () => void mailActions.markRead(email),
+                      onToggleStar: () => void mailActions.toggleStar(email),
+                      onArchive: canArchive(email, folders) ? () => void mailActions.archive(email) : undefined,
+                    } : undefined}
+                  />
+                </li>
+              )
+            })}
           </ul>
         )}
         {unread > UNREAD_ROWS && <ViewAllUnread unread={unread} onOpenUnread={actions.onOpenUnread} />}

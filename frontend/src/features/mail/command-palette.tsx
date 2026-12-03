@@ -43,6 +43,7 @@ import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import type { EmailTranslation } from './translation/use-email-translation'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { folderLabel, type Mailbox } from './mailbox'
 import { DateSearchCalendar } from './date-search-calendar'
@@ -84,7 +85,7 @@ export type CommandPaletteProps = {
   translation?: EmailTranslation | null
 }
 
-type Entry = { id: string; title: string; keywords?: string; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
+type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
 
 const matches = (text: string, entry: Pick<Entry, 'title' | 'keywords'>) => {
   const haystack = `${entry.title} ${entry.keywords ?? ''}`.toLowerCase()
@@ -194,6 +195,7 @@ function PaletteBody({
         id: `jump:${folder.id}`,
         title: `${account?.displayName ?? ''} · ${folderLabel(folder)}`,
         keywords: `${folder.name} ${account?.emailAddress ?? ''}`,
+        color: account?.color ?? null,
         icon: folder.role === 'inbox' ? InboxIcon : Folder01Icon,
         run: () => onSelectMailbox({ kind: 'folder', folder }),
       }
@@ -253,6 +255,7 @@ function PaletteBody({
 
   const entryItem = (entry: Entry) => (
     <CommandItem key={entry.id} value={entry.id} onSelect={entry.keepOpen ? entry.run : act(entry.run)}>
+      {entry.color && <AccountBar color={entry.color} className="h-3.5 w-[2px]" />}
       <HugeiconsIcon icon={entry.icon} strokeWidth={2} />
       <span className="truncate">{entry.title}</span>
     </CommandItem>
@@ -301,14 +304,18 @@ function PaletteBody({
         )}
         {mails.length > 0 && (
           <CommandGroup heading={t('mail:messagesInScope', { scope })}>
-            {mails.map((email) => (
-              <CommandItem key={email.id} value={`mail:${email.id}`} disabled={results.isPlaceholderData} onSelect={act(() => onOpenEmail(email, primary))}>
-                <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
-                <span className="w-24 shrink-0 truncate font-medium">{displayName(email.from)}</span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">{email.subject || t('mail:noSubject')}</span>
-                <span className="shrink-0 text-muted-foreground">{formatListTime(email.receivedAt)}</span>
-              </CommandItem>
-            ))}
+            {mails.map((email) => {
+              const emailAccount = accounts.length > 1 ? accounts.find((item) => item.id === email.accountId) : undefined
+              return (
+                <CommandItem key={email.id} value={`mail:${email.id}`} disabled={results.isPlaceholderData} onSelect={act(() => onOpenEmail(email, primary))}>
+                  {emailAccount?.color && <AccountBar color={emailAccount.color} title={emailAccount.displayName} className="h-3.5 w-[2px]" />}
+                  <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
+                  <span className="w-24 shrink-0 truncate font-medium">{displayName(email.from)}</span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{email.subject || t('mail:noSubject')}</span>
+                  <span className="shrink-0 text-muted-foreground">{formatListTime(email.receivedAt)}</span>
+                </CommandItem>
+              )
+            })}
           </CommandGroup>
         )}
         {/* With nothing typed the short command list comes first; the folder list can be long. */}

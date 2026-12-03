@@ -413,6 +413,26 @@ fn mailbox_label_persists_and_a_document_without_it_loads_as_name() {
         MailboxLabel::Icon
     );
 
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                mailbox_label: MailboxLabel::Bar,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let bar_text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(bar_text.contains("\"mailboxLabel\": \"bar\""));
+    let restored_bar = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        restored_bar.settings.appearance.mailbox_label,
+        MailboxLabel::Bar
+    );
+
     fs::write(
         directory.path().join(SETTINGS_FILE_NAME),
         r#"{ "appearance": { "theme": "dark" } }"#,

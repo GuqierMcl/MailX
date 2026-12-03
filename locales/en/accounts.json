@@ -218,7 +218,7 @@
   "senderHidden": "Don’t list it as a sender when writing",
   "senderSave": "Save",
   "identificationColor": "Identification color",
-  "identificationColorHint": "Helps distinguish mailboxes in the sidebar and account list.",
+  "identificationColorHint": "Helps distinguish mailboxes across the message list, sidebar, and composer.",
   "useProviderIcon": "Use provider icon",
   "useProviderIconHint": "Turn off to use the account’s initial and identification color.",
   "otherProvider": "Other email",

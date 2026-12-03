@@ -29,6 +29,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountBar } from '@/features/accounts/account-mark'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
@@ -547,7 +548,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                   if (!event.canceled && source && target) moveRecipient(source.row, source.index, target.row)
                 }}
               >
-                <div className="flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
+                <div className="relative flex items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)]">
+                  {account?.color && (
+                    <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-4 w-[3px] -translate-y-1/2" />
+                  )}
                   <span id="composer-from-label" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                   <div className="-ml-2 flex min-w-0 flex-1 flex-col items-start gap-0.5">
                     <SenderPicker accounts={accounts} identities={identities} value={{ accountId: fields.accountId, senderAddress: fields.senderAddress }}
@@ -586,11 +590,14 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 data-slot="composer-header-summary"
                 aria-label={t('composer:header.expand', { summary })}
                 onClick={() => focusRow('to')}
-                className="flex w-full min-w-0 items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)] text-left outline-none transition-colors hover:bg-muted/30 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/30 motion-reduce:transition-none"
+                className="relative flex w-full min-w-0 items-center gap-2 rounded-lg py-1 pl-2 pr-[calc(var(--composer-actions,0px)+0.5rem)] text-left outline-none transition-colors hover:bg-muted/30 focus-visible:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/30 motion-reduce:transition-none"
               >
+                {account?.color && (
+                  <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-4 w-[3px] -translate-y-1/2" />
+                )}
                 <span aria-hidden="true" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                 <span aria-hidden="true" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-                  {account && <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-5 text-[10px]" />}
+                  {account && <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />}
                   <span className="max-w-[45%] shrink-0 truncate">{account?.displayName}</span>
                   <span className="shrink-0 text-muted-foreground">→</span>
                   <span className="min-w-0 truncate">{summaryRecipients(recipients)}</span>

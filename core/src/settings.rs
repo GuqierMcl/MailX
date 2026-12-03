@@ -102,9 +102,11 @@ pub enum PreviewLines {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum MailboxLabel {
-    /// The account's display name after the sender.
+    /// The account's display name after the sender, paired with a colored vertical bar.
     #[default]
     Name,
+    /// A vertical color bar on the leading edge of the row.
+    Bar,
     /// A small account badge on the sender avatar.
     Icon,
 }

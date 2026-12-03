@@ -218,7 +218,7 @@
   "senderHidden": "写信时不在发件人里列出",
   "senderSave": "保存",
   "identificationColor": "标识颜色",
-  "identificationColorHint": "在侧边栏和账号列表中区分不同邮箱。",
+  "identificationColorHint": "在邮件列表、侧边栏和写信窗口中区分不同邮箱。",
   "useProviderIcon": "使用服务商图标",
   "useProviderIconHint": "关闭后使用账号名称首字母和标识颜色。",
   "otherProvider": "其他邮箱",

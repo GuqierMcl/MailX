@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { t } from '@/i18n'
 import type { Account, EmailSummary, Folder } from '@/generated/accounts'
-import { AccountAvatar } from '@/features/accounts/account-avatar'
+import { AccountTag } from '@/features/accounts/account-mark'
 import { displayName } from '@/features/mail/format'
 import { folderLabel } from '@/features/mail/mailbox'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
@@ -62,10 +62,7 @@ function FolderRef({ env, id, label, block }: RefProps & { env: ChatEnv }) {
         <HugeiconsIcon icon={ROLE_ICONS[folder.role]} aria-hidden strokeWidth={2} className="size-5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
         {account && (
-          <span className="flex min-w-0 shrink items-center gap-1.5 text-xs text-muted-foreground">
-            <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-4 text-[9px]" />
-            <span className="truncate">{account.displayName}</span>
-          </span>
+          <AccountTag variant="inline" name={account.displayName} color={account.color} title={account.emailAddress} className="max-w-36 shrink-0" />
         )}
         {folder.countsKnown && unread > 0 && <span className="shrink-0 text-xs text-muted-foreground tabular-nums" title={t('ai:chat.folderUnread', { count: unread })}>{unread}</span>}
       </button>

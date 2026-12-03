@@ -1320,6 +1320,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
+                mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
               />
             ) : activeMailbox.kind === 'outbox' ? (
@@ -1330,6 +1331,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
+                mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
               />
             ) : (
@@ -1345,6 +1347,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
               title={contactView ? contactView.name ?? contactView.address : baseTitle}
+              account={accounts.find((account) => account.id === selectedAccountId) ?? null}
               accountName={accounts.find((account) => account.id === selectedAccountId)?.displayName}
               contact={contactView ? { name: contactView.name, address: contactView.address, backTitle: baseTitle, onBack: leaveContact } : undefined}
               initialScrollTop={contactView ? undefined : restoreScroll}

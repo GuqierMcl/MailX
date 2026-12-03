@@ -13,6 +13,7 @@ import type { Account, AccountSyncState } from '@/generated/accounts'
 import { t } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from './account-avatar'
+import { AccountBar } from './account-mark'
 import { accountProblem, type AccountProblem } from './account-status'
 import { providerOf } from './providers'
 
@@ -103,9 +104,12 @@ function SortableAccountRow({ account, index, active, problem, disabled, reorder
     plugins: controlledSorting,
   })
   return (
-    <SidebarMenuItem ref={ref} className="group/account flex shrink-0 items-center gap-0.5 rounded-lg bg-sidebar data-[dragging=true]:z-10 data-[dragging=true]:shadow-md" data-dragging={isDragging}>
+    <SidebarMenuItem ref={ref} className="group/account flex shrink-0 items-center gap-1 rounded-lg bg-sidebar data-[dragging=true]:z-10 data-[dragging=true]:shadow-md" data-dragging={isDragging}>
+      <span aria-hidden className="flex w-1 shrink-0 items-center justify-center">
+        <AccountBar color={account.color} className="h-5 w-[3px]" />
+      </span>
       <SidebarMenuButton type="button" size="lg" disabled={disabled} isActive={active} title={`${account.emailAddress} · ${providerOf(account.providerId).name}`} onClick={() => onSelect(account.id)} className="rounded-lg">
-        <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-5 text-[10px]" />
+        <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
           <span className="truncate">{account.displayName}</span>
           <span className="truncate font-normal opacity-70">{account.emailAddress}</span>
