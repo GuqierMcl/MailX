@@ -3220,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-desktop"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-bridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mailx-core",
  "mailx-mcp-server",
@@ -3331,7 +3331,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-server"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "getrandom 0.3.4",
  "mailx-core",
