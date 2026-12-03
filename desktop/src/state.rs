@@ -30,6 +30,7 @@ struct Inner {
     initialization_in_flight: AtomicBool,
     /// Called each time the core becomes ready (also after a retry).
     ready_hooks: Mutex<Vec<ReadyHook>>,
+    attachment_reveals: crate::attachment_save::RevealStore,
 }
 
 type ReadyHook = Arc<dyn Fn() + Send + Sync>;
@@ -57,7 +58,16 @@ impl DesktopState {
             startup: Mutex::new(StartupStatus::Initializing { revision: 1 }),
             initialization_in_flight: AtomicBool::new(false),
             ready_hooks: Mutex::new(Vec::new()),
+            attachment_reveals: crate::attachment_save::RevealStore::default(),
         }))
+    }
+
+    pub(crate) fn register_attachment_reveal(&self, path: PathBuf) -> String {
+        self.0.attachment_reveals.register(path)
+    }
+
+    pub(crate) fn resolve_attachment_reveal(&self, token: &str) -> Option<PathBuf> {
+        self.0.attachment_reveals.resolve(token)
     }
 
     /// Registers work to run whenever the core becomes ready, for services

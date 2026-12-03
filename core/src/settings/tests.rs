@@ -500,7 +500,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
-                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now" },
+                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
                 "appearance": {
                     "theme": "system",
@@ -2805,12 +2805,22 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
     assert!(!patched.settings.general.ask_download_location);
 
     // Validation rejects relative, empty, or NUL-containing paths.
-    assert!(store.set_download_directory(Some("relative/path".into())).is_err());
+    assert!(
+        store
+            .set_download_directory(Some("relative/path".into()))
+            .is_err()
+    );
     assert!(store.set_download_directory(Some("   ".into())).is_err());
-    assert!(store.set_download_directory(Some(format!("{first_path}\0bad"))).is_err());
+    assert!(
+        store
+            .set_download_directory(Some(format!("{first_path}\0bad")))
+            .is_err()
+    );
 
     // First host pick stores the folder and turns off per-file prompting.
-    let picked = store.set_download_directory(Some(first_path.clone())).unwrap();
+    let picked = store
+        .set_download_directory(Some(first_path.clone()))
+        .unwrap();
     assert_eq!(
         picked.settings.general.download_directory.as_deref(),
         Some(first_path.as_str())
@@ -2835,7 +2845,9 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
     assert!(ask_again.settings.general.ask_download_location);
 
     // Replacing an existing folder preserves the current prompting preference.
-    let replaced = store.set_download_directory(Some(second_path.clone())).unwrap();
+    let replaced = store
+        .set_download_directory(Some(second_path.clone()))
+        .unwrap();
     assert_eq!(
         replaced.settings.general.download_directory.as_deref(),
         Some(second_path.as_str())
@@ -2843,7 +2855,10 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
     assert!(replaced.settings.general.ask_download_location);
 
     // Reloading from disk keeps both values.
-    let reopened = SettingsStore::open(directory.path()).unwrap().get().unwrap();
+    let reopened = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
     assert_eq!(
         reopened.settings.general.download_directory.as_deref(),
         Some(second_path.as_str())
@@ -2866,8 +2881,15 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
             }
         }
     });
-    fs::write(directory.path().join(SETTINGS_FILE_NAME), corrupt.to_string()).unwrap();
-    let recovered = SettingsStore::open(directory.path()).unwrap().get().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        corrupt.to_string(),
+    )
+    .unwrap();
+    let recovered = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
     assert!(!recovered.recovered);
     assert_eq!(recovered.settings.general.language, "en");
     assert_eq!(recovered.settings.general.download_directory, None);

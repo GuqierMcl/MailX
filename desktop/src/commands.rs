@@ -874,25 +874,39 @@ enum AttachmentArgs {
         email_id: String,
         #[serde(rename = "attachmentId")]
         attachment_id: String,
+        #[serde(default)]
+        prompt: bool,
     },
     Archive {
         #[serde(rename = "emailId")]
         email_id: String,
         #[serde(rename = "attachmentIds")]
         attachment_ids: Vec<String>,
+        #[serde(default)]
+        prompt: bool,
     },
 }
 
-/// Shows the system save dialog and writes the attachment where the user says.
-/// The request carries no path, so a compromised page can only ask the user.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentRevealArgs {
+    token: String,
+}
+
+/// Saves one attachment or ZIP archive to either the host-configured default
+/// download folder or a destination chosen in the native save dialog.
+/// The request carries no path, so a compromised page can never pick arbitrary
+/// filesystem targets.
 #[tauri::command]
 pub(crate) async fn attachments_save(
     window: WebviewWindow,
     app: tauri::AppHandle,
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
-    use crate::attachment_save::{SaveOutcome, write_atomically};
+) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
+    use crate::attachment_save::{
+        AttachmentSaveOutcome, usable_directory, write_atomically, write_unique_in_dir,
+    };
     use tauri_plugin_dialog::DialogExt;
     let args = authorize(&window, "attachments_save")
         .and_then(|_| parse::<AttachmentArgs>(request.body()));
@@ -900,47 +914,132 @@ pub(crate) async fn attachments_save(
         let args = args?;
         let core = state.core()?;
         // Reads the local copy; the metadata is checked before any dialog opens.
-        let (name, bytes) = match args {
+        let (name, bytes, force_prompt) = match args {
             AttachmentArgs::Single {
                 email_id,
                 attachment_id,
+                prompt,
             } => {
                 let file = core.attachment_content(email_id, attachment_id).await?;
-                (file.info.file_name, file.bytes)
+                (file.info.file_name, file.bytes, prompt)
             }
             AttachmentArgs::Archive {
                 email_id,
                 attachment_ids,
+                prompt,
             } => (
                 "attachments.zip".to_owned(),
                 core.attachment_archive(email_id, attachment_ids).await?,
+                prompt,
             ),
         };
+        let (configured_dir, ask_location) = state
+            .settings(|store| store.get())
+            .await
+            .map(|snapshot| {
+                (
+                    snapshot.settings.general.download_directory,
+                    snapshot.settings.general.ask_download_location,
+                )
+            })
+            .unwrap_or((None, true));
+        let usable_dir = usable_directory(configured_dir.as_deref());
+        let mut fallback_from_missing_directory = false;
+        if !force_prompt && !ask_location && configured_dir.is_some() {
+            if let Some(dir) = usable_dir.clone() {
+                let direct_name = name.clone();
+                let direct_bytes = bytes.clone();
+                let saved = tauri::async_runtime::spawn_blocking(move || {
+                    write_unique_in_dir(&dir, &direct_name, &direct_bytes)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                match saved {
+                    Ok(destination) => {
+                        let token = state.register_attachment_reveal(destination);
+                        return Ok(AttachmentSaveOutcome::Saved {
+                            reveal_token: Some(token),
+                            used_default_directory: true,
+                            fallback_from_missing_directory: false,
+                        });
+                    }
+                    Err(_) => {
+                        fallback_from_missing_directory = true;
+                    }
+                }
+            } else {
+                fallback_from_missing_directory = true;
+            }
+        }
         // The callback form never blocks the event loop; the wait happens on the
         // blocking pool. A dropped sender (the dialog could not open) reads as
         // "cancelled".
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        app.dialog()
+        let mut dialog = app
+            .dialog()
             .file()
             .set_parent(&window)
             .set_file_name(&name)
-            .set_can_create_directories(true)
-            .save_file(move |path| {
-                let _ = reply.send(path);
-            });
+            .set_can_create_directories(true);
+        if let Some(dir) = usable_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file(move |path| {
+            let _ = reply.send(path);
+        });
         let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
-            return Ok(SaveOutcome::Cancelled);
+            return Ok(AttachmentSaveOutcome::Cancelled);
         };
         let destination = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let saved_path = destination.clone();
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        Ok(SaveOutcome::Saved)
+        let token = state.register_attachment_reveal(saved_path);
+        Ok(AttachmentSaveOutcome::Saved {
+            reveal_token: Some(token),
+            used_default_directory: false,
+            fallback_from_missing_directory,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Reveals a recently saved attachment in the system file manager using an
+/// opaque token registered by `attachments_save`. Never opens or executes it.
+#[tauri::command]
+pub(crate) async fn attachments_reveal(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "attachments_reveal")
+        .and_then(|_| parse::<AttachmentRevealArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let path = state
+            .resolve_attachment_reveal(&args.token)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let exists = tokio::task::spawn_blocking({
+            let check = path.clone();
+            move || std::fs::symlink_metadata(&check).is_ok()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if !exists {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
     }
     .await;
     Ok(respond(result))
@@ -1534,6 +1633,94 @@ pub(crate) async fn settings_update(
         }
         Err(error) => Err(error),
     }))
+}
+
+/// Opens the native folder picker and stores the selected default download
+/// folder in settings. Returns `None` when the user cancels the dialog.
+#[tauri::command]
+pub(crate) async fn settings_pick_download_directory(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<Option<SettingsSnapshot>>, ()> {
+    use crate::attachment_save::usable_directory;
+    use tauri_plugin_dialog::DialogExt;
+    let result = async {
+        authorize(&window, "settings_pick_download_directory")?;
+        let current_dir = state
+            .settings(|store| store.get())
+            .await
+            .ok()
+            .and_then(|snapshot| {
+                usable_directory(snapshot.settings.general.download_directory.as_deref())
+            });
+        let initial_dir = current_dir.or_else(|| {
+            app.path()
+                .download_dir()
+                .ok()
+                .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
+        });
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_can_create_directories(true);
+        if let Some(dir) = initial_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.pick_folder(move |path| {
+            let _ = reply.send(path);
+        });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let path = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let is_dir = tokio::task::spawn_blocking({
+            let check = path.clone();
+            move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if !is_dir {
+            return Err(AppError::new(ErrorCode::StorageUnavailable));
+        }
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
+            .to_owned();
+        let snapshot = state
+            .settings(move |store| store.set_download_directory(Some(path_text)))
+            .await?;
+        emit_settings_changed(&app, &snapshot);
+        Ok(Some(snapshot))
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Clears the default download folder and restores per-file save prompts.
+#[tauri::command]
+pub(crate) async fn settings_clear_download_directory(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<ApiResult<SettingsSnapshot>, ()> {
+    let result = async {
+        authorize(&window, "settings_clear_download_directory")?;
+        let snapshot = state
+            .settings(|store| store.set_download_directory(None))
+            .await?;
+        emit_settings_changed(&app, &snapshot);
+        Ok(snapshot)
+    }
+    .await;
+    Ok(respond(result))
 }
 
 pub(crate) fn emit_settings_changed(app: &tauri::AppHandle, snapshot: &SettingsSnapshot) {

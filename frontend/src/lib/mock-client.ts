@@ -142,7 +142,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -1288,8 +1288,19 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return () => { backfillListeners.delete(listener) }
     },
     getAvatar: async () => null,
-    saveAttachmentArchive: async () => 'saved' as const,
-    saveAttachment: async () => 'saved' as const,
+    saveAttachmentArchive: async (_emailId, _attachmentIds, options) => ({
+      status: 'saved' as const,
+      revealToken: 'mock-reveal-archive',
+      usedDefaultDirectory: Boolean(!options?.prompt && settings.settings.general.downloadDirectory && !settings.settings.general.askDownloadLocation),
+      fallbackFromMissingDirectory: false,
+    }),
+    saveAttachment: async (_emailId, _attachmentId, options) => ({
+      status: 'saved' as const,
+      revealToken: 'mock-reveal-file',
+      usedDefaultDirectory: Boolean(!options?.prompt && settings.settings.general.downloadDirectory && !settings.settings.general.askDownloadLocation),
+      fallbackFromMissingDirectory: false,
+    }),
+    revealSavedAttachment: async () => undefined,
     clearImageCache: async () => undefined,
     translationStatus: async (emailId) => translationStatusOf(emailId),
     async translateEmail(emailId, targetLanguage) {
@@ -2045,7 +2056,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const appearance = next.appearance ?? settings.settings.appearance
       const interfaceFont = parseFontFamilies(appearance.interfaceFont).join(', ')
       const mailFont = parseFontFamilies(appearance.mailFont).join(', ')
-      const general = next.general ?? settings.settings.general
+      const general = next.general
+        ? { ...next.general, downloadDirectory: settings.settings.general.downloadDirectory }
+        : settings.settings.general
       const layout = { ...settings.settings.layout, ...next.layout }
       if (layout.readingMode !== 'split' && layout.readingMode !== 'single') {
         throw new MailxClientError({ code: 'validation', field: 'layout.readingMode', message: '配置参数无效。' })
@@ -2055,7 +2068,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       layout.accountOrder = order
       settings = { revision: settings.revision + 1,
         effectiveLocale: general.language === 'system' ? systemLocale() : general.language,
-        settings: { ...settings.settings, ...next, layout, appearance: { ...appearance, interfaceFont, mailFont } }, stored: true, recovered: false }
+        settings: { ...settings.settings, ...next, general, layout, appearance: { ...appearance, interfaceFont, mailFont } }, stored: true, recovered: false }
       settings.settings.assistant = { ...settings.settings.assistant, consented: null }
       try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
       window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
@@ -2063,6 +2076,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       // Browser tabs share a preview store, just as WebViews share the host store.
       return navigator.locks ? navigator.locks.request('mailx.mock.settings', save) : save()
+    },
+    async pickDownloadDirectory() {
+      readStoredSettings()
+      const hadDirectory = Boolean(settings.settings.general.downloadDirectory)
+      settings = {
+        ...settings,
+        revision: settings.revision + 1,
+        settings: {
+          ...settings.settings,
+          general: {
+            ...settings.settings.general,
+            downloadDirectory: '/Users/preview/Downloads/MailX',
+            askDownloadLocation: hadDirectory ? settings.settings.general.askDownloadLocation : false,
+          },
+        },
+        stored: true,
+        recovered: false,
+      }
+      try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+      window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      return structuredClone(settings)
+    },
+    async clearDownloadDirectory() {
+      readStoredSettings()
+      settings = {
+        ...settings,
+        revision: settings.revision + 1,
+        settings: {
+          ...settings.settings,
+          general: {
+            ...settings.settings.general,
+            downloadDirectory: null,
+            askDownloadLocation: true,
+          },
+        },
+        stored: true,
+        recovered: false,
+      }
+      try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
+      window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))
+      return structuredClone(settings)
     },
   }
   return client
