@@ -6,7 +6,7 @@ labels: ["enhancement"]
 
 **Language:** please write in English or Chinese. / 可使用中英文填写。
 
-> Check the [roadmap](https://github.com/GuqierMcl/MailX/blob/main/docs/roadmap/README.md) and existing issues first to avoid duplicates. Do not paste real email addresses, credentials or real mail content. / 提交前请先查看[路线图](https://github.com/GuqierMcl/MailX/blob/main/docs/roadmap/README.md)和已有 Issue，避免重复。请勿粘贴真实邮箱地址、凭证或真实邮件内容。
+> Check existing issues first to avoid duplicates. Do not paste real email addresses, credentials or real mail content. / 提交前请先查看已有 Issue，避免重复。请勿粘贴真实邮箱地址、凭证或真实邮件内容。
 
 ## Problem / 想解决的问题
 

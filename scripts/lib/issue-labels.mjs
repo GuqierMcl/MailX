@@ -51,7 +51,7 @@ const TEMPLATE_NOISE_LINES = [
   /^\s*\*\*Language:\*\*.*$/i,
   /^\s*>\s*\*\*Do not paste\*\*.*$/i,
   /^\s*>\s*Do not report security vulnerabilities here.*$/i,
-  /^\s*>\s*Check the \[roadmap\].*$/i,
+  /^\s*>\s*Check (?:the \[roadmap\]|existing issues first).*$/i,
   /^\s*##\s+(What happened|Steps to reproduce|Expected behaviour|Environment|Additional context|Problem|Proposed solution|Alternatives considered)\b.*$/i,
 ];
 
