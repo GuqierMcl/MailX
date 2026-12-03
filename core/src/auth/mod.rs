@@ -748,6 +748,20 @@ fn now() -> u64 {
         .as_secs()
 }
 
+const REJECTION_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+
+struct InFlightSlot {
+    owner: Arc<TokenManager>,
+    target: TokenTarget,
+}
+impl Drop for InFlightSlot {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.owner.in_flight.lock() {
+            slot.remove(&self.target);
+        }
+    }
+}
+
 type RefreshFuture = futures_util::future::Shared<
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<SecretValue, OAuthError>> + Send>>,
 >;
@@ -767,6 +781,7 @@ pub(crate) struct TokenManager {
     reauthorization: std::sync::atomic::AtomicBool,
     pending_persistence: std::sync::atomic::AtomicBool,
     admission_closed: std::sync::atomic::AtomicBool,
+    last_rejection_refresh: std::sync::Mutex<Option<Instant>>,
 }
 impl std::fmt::Debug for TokenManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -794,6 +809,7 @@ impl TokenManager {
             reauthorization: std::sync::atomic::AtomicBool::new(false),
             pending_persistence: std::sync::atomic::AtomicBool::new(false),
             admission_closed: std::sync::atomic::AtomicBool::new(false),
+            last_rejection_refresh: std::sync::Mutex::new(None),
         })
     }
     /// The reviewed provider entry whose rejection hook applies to this grant.
@@ -850,11 +866,42 @@ impl TokenManager {
     }
     /// A mail server rejected `token` although it has not expired locally
     /// (early revocation, rotation or a shorter server-side lifetime). Forget
-    /// it so the next resolution refreshes instead of replaying the bearer.
-    /// Only the rejected value is removed; a concurrently refreshed token stays.
-    pub(crate) fn reject_access_token(&self, token: &SecretValue) {
-        if let Ok(mut cached) = self.cached.write() {
-            cached.retain(|_, tokens| tokens.access_token.expose_secret() != token.expose_secret());
+    /// it so the next resolution refreshes instead of replaying the bearer,
+    /// bounded by a short cooldown so repeated transient server rejections do
+    /// not storm the token endpoint. Returns whether resolving again may
+    /// yield a different token.
+    pub(crate) fn reject_access_token(&self, token: &SecretValue) -> bool {
+        if !self.is_valid() || self.needs_reauthorization() {
+            return false;
+        }
+        let Ok(mut cached) = self.cached.write() else {
+            return false;
+        };
+        let matches_cached = cached
+            .values()
+            .any(|tokens| tokens.access_token.expose_secret() == token.expose_secret());
+        if !matches_cached {
+            // Already evicted or concurrently replaced with a newer token;
+            // another resolution can reuse or fetch that newer token without
+            // tripping the rejection-refresh cooldown.
+            return true;
+        }
+        let Ok(mut last) = self.last_rejection_refresh.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        if last.is_some_and(|prev| now.saturating_duration_since(prev) < REJECTION_REFRESH_COOLDOWN)
+        {
+            return false;
+        }
+        *last = Some(now);
+        cached.retain(|_, tokens| tokens.access_token.expose_secret() != token.expose_secret());
+        true
+    }
+    #[cfg(test)]
+    pub(crate) fn clear_rejection_cooldown(&self) {
+        if let Ok(mut last) = self.last_rejection_refresh.lock() {
+            *last = None;
         }
     }
     pub(crate) fn is_valid(&self) -> bool {
@@ -1031,34 +1078,37 @@ impl TokenManager {
                     image_proxy_dns: route.image_proxy_dns,
                 };
                 let requested_target = target.clone();
-                let future: RefreshFuture =
-                    (Box::pin(async move { owned.refresh_owned(&route, requested_target).await })
-                        as std::pin::Pin<
-                            Box<
-                                dyn std::future::Future<Output = Result<SecretValue, OAuthError>>
-                                    + Send,
-                            >,
-                        >)
-                        .shared();
+                let future: RefreshFuture = (Box::pin(async move {
+                    let in_flight = InFlightSlot {
+                        owner: Arc::clone(&owned),
+                        target: requested_target.clone(),
+                    };
+                    let result = owned.refresh_owned(&route, requested_target).await;
+                    if matches!(
+                        result,
+                        Err(OAuthError::ReauthenticationRequired | OAuthError::AuthorizationDenied)
+                    ) {
+                        owned
+                            .reauthorization
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    drop(in_flight);
+                    result
+                })
+                    as std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<Output = Result<SecretValue, OAuthError>>
+                                + Send,
+                        >,
+                    >)
+                    .shared();
                 slot.insert(target.clone(), future.clone());
                 self.active_refreshes
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let task_future = future.clone();
                 let owner = Arc::clone(self);
-                let completed_target = target.clone();
                 tokio::spawn(async move {
-                    let result = task_future.await;
-                    if matches!(
-                        result,
-                        Err(OAuthError::ReauthenticationRequired | OAuthError::AuthorizationDenied)
-                    ) {
-                        owner
-                            .reauthorization
-                            .store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    if let Ok(mut slot) = owner.in_flight.lock() {
-                        slot.remove(&completed_target);
-                    }
+                    let _ = task_future.await;
                     owner
                         .active_refreshes
                         .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);

@@ -67,6 +67,9 @@ pub(crate) enum RoundEnd {
     Done(WriteBackReport),
     /// Try again after the backoff for this many failures in a row.
     Retry(WriteBackReport),
+    /// IMAP refused an OAuth login while the grant itself has not reported
+    /// reauthorization required; retried with bounded backoff before stopping.
+    OAuthRejected(WriteBackReport),
     /// Nothing can be done until the account changes (login rejected, trust
     /// lost, account gone).
     Blocked,
@@ -326,6 +329,10 @@ fn failed_round(error: ImapError, waiting: usize) -> RoundEnd {
     match error {
         ImapError::ProviderPolicy => RoundEnd::ProviderPolicy,
         ImapError::Authentication(_) | ImapError::SignInRequired => RoundEnd::Blocked,
+        ImapError::OAuthRejected => RoundEnd::OAuthRejected(WriteBackReport {
+            waiting,
+            ..WriteBackReport::default()
+        }),
         _ => RoundEnd::Retry(WriteBackReport {
             waiting,
             ..WriteBackReport::default()

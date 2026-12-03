@@ -1181,3 +1181,157 @@ async fn imap_policy_rejection_is_a_provider_policy_error_without_refresh() {
         "fresh-access"
     );
 }
+
+#[tokio::test]
+async fn imap_persistent_rejection_returns_oauth_rejected_and_keeps_grant_valid() {
+    let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
+    let (token_port, refresh) = refresh_server("replacement-access").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap = listener.local_addr().unwrap().port();
+    let server_tls = tls.server.clone();
+    let server = tokio::spawn(async move {
+        for token in ["revoked-access", "replacement-access", "replacement-access"] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let stream = tokio_rustls::TlsAcceptor::from(server_tls.clone())
+                .accept(stream)
+                .await
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            stream.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let tag = line.split_whitespace().next().unwrap().to_owned();
+            stream.get_mut().write_all(b"+ \r\n").await.unwrap();
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                STANDARD.decode(line.trim()).unwrap(),
+                format!("user=lin\x01auth=Bearer {token}\x01\x01").as_bytes()
+            );
+            stream
+                .get_mut()
+                .write_all(
+                    format!("{tag} BAD User is authenticated but not connected.\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let manager = revoked_manager(token_port, imap, 1);
+    let login = crate::imap::ImapLogin {
+        host: "localhost".into(),
+        port: imap,
+        tls: crate::TlsMode::Implicit,
+        username: "lin".into(),
+        credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
+    };
+    let error = crate::imap::test_network_session(&NetRoute::default(), &login, tls.client.clone())
+        .await
+        .err()
+        .expect("refused login must fail");
+    assert_eq!(error, crate::imap::ImapError::OAuthRejected);
+    assert!(!manager.needs_reauthorization());
+    assert!(manager.is_valid());
+    assert_eq!(
+        manager.cached_token().unwrap().expose_secret(),
+        "replacement-access"
+    );
+    assert!(
+        refresh
+            .await
+            .unwrap()
+            .contains("refresh_token=still-valid-refresh")
+    );
+
+    // An immediate second connection within the cooldown window reuses the
+    // cached token without hitting the token endpoint again.
+    let second_error =
+        crate::imap::test_network_session(&NetRoute::default(), &login, tls.client.clone())
+            .await
+            .err()
+            .expect("refused login must fail");
+    assert_eq!(second_error, crate::imap::ImapError::OAuthRejected);
+    assert!(!manager.needs_reauthorization());
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn imap_invalid_grant_refresh_returns_signin_required_and_marks_reauthorization() {
+    let tls = crate::net::test_support::TestTls::for_names(&["localhost"]);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token_port = listener.local_addr().unwrap().port();
+    let token_server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        let mut len = 0;
+        loop {
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_lowercase().strip_prefix("content-length: ") {
+                len = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; len];
+        stream.read_exact(&mut body).await.unwrap();
+        let response = r#"{"error":"invalid_grant"}"#;
+        stream
+            .get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+
+    let imap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let imap = imap_listener.local_addr().unwrap().port();
+    let server_tls = tls.server.clone();
+    let imap_server = tokio::spawn(async move {
+        let (stream, _) = imap_listener.accept().await.unwrap();
+        let stream = tokio_rustls::TlsAcceptor::from(server_tls)
+            .accept(stream)
+            .await
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        stream.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        let tag = line.split_whitespace().next().unwrap().to_owned();
+        stream.get_mut().write_all(b"+ \r\n").await.unwrap();
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        stream
+            .get_mut()
+            .write_all(format!("{tag} NO [AUTHENTICATIONFAILED] expired\r\n").as_bytes())
+            .await
+            .unwrap();
+    });
+
+    let manager = revoked_manager(token_port, imap, 1);
+    let login = crate::imap::ImapLogin {
+        host: "localhost".into(),
+        port: imap,
+        tls: crate::TlsMode::Implicit,
+        username: "lin".into(),
+        credential: ProtocolCredential::ManagedOAuth2(manager.clone()),
+        trusted_certificate: None,
+    };
+    let error = crate::imap::test_network_session(&NetRoute::default(), &login, tls.client.clone())
+        .await
+        .err()
+        .expect("revoked grant must fail");
+    assert_eq!(error, crate::imap::ImapError::SignInRequired);
+    assert!(manager.needs_reauthorization());
+    token_server.await.unwrap();
+    imap_server.await.unwrap();
+}

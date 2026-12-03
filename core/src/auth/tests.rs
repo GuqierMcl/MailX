@@ -1389,6 +1389,79 @@ async fn rejected_access_token_is_forgotten_and_the_next_resolution_refreshes() 
     assert!(!credential::ProtocolCredential::Password(SecretValue::new("p".into())).reject());
 }
 
+#[tokio::test]
+async fn rejection_cooldown_suppresses_immediate_re_refresh_and_inflight_clears_before_return() {
+    use crate::secrets::test_support::MemorySecrets;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_for_server = hits.clone();
+    let server_task = tokio::spawn(async move {
+        for next in ["access-1", "access-2"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            hits_for_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf)
+                .await
+                .unwrap();
+            let body =
+                format!(r#"{{"access_token":"{next}","token_type":"Bearer","expires_in":3600}}"#);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut stream, reply.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let mut manager = TokenManager::new(
+        registration(port),
+        Arc::new(MemorySecrets::default()),
+        "cooldown-grant".into(),
+    )
+    .unwrap();
+    manager
+        .restore(TokenSet {
+            access_token: SecretValue::new("initial".into()),
+            refresh_token: Some(SecretValue::new("refresh".into())),
+            expires_at: now() + 3600,
+            target: Some(TokenTarget::new(None, vec!["mail".into()])),
+            scopes: vec!["mail".into()],
+        })
+        .unwrap();
+    let manager = Arc::new(manager);
+
+    // First rejection evicts and refreshes immediately; in_flight must be
+    // cleared before access_token returns so the next refresh does not reuse
+    // the finished Shared future.
+    assert!(manager.reject_access_token(&SecretValue::new("initial".into())));
+    let first = manager.access_token(&NetRoute::default()).await.unwrap();
+    assert_eq!(first.expose_secret(), "access-1");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Rejecting a stale token while a newer one is cached stays true without
+    // consuming or resetting the cooldown, and keeps the newer token cached.
+    assert!(manager.reject_access_token(&SecretValue::new("stale-token".into())));
+    assert_eq!(manager.cached_token().unwrap().expose_secret(), "access-1");
+
+    // Rejecting the freshly issued token within cooldown keeps it cached and
+    // skips another refresh.
+    assert!(!manager.reject_access_token(&first));
+    assert_eq!(manager.cached_token().unwrap().expose_secret(), "access-1");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // After the cooldown passes, rejection evicts and triggers a fresh refresh.
+    manager.clear_rejection_cooldown();
+    assert!(manager.reject_access_token(&first));
+    assert!(manager.cached_token().is_none());
+    let second = manager.access_token(&NetRoute::default()).await.unwrap();
+    assert_eq!(second.expose_secret(), "access-2");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    server_task.await.unwrap();
+}
+
 /// Reads identity from the `id_token` only, as providers whose access tokens
 /// the client must not parse require.
 struct IdTokenIdentity;

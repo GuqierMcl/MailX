@@ -744,6 +744,17 @@ async fn authenticated_connection(
                 Err(outcome) => Err(outcome),
             }
         }
+        Err(SmtpOutcome::Permanent(PreDataFailure {
+            reason: FailureReason::AuthRejected,
+            code,
+            text,
+            ..
+        })) if resolved.credential.is_oauth() => Err(SmtpOutcome::Permanent(PreDataFailure {
+            reason: FailureReason::SignInRequired,
+            code,
+            text,
+            certificate: None,
+        })),
         Err(outcome) => Err(outcome),
     }
 }

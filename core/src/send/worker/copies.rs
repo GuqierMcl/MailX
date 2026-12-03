@@ -57,6 +57,7 @@ impl From<ImapError> for Failure {
             ImapError::Authentication(_) | ImapError::SignInRequired => {
                 Self::Permanent("authentication")
             }
+            ImapError::OAuthRejected => Self::Transient("protocol"),
             ImapError::Rejected | ImapError::ProviderPolicy => Self::Permanent("serverRejected"),
             ImapError::Unsupported(_) => Self::Permanent("protocol"),
             ImapError::TooLarge => Self::Permanent("messageTooLarge"),

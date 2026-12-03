@@ -315,6 +315,97 @@ async fn credential_failures_disable_idle() {
     spare_server.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn transient_oauth_rejections_back_off_before_disabling_idle() {
+    let (recovered, recovered_server) = session(IDLE_CAPS, |mut peer| async move {
+        peer.examine().await;
+        let tag = peer.enter_idle().await;
+        peer.leave_idle(&tag).await;
+        peer.logout().await;
+    })
+    .await;
+    let recovered = Arc::new(Mutex::new(Some(recovered)));
+    let attempts = Arc::new(AtomicU32::new(0));
+    let health = Arc::new(watch::channel(IdleHealth::Starting).0);
+    let control = Arc::new(IdleControl::default());
+    let context = WatchContext {
+        health: health.clone(),
+        sync_wake: Arc::new(SyncWake::default()),
+        control: control.clone(),
+        timing: Timing::default(),
+    };
+    let counter = attempts.clone();
+    let recovered_slot = recovered.clone();
+    let mut watcher = tokio::spawn(watch(
+        move || {
+            let attempt = counter.fetch_add(1, Ordering::SeqCst);
+            let session = if attempt >= 2 {
+                recovered_slot.lock().unwrap().take()
+            } else {
+                None
+            };
+            async move {
+                match session {
+                    Some(session) => Ok(session),
+                    None => Err(ConnectFailure::Imap(ImapError::OAuthRejected)),
+                }
+            }
+        },
+        context,
+    ));
+    pass(Duration::from_secs(30)).await;
+    assert_eq!(*health.borrow(), IdleHealth::Live);
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    control.stop.notify_one();
+    (&mut watcher).await.unwrap();
+    recovered_server.await.unwrap();
+
+    // Exhausting the bounded OAuth rejection budget disables IDLE cleanly.
+    let persistent_attempts = Arc::new(AtomicU32::new(0));
+    let persistent_health = Arc::new(watch::channel(IdleHealth::Starting).0);
+    let persistent_context = WatchContext {
+        health: persistent_health.clone(),
+        sync_wake: Arc::new(SyncWake::default()),
+        control: Arc::new(IdleControl::default()),
+        timing: Timing::default(),
+    };
+    let persistent_counter = persistent_attempts.clone();
+    watch(
+        move || {
+            persistent_counter.fetch_add(1, Ordering::SeqCst);
+            async { Err(ConnectFailure::Imap(ImapError::OAuthRejected)) }
+        },
+        persistent_context,
+    )
+    .await;
+    assert_eq!(*persistent_health.borrow(), IdleHealth::Disabled);
+    assert_eq!(
+        persistent_attempts.load(Ordering::SeqCst),
+        crate::sync::manager::MAX_OAUTH_REJECTION_RETRIES + 1
+    );
+
+    // Genuine SignInRequired still disables IDLE on the very first attempt.
+    let signin_attempts = Arc::new(AtomicU32::new(0));
+    let signin_health = Arc::new(watch::channel(IdleHealth::Starting).0);
+    let signin_context = WatchContext {
+        health: signin_health.clone(),
+        sync_wake: Arc::new(SyncWake::default()),
+        control: Arc::new(IdleControl::default()),
+        timing: Timing::default(),
+    };
+    let signin_counter = signin_attempts.clone();
+    watch(
+        move || {
+            signin_counter.fetch_add(1, Ordering::SeqCst);
+            async { Err(ConnectFailure::Imap(ImapError::SignInRequired)) }
+        },
+        signin_context,
+    )
+    .await;
+    assert_eq!(*signin_health.borrow(), IdleHealth::Disabled);
+    assert_eq!(signin_attempts.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn sleep_detector_ignores_normal_drift_and_clock_steps_back() {
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);

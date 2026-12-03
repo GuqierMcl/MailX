@@ -143,6 +143,7 @@ fn job_target(job: &BackfillFolderJob) -> SyncTarget {
 fn failure_code_from_error(error: SyncError) -> Option<SyncFailureCode> {
     match manager::from_sync_error(error) {
         Outcome::Blocked(f) | Outcome::Transient(f) | Outcome::Partial(f) => Some(f.code),
+        Outcome::OAuthRejected => Some(SyncFailureCode::Protocol),
         Outcome::Synced | Outcome::Gone => None,
     }
 }
