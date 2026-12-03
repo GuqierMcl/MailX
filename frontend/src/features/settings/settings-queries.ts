@@ -70,7 +70,29 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
-export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now' }, false)
+export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
+
+export function usePickDownloadDirectory(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    scope: { id: 'settings-general' },
+    mutationFn: () => client.pickDownloadDirectory(),
+    onSuccess: (snapshot) => {
+      if (snapshot) acceptSettingsSnapshot(queryClient, snapshot)
+    },
+  })
+}
+
+export function useClearDownloadDirectory(client: MailxClient) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    scope: { id: 'settings-general' },
+    mutationFn: () => client.clearDownloadDirectory(),
+    onSuccess: (snapshot) => {
+      acceptSettingsSnapshot(queryClient, snapshot)
+    },
+  })
+}
 
 /** How long layout changes wait for a quieter moment before being written. */
 export const LAYOUT_SAVE_DELAY_MS = 500

@@ -35,7 +35,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox' }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { general: { language: 'zh-CN', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
   const settingsSnapshot = () => ({ settings: preferences, effectiveLocale: preferences.general.language === 'en' ? 'en' as const : 'zh-CN' as const, revision: settingsRevision, stored: true, recovered: false })
@@ -102,8 +102,19 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     controlBackfill: vi.fn<MailxClient['controlBackfill']>().mockResolvedValue([]),
     onBackfill: vi.fn<MailxClient['onBackfill']>().mockReturnValue(() => undefined),
     getAvatar: vi.fn<MailxClient['getAvatar']>().mockResolvedValue(null),
-    saveAttachmentArchive: vi.fn<MailxClient['saveAttachmentArchive']>().mockResolvedValue('saved'),
-    saveAttachment: vi.fn<MailxClient['saveAttachment']>().mockResolvedValue('saved'),
+    saveAttachmentArchive: vi.fn<MailxClient['saveAttachmentArchive']>().mockResolvedValue({
+      status: 'saved',
+      revealToken: 'reveal-archive-1',
+      usedDefaultDirectory: false,
+      fallbackFromMissingDirectory: false,
+    }),
+    saveAttachment: vi.fn<MailxClient['saveAttachment']>().mockResolvedValue({
+      status: 'saved',
+      revealToken: 'reveal-file-1',
+      usedDefaultDirectory: false,
+      fallbackFromMissingDirectory: false,
+    }),
+    revealSavedAttachment: vi.fn<MailxClient['revealSavedAttachment']>().mockResolvedValue(undefined),
     clearImageCache: vi.fn<MailxClient['clearImageCache']>().mockResolvedValue(undefined),
     translationStatus: vi.fn<MailxClient['translationStatus']>().mockImplementation(async (emailId) => ({ emailId, targetLanguage: 'en', detectedLanguage: null, detectionReliable: false, suggested: false, autoTranslate: false, translation: null })),
     translateEmail: vi.fn<MailxClient['translateEmail']>().mockRejectedValue(new Error('not configured')),
@@ -158,7 +169,41 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     addActionItemNative: vi.fn<MailxClient['addActionItemNative']>().mockResolvedValue('unsupported'),
     openCalendarPrivacySettings: vi.fn<MailxClient['openCalendarPrivacySettings']>().mockResolvedValue(undefined),
     getSettings: vi.fn<MailxClient['getSettings']>().mockImplementation(async () => settingsSnapshot()),
-    updateSettings: vi.fn<MailxClient['updateSettings']>().mockImplementation(async (patch) => { preferences = { ...preferences, ...patch, layout: { ...preferences.layout, ...patch.layout } }; settingsRevision += 1; return settingsSnapshot() }),
+    updateSettings: vi.fn<MailxClient['updateSettings']>().mockImplementation(async (patch) => {
+      preferences = {
+        ...preferences,
+        ...patch,
+        general: patch.general ? { ...patch.general, downloadDirectory: preferences.general.downloadDirectory } : preferences.general,
+        layout: { ...preferences.layout, ...patch.layout },
+      }
+      settingsRevision += 1
+      return settingsSnapshot()
+    }),
+    pickDownloadDirectory: vi.fn<MailxClient['pickDownloadDirectory']>().mockImplementation(async () => {
+      const hadDirectory = Boolean(preferences.general.downloadDirectory)
+      preferences = {
+        ...preferences,
+        general: {
+          ...preferences.general,
+          downloadDirectory: '/Users/test/Downloads',
+          askDownloadLocation: hadDirectory ? preferences.general.askDownloadLocation : false,
+        },
+      }
+      settingsRevision += 1
+      return settingsSnapshot()
+    }),
+    clearDownloadDirectory: vi.fn<MailxClient['clearDownloadDirectory']>().mockImplementation(async () => {
+      preferences = {
+        ...preferences,
+        general: {
+          ...preferences.general,
+          downloadDirectory: null,
+          askDownloadLocation: true,
+        },
+      }
+      settingsRevision += 1
+      return settingsSnapshot()
+    }),
     onSettingsChanged: vi.fn<MailxClient['onSettingsChanged']>().mockImplementation(async () => () => undefined),
     testNotification: vi.fn<MailxClient['testNotification']>().mockResolvedValue(undefined),
     previewSound: vi.fn<MailxClient['previewSound']>().mockResolvedValue(undefined),

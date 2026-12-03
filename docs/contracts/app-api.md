@@ -311,6 +311,8 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `general.startupView` 为 `now`（默认）或 `inbox`，决定主窗口启动时打开全部收件箱还是「此刻」页面（[此刻页面](../architecture/now-page.md#2-入口)）；旧文件缺少该字段或存量值不是这两个取值时按 `now` 加载，保留其他合法设置；IPC 提交未知取值时整个请求反序列化失败，不落盘。这是设置文件扩展，无邮件数据库迁移。
 
+`general.downloadDirectory`（默认 `null`）与 `general.askDownloadLocation`（默认 `true`）控制附件保存位置：`downloadDirectory` 仅能由主窗口通过宿主原生目录选择器命令 `settings_pick_download_directory` / `settings_clear_download_directory` 修改，常规 `settings_update` 补丁携带的该字段会被核心忽略；首次设定目录时自动将 `askDownloadLocation` 置为 `false`，替换目录保留原偏好，清除目录则恢复 `true`。旧文件缺少或类型非法时独立恢复为默认值。这是设置文件扩展，无邮件数据库迁移。
+
 `general.silentStart` 默认 false，属于已有设置快照与事件协议。关闭自启动后保留该偏好但不生效；手动打开显示窗口。静默仅适用于收到固定登录启动标记、系统启动项启用且后台恢复入口可用的本次启动。平台机制、外部系统限制与路径变化见[桌面生命周期](../architecture/desktop-lifecycle.md#登录自动启动与静默启动)。
 
 ### 应用偏好设置
@@ -563,7 +565,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - `attachment_info(emailId, attachmentId)` → `{ fileName, mimeType, size }`；`attachment_content(emailId, attachmentId)` → 同样的 `info` 加解码后的字节。字节从本地保存的原始邮件取，**不联网**，邮件正文尚未下载时返回 `notFound`。附件 id 沿用详情里列出的 `<emailId>:<部件序号>`，只接受该邮件列出的非内联附件：正文、内联图片、容器部件、其他邮件的 id、格式不对或越界的 id 一律 `notFound`。返回字节前会再核对原始邮件仍是读取时的那一份，已删除或重新同步的邮件不会放出内容。
 - `fileName` 由核心清洗，是单个路径分量：只取最后一段（`/`、`\` 都当分隔符）；`< > : " / \ | ? *`、控制字符以及能让扩展名视觉反转的文字方向控制符变为 `_`；去掉开头结尾的点和空格；Windows 设备名（`CON`、`NUL`、`COM1`……含带扩展名的 `NUL.txt`）前加 `_`；长度不超过 200 字节且在字符边界截断，保留扩展名；没有可用名字时用 `attachment`，并按声明的类型补常见扩展名。`mimeType` 只是发件人的声明，宿主不得据此决定打开或渲染方式，列表界面也不显示它。文本类附件由 MIME 解析器按声明的字符集转成 UTF-8，其他类型是传输解码后的原样字节。
 
-桌面宿主的 `attachments_save` 接受单个附件 `{ emailId, attachmentId }` 或 ZIP 选择 `{ emailId, attachmentIds }`。ZIP 从一份本地原文快照读取非内嵌附件，清洗文件名，重名时添加序号，采用 Stored 格式，所选附件解码后合计上限 20 MiB。两种调用 → `'saved' | 'cancelled'`：核心取到字节后由 Rust 弹出系统“另存为”对话框（初始文件名为清洗后的名字），用户确认的路径只在 Rust 内使用，**请求里没有路径**，页面最多只能让用户看到一个保存对话框。写入先写同目录下的临时文件再重命名，失败不留半个文件；目标是符号链接或目录时拒绝，不穿过链接写入。关闭对话框返回 `cancelled`，不算错误。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
+桌面宿主的 `attachments_save` 接受单个附件 `{ emailId, attachmentId, prompt? }` 或 ZIP 选择 `{ emailId, attachmentIds, prompt? }`。ZIP 从一份本地原文快照读取非内嵌附件，清洗文件名，重名时添加序号，采用 Stored 格式，所选附件解码后合计上限 20 MiB。**请求里始终没有路径**；当 `!prompt` 且 `general.downloadDirectory` 可用且 `!general.askDownloadLocation` 时，宿主直接原子写入该目录并自动编号防覆盖（不覆盖已有文件、不穿过符号链接）；若配置的目录不存在或不可写，自动回退弹出系统保存对话框并在结果中标记 `fallbackFromMissingDirectory: true`。弹出保存对话框时，若默认目录有效会将其设为初始目录；写入仍走同目录临时文件原子重命名并拒绝符号链接与目录。返回值形如 `{ status: 'saved', revealToken?, usedDefaultDirectory, fallbackFromMissingDirectory }` 或 `{ status: 'cancelled' }`。前端凭不透明令牌调用主窗口命令 `attachments_reveal`（`{ token }`）在系统文件管理器中定位文件，绝不直接传递路径，也不自动执行附件。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
 
 服务器宿主将通过 HTTP 下载提供同一份内容：响应使用 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`，内容类型一律 `application/octet-stream`，文件名用同一个清洗结果；该宿主尚未实现。
 
