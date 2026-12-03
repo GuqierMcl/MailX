@@ -26,14 +26,15 @@ gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
 bun run release:collect
 ```
 
-（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。）
+（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。连续发多个预发布版时，脚本默认只收集上一个预发布 tag 以来的增量提交，应把新条目合并/追加到现有 `[Unreleased]` 中；如需从上一个正式版整体重整，显式传 `--from vX.Y.Z`。）
 
 ### 3. 确定版本号方案
 
-若用户未指定升级类型，根据收集到的变更体量建议 `patch`、`minor`、`major` 或预发布（`prepatch` / `preminor` / `pre` / `release`），并向用户确认：
+若用户未指定升级类型，根据收集到的变更体量建议 `patch`、`minor`、`major` 或预发布（`prepatch` / `preminor` / `premajor` / `pre` / `release`），并向用户确认：
 
 - **patch**：常规修复、中小体验优化或 1–3 个独立小功能；
 - **minor**：成批重量级新能力、显著界面/导航改版或多项新架构模块；
+- **预发布（alpha / beta / rc）**：**不轮换 `CHANGELOG.md`**——只更新 `## [Unreleased]`，禁止手工新建 `## [x.y.z-beta.1]` 这类预发布小节；`bun run version:bump` 会保留 `[Unreleased]` 不动（发布说明取自 `[Unreleased]` 并自动附带预发布提示），直到最终 `bun run version:bump release` 转为正式版时再一次性归并为 `## [x.y.z] - 日期`；
 - 禁止跳过 `bun run version:bump` / `version:set` 手工改版本号。
 
 ### 4. 起草 `CHANGELOG.md` 的 `[Unreleased]` 条目
