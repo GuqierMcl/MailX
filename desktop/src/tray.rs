@@ -63,8 +63,6 @@ fn labels(locale: SupportedLocale) -> Labels {
 }
 
 pub(crate) fn setup(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    macos::watch_control_click(app);
     refresh(app);
     #[cfg(target_os = "linux")]
     {
@@ -207,16 +205,12 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
     // areas; the menu bar uses the OS-tinted template instead.
     #[cfg(not(target_os = "macos"))]
     let image = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
-    #[cfg(target_os = "macos")]
-    let left_menu = macos::control_click(app);
-    #[cfg(not(target_os = "macos"))]
-    let left_menu = cfg!(target_os = "linux");
     TrayIconBuilder::with_id(ID)
         .icon(image)
         .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("MailX")
         .menu(&menu)
-        .show_menu_on_left_click(left_menu)
+        .show_menu_on_left_click(!cfg!(target_os = "windows"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-open" => window_chrome::focus_main_window(app),
             "tray-quit" => crate::compose::request_quit(app),
@@ -226,7 +220,7 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
             _ => {}
         })
         .on_tray_icon_event(|icon, event| {
-            if cfg!(any(target_os = "windows", target_os = "macos"))
+            if cfg!(target_os = "windows")
                 && matches!(
                     event,
                     TrayIconEvent::Click {
@@ -236,15 +230,6 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
                     }
                 )
             {
-                #[cfg(target_os = "macos")]
-                if macos::control_click(icon.app_handle())
-                    || icon
-                        .app_handle()
-                        .get_webview_window(window_chrome::MAIN_WINDOW)
-                        .is_some_and(|w| w.is_focused().unwrap_or(false))
-                {
-                    return;
-                }
                 window_chrome::focus_main_window(icon.app_handle());
             }
         })

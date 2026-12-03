@@ -129,10 +129,10 @@ describe('attachment list', () => {
     expect(alert).toHaveTextContent('通信中断')
   })
 
-  it('clears the saved note after a moment', async () => {
+  it('clears the saved note after a ZIP download', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     setup()
-    await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
+    await userEvent.click(screen.getByRole('button', { name: '打包下载' }))
     expect(await screen.findByRole('status')).toHaveTextContent('已保存')
     await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
     expect(screen.queryByRole('status')).not.toBeInTheDocument()

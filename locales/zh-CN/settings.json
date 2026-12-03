@@ -16,7 +16,7 @@
   "thinkingTranslation": "翻译",
   "thinkingAssistant": "助手与聊天",
   "thinkingTitle": "模型思考",
-  "hideDockHint": "MailX 也会从 Cmd+Tab 中隐藏。未读数显示在菜单栏，点击图标或重新启动 MailX 可恢复窗口。",
+  "hideDockHint": "同时从 Cmd+Tab 隐藏 MailX。未读数显示在菜单栏，从菜单中选择「打开 MailX」可恢复窗口。",
   "hideDock": "后台运行时从 Dock 隐藏",
   "attachment_hover": "悬停展开",
   "attachment_compact": "紧凑",

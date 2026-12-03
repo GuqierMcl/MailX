@@ -1,7 +1,7 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Attachment01Icon, Download04Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
@@ -14,8 +14,15 @@ import { formatSize } from './format'
 
 type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'failed'; failure: ClientFailure }
 
-/** How long the "saved" tick stays before the button is plain again. */
-const SAVED_VISIBLE_MS = 2500
+function useSaveState() {
+  const [state, setState] = useState<SaveState>({ kind: 'idle' })
+  useEffect(() => {
+    if (state.kind !== 'saved') return
+    const timer = setTimeout(() => setState({ kind: 'idle' }), 2500)
+    return () => clearTimeout(timer)
+  }, [state])
+  return [state, setState] as const
+}
 
 export function AttachmentList({ client, emailId, attachments, mode = 'full' }: {
   client: MailxClient
@@ -29,7 +36,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full' }: 
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
-  const [save, setSave] = useState<SaveState>({ kind: 'idle' })
+  const [save, setSave] = useSaveState()
   if (listed.length === 0) return null
   const pack = async (ids: string[]) => {
     if (!ids.length || save.kind === 'saving') return
@@ -86,7 +93,7 @@ function AttachmentItem({ client, emailId, attachment }: {
 }) {
   useTranslation()
   const filename = attachment.filename || t('mail:unnamedAttachment')
-  const [state, setState] = useState<SaveState>({ kind: 'idle' })
+  const [state, setState] = useSaveState()
   const busy = state.kind === 'saving'
   const save = () => {
     if (busy) return
@@ -96,7 +103,6 @@ function AttachmentItem({ client, emailId, attachment }: {
         // Closing the dialog is not an error and needs no message.
         if (outcome === 'cancelled') return setState({ kind: 'idle' })
         setState({ kind: 'saved' })
-        setTimeout(() => setState((current) => (current.kind === 'saved' ? { kind: 'idle' } : current)), SAVED_VISIBLE_MS)
       },
       (error: unknown) => setState({ kind: 'failed', failure: clientFailure(error) }),
     )

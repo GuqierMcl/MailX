@@ -27,7 +27,7 @@ function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   const label = t('mail:showFiles')
   const files = <div className="flex gap-2">{['report.pdf', 'photo.jpg'].map(name =>
     <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>)}</div>
-  return <div className="rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
+  return <div className="mb-3.5 rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
     <div className="flex flex-wrap items-center gap-2">
       <span>{t('mail:attachmentCount', { count: 2 })}</span>
       {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}

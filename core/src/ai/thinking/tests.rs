@@ -68,9 +68,12 @@ fn declared_levels_and_defaults_do_not_travel_between_upstreams() {
     );
     assert_eq!(
         ThinkingCapabilities::provider(&json!({"supported_parameters":["reasoning"]})),
+        None
+    );
+    assert_eq!(
+        ThinkingCapabilities::provider(&json!({"reasoning":false})),
         Some(ThinkingCapabilities::default())
     );
-    assert_eq!(ThinkingCapabilities::provider(&json!({})), None);
 }
 
 #[test]

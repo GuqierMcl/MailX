@@ -76,7 +76,7 @@ function ThinkingRow({ purpose, model, valid, anthropic, saved, busy, onChange }
         if (Number.isInteger(n) && n >= min && n <= max) onChange({ budget: n })
       }}>
         <Input aria-label={t('thinking_budget')} className="w-28" type="number" min={min} max={max} step={1} required value={budget} onChange={e => setDraft(e.target.value)} />
-        <Button size="sm" variant="outline" disabled={busy}>{t('thinkingApply')}</Button>
+        <Button type="submit" size="sm" variant="outline" disabled={busy}>{t('thinkingApply')}</Button>
       </form>}
     </div>
   </SettingsRow>

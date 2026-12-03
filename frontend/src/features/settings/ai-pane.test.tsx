@@ -70,6 +70,22 @@ describe('AI settings: providers', () => {
     expect(assistant).toHaveTextContent('跟随默认')
   })
 
+  it('saves the edited token budget when Apply is clicked', async () => {
+    const c = connection({ protocol: 'anthropic', providerId: 'alpha', baseUrl: 'https://alpha.example/v1' })
+    const scope = JSON.stringify([c.id, c.baseUrl, c.protocol, c.providerId, null, 'model'])
+    const client = setup({ connections: [c], defaultModel: {
+      connectionId: c.id, modelId: 'model', name: 'Model', contextLength: null, outputLength: 8192,
+      reasoning: { scope, owner: null, capabilities: { toggle: false, efforts: [], minBudget: 1024, maxBudget: 6144 } },
+    } })
+    await userEvent.click(await screen.findByRole('combobox', { name: '翻译' }))
+    await userEvent.click(await screen.findByRole('option', { name: '思考 token 预算' }))
+    const input = await screen.findByRole('spinbutton', { name: '思考 token 预算' })
+    await userEvent.clear(input)
+    await userEvent.type(input, '4096')
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ translation: expect.objectContaining({ reasoning: { [scope]: { budget: 4096 } } }) })
+  })
+
   it('starts empty with one line and an add button', async () => {
     setup()
     expect(await screen.findByText('还没有连接服务商。')).toBeInTheDocument()

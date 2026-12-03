@@ -78,22 +78,10 @@ impl ThinkingCapabilities {
         if entry["reasoning"] == false {
             return Some(Self::default());
         }
-        let declared = [
-            "reasoning_levels",
-            "supported_reasoning_levels",
-            "reasoning_options",
-        ]
-        .iter()
-        .any(|key| entry[*key].is_array());
         let mut caps = Self::catalog(None, &entry["reasoning_options"]);
         caps.add_efforts(&entry["reasoning_levels"]);
         caps.add_efforts(&entry["supported_reasoning_levels"]);
-        // A bare support flag confirms reasoning but names no selectable level.
-        let supported = entry["supported_parameters"].as_array().is_some_and(|p| {
-            p.iter()
-                .any(|v| v == "reasoning" || v == "reasoning_effort")
-        });
-        (declared || entry["reasoning"] == true || supported).then_some(caps)
+        (caps != Self::default()).then_some(caps)
     }
 }
 

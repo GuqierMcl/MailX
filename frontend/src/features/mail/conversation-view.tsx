@@ -149,8 +149,8 @@ export type ConversationViewProps = {
   folders: Folder[]
   client: MailxClient
   downloadQueue: BodyDownloadQueue
-  /** Which end of the conversation shows the newest message. */
   attachmentDisplay?: AttachmentDisplay
+  /** Which end of the conversation shows the newest message. */
   threadOrder: ThreadOrder
   hidden?: boolean
   backButton?: Ref<HTMLButtonElement>

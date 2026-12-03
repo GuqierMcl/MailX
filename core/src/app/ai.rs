@@ -96,8 +96,8 @@ pub struct AiService {
     cache_directory: PathBuf,
     catalog_url: Url,
     icon_base_url: String,
-    /// The catalog file, read once and replaced when a refresh writes it.
     rejected_thinking: crate::ai::thinking::Rejections,
+    /// The catalog file, read once and replaced when a refresh writes it.
     catalog_cache: Mutex<Option<Arc<catalog::CatalogData>>>,
     /// One refresh at a time.
     refresh: tokio::sync::Mutex<()>,

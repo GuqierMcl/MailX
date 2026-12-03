@@ -16,7 +16,7 @@
   "thinkingTranslation": "Translation",
   "thinkingAssistant": "Assistant and chat",
   "thinkingTitle": "Model reasoning",
-  "hideDockHint": "Also removes MailX from Cmd+Tab. The menu bar shows the unread count. Click its icon or relaunch MailX to reopen.",
+  "hideDockHint": "Also hides MailX from Cmd+Tab. The menu bar shows the unread count. Choose Open MailX from its menu to return.",
   "hideDock": "Hide from Dock while running in the background",
   "attachment_hover": "Expand on hover",
   "attachment_compact": "Compact",
