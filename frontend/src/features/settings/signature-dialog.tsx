@@ -3,10 +3,6 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
-import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
@@ -38,8 +34,8 @@ export function SignatureDialog({ client, editing, onClose }: SignatureDialogPro
   // The source text as it was when the source editor was opened. Leaving source mode after editing
   // it would hand tables and inline styles to the rich editor, which rewrites (and loses) them.
   const [sourceBaseline, setSourceBaseline] = useState(editing?.editorMode === 'source' ? editing.bodyHtml : '')
-  const [confirmingVisual, setConfirmingVisual] = useState(false)
-  // Once the user accepts the downgrade, an untouched source signature does not ask again.
+  const [visualPrompt, setVisualPrompt] = useState(false)
+  // Once the user converts to visual editing, an untouched source signature does not ask again.
   const [sourceDowngraded, setSourceDowngraded] = useState(false)
   const body = useRef<FragmentEditorHandle>(null)
   // Images staged in visual mode stay part of the request after switching to source editing.
@@ -60,15 +56,17 @@ export function SignatureDialog({ client, editing, onClose }: SignatureDialogPro
     // A signature stored as source keeps its tables even when untouched; one opened as visual only
     // has something to lose once its source text differs from what the source editor opened with.
     if (edited || (editing?.editorMode === 'source' && !sourceDowngraded)) {
-      setConfirmingVisual(true)
+      setVisualPrompt(true)
       return
     }
     setMode('visual')
   }
 
-  const acceptVisual = () => {
+  const keepSource = () => setVisualPrompt(false)
+
+  const convertToVisual = () => {
     setSourceDowngraded(true)
-    setConfirmingVisual(false)
+    setVisualPrompt(false)
     setMode('visual')
   }
 
@@ -140,6 +138,21 @@ export function SignatureDialog({ client, editing, onClose }: SignatureDialogPro
                   </Button>
                 </div>
               </div>
+              <p className="text-xs text-muted-foreground">{t('settings:signaturesEditorModeHint')}</p>
+              {visualPrompt && (
+                <div role="status" className="flex flex-col gap-2 rounded-md border border-border bg-muted/40 p-3">
+                  <p className="text-sm font-medium">{t('settings:signaturesVisualSwitchTitle')}</p>
+                  <p className="text-xs text-muted-foreground">{t('settings:signaturesVisualSwitchBody')}</p>
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    <Button type="button" variant="ghost" size="xs" onClick={keepSource}>
+                      {t('settings:signaturesVisualSwitchKeep')}
+                    </Button>
+                    <Button type="button" variant="destructive" size="xs" onClick={convertToVisual}>
+                      {t('settings:signaturesVisualSwitchConfirm')}
+                    </Button>
+                  </div>
+                </div>
+              )}
               {mode === 'visual' ? (
                 <RichFragmentEditor
                   client={client}
@@ -177,20 +190,6 @@ export function SignatureDialog({ client, editing, onClose }: SignatureDialogPro
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <AlertDialog open={confirmingVisual} onOpenChange={(open) => { if (!open) setConfirmingVisual(false) }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('settings:signaturesVisualSwitchTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('settings:signaturesVisualSwitchBody')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('settings:signaturesVisualSwitchKeep')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={acceptVisual}>
-              {t('settings:signaturesVisualSwitchConfirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   )
 }

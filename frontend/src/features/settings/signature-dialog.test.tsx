@@ -124,6 +124,7 @@ describe('signature dialog editor mode', () => {
     const source = await screen.findByRole('textbox', { name: 'HTML 源码' })
     expect(source).toHaveValue(sourceSignature.bodyHtml)
     expect(screen.getByText('可直接编写 HTML，支持表格、内联样式和已插入的图片。')).toBeInTheDocument()
+    expect(screen.getByText('可视化只支持基础文字格式；表格、字体和颜色等样式请在 HTML 源码中编辑。')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '可视化' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: 'HTML 源码' })).toHaveAttribute('aria-pressed', 'true')
     // Tiptap must never parse and silently rewrite a source signature.
@@ -156,7 +157,7 @@ describe('signature dialog editor mode', () => {
     const request = client.saveSignature.mock.calls[0][0]
     expect(request.bodyHtml).toBe(sourceSignature.bodyHtml)
     expect(request.editorMode).toBe('source')
-    expect(screen.queryByText('改用可视化编辑？')).toBeNull()
+    expect(screen.queryByText('这两种编辑方式支持的内容不同')).toBeNull()
   })
 
   it('asks before switching a source signature to visual editing, and keeps the source on cancel', async () => {
@@ -165,10 +166,10 @@ describe('signature dialog editor mode', () => {
     await screen.findByRole('textbox', { name: 'HTML 源码' })
 
     await userEvent.click(screen.getByRole('button', { name: '可视化' }))
-    expect(await screen.findByText('改用可视化编辑？')).toBeInTheDocument()
-    expect(screen.getByText('可视化编辑不支持表格和自定义样式。切换并保存后，这些内容会被丢弃且无法恢复。')).toBeInTheDocument()
+    expect(await screen.findByText('这两种编辑方式支持的内容不同')).toBeInTheDocument()
+    expect(screen.getByText('这份签名包含表格或自定义样式，可视化编辑无法保留。继续用 HTML 源码可以原样保留；转换为可视化编辑后，这些格式会被移除。')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: '保留源码' }))
+    await userEvent.click(screen.getByRole('button', { name: '继续用 HTML 源码' }))
     expect(screen.getByRole('textbox', { name: 'HTML 源码' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: '内容' })).toBeNull()
     expect(document.querySelector('[contenteditable="true"]')).toBeNull()
@@ -180,7 +181,7 @@ describe('signature dialog editor mode', () => {
     await screen.findByRole('textbox', { name: 'HTML 源码' })
 
     await userEvent.click(screen.getByRole('button', { name: '可视化' }))
-    await userEvent.click(await screen.findByRole('button', { name: '切换并丢弃' }))
+    await userEvent.click(await screen.findByRole('button', { name: '转换为可视化编辑' }))
 
     expect(await screen.findByRole('textbox', { name: '内容' })).toBeInTheDocument()
     expect(screen.queryByRole('textbox', { name: 'HTML 源码' })).toBeNull()
@@ -199,7 +200,7 @@ describe('signature dialog editor mode', () => {
     await userEvent.click(screen.getByRole('button', { name: '可视化' }))
 
     expect(await screen.findByRole('textbox', { name: '内容' })).toBeInTheDocument()
-    expect(screen.queryByText('改用可视化编辑？')).toBeNull()
+    expect(screen.queryByText('这两种编辑方式支持的内容不同')).toBeNull()
   })
 
   it('asks before discarding source typed into a new signature', async () => {
@@ -213,8 +214,8 @@ describe('signature dialog editor mode', () => {
     await userEvent.type(source, '<table border="1"><tbody><tr><td>Hi</td></tr></tbody></table>')
 
     await userEvent.click(screen.getByRole('button', { name: '可视化' }))
-    expect(await screen.findByText('改用可视化编辑？')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '保留源码' }))
+    expect(await screen.findByText('这两种编辑方式支持的内容不同')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '继续用 HTML 源码' }))
     expect(screen.getByRole('textbox', { name: 'HTML 源码' })).toHaveValue('<table border="1"><tbody><tr><td>Hi</td></tr></tbody></table>')
     expect(screen.queryByRole('textbox', { name: '内容' })).toBeNull()
   })
