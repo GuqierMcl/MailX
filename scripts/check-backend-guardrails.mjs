@@ -2,11 +2,11 @@ import { resolve } from "node:path";
 import {
   TEMPORARY_MAIL_BACKEND_ALLOWLIST,
   checkBackendGuardrails,
-  collectCoreRustFiles,
+  collectWorkspaceRustFiles,
 } from "./lib/backend-guardrails.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const files = collectCoreRustFiles(repoRoot);
+const files = collectWorkspaceRustFiles(repoRoot);
 const result = checkBackendGuardrails(files);
 
 if (!result.ok) {

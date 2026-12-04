@@ -35,6 +35,7 @@ pub struct BackendCapabilities {
     pub supports_sync: bool,
     pub supports_backfill: bool,
     pub supports_send: bool,
+    pub supports_sent_copy_append: bool,
     pub supports_server_folders: bool,
     pub supports_flag_writeback: bool,
     pub supports_server_move: bool,
@@ -85,14 +86,28 @@ impl fmt::Display for MailBackend {
 impl BackendCapabilities {
     pub const fn for_backend(backend: MailBackend) -> Self {
         match backend {
-            MailBackend::ImapSmtp | MailBackend::Ews => Self {
+            MailBackend::ImapSmtp => Self {
                 ownership_mode: OwnershipMode::Mirror,
                 supports_sync: true,
                 supports_backfill: true,
                 supports_send: true,
+                supports_sent_copy_append: true,
                 supports_server_folders: true,
                 supports_flag_writeback: true,
                 supports_server_move: true,
+                supports_server_delete: true,
+                supports_on_demand_body: true,
+                single_session_only: false,
+            },
+            MailBackend::Ews => Self {
+                ownership_mode: OwnershipMode::Mirror,
+                supports_sync: true,
+                supports_backfill: true,
+                supports_send: true,
+                supports_sent_copy_append: false,
+                supports_server_folders: true,
+                supports_flag_writeback: true,
+                supports_server_move: false,
                 supports_server_delete: true,
                 supports_on_demand_body: true,
                 single_session_only: false,
@@ -101,7 +116,8 @@ impl BackendCapabilities {
                 ownership_mode: OwnershipMode::PullAndOwn,
                 supports_sync: true,
                 supports_backfill: false,
-                supports_send: true,
+                supports_send: false,
+                supports_sent_copy_append: false,
                 supports_server_folders: false,
                 supports_flag_writeback: false,
                 supports_server_move: false,
@@ -114,6 +130,7 @@ impl BackendCapabilities {
                 supports_sync: false,
                 supports_backfill: false,
                 supports_send: false,
+                supports_sent_copy_append: false,
                 supports_server_folders: false,
                 supports_flag_writeback: false,
                 supports_server_move: false,
@@ -124,12 +141,19 @@ impl BackendCapabilities {
         }
     }
 
+    /// Builds POP3 capabilities with explicit per-account SMTP and server-delete policy.
+    pub const fn for_pop3(has_smtp: bool, allows_server_delete: bool) -> Self {
+        Self::for_backend(MailBackend::Pop3)
+            .with_pop3_account_policy(has_smtp, allows_server_delete)
+    }
+
     /// Refines POP3 capabilities with per-account SMTP configuration and server-delete policy.
     pub const fn with_pop3_account_policy(
         mut self,
         has_smtp: bool,
         allows_server_delete: bool,
     ) -> Self {
+        debug_assert!(matches!(self.ownership_mode, OwnershipMode::PullAndOwn));
         self.supports_send = has_smtp;
         self.supports_server_delete = allows_server_delete;
         self
@@ -181,6 +205,7 @@ mod tests {
         assert!(imap.supports_sync);
         assert!(imap.supports_backfill);
         assert!(imap.supports_send);
+        assert!(imap.supports_sent_copy_append);
         assert!(imap.supports_server_folders);
         assert!(imap.supports_flag_writeback);
         assert!(imap.supports_server_move);
@@ -188,13 +213,25 @@ mod tests {
         assert!(imap.supports_on_demand_body);
         assert!(!imap.single_session_only);
 
-        assert_eq!(MailBackend::Ews.capabilities(), imap);
+        let ews = MailBackend::Ews.capabilities();
+        assert_eq!(ews.ownership_mode, OwnershipMode::Mirror);
+        assert!(ews.supports_sync);
+        assert!(ews.supports_backfill);
+        assert!(ews.supports_send);
+        assert!(!ews.supports_sent_copy_append);
+        assert!(ews.supports_server_folders);
+        assert!(ews.supports_flag_writeback);
+        assert!(!ews.supports_server_move);
+        assert!(ews.supports_server_delete);
+        assert!(ews.supports_on_demand_body);
+        assert!(!ews.single_session_only);
 
         let pop3 = MailBackend::Pop3.capabilities();
         assert_eq!(pop3.ownership_mode, OwnershipMode::PullAndOwn);
         assert!(pop3.supports_sync);
         assert!(!pop3.supports_backfill);
-        assert!(pop3.supports_send);
+        assert!(!pop3.supports_send);
+        assert!(!pop3.supports_sent_copy_append);
         assert!(!pop3.supports_server_folders);
         assert!(!pop3.supports_flag_writeback);
         assert!(!pop3.supports_server_move);
@@ -202,15 +239,21 @@ mod tests {
         assert!(!pop3.supports_on_demand_body);
         assert!(pop3.single_session_only);
 
-        let pop3_receive_only = pop3.with_pop3_account_policy(false, true);
+        let pop3_receive_only = BackendCapabilities::for_pop3(false, true);
         assert!(!pop3_receive_only.supports_send);
         assert!(pop3_receive_only.supports_server_delete);
+
+        let pop3_with_smtp = pop3.with_pop3_account_policy(true, false);
+        assert!(pop3_with_smtp.supports_send);
+        assert!(!pop3_with_smtp.supports_sent_copy_append);
+        assert!(!pop3_with_smtp.supports_server_delete);
 
         let local = MailBackend::Local.capabilities();
         assert_eq!(local.ownership_mode, OwnershipMode::LocalOnly);
         assert!(!local.supports_sync);
         assert!(!local.supports_backfill);
         assert!(!local.supports_send);
+        assert!(!local.supports_sent_copy_append);
         assert!(!local.supports_server_folders);
         assert!(!local.supports_flag_writeback);
         assert!(!local.supports_server_move);

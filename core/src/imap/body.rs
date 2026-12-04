@@ -82,6 +82,23 @@ impl Session {
             .await
     }
 
+    /// Examines `remote_name` in read-only mode, verifies `uid_validity`, and
+    /// fetches up to `payload_limit` bytes. Returns `Ok(None)` when the folder
+    /// generation changed or the message UID disappeared.
+    pub(crate) async fn examine_and_fetch_limited(
+        mut self,
+        remote_name: &str,
+        uid_validity: u32,
+        uid: u32,
+        size: Option<u64>,
+        payload_limit: usize,
+    ) -> Result<Option<Vec<u8>>, ImapError> {
+        if self.examine(remote_name).await?.uid_validity != uid_validity {
+            return Ok(None);
+        }
+        self.fetch_message_limited(uid, size, payload_limit).await
+    }
+
     /// The notification path supplies a smaller payload cap. The cap is
     /// enforced against untrusted literal declarations before allocation,
     /// independently of the server's stored RFC822.SIZE hint.

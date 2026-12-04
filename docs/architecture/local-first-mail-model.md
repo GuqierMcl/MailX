@@ -19,7 +19,7 @@ MailX 现有邮件存储已实现多账号同步、按需正文缓存（`BlobSto
 
 ## 2. 核心设计原则
 
-1. **先立类型、能力与静态检查护栏，再解耦读路径**：引入统一的 Rust `MailBackend` 枚举（`ImapSmtp | Ews | Pop3 | Local`）、代理代际常量 `PROXY_GENERATION = 1`（与 `core/src/storage/ews.rs` 对齐，避开真实服务器已占用的 `0`；`Generation(u32)` newtype 列为可选后续重构）和 `BackendCapabilities`，并用可执行 CI/grep 检查禁止在白名单外的 Rust 代码**及 SQL 字符串**中直接裸比较 `uid_validity` 或 `accounts.mail_backend`（白名单在 Phase 2 结束时强制清空）。
+1. **先立类型、能力与静态检查护栏，再解耦读路径**：引入统一的 Rust `MailBackend` 枚举（`ImapSmtp | Ews | Pop3 | Local`）、`Generation(u32)` newtype 与代理代际常量 `PROXY_GENERATION = Generation(1)`（与 `core/src/storage/ews.rs` 对齐，避开真实服务器已占用的 `0`；全仓结构体字段替换按需渐进推进）以及 `BackendCapabilities`，并用可执行 CI 静态检查禁止在白名单外的全工作区 Rust 代码**及 SQL 字符串**中裸引用 `accounts.mail_backend` 或越界比较 `uid_validity`（临时业务白名单在 Phase 2 结束时强制清空）。
 2. **严格区分“同步水位”与“本地铸号器”**：
    - `folder_sync_cursors` 只表达服务器同步水位（IMAP / EWS 使用；EWS 保留游标行以兼容 `ews::current()`，但停止写入其 `highest_uid` 列）；本机容器与 POP3 **不伪造**游标行。
    - 新建统一的 `folder_seq` 承担非 UID 协议（EWS、POP3）与本机文件夹的唯一本地单调铸号职责；迁移时将 `ews_folder_state` 数据迁入 `folder_seq`，**但不执行 `DROP TABLE ews_folder_state`**（保留为空的退役表），确保每次启动的 `verify_required_tables`（`core/src/storage/migrations.rs`）与历史迁移 34 完全兼容。
@@ -161,7 +161,7 @@ CREATE TABLE blob_retirements (
 ```
 
 - 导入批次支持进度上报、断点可观测与一键“撤销本次导入”（按 `import_batch_id` 删除该批导入的全部消息，含导入后被移动或加星的邮件，界面撤销前明示受影响条数）；同账号内按 `message_bodies.raw_sha256` 索引去重，默认跳过重复邮件并汇总报告。
-- `blob_retirements` 在 `recover_bodies()` 消费并清理对应孤儿 blob 后即删除已消费条目，避免退役日志无限增长；为应对“磁盘 `unlink` 已成功但 DB 删行前崩溃”的窗口，`recover_bodies()` 容忍目标 blob 文件已不存在（`NotFound`）并直接清除对应退役记录。
+- `blob_retirements` 在 `recover_bodies()` 消费并清理对应孤儿 blob 后即删除已消费条目，避免退役日志无限增长；为应对“磁盘 `unlink` 已成功但 DB 删行前崩溃”的窗口，`recover_bodies()` 容忍目标 blob 文件已不存在（`NotFound`）并直接清除对应退役记录；同时在每轮 `recover_bodies()` 结束时一并清除仍命中 `referenced` 的退役记录（例如跨账号共享同一 `raw_sha256` 时删掉其中一个账号留下的记录），防止残留票据在日后异常恢复时误触发直接删除。
 
 ### 3.5 POP3 专属状态表
 
@@ -308,11 +308,12 @@ needs_server = capabilities.supports_server_delete
 | `ownership_mode` | `mirror` | `mirror` | `pull_and_own` | `local_only` |
 | `supports_sync` | 是 | 是 | 是 | 否 |
 | `supports_backfill` | 是 | 是 | 否 | 否 |
-| `supports_send` | 是（SMTP） | 是（EWS） | 是（SMTP，可选） | 否 |
+| `supports_send` | 是（SMTP） | 是（EWS） | 视账号配置（静态默认否，配 SMTP 后为是） | 否 |
+| `supports_sent_copy_append` | 是 | 否（服务端自动落 Sent） | 否（走 `local-sent:` 本机副本） | 否 |
 | `supports_server_folders` | 是 | 是 | 否（预置本地 Sent/Trash） | 否 |
 | `supports_flag_writeback` | 是（视 `can_flag`） | 是 | 否（仅本地） | 否（仅本地） |
-| `supports_server_move` | 是 | 是 | 否（仅本地） | 否（仅本地） |
-| `supports_server_delete` | 是 | 是 | 视账号策略 | 否（仅本地） |
+| `supports_server_move` | 是 | 否（待支持） | 否（仅本地） | 否（仅本地） |
+| `supports_server_delete` | 是 | 是 | 视账号策略（静态默认否） | 否（仅本地） |
 | `supports_on_demand_body` | 是 | 是 | 否（同步即 `RETR`） | 否（入库即就绪） |
 | `single_session_only` | 否 | 否 | 是 | 不适用 |
 
@@ -322,9 +323,9 @@ needs_server = capabilities.supports_server_delete
 
 ### Phase 0：类型与能力护栏（0 数据库迁移）
 - **范围**：
-  - 引入 Rust `MailBackend` 枚举、常量 `PROXY_GENERATION = 1` 与 `BackendCapabilities` 骨架（`Generation(u32)` newtype 列为可选，避免在 Phase 0 引入大范围机械改动）。
+  - 引入 Rust `MailBackend` 枚举、`Generation(u32)` newtype、常量 `PROXY_GENERATION = Generation(1)` 与 `BackendCapabilities` 骨架（全仓结构体字段替换留待后续阶段渐进推进，避免在 Phase 0 引入大范围机械改动）。
   - 落地 §4.3 的现有 `BodyFailureCode` 7 枚举值归类映射（永久 / `stale` / 瞬时），保持现有数据库字符串与 MCP 映射不变。
-  - 落地可执行的 CI/grep 检查脚本，覆盖 **Rust 代码与 SQL 字符串**，禁止在白名单外直接裸比较 `uid_validity` 或 `accounts.mail_backend`；清点并登记现有 SQL 直比较点（`moves.rs`、`outbox.rs`、`alias_smtp.rs`、`sent_copies.rs`、`storage/mod.rs`）进临时白名单，**并约定 Phase 2 结束时必须清空该白名单且由 CI 强制门禁**。
+  - 落地可执行的 CI 静态检查脚本，覆盖全工作区 **Rust 代码与 SQL 字符串**，禁止在白名单外裸引用 `accounts.mail_backend` 或越界比较 `uid_validity`；将 `accounts/sent_copies.rs` 的发信副本目标核对下沉至 `storage/outbox.rs`、将 `app/verification_codes.rs` 的代际核对下沉至 `imap/body.rs`，登记剩余 5 处遗留点（`accounts/alias_smtp.rs`、`storage/alias_smtp.rs`、`storage/mod.rs`、`storage/moves.rs`、`storage/outbox.rs`）进临时白名单，**并约定 Phase 2 结束时必须清空该临时白名单（仅保留 `storage/mod.rs` 的单点 `COALESCE(protocol_kind, mail_backend)` 与持久化映射）且由 CI 强制门禁**。
 - **兼容说明**：0 数据库迁移，与旧版完全兼容。
 - **验收**：`rust:check` / `rust:clippy` / `rust:test` 全绿；白名单检查脚本可捕获 Rust 与 SQL 中的违规比较并放行合法白名单。
 
@@ -344,16 +345,16 @@ needs_server = capabilities.supports_server_delete
 ### Phase 2：离线所有权、统一铸号器与回收安全（迁移 A）
 - **范围**：
   - 增量新增 `accounts.protocol_kind`、`folders.origin`、`messages.sync_link_state`、`messages.body_retention`、`folder_seq`、`message_bodies(raw_sha256)` 索引、`blob_retirements`；将 `ews_folder_state` 数据迁入 `folder_seq` 后**保留为空表（不 `DROP`）**，改造 `core/src/storage/ews.rs` 与 `core/src/storage/ews/tests.rs` 切到 `folder_seq`，并停止在 EWS 路径写 `folder_sync_cursors.highest_uid`。
-  - 在 `core/src/storage/mod.rs` 的 `commit`（`INSERT`/`UPDATE accounts`）落库 `protocol_kind`；替换 Phase 0 登记的全部 `mail_backend` SQL 直比较点与 `is_ews()` 后端切换守卫为 `MailBackend` 单点解析或能力判断，**并清空 Phase 0 的临时 SQL 白名单**。
+  - 在 `core/src/storage/mod.rs` 的 `commit`（`INSERT`/`UPDATE accounts`）落库 `protocol_kind` 并收口唯一的 `COALESCE(protocol_kind, mail_backend)` 读取入口；替换 Phase 0 登记的全部 `mail_backend` 遗留直比较点（含 `outbox.rs` 改按 `supports_sent_copy_append` 判定、`moves.rs` 改按 `supports_server_move` 判定）与 `is_ews()` 后端切换守卫为 `MailBackend` 单点解析或能力判断，**并清空 Phase 0 的临时白名单**。
   - 为 `sync_folders`、backfill 选择、远端 `update_folder_counts` 调用方及 `replace_folders` 两处删除全部加上 `AND origin = 'remote'` 护栏；`ensure_generation` 拒绝本机文件夹。
-  - `recover_bodies()` 升级为隔离区（`blobs/orphans/<YYYYMMDD>/`，30 天清理）+ `blob_retirements` 退役日志（消费即删且容忍文件已 `NotFound`）；新增 `BodyFailureCode::Corrupt`（同步更新前端 `EmailDetail.body_failure` TS 联合类型）；对外 DTO 仅暴露计算属性 `offline_state`（暂不暴露 `body_retention`）。
+  - `recover_bodies()` 升级为隔离区（`blobs/orphans/<YYYYMMDD>/`，30 天清理）+ `blob_retirements` 退役日志（消费即删、容忍文件已 `NotFound`，并在每轮结束时同步清除仍命中 `referenced` 的共享哈希记录）；新增 `BodyFailureCode::Corrupt`（同步更新前端 `EmailDetail.body_failure` TS 联合类型）；对外 DTO 仅暴露计算属性 `offline_state`（暂不暴露 `body_retention`）。
   - 为 `RemoveAccountRequest` 与 `UpdateConnectionRequest` 增加 `confirm_authoritative_destroy` 与 `local_folder_source_policy`；落地 `authoritative` 保护、账号删除拦截，以及 `PRAGMA defer_foreign_keys = ON` 下的 `folders` / `messages` / `message_deletions` / `message_moves` 完整来源迁移事务。
 - **兼容说明**：纯前向增量迁移（只加不删，保留 `ews_folder_state`），不破坏 `verify_required_tables`；旧版应用按前向迁移约定受 `user_version` 准入控制。
 - **验收**：
   - 旧库平滑升级且不重建 `accounts` / `messages`；**迁移后关闭并连续启动打开数据库两次，`verify_required_tables` 均通过**；EWS 现有测试迁移后全绿；Phase 0 SQL 白名单清空后 CI 绿灯。
   - 本机/本地文件夹（`origin = 'local'`）不出现在 `sync_folders` 及任何同步/backfill 计划中；`replace_folders` 执行后完好存活。
   - `truncated = 1` 长邮件仍判 `offline_ready`；永久失败（`tooLarge`、`corrupt`）与 `stale` 判 `body_unavailable` 且不再触发 `bodies.rs` 自动重试。
-  - 未登记孤儿进入 `orphans/` 而非直接删除；命中 `blob_retirements` 的孤儿（含文件已缺失的崩溃恢复场景）被清理且对应退役记录同步移除。
+  - 未登记孤儿进入 `orphans/` 而非直接删除；命中 `blob_retirements` 的孤儿（含文件已缺失的崩溃恢复场景）被清理且对应退役记录同步移除，仍被其他记录共享引用的退役条目一并结算清除。
   - 含 `authoritative` 邮件的账号删除与来源切换在 `confirm_authoritative_destroy = false` 时返回确认错误码，带 `true` 后成功执行；**选择 `migrateLocalFolders` 切换来源后无外键错误，本地文件夹及其中邮件仍可见，且已入队的本地删除到期仍可执行**。
 
 ### Phase 3：本机容器与 `.eml` / `.mbox` 导入导出（迁移 B）

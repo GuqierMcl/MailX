@@ -592,18 +592,15 @@ impl MailxCore {
     }
 
     async fn notification_raw(&self, identity: &BodyIdentity, plan: &SyncPlan) -> Option<Vec<u8>> {
-        let mut session = self.notification_connection(plan).await.ok()?;
-        if session
-            .examine(&identity.remote_name)
-            .await
-            .ok()?
-            .uid_validity
-            != identity.uid_validity
-        {
-            return None;
-        }
+        let session = self.notification_connection(plan).await.ok()?;
         session
-            .fetch_message_limited(identity.uid, identity.size, MAX_EML_BYTES)
+            .examine_and_fetch_limited(
+                &identity.remote_name,
+                identity.uid_validity,
+                identity.uid,
+                identity.size,
+                MAX_EML_BYTES,
+            )
             .await
             .ok()
             .flatten()
