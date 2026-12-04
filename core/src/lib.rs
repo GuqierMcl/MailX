@@ -16,8 +16,8 @@ pub mod diagnostics;
 pub mod drafts;
 pub mod error;
 pub mod events;
-pub mod fonts;
 mod ews;
+pub mod fonts;
 pub mod identities;
 mod imap;
 pub mod localization;
@@ -102,12 +102,12 @@ pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
+pub use fonts::SystemFont;
 pub use identities::{
     IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
     IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
     SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
-pub use fonts::SystemFont;
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,

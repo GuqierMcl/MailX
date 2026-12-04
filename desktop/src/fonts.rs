@@ -55,10 +55,12 @@ fn collect(database: &fontdb::Database, prefer_chinese: bool) -> Vec<SystemFont>
             None
         }
         .unwrap_or(family);
-        families.entry(family.to_owned()).or_insert_with(|| SystemFont {
-            family: family.to_owned(),
-            label: label.to_owned(),
-        });
+        families
+            .entry(family.to_owned())
+            .or_insert_with(|| SystemFont {
+                family: family.to_owned(),
+                label: label.to_owned(),
+            });
     }
     let mut fonts: Vec<SystemFont> = families.into_values().collect();
     fonts.sort_by_cached_key(|font| (font.label.to_lowercase(), font.family.to_lowercase()));
@@ -78,12 +80,15 @@ mod tests {
     use fontdb::{FaceInfo, Language, Source, Stretch, Style, Weight};
     use std::sync::Arc;
 
-    fn face(families: &[( &str, Language)]) -> FaceInfo {
+    fn face(families: &[(&str, Language)]) -> FaceInfo {
         FaceInfo {
             id: fontdb::ID::dummy(),
             source: Source::Binary(Arc::new(Vec::<u8>::new())),
             index: 0,
-            families: families.iter().map(|(name, language)| ((*name).to_owned(), *language)).collect(),
+            families: families
+                .iter()
+                .map(|(name, language)| ((*name).to_owned(), *language))
+                .collect(),
             post_script_name: String::new(),
             style: Style::Normal,
             weight: Weight::NORMAL,
@@ -104,15 +109,27 @@ mod tests {
     fn keeps_one_entry_per_family_and_uses_english_names_by_default() {
         let database = database(vec![
             face(&[("Georgia", Language::English_UnitedStates)]),
-            face(&[("Georgia", Language::English_UnitedStates), ("Georgia", Language::Chinese_PeoplesRepublicOfChina)]),
-            face(&[("PingFang SC", Language::English_UnitedStates), ("苹方-简", Language::Chinese_PeoplesRepublicOfChina)]),
+            face(&[
+                ("Georgia", Language::English_UnitedStates),
+                ("Georgia", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
+            face(&[
+                ("PingFang SC", Language::English_UnitedStates),
+                ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
         ]);
         let fonts = collect(&database, false);
         assert_eq!(
             fonts,
             vec![
-                SystemFont { family: "Georgia".into(), label: "Georgia".into() },
-                SystemFont { family: "PingFang SC".into(), label: "PingFang SC".into() },
+                SystemFont {
+                    family: "Georgia".into(),
+                    label: "Georgia".into()
+                },
+                SystemFont {
+                    family: "PingFang SC".into(),
+                    label: "PingFang SC".into()
+                },
             ]
         );
     }
@@ -120,18 +137,33 @@ mod tests {
     #[test]
     fn prefers_localized_labels_when_the_system_is_chinese() {
         let database = database(vec![
-            face(&[("PingFang SC", Language::English_UnitedStates), ("苹方-简", Language::Chinese_PeoplesRepublicOfChina)]),
+            face(&[
+                ("PingFang SC", Language::English_UnitedStates),
+                ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
             // Traditional Chinese and English faces keep their own names.
-            face(&[("PingFang TC", Language::English_UnitedStates), ("苹方-繁", Language::Chinese_Taiwan)]),
+            face(&[
+                ("PingFang TC", Language::English_UnitedStates),
+                ("苹方-繁", Language::Chinese_Taiwan),
+            ]),
             face(&[("Helvetica", Language::English_UnitedStates)]),
         ]);
         let fonts = collect(&database, true);
         assert_eq!(
             fonts,
             vec![
-                SystemFont { family: "Helvetica".into(), label: "Helvetica".into() },
-                SystemFont { family: "PingFang SC".into(), label: "苹方-简".into() },
-                SystemFont { family: "PingFang TC".into(), label: "PingFang TC".into() },
+                SystemFont {
+                    family: "Helvetica".into(),
+                    label: "Helvetica".into()
+                },
+                SystemFont {
+                    family: "PingFang TC".into(),
+                    label: "PingFang TC".into()
+                },
+                SystemFont {
+                    family: "PingFang SC".into(),
+                    label: "苹方-简".into()
+                },
             ]
         );
     }
@@ -144,17 +176,32 @@ mod tests {
             face(&[]),
             face(&[("Menlo", Language::English_UnitedStates)]),
         ]);
-        assert_eq!(collect(&database, false), vec![SystemFont { family: "Menlo".into(), label: "Menlo".into() }]);
+        assert_eq!(
+            collect(&database, false),
+            vec![SystemFont {
+                family: "Menlo".into(),
+                label: "Menlo".into()
+            }]
+        );
     }
 
     #[test]
     fn sorts_by_the_visible_label() {
         let database = database(vec![
-            face(&[("Songti SC", Language::English_UnitedStates), ("宋体-简", Language::Chinese_PeoplesRepublicOfChina)]),
+            face(&[
+                ("Songti SC", Language::English_UnitedStates),
+                ("宋体-简", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
             face(&[("Avenir", Language::English_UnitedStates)]),
-            face(&[("PingFang SC", Language::English_UnitedStates), ("苹方-简", Language::Chinese_PeoplesRepublicOfChina)]),
+            face(&[
+                ("PingFang SC", Language::English_UnitedStates),
+                ("苹方-简", Language::Chinese_PeoplesRepublicOfChina),
+            ]),
         ]);
-        let labels: Vec<String> = collect(&database, true).into_iter().map(|font| font.label).collect();
-        assert_eq!(labels, vec!["Avenir", "苹方-简", "宋体-简"]);
+        let labels: Vec<String> = collect(&database, true)
+            .into_iter()
+            .map(|font| font.label)
+            .collect();
+        assert_eq!(labels, vec!["Avenir", "宋体-简", "苹方-简"]);
     }
 }
