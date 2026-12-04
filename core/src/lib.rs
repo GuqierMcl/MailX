@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod drafts;
 pub mod error;
 pub mod events;
+pub mod fonts;
 mod ews;
 pub mod identities;
 mod imap;
@@ -106,6 +107,7 @@ pub use identities::{
     IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
     SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
+pub use fonts::SystemFont;
 pub use localization::{LanguagePreference, SupportedLocale};
 pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,

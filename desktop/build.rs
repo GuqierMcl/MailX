@@ -135,6 +135,7 @@ fn main() {
             "compose_assist_snapshot",
             "settings_get",
             "settings_update",
+            "settings_list_system_fonts",
             "settings_pick_download_directory",
             "settings_clear_download_directory",
             "notifications_test",

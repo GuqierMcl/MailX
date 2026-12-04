@@ -124,6 +124,7 @@ fn main() {
         WeekStartsOn,
         ThreadOrder,
         AppearanceSettings,
+        SystemFont,
         RemoteImagePolicy,
         ImageFetchError,
         mailx_core::mail::render::RemoteImageRole,

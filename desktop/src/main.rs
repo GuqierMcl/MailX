@@ -14,6 +14,7 @@ mod compose_assist;
 mod compose_files;
 mod diagnostics;
 mod eventkit;
+mod fonts;
 mod identities;
 mod lifecycle;
 mod locale;
@@ -473,6 +474,7 @@ fn main() {
             compose_assist::compose_assist_snapshot,
             commands::settings_get,
             commands::settings_update,
+            commands::settings_list_system_fonts,
             commands::settings_pick_download_directory,
             commands::settings_clear_download_directory,
             commands::notifications_test,
