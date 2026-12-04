@@ -92,10 +92,10 @@ function mockThreadLayout(boxes: Record<string, [top: number, bottom: number]>) 
 
 async function setThreadOrder(client: ReturnType<typeof setup>, threadOrder: 'oldestFirst' | 'newestFirst') {
   const snapshot = await client.getSettings()
-  client.getSettings.mockResolvedValue({
-    ...snapshot,
-    settings: { ...snapshot.settings, appearance: { ...snapshot.settings.appearance, threadOrder } },
+  await client.updateSettings({
+    appearance: { ...snapshot.settings.appearance, threadOrder },
   })
+  client.updateSettings.mockClear()
 }
 
 const threeMessages = () => [
@@ -418,21 +418,21 @@ describe('conversation reader', () => {
     expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m1', 'm2', 'm3'])
 
+    const savedThreadOrders = () => client.updateSettings.mock.calls
+      .map(([patch]) => patch.appearance?.threadOrder)
+      .filter((order): order is 'oldestFirst' | 'newestFirst' => order !== undefined)
+
     await userEvent.click(screen.getByRole('button', { name: '排序：最新在下，点击切换到最新在上' }))
     await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m3', 'm2', 'm1']))
     expect(threadViewport().scrollTop).toBe(0)
-    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({
-      appearance: expect.objectContaining({ threadOrder: 'newestFirst' }),
-    }))
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst']))
 
     await userEvent.click(screen.getByRole('button', { name: '排序：最新在上，点击切换到最新在下' }))
     await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m1', 'm2', 'm3']))
     expect(threadViewport().scrollTop).toBe(1004)
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: expect.objectContaining({ threadOrder: 'oldestFirst' }),
-    }))
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst', 'oldestFirst']))
   })
 
   it('shows the sort order icon button even for a two-message thread while hiding expand/collapse all', async () => {
@@ -447,7 +447,13 @@ describe('conversation reader', () => {
   it('rolls back conversation order and reports an error when saving the toggled order fails', async () => {
     const thread = threeMessages()
     const client = setup(thread, thread[2])
-    client.updateSettings.mockRejectedValueOnce(new MailxClientError({ code: 'storageUnavailable', message: '写入失败', field: null }))
+    const originalUpdate = client.updateSettings.getMockImplementation()!
+    client.updateSettings.mockImplementation(async (patch) => {
+      if (patch.appearance) {
+        throw new MailxClientError({ code: 'storageUnavailable', message: '写入失败', field: null })
+      }
+      return originalUpdate(patch)
+    })
     await open(client)
     await screen.findByText('正文 m3')
 
