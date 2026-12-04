@@ -92,10 +92,10 @@ function mockThreadLayout(boxes: Record<string, [top: number, bottom: number]>) 
 
 async function setThreadOrder(client: ReturnType<typeof setup>, threadOrder: 'oldestFirst' | 'newestFirst') {
   const snapshot = await client.getSettings()
-  client.getSettings.mockResolvedValue({
-    ...snapshot,
-    settings: { ...snapshot.settings, appearance: { ...snapshot.settings.appearance, threadOrder } },
+  await client.updateSettings({
+    appearance: { ...snapshot.settings.appearance, threadOrder },
   })
+  client.updateSettings.mockClear()
 }
 
 const threeMessages = () => [
@@ -447,7 +447,13 @@ describe('conversation reader', () => {
   it('rolls back conversation order and reports an error when saving the toggled order fails', async () => {
     const thread = threeMessages()
     const client = setup(thread, thread[2])
-    client.updateSettings.mockRejectedValueOnce(new MailxClientError({ code: 'storageUnavailable', message: '写入失败', field: null }))
+    const originalUpdate = client.updateSettings.getMockImplementation()!
+    client.updateSettings.mockImplementation(async (patch) => {
+      if (patch.appearance) {
+        throw new MailxClientError({ code: 'storageUnavailable', message: '写入失败', field: null })
+      }
+      return originalUpdate(patch)
+    })
     await open(client)
     await screen.findByText('正文 m3')
 
