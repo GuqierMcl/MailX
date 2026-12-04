@@ -1,0 +1,629 @@
+---
+/**
+ * Bespoke fine-line ambient vector backdrop for the home Hero section.
+ *
+ * Inspired by MailX's "Now" ambient scenes: ultra-fine stroke hairlines,
+ * edge-fading gradients, mathematically smooth Catmull-Rom converging
+ * streamlines ("multi-mailbox unified" motif), asymmetric celestial/windowlight
+ * framing with generous central breathing room behind the headline and CTAs,
+ * zero SVG filters, and calm CSS transform/opacity motion that pauses when
+ * off-screen or hidden.
+ */
+
+type Point = { x: number; y: number }
+
+const round1 = (value: number): number => Number(value.toFixed(1))
+const round2 = (value: number): number => Number(value.toFixed(2))
+
+function catmullRomPath(points: Point[]): string {
+  if (points.length === 0) return ''
+  let d = `M${points[0].x},${points[0].y}`
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[Math.max(0, i - 1)]
+    const p1 = points[i]
+    const p2 = points[i + 1]
+    const p3 = points[Math.min(points.length - 1, i + 2)]
+    const c1x = round1(p1.x + (p2.x - p0.x) / 6)
+    const c1y = round1(p1.y + (p2.y - p0.y) / 6)
+    const c2x = round1(p2.x - (p3.x - p1.x) / 6)
+    const c2y = round1(p2.y - (p3.y - p1.y) / 6)
+    d += ` C${c1x},${c1y} ${c2x},${c2y} ${p2.x},${p2.y}`
+  }
+  return d
+}
+
+function describeArc(cx: number, cy: number, r: number, startDeg: number, endDeg: number): string {
+  const startRad = (startDeg * Math.PI) / 180
+  const endRad = (endDeg * Math.PI) / 180
+  const x1 = round1(cx + r * Math.cos(startRad))
+  const y1 = round1(cy + r * Math.sin(startRad))
+  const x2 = round1(cx + r * Math.cos(endRad))
+  const y2 = round1(cy + r * Math.sin(endRad))
+  const sweep = (((endDeg - startDeg) % 360) + 360) % 360
+  const largeArc = sweep > 180 ? 1 : 0
+  return `M${x1},${y1} A${r},${r} 0 ${largeArc},1 ${x2},${y2}`
+}
+
+function ellipsePoint(cx: number, cy: number, rx: number, ry: number, angleDeg: number, thetaRad: number): Point {
+  const rad = (angleDeg * Math.PI) / 180
+  const cosA = Math.cos(rad)
+  const sinA = Math.sin(rad)
+  const ex = rx * Math.cos(thetaRad)
+  const ey = ry * Math.sin(thetaRad)
+  return {
+    x: round1(cx + ex * cosA - ey * sinA),
+    y: round1(cy + ex * sinA + ey * cosA),
+  }
+}
+
+function fourPointStar(cx: number, cy: number, size: number): string {
+  const inner = round2(size * 0.16)
+  const s = round2(size)
+  return [
+    `M${cx},${round2(cy - s)}`,
+    `Q${round2(cx + inner)},${round2(cy - inner)} ${round2(cx + s)},${cy}`,
+    `Q${round2(cx + inner)},${round2(cy + inner)} ${cx},${round2(cy + s)}`,
+    `Q${round2(cx - inner)},${round2(cy + inner)} ${round2(cx - s)},${cy}`,
+    `Q${round2(cx - inner)},${round2(cy - inner)} ${cx},${round2(cy - s)}Z`,
+  ].join(' ')
+}
+
+function buildStreamline(index: number, total: number) {
+  const xs = [-120, 60, 240, 420, 580, 720, 860, 1020, 1200, 1380, 1560]
+  const t = index / (total - 1)
+  const s = t * 2 - 1
+  const points: Point[] = xs.map((x) => {
+    const u = (x - 720) / 720
+    const centerAxis = 508 - 64 * (u * u) - 12 * u
+    const halfSpread = 22 + 156 * Math.pow(u * u, 0.88)
+    const undulation =
+      Math.sin(u * 2.4 + index * 0.52) * (3.5 + 8.5 * Math.abs(u)) +
+      Math.cos(u * 4.1 - index * 0.38) * (1.8 + 3.2 * Math.abs(u))
+    return {
+      x,
+      y: round1(centerAxis + s * halfSpread + undulation),
+    }
+  })
+
+  const tier: 'core' | 'mid' | 'outer' =
+    index === 5 || index === 6 ? 'core' : index >= 3 && index <= 8 ? 'mid' : 'outer'
+
+  return {
+    d: catmullRomPath(points),
+    tier,
+    weight: tier === 'core' ? 0.98 : tier === 'mid' ? 0.84 : 0.72,
+    opacity: round2(0.76 + (1 - Math.abs(s)) * 0.24),
+    even: index % 2 === 0,
+  }
+}
+
+const STREAMLINES = Array.from({ length: 12 }, (_, index) => buildStreamline(index, 12))
+
+// Right-flank precision astrolabe geometry.
+const ASTRO_CX = 1198
+const ASTRO_CY = 208
+const ASTRO_OUTER_ARC = describeArc(ASTRO_CX, ASTRO_CY, 326, 232, 136)
+const ASTRO_TICKS = [45, 135, 225, 315].map((deg) => {
+  const rad = (deg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  return {
+    x1: round1(ASTRO_CX + cos * 97),
+    y1: round1(ASTRO_CY + sin * 97),
+    x2: round1(ASTRO_CX + cos * 111),
+    y2: round1(ASTRO_CY + sin * 111),
+  }
+})
+const COMPANION_PLANET = ellipsePoint(ASTRO_CX, ASTRO_CY, 288, 92, -21, 2.25)
+const SECONDARY_NODE = ellipsePoint(ASTRO_CX, ASTRO_CY, 218, 68, 16, -0.52)
+
+// Delicate oblique windowlight hairlines grazing the upper-right flank.
+const SUNBEAM_X_TOP = [1195, 1244, 1294, 1348, 1396, 1446, 1498]
+const SUNBEAMS = SUNBEAM_X_TOP.map((topX, index) => ({
+  x1: topX,
+  y1: -30,
+  x2: topX - 275 - (index - 3) * 8,
+  y2: 460,
+  soft: index === 0 || index >= 5,
+  weight: index >= 2 && index <= 4 ? 0.86 : 0.72,
+}))
+
+// Left-flank asymmetric orbital arcs & constellation.
+const LEFT_ARC_OUTER = describeArc(212, 214, 88, 175, 335)
+const LEFT_ARC_INNER = describeArc(212, 214, 58, 150, 305)
+
+const LEFT_NODES: { cx: number; cy: number; halo?: boolean }[] = [
+  { cx: 128, cy: 192 },
+  { cx: 212, cy: 138 },
+  { cx: 304, cy: 162, halo: true },
+  { cx: 378, cy: 118 },
+  { cx: 326, cy: 238 },
+  { cx: 244, cy: 282 },
+]
+
+// Micro architectural `+` registration crosshairs at clean geometric junctions.
+const CROSSHAIRS: Point[] = [
+  { x: 124, y: 214 },
+  { x: 388, y: ASTRO_CY },
+  { x: ASTRO_CX - 104, y: ASTRO_CY },
+  { x: ASTRO_CX + 104, y: ASTRO_CY },
+  { x: ASTRO_CX, y: ASTRO_CY - 104 },
+  { x: ASTRO_CX, y: ASTRO_CY + 104 },
+  { x: 1352, y: 118 },
+]
+
+// Sparse wireframe 4-point sparkle stars on the flanks.
+const SPARKLES: { cx: number; cy: number; size: number; delay: string }[] = [
+  { cx: 176, cy: 112, size: 8, delay: '-0.6s' },
+  { cx: 366, cy: 94, size: 6.8, delay: '-2.4s' },
+  { cx: 976, cy: 86, size: 8.5, delay: '-1.5s' },
+  { cx: 1348, cy: 314, size: 7.2, delay: '-3.5s' },
+  { cx: 286, cy: 356, size: 6.5, delay: '-2.9s' },
+]
+
+// Fine hollow and solid micro-motes resting on the outer air margins.
+const MOTES: { cx: number; cy: number; r: number; hollow: boolean; float: boolean; delay: string }[] = [
+  { cx: 92, cy: 122, r: 1.5, hollow: false, float: false, delay: '-0.4s' },
+  { cx: 246, cy: 84, r: 2.3, hollow: true, float: true, delay: '-3.2s' },
+  { cx: 408, cy: 176, r: 1.4, hollow: false, float: false, delay: '-1.9s' },
+  { cx: 158, cy: 332, r: 2.8, hollow: true, float: true, delay: '-5.8s' },
+  { cx: 338, cy: 312, r: 1.5, hollow: false, float: true, delay: '-2.1s' },
+  { cx: 1032, cy: 146, r: 2.7, hollow: true, float: true, delay: '-4.4s' },
+  { cx: 1094, cy: 74, r: 1.4, hollow: false, float: false, delay: '-1.1s' },
+  { cx: 1332, cy: 178, r: 2.2, hollow: true, float: false, delay: '-2.7s' },
+  { cx: 1278, cy: 358, r: 1.5, hollow: false, float: true, delay: '-6.5s' },
+  { cx: 1396, cy: 264, r: 1.3, hollow: false, float: false, delay: '-0.9s' },
+]
+---
+
+<div class="hero-ambient hero-ambient-enter" data-slot="hero-ambient" aria-hidden="true">
+  <svg viewBox="0 0 1440 780" preserveAspectRatio="xMidYMin slice" focusable="false">
+    <defs>
+      <radialGradient id="mx-hero-air-r" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="var(--mx-hero-glow)" stop-opacity="0.095" />
+        <stop offset="54%" stop-color="var(--mx-hero-glow)" stop-opacity="0.03" />
+        <stop offset="100%" stop-color="var(--mx-hero-glow)" stop-opacity="0" />
+      </radialGradient>
+      <radialGradient id="mx-hero-air-l" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="var(--mx-hero-glow)" stop-opacity="0.075" />
+        <stop offset="56%" stop-color="var(--mx-hero-glow)" stop-opacity="0.022" />
+        <stop offset="100%" stop-color="var(--mx-hero-glow)" stop-opacity="0" />
+      </radialGradient>
+
+      <!-- Converging streamlines dip gracefully across the central band behind text & CTAs. -->
+      <linearGradient id="mx-hero-stream-a" gradientUnits="userSpaceOnUse" x1="-120" y1="0" x2="1560" y2="0">
+        <stop offset="0%" stop-color="var(--mx-hero-line-a)" stop-opacity="0" />
+        <stop offset="16%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.28" />
+        <stop offset="35%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.14" />
+        <stop offset="50%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.1" />
+        <stop offset="65%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.14" />
+        <stop offset="84%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.28" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-a)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-stream-b" gradientUnits="userSpaceOnUse" x1="-120" y1="0" x2="1560" y2="0">
+        <stop offset="0%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+        <stop offset="18%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.24" />
+        <stop offset="36%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.12" />
+        <stop offset="50%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.08" />
+        <stop offset="64%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.12" />
+        <stop offset="82%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.24" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-stream-hi" gradientUnits="userSpaceOnUse" x1="-120" y1="0" x2="1560" y2="0">
+        <stop offset="0%" stop-color="var(--mx-hero-line-a)" stop-opacity="0" />
+        <stop offset="18%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.3" />
+        <stop offset="36%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.18" />
+        <stop offset="50%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.22" />
+        <stop offset="64%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.18" />
+        <stop offset="82%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.3" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-a)" stop-opacity="0" />
+      </linearGradient>
+
+      <linearGradient id="mx-hero-filament" x1="0" y1="0.5" x2="1" y2="0.5">
+        <stop offset="0%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+        <stop offset="28%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.24" />
+        <stop offset="72%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.24" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-arc-l" gradientUnits="userSpaceOnUse" x1="-40" y1="320" x2="485" y2="32">
+        <stop offset="0%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+        <stop offset="24%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.24" />
+        <stop offset="76%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.16" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-axis-h" gradientUnits="userSpaceOnUse" x1={ASTRO_CX - 304} y1={ASTRO_CY} x2={ASTRO_CX + 288} y2={ASTRO_CY}>
+        <stop offset="0%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0" />
+        <stop offset="28%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0.22" />
+        <stop offset="52%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.34" />
+        <stop offset="76%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-axis-v" gradientUnits="userSpaceOnUse" x1={ASTRO_CX} y1="-20" x2={ASTRO_CX} y2="515">
+        <stop offset="0%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0" />
+        <stop offset="28%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0.22" />
+        <stop offset="48%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.34" />
+        <stop offset="74%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-ink)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-ray" x1="0.82" y1="0" x2="0.18" y2="1">
+        <stop offset="0%" stop-color="var(--mx-hero-line-hi)" stop-opacity="0.24" />
+        <stop offset="46%" stop-color="var(--mx-hero-line-a)" stop-opacity="0.11" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-a)" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="mx-hero-ray-soft" x1="0.82" y1="0" x2="0.18" y2="1">
+        <stop offset="0%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.16" />
+        <stop offset="54%" stop-color="var(--mx-hero-line-b)" stop-opacity="0.06" />
+        <stop offset="100%" stop-color="var(--mx-hero-line-b)" stop-opacity="0" />
+      </linearGradient>
+    </defs>
+
+    <!-- Whisper-faint atmospheric flank glows -->
+    <circle cx={ASTRO_CX} cy={ASTRO_CY} r="295" fill="url(#mx-hero-air-r)" />
+    <circle cx="248" cy="204" r="245" fill="url(#mx-hero-air-l)" />
+
+    <!-- Converging Catmull-Rom streamline ribbons (abstract multi-mailbox unified horizon) -->
+    <g fill="none" stroke-linecap="round" class="hero-ambient-drift-slow">
+      {STREAMLINES.filter((stream) => stream.even).map((stream) => (
+        <path
+          d={stream.d}
+          stroke={`url(#mx-hero-stream-${stream.tier === 'core' ? 'hi' : stream.tier === 'mid' ? 'a' : 'b'})`}
+          stroke-width={stream.weight}
+          stroke-opacity={stream.opacity}
+        />
+      ))}
+    </g>
+    <g fill="none" stroke-linecap="round" class="hero-ambient-drift">
+      {STREAMLINES.filter((stream) => !stream.even).map((stream) => (
+        <path
+          d={stream.d}
+          stroke={`url(#mx-hero-stream-${stream.tier === 'core' ? 'hi' : stream.tier === 'mid' ? 'a' : 'b'})`}
+          stroke-width={stream.weight}
+          stroke-opacity={stream.opacity}
+        />
+      ))}
+    </g>
+
+    <!-- Right upper flank: oblique windowlight hairlines -->
+    <g fill="none" stroke-linecap="round" class="hero-ambient-drift">
+      {SUNBEAMS.map((ray) => (
+        <line
+          x1={ray.x1}
+          y1={ray.y1}
+          x2={ray.x2}
+          y2={ray.y2}
+          stroke={`url(#mx-hero-ray${ray.soft ? '-soft' : ''})`}
+          stroke-width={ray.weight}
+        />
+      ))}
+    </g>
+
+    <!-- Right upper flank: precision astrolabe meridian rings, ticks & orbits -->
+    <g fill="none">
+      <path d={ASTRO_OUTER_ARC} stroke="var(--mx-hero-line-a)" stroke-opacity="0.14" stroke-width="0.8" stroke-linecap="round" />
+      <circle
+        cx={ASTRO_CX}
+        cy={ASTRO_CY}
+        r="252"
+        stroke="var(--mx-hero-line-ink)"
+        stroke-opacity="0.28"
+        stroke-width="4.5"
+        stroke-dasharray="1 25.4"
+        stroke-linecap="butt"
+        class="hero-ambient-orbit-rock"
+        style={`transform-box: view-box; transform-origin: ${ASTRO_CX}px ${ASTRO_CY}px;`}
+      />
+      <circle
+        cx={ASTRO_CX}
+        cy={ASTRO_CY}
+        r="198"
+        stroke="var(--mx-hero-line-b)"
+        stroke-opacity="0.22"
+        stroke-width="0.85"
+        stroke-dasharray="5 8"
+        stroke-linecap="round"
+      />
+      <circle
+        cx={ASTRO_CX}
+        cy={ASTRO_CY}
+        r="152"
+        stroke="var(--mx-hero-line-ink)"
+        stroke-opacity="0.34"
+        stroke-width="1.45"
+        stroke-dasharray="1.2 14.7"
+        stroke-linecap="round"
+      />
+      <circle cx={ASTRO_CX} cy={ASTRO_CY} r="104" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.26" stroke-width="0.95" />
+      <circle cx={ASTRO_CX} cy={ASTRO_CY} r="64" stroke="var(--mx-hero-line-a)" stroke-opacity="0.22" stroke-width="0.8" />
+
+      <!-- Interrupted meridian longitude/latitude axes -->
+      <line x1={ASTRO_CX - 304} y1={ASTRO_CY} x2={ASTRO_CX - 46} y2={ASTRO_CY} stroke="url(#mx-hero-axis-h)" stroke-width="0.85" />
+      <line x1={ASTRO_CX + 46} y1={ASTRO_CY} x2={ASTRO_CX + 288} y2={ASTRO_CY} stroke="url(#mx-hero-axis-h)" stroke-width="0.85" />
+      <line x1={ASTRO_CX} y1="-20" x2={ASTRO_CX} y2={ASTRO_CY - 46} stroke="url(#mx-hero-axis-v)" stroke-width="0.85" />
+      <line x1={ASTRO_CX} y1={ASTRO_CY + 46} x2={ASTRO_CX} y2="515" stroke="url(#mx-hero-axis-v)" stroke-width="0.85" />
+
+      <!-- 45-degree degree ticks on the meridian ring -->
+      {ASTRO_TICKS.map((tick) => (
+        <line
+          x1={tick.x1}
+          y1={tick.y1}
+          x2={tick.x2}
+          y2={tick.y2}
+          stroke="var(--mx-hero-line-ink)"
+          stroke-opacity="0.28"
+          stroke-width="0.85"
+          stroke-linecap="round"
+        />
+      ))}
+
+      <!-- Tilted intersecting elliptical orbits & hollow companion nodes -->
+      <ellipse
+        cx={ASTRO_CX}
+        cy={ASTRO_CY}
+        rx="288"
+        ry="92"
+        transform={`rotate(-21 ${ASTRO_CX} ${ASTRO_CY})`}
+        stroke="var(--mx-hero-line-ink)"
+        stroke-opacity="0.24"
+        stroke-width="0.9"
+      />
+      <ellipse
+        cx={ASTRO_CX}
+        cy={ASTRO_CY}
+        rx="218"
+        ry="68"
+        transform={`rotate(16 ${ASTRO_CX} ${ASTRO_CY})`}
+        stroke="var(--mx-hero-line-a)"
+        stroke-opacity="0.2"
+        stroke-width="0.8"
+        stroke-dasharray="3 7"
+      />
+      <circle cx={COMPANION_PLANET.x} cy={COMPANION_PLANET.y} r="4.8" stroke="var(--mx-hero-line-hi)" stroke-opacity="0.52" stroke-width="1.05" />
+      <ellipse
+        cx={COMPANION_PLANET.x}
+        cy={COMPANION_PLANET.y}
+        rx="11"
+        ry="3.2"
+        transform={`rotate(-21 ${COMPANION_PLANET.x} ${COMPANION_PLANET.y})`}
+        stroke="var(--mx-hero-line-ink)"
+        stroke-opacity="0.34"
+        stroke-width="0.85"
+      />
+      <circle cx={SECONDARY_NODE.x} cy={SECONDARY_NODE.y} r="6.8" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.26" stroke-width="0.8" />
+      <circle cx={SECONDARY_NODE.x} cy={SECONDARY_NODE.y} r="2.2" stroke="var(--mx-hero-line-hi)" stroke-opacity="0.54" stroke-width="0.9" />
+
+      <!-- Hollow celestial medallion core -->
+      <g
+        stroke-linecap="round"
+        class="hero-ambient-breathe"
+        style={`transform-box: view-box; transform-origin: ${ASTRO_CX}px ${ASTRO_CY}px;`}
+      >
+        <circle cx={ASTRO_CX} cy={ASTRO_CY} r="28" stroke="var(--mx-hero-line-hi)" stroke-opacity="0.48" stroke-width="1.15" />
+        <circle cx={ASTRO_CX} cy={ASTRO_CY} r="19" stroke="var(--mx-hero-line-a)" stroke-opacity="0.26" stroke-width="0.8" stroke-dasharray="2 4" />
+        <path d={`M${ASTRO_CX - 5},${ASTRO_CY} h10 M${ASTRO_CX},${ASTRO_CY - 5} v10`} stroke="var(--mx-hero-line-ink)" stroke-opacity="0.34" stroke-width="0.85" />
+      </g>
+    </g>
+
+    <!-- Left upper flank: sweeping orbital horizon arcs & delicate concentric reticle -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M-40,320 A460,460 0 0,1 485,32" stroke="url(#mx-hero-arc-l)" stroke-width="0.9" />
+      <path d="M-20,362 A495,495 0 0,1 452,72" stroke="url(#mx-hero-arc-l)" stroke-width="0.8" stroke-dasharray="3 8" />
+      <path d={LEFT_ARC_OUTER} stroke="var(--mx-hero-line-b)" stroke-opacity="0.22" stroke-width="0.8" />
+      <path d={LEFT_ARC_INNER} stroke="var(--mx-hero-line-a)" stroke-opacity="0.24" stroke-width="0.85" stroke-dasharray="2 5" />
+      <circle cx="212" cy="214" r="10" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.24" stroke-width="0.8" />
+      <circle cx="212" cy="214" r="3" stroke="var(--mx-hero-line-hi)" stroke-opacity="0.44" stroke-width="0.95" />
+    </g>
+
+    <!-- Fine counter-drifting silk breeze filaments -->
+    <g fill="none" stroke-linecap="round" class="hero-ambient-drift">
+      <path d="M70,132 C175,120 295,122 415,132" stroke="url(#mx-hero-filament)" stroke-width="0.9" />
+      <path d="M112,149 C215,140 315,142 402,149" stroke="url(#mx-hero-filament)" stroke-width="0.75" stroke-opacity="0.72" />
+      <path d="M880,92 C985,82 1105,84 1220,93" stroke="url(#mx-hero-filament)" stroke-width="0.82" />
+    </g>
+    <g fill="none" stroke-linecap="round" class="hero-ambient-drift-slow">
+      <path d="M96,304 C205,293 328,295 438,305" stroke="url(#mx-hero-filament)" stroke-width="0.88" />
+      <path d="M148,320 C244,312 338,314 416,321" stroke="url(#mx-hero-filament)" stroke-width="0.72" stroke-opacity="0.65" />
+    </g>
+
+    <!-- Left upper flank: constellation hairline & hollow vertex nodes -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path
+        d="M128,192 L212,138 L304,162 L378,118 M304,162 L326,238 L244,282"
+        stroke="var(--mx-hero-line-ink)"
+        stroke-opacity="0.24"
+        stroke-width="0.85"
+        stroke-dasharray="2.5 5"
+      />
+      {LEFT_NODES.map((node) => (
+        <>
+          {node.halo && (
+            <circle cx={node.cx} cy={node.cy} r="6.2" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.2" stroke-width="0.75" />
+          )}
+          <circle cx={node.cx} cy={node.cy} r="2.4" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.42" stroke-width="0.9" />
+        </>
+      ))}
+    </g>
+
+    <!-- Micro architectural `+` registration crosshairs -->
+    <g fill="none" stroke="var(--mx-hero-line-ink)" stroke-opacity="0.34" stroke-width="0.85" stroke-linecap="round">
+      {CROSSHAIRS.map((pt) => (
+        <path d={`M${pt.x - 5},${pt.y} h10 M${pt.x},${pt.y - 5} v10`} />
+      ))}
+    </g>
+
+    <!-- Sparse wireframe 4-point sparkle stars -->
+    <g>
+      {SPARKLES.map((star) => (
+        <g class="hero-ambient-twinkle" style={`animation-delay: ${star.delay};`}>
+          <path
+            d={fourPointStar(star.cx, star.cy, star.size)}
+            fill="none"
+            stroke="var(--mx-hero-line-ink)"
+            stroke-opacity="0.5"
+            stroke-width="0.95"
+            stroke-linejoin="round"
+          />
+          <circle cx={star.cx} cy={star.cy} r="1.1" fill="var(--mx-hero-line-hi)" fill-opacity="0.65" />
+        </g>
+      ))}
+    </g>
+
+    <!-- Floating hollow & solid micro-motes -->
+    <g>
+      {MOTES.map((mote) => (
+        <circle
+          cx={mote.cx}
+          cy={mote.cy}
+          r={mote.r}
+          fill={mote.hollow ? 'none' : 'var(--mx-hero-line-ink)'}
+          fill-opacity={mote.hollow ? undefined : '0.44'}
+          stroke={mote.hollow ? 'var(--mx-hero-line-hi)' : undefined}
+          stroke-opacity={mote.hollow ? '0.42' : undefined}
+          stroke-width={mote.hollow ? '0.85' : undefined}
+          class={mote.float ? 'hero-ambient-float' : 'hero-ambient-twinkle'}
+          style={`animation-delay: ${mote.delay};`}
+        />
+      ))}
+    </g>
+  </svg>
+</div>
+
+<style>
+  .hero-ambient {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: clamp(540px, 52vw, 720px);
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+    contain: layout style paint;
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 94%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 94%);
+  }
+
+  .hero-ambient svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .hero-ambient-enter {
+    animation: hero-ambient-enter 480ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .hero-ambient-breathe {
+    animation: hero-ambient-breathe 10s ease-in-out infinite alternate;
+  }
+  .hero-ambient-drift {
+    animation: hero-ambient-drift 15s ease-in-out infinite alternate;
+  }
+  .hero-ambient-drift-slow {
+    animation: hero-ambient-drift-slow 20s ease-in-out infinite alternate;
+  }
+  .hero-ambient-orbit-rock {
+    animation: hero-ambient-orbit-rock 19s ease-in-out infinite alternate;
+  }
+  .hero-ambient-twinkle {
+    animation: hero-ambient-twinkle 3.8s ease-in-out infinite alternate;
+  }
+  .hero-ambient-float {
+    animation: hero-ambient-float 9s ease-in-out infinite alternate;
+  }
+
+  .hero-ambient[data-paused="true"] .hero-ambient-breathe,
+  .hero-ambient[data-paused="true"] .hero-ambient-drift,
+  .hero-ambient[data-paused="true"] .hero-ambient-drift-slow,
+  .hero-ambient[data-paused="true"] .hero-ambient-orbit-rock,
+  .hero-ambient[data-paused="true"] .hero-ambient-twinkle,
+  .hero-ambient[data-paused="true"] .hero-ambient-float {
+    animation-play-state: paused;
+  }
+
+  @keyframes hero-ambient-enter {
+    from {
+      opacity: 0;
+      transform: scale(1.012);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes hero-ambient-breathe {
+    from {
+      opacity: 0.74;
+      transform: scale(0.96) translate3d(0, 0, 0);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1.05) translate3d(0, 8px, 0);
+    }
+  }
+  @keyframes hero-ambient-drift {
+    from {
+      transform: translate3d(-1.6%, 0, 0);
+    }
+    to {
+      transform: translate3d(1.6%, 5px, 0);
+    }
+  }
+  @keyframes hero-ambient-drift-slow {
+    from {
+      transform: translate3d(1.6%, 0, 0);
+    }
+    to {
+      transform: translate3d(-1.6%, -5px, 0);
+    }
+  }
+  @keyframes hero-ambient-orbit-rock {
+    from {
+      transform: rotate(-8deg);
+    }
+    to {
+      transform: rotate(8deg);
+    }
+  }
+  @keyframes hero-ambient-twinkle {
+    from {
+      opacity: 0.22;
+    }
+    to {
+      opacity: 0.94;
+    }
+  }
+  @keyframes hero-ambient-float {
+    from {
+      opacity: 0.28;
+      transform: translate3d(-8px, 10px, 0);
+    }
+    to {
+      opacity: 0.92;
+      transform: translate3d(9px, -11px, 0);
+    }
+  }
+
+  @media (max-width: 860px) {
+    .hero-ambient {
+      height: clamp(460px, 60vw, 560px);
+      opacity: 0.85;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .hero-ambient {
+      height: clamp(410px, 95vw, 490px);
+      opacity: 0.76;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hero-ambient-enter,
+    .hero-ambient-breathe,
+    .hero-ambient-drift,
+    .hero-ambient-drift-slow,
+    .hero-ambient-orbit-rock,
+    .hero-ambient-twinkle,
+    .hero-ambient-float {
+      animation: none;
+    }
+  }
+</style>

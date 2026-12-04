@@ -41,8 +41,8 @@ export function TitleBarSlotsProvider({ children }: { children: ReactNode }) {
 
 /**
  * Renders actions into the title bar: `leading` sits right after the macOS
- * traffic lights (or the left edge), `center` fills the space between the two
- * sides, `trailing` just before the window controls.
+ * traffic lights (or the left edge), `center` sits at the window midpoint,
+ * and `trailing` just before the window controls.
  */
 /**
  * Puts `children` into a title-bar slot. Several features share a slot and mount
@@ -110,7 +110,7 @@ export function TitleBar({ host, title, children }: TitleBarProps) {
       data-slot="title-bar"
       data-platform={platform}
       data-focused={state?.focused ?? true}
-      className="group/title-bar relative flex h-(--titlebar-height) shrink-0 items-stretch text-sidebar-foreground select-none"
+      className="group/title-bar relative flex shrink-0 items-stretch text-sidebar-foreground select-none"
       onMouseDown={handleMouseDown}
       onMouseUp={handleMouseUp}
       onContextMenu={(event) => isDragSurface(event) && event.preventDefault()}
@@ -135,8 +135,8 @@ export function TitleBar({ host, title, children }: TitleBarProps) {
           </span>
         )}
         {children}
-        <div ref={centerSlot} data-slot="title-bar-center" className="flex min-w-0 flex-1 items-center justify-center empty:hidden" />
       </div>
+      <div ref={centerSlot} data-slot="title-bar-center" className="absolute top-0 flex h-(--titlebar-height) items-center justify-center empty:hidden" />
       <div ref={trailingSlot} data-slot="title-bar-trailing" className="flex shrink-0 items-center gap-1 px-2 empty:px-0" />
       <AppMenu host={host} chrome={chrome ?? null} />
       {platform && chrome.trailing.length > 0 && (

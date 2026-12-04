@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{Storage, messages::SyncTarget};
 use crate::{AppError, ErrorCode};
 
-pub(crate) const UID_VALIDITY: u32 = 1;
+pub(crate) const UID_VALIDITY: u32 = crate::mail::PROXY_GENERATION.get();
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EwsItem {

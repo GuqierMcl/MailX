@@ -1,0 +1,479 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
+
+/**
+ * Temporary Phase 0 allowlist for legacy direct `mail_backend` references in
+ * Rust and SQL. Every entry here must be replaced by `MailBackend` single-point
+ * resolution or `BackendCapabilities` in Phase 2, emptying this set (leaving only
+ * the canonical `COALESCE(protocol_kind, mail_backend)` / persistence adapter).
+ */
+export const TEMPORARY_MAIL_BACKEND_ALLOWLIST = new Set([
+  "core/src/accounts/alias_smtp.rs",
+  "core/src/storage/alias_smtp.rs",
+  "core/src/storage/mod.rs",
+  "core/src/storage/moves.rs",
+  "core/src/storage/outbox.rs",
+]);
+
+const CANONICAL_BACKEND_ENUM_PATHS = new Set(["core/src/accounts/backend.rs"]);
+
+const WORKSPACE_RUST_SRC_DIRS = [
+  "core/src",
+  "desktop/src",
+  "mcp-server/src",
+  "mcp-bridge/src",
+];
+
+/**
+ * Modules allowed to compare raw `uid_validity` values (protocol, storage, and
+ * sync layers). Business, app, account, and tool layers must not inspect raw
+ * `uid_validity` directly.
+ */
+export const UID_VALIDITY_ALLOWED_PREFIXES = [
+  "core/src/imap/",
+  "core/src/send/worker/copies.rs",
+  "core/src/storage/",
+  "core/src/sync/",
+];
+
+const BARE_MAIL_BACKEND_IDENTIFIER = /\bmail_backend\b/g;
+
+const UNAMBIGUOUS_BACKEND_LITERAL_USAGE =
+  /(?:==|!=)\s*"(?:imapSmtp|ews|pop3)"|"(?:imapSmtp|ews|pop3)"\s*(?:==|!=|=>|\|)|\|\s*"(?:imapSmtp|ews|pop3)"|\bmatches!\s*\([^;]*?"(?:imapSmtp|ews|pop3)"/g;
+
+const LOCAL_BACKEND_LITERAL_USAGE =
+  /(?:==|!=)\s*"local"|"local"\s*(?:==|!=)|\b(?:match|matches!)\b[^;{]*(?:backend|protocol_kind)[^{;]*\{?[\s\S]{0,200}?"local"/g;
+
+const RUST_CMP_OP = "(?:==|!=|>=|<=|(?<![=<>-])>(?![=>])|(?<![<>])<(?![=<>-]))";
+
+const UID_VALIDITY_RUST_LHS = new RegExp(
+  `\\buid_validity\\b\\s*(?:${RUST_CMP_OP}|\\.\\s*(?:eq|ne|cmp|partial_cmp)\\s*\\()`,
+  "g",
+);
+
+const UID_VALIDITY_RUST_RHS = new RegExp(
+  `${RUST_CMP_OP}\\s*(?:&?\\s*[A-Za-z_][A-Za-z0-9_]*(?:\\s*(?:\\.|::)\\s*|\\s*\\([^()]*\\)\\s*\\.\\s*))*uid_validity\\b`,
+  "g",
+);
+
+const UID_VALIDITY_RUST_MATCH =
+  /\b(?:match|matches!\s*\()\s*(?:&?\s*[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*uid_validity\b/g;
+
+const UID_VALIDITY_SQL_LHS =
+  /([A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?\buid_validity\b\s*(=|!=|<>|>=|<=|(?<![<>])>(?!=)|(?<![<>])<(?![=>]))/gi;
+
+const UID_VALIDITY_SQL_RHS =
+  /(?:=|!=|<>|>=|<=|(?<![<>-])>(?!=)|(?<![<>])<(?![=>-]))\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?\buid_validity\b/gi;
+
+const UID_VALIDITY_SQL_PREDICATE =
+  /\buid_validity\b\s+(?:(?:NOT\s+)?(?:IN|BETWEEN)\b|IS\s+(?:NOT\s+)?(?:NULL|\?\d*|TRUE|FALSE)\b)|\b(?:NULLIF|IFNULL|COALESCE)\s*\([^;()]*\buid_validity\b|\bCASE\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?\buid_validity\b/gi;
+
+function normalizePath(filePath) {
+  return filePath.replace(/\\/g, "/");
+}
+
+export function isTestFile(filePath) {
+  const normalized = normalizePath(filePath);
+  return (
+    normalized.endsWith("/tests.rs") ||
+    normalized.endsWith("_tests.rs") ||
+    normalized.includes("/tests/")
+  );
+}
+
+const INLINE_MOD_START = /^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/;
+const CFG_TEST_ATTR = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/g;
+const CHAR_LITERAL =
+  /^b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|.)|[^'\\\n])'/;
+
+function blankCodeUnits(target, start, end) {
+  for (let pos = start; pos < end; pos += 1) {
+    if (target[pos] !== "\n") target[pos] = " ";
+  }
+}
+
+function findInlineCfgTestModRanges(codeOnly) {
+  const ranges = [];
+  for (const match of codeOnly.matchAll(CFG_TEST_ATTR)) {
+    const attrStart = match.index;
+    let cursor = attrStart + match[0].length;
+
+    while (cursor < codeOnly.length) {
+      while (cursor < codeOnly.length && /\s/.test(codeOnly[cursor])) {
+        cursor += 1;
+      }
+      if (codeOnly[cursor] === "#" && codeOnly[cursor + 1] === "[") {
+        cursor += 2;
+        let bracketDepth = 1;
+        while (cursor < codeOnly.length && bracketDepth > 0) {
+          if (codeOnly[cursor] === "[") bracketDepth += 1;
+          else if (codeOnly[cursor] === "]") bracketDepth -= 1;
+          cursor += 1;
+        }
+        continue;
+      }
+      break;
+    }
+
+    const modHeader = codeOnly.slice(cursor).match(INLINE_MOD_START);
+    if (!modHeader) continue;
+
+    let end = cursor + modHeader[0].length;
+    let braceDepth = 1;
+    while (end < codeOnly.length && braceDepth > 0) {
+      if (codeOnly[end] === "{") braceDepth += 1;
+      else if (codeOnly[end] === "}") braceDepth -= 1;
+      end += 1;
+    }
+    ranges.push([attrStart, end]);
+  }
+  return ranges;
+}
+
+function lexRustSource(source) {
+  // Split into UTF-16 code units so indices stay 1:1 with `source.length` and `match.index`
+  // even when non-BMP characters (e.g. emojis) appear in comments or string literals.
+  const codeOnlyChars = source.split("");
+  const codeWithStringsChars = source.split("");
+  const rawStrings = [];
+
+  let index = 0;
+  while (index < source.length) {
+    const ch = source[index];
+    const next = source[index + 1];
+
+    if (ch === "/" && next === "/") {
+      let end = index + 2;
+      while (end < source.length && source[end] !== "\n") end += 1;
+      blankCodeUnits(codeOnlyChars, index, end);
+      blankCodeUnits(codeWithStringsChars, index, end);
+      index = end;
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      let end = index + 2;
+      let depth = 1;
+      while (end < source.length && depth > 0) {
+        if (source[end] === "/" && source[end + 1] === "*") {
+          depth += 1;
+          end += 2;
+        } else if (source[end] === "*" && source[end + 1] === "/") {
+          depth -= 1;
+          end += 2;
+        } else {
+          end += 1;
+        }
+      }
+      blankCodeUnits(codeOnlyChars, index, end);
+      blankCodeUnits(codeWithStringsChars, index, end);
+      index = end;
+      continue;
+    }
+
+    if (ch === "'" || (ch === "b" && next === "'")) {
+      const charMatch = source.slice(index).match(CHAR_LITERAL);
+      if (charMatch) {
+        blankCodeUnits(codeOnlyChars, index, index + charMatch[0].length);
+        index += charMatch[0].length;
+        continue;
+      }
+      if (ch === "'") {
+        index += 1;
+        continue;
+      }
+    }
+
+    if (ch === "r" || ((ch === "b" || ch === "c") && next === "r")) {
+      const rawStart = source.slice(index).match(/^(?:b|c)?r(#*)"/);
+      if (rawStart) {
+        const prefixLen = rawStart[0].length;
+        const closing = `"${rawStart[1]}`;
+        const contentStart = index + prefixLen;
+        const closePos = source.indexOf(closing, contentStart);
+        const end = closePos === -1 ? source.length : closePos + closing.length;
+        const contentEnd = closePos === -1 ? source.length : closePos;
+        rawStrings.push({
+          contentOffset: contentStart,
+          content: source.slice(contentStart, contentEnd),
+        });
+        blankCodeUnits(codeOnlyChars, index, end);
+        index = end;
+        continue;
+      }
+    }
+
+    if (ch === '"' || ((ch === "b" || ch === "c") && next === '"')) {
+      const prefixLen = ch === '"' ? 1 : 2;
+      const contentStart = index + prefixLen;
+      let end = contentStart;
+      while (end < source.length) {
+        if (source[end] === "\\") {
+          end += 2;
+          continue;
+        }
+        if (source[end] === '"') {
+          break;
+        }
+        end += 1;
+      }
+      const contentEnd = end;
+      if (end < source.length && source[end] === '"') end += 1;
+      rawStrings.push({
+        contentOffset: contentStart,
+        content: source.slice(contentStart, contentEnd),
+      });
+      blankCodeUnits(codeOnlyChars, index, end);
+      index = end;
+      continue;
+    }
+
+    index += 1;
+  }
+
+  const initialCodeOnly = codeOnlyChars.join("");
+  const cfgTestRanges = findInlineCfgTestModRanges(initialCodeOnly);
+  for (const [start, end] of cfgTestRanges) {
+    blankCodeUnits(codeOnlyChars, start, end);
+    blankCodeUnits(codeWithStringsChars, start, end);
+  }
+  const strings =
+    cfgTestRanges.length === 0
+      ? rawStrings
+      : rawStrings.filter(
+          (str) =>
+            !cfgTestRanges.some(
+              ([start, end]) => str.contentOffset >= start && str.contentOffset < end,
+            ),
+        );
+
+  return {
+    codeOnly: codeOnlyChars.join(""),
+    codeWithStrings: codeWithStringsChars.join(""),
+    strings,
+  };
+}
+
+function buildLineLocator(content) {
+  const lines = content.split("\n");
+  const starts = [0];
+  for (let i = 0; i < content.length; i += 1) {
+    if (content[i] === "\n") starts.push(i + 1);
+  }
+  return {
+    lineNumberAt(offset) {
+      let low = 0;
+      let high = starts.length - 1;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (starts[mid] <= offset) {
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return Math.max(1, high + 1);
+    },
+    lineText(lineNumber) {
+      return (lines[lineNumber - 1] ?? "").trim();
+    },
+  };
+}
+
+function isSqlSetAssignmentLhs(sql, matchOffset) {
+  const stmtStart = sql.lastIndexOf(";", matchOffset);
+  const stmtPrefix = sql.slice(stmtStart + 1, matchOffset);
+  const topLevelChars = stmtPrefix.split("");
+  let inSingleQuote = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < stmtPrefix.length; i += 1) {
+    const ch = stmtPrefix[i];
+    if (inSingleQuote) {
+      topLevelChars[i] = " ";
+      if (ch === "'") {
+        if (stmtPrefix[i + 1] === "'") {
+          if (i + 1 < topLevelChars.length) topLevelChars[i + 1] = " ";
+          i += 1;
+        } else {
+          inSingleQuote = false;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      topLevelChars[i] = " ";
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+      topLevelChars[i] = " ";
+      continue;
+    }
+    if (ch === ")") {
+      topLevelChars[i] = " ";
+      if (parenDepth > 0) parenDepth -= 1;
+      continue;
+    }
+    if (parenDepth > 0) {
+      topLevelChars[i] = " ";
+    }
+  }
+
+  if (inSingleQuote || parenDepth > 0) return false;
+
+  const topLevelPrefix = topLevelChars.join("");
+  if (!/\bUPDATE\b/i.test(topLevelPrefix)) return false;
+  const setMatches = [...topLevelPrefix.matchAll(/\bSET\b/gi)];
+  if (setMatches.length === 0) return false;
+  const lastSet = setMatches[setMatches.length - 1];
+  const afterSet = topLevelPrefix.slice(lastSet.index + lastSet[0].length);
+  if (/\b(?:WHERE|FROM|JOIN|ON|HAVING|WHEN|CASE|RETURNING|SELECT)\b/i.test(afterSet)) {
+    return false;
+  }
+  const afterComma = afterSet.slice(afterSet.lastIndexOf(",") + 1);
+  return /^\s*$/.test(afterComma);
+}
+
+function isUidValidityAllowed(filePath) {
+  const normalized = normalizePath(filePath);
+  return UID_VALIDITY_ALLOWED_PREFIXES.some((prefix) =>
+    prefix.endsWith("/") ? normalized.startsWith(prefix) : normalized === prefix,
+  );
+}
+
+export function collectWorkspaceRustFiles(repoRoot) {
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = resolve(dir, entry.name);
+      const relPath = normalizePath(relative(repoRoot, fullPath));
+      if (entry.isDirectory()) {
+        if (relPath === "core/src/storage/migrations") continue;
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith(".rs") && !isTestFile(relPath)) {
+        files.push({ path: relPath, content: readFileSync(fullPath, "utf8") });
+      }
+    }
+  };
+  for (const relDir of WORKSPACE_RUST_SRC_DIRS) {
+    const absDir = resolve(repoRoot, relDir);
+    if (existsSync(absDir)) walk(absDir);
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return files;
+}
+
+export const collectCoreRustFiles = collectWorkspaceRustFiles;
+
+export function checkBackendGuardrails(
+  files,
+  {
+    mailBackendAllowlist = TEMPORARY_MAIL_BACKEND_ALLOWLIST,
+    checkStaleAllowlist = true,
+  } = {},
+) {
+  const violations = [];
+  const matchedAllowlist = new Set();
+
+  for (const file of files) {
+    const filePath = normalizePath(file.path);
+    if (isTestFile(filePath) || filePath.startsWith("core/src/storage/migrations/")) {
+      continue;
+    }
+
+    const locator = buildLineLocator(file.content);
+    const { codeOnly, codeWithStrings, strings } = lexRustSource(file.content);
+    const recorded = new Set();
+    const fileViolations = [];
+
+    const recordViolation = (rule, offset) => {
+      const line = locator.lineNumberAt(offset);
+      const key = `${rule}:${line}`;
+      if (recorded.has(key)) return;
+      recorded.add(key);
+      fileViolations.push({
+        rule,
+        path: filePath,
+        line,
+        text: locator.lineText(line),
+      });
+    };
+
+    if (!CANONICAL_BACKEND_ENUM_PATHS.has(filePath)) {
+      const backendOffsets = [];
+      for (const regex of [
+        BARE_MAIL_BACKEND_IDENTIFIER,
+        UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
+        LOCAL_BACKEND_LITERAL_USAGE,
+      ]) {
+        for (const match of codeWithStrings.matchAll(regex)) {
+          backendOffsets.push(match.index);
+        }
+      }
+      if (backendOffsets.length > 0) {
+        if (mailBackendAllowlist.has(filePath)) {
+          matchedAllowlist.add(filePath);
+        } else {
+          backendOffsets.sort((a, b) => a - b);
+          for (const offset of backendOffsets) {
+            recordViolation("mail-backend-raw-comparison", offset);
+          }
+        }
+      }
+    }
+
+    if (!isUidValidityAllowed(filePath)) {
+      for (const regex of [
+        UID_VALIDITY_RUST_LHS,
+        UID_VALIDITY_RUST_RHS,
+        UID_VALIDITY_RUST_MATCH,
+      ]) {
+        for (const match of codeOnly.matchAll(regex)) {
+          recordViolation("uid-validity-raw-comparison", match.index);
+        }
+      }
+
+      for (const str of strings) {
+        if (!/\buid_validity\b/i.test(str.content)) continue;
+
+        for (const match of str.content.matchAll(UID_VALIDITY_SQL_LHS)) {
+          const qualifier = match[1];
+          const op = match[2];
+          if (!qualifier && op === "=" && isSqlSetAssignmentLhs(str.content, match.index)) {
+            continue;
+          }
+          recordViolation("uid-validity-raw-comparison", str.contentOffset + match.index);
+        }
+
+        for (const match of str.content.matchAll(UID_VALIDITY_SQL_RHS)) {
+          recordViolation("uid-validity-raw-comparison", str.contentOffset + match.index);
+        }
+
+        for (const match of str.content.matchAll(UID_VALIDITY_SQL_PREDICATE)) {
+          recordViolation("uid-validity-raw-comparison", str.contentOffset + match.index);
+        }
+      }
+    }
+
+    fileViolations.sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+    violations.push(...fileViolations);
+  }
+
+  const staleAllowlist = [];
+  if (checkStaleAllowlist) {
+    for (const allowed of mailBackendAllowlist) {
+      if (!matchedAllowlist.has(allowed)) {
+        staleAllowlist.push(allowed);
+      }
+    }
+    staleAllowlist.sort();
+  }
+
+  return {
+    ok: violations.length === 0 && staleAllowlist.length === 0,
+    violations,
+    staleAllowlist,
+  };
+}

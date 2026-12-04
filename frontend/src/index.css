@@ -91,6 +91,40 @@
 
 body { margin: 0; min-width: 320px; }
 
+/* Match both search gutters to the space needed by the busier side, even when
+   a page temporarily has fewer actions. Windows adds four 46px caption buttons. */
+[data-slot="title-bar"] {
+  --search-gutter: max(10rem, calc(84px + 4.75rem));
+  height: calc(var(--titlebar-height) + var(--action-row, 0px));
+  padding-bottom: var(--action-row, 0px);
+}
+[data-slot="title-bar"][data-platform="linux"] { --search-gutter: 17.5rem; }
+[data-slot="title-bar"][data-platform="windows"] { --search-gutter: calc(184px + 10rem); }
+[data-slot="title-bar-center"] { inset-inline: var(--search-gutter); }
+
+/* At compact widths keep search and system controls on top, with page actions below. */
+@media (max-width: 50rem) {
+  [data-slot="title-bar"][data-platform="windows"]:has(> [data-slot="title-bar-center"]:not(:empty)) {
+    --search-gutter: calc(184px + 0.25rem);
+    --action-row: 2rem;
+    --action-position: absolute;
+  }
+}
+@media (max-width: 42rem) {
+  [data-slot="title-bar"][data-platform="linux"]:has(> [data-slot="title-bar-center"]:not(:empty)) {
+    --search-gutter: 8rem;
+    --action-row: 2rem;
+    --action-position: absolute;
+  }
+}
+[data-slot="title-bar-leading"], [data-slot="title-bar-trailing"] {
+  position: var(--action-position, static);
+  bottom: 0;
+  height: var(--action-row, auto);
+}
+[data-slot="title-bar-leading"] { inset-inline-start: 0; }
+[data-slot="title-bar-trailing"] { inset-inline-end: 0; }
+
 /* The canvas under the title bar and navigation; islands float above it. */
 .app-canvas {
   --sidebar: oklch(0.95 0 0);

@@ -17,6 +17,7 @@ pub mod drafts;
 pub mod error;
 pub mod events;
 mod ews;
+pub mod fonts;
 pub mod identities;
 mod imap;
 pub mod localization;
@@ -34,6 +35,7 @@ pub mod tools;
 pub mod translate;
 
 pub use accounts::AccountService;
+pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
 pub use accounts::types::*;
 pub use ai::{
     AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
@@ -100,6 +102,7 @@ pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
     MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
 };
+pub use fonts::SystemFont;
 pub use identities::{
     IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
     IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,

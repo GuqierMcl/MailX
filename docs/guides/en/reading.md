@@ -32,7 +32,7 @@ In the unified inbox or an account’s inbox, swipe left on a message with two f
 
 ## Find mail by date received
 
-Click the title-bar search box or press `Cmd/Ctrl + K`. Choose **Today**, **Last 7 days** or **This month**, or type a phrase such as `invoice last month`, `roadmap 2026-10` or `2026-10-01..2026-10-15`. The first option searches by the date in your phrase. Choose the second to find the literal words, such as “last month”. Clicking a message preview opens it and applies the search.
+Click the search box in the center of the title bar or press `Cmd/Ctrl + K`. Choose **Today**, **Last 7 days** or **This month**, or type a phrase such as `invoice last month`, `roadmap 2026-10` or `2026-10-01..2026-10-15`. The first option searches by the date in your phrase. Choose the second to find the literal words, such as “last month”. Clicking a message preview opens it and applies the search.
 
 A Chinese month or day without a year uses the current year. If it falls later in your local calendar, MailX uses last year. For example, searching for `12月31日` in early January finds mail from the last day of the previous year. To specify a year explicitly, enter `2025年`. Choosing the literal search keeps any date and keywords already in the search box.
 

@@ -20,6 +20,7 @@
   "allow-templates-add-attachments",
   "allow-drafts-apply-template",
   "allow-attachments-reveal",
+  "allow-settings-list-system-fonts",
   "allow-settings-pick-download-directory",
   "allow-settings-clear-download-directory",
   "allow-updater-get-state", "allow-updater-acknowledge-installed", "allow-updater-check", "allow-updater-download", "allow-updater-cancel", "allow-updater-restart", "allow-mcp-get-status", "allow-mcp-set-enabled", "allow-mcp-client-config", "allow-mcp-agents", "allow-mcp-agent-setup", "allow-mcp-agent-remove", "allow-mcp-diagnose", "allow-diagnostics-report-ui-failure", "core:event:allow-listen", "core:event:allow-unlisten"]

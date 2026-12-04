@@ -11,6 +11,7 @@ Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
 - **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable) and **Message preview lines**, and choose whether multi-account views identify each mailbox by name, a leading color bar, or a small account icon.
+- **Fonts**: interface and message text use the system defaults. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
 
 ## Notifications and unread badge

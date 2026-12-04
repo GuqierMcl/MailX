@@ -1,4 +1,5 @@
 //! Public wire contract. Input secrets cannot be serialized back to clients.
+use crate::accounts::backend::{BackendCapabilities, MailBackend};
 use crate::secrets::SecretValue;
 use crate::settings::SyncWindow;
 use serde::{Deserialize, Serialize};
@@ -113,7 +114,18 @@ impl MailConnection {
     }
 
     pub fn is_ews(&self) -> bool {
-        matches!(self, Self::Ews { .. })
+        self.backend() == MailBackend::Ews
+    }
+
+    pub fn backend(&self) -> MailBackend {
+        match self {
+            Self::Ews { .. } => MailBackend::Ews,
+            Self::ImapSmtp { .. } => MailBackend::ImapSmtp,
+        }
+    }
+
+    pub fn capabilities(&self) -> BackendCapabilities {
+        self.backend().capabilities()
     }
 }
 

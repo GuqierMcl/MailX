@@ -705,6 +705,8 @@ mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: A
  */
 threadOrder: ThreadOrder, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
 
+export type SystemFont = { family: string, label: string, };
+
 export type RemoteImagePolicy = "ask" | "automatic" | "never";
 
 export type ImageFetchError = "targetBlocked" | "proxyPolicyRequired" | "dns" | "connect" | "proxy" | "tls" | "httpStatus" | "notFound" | "unsupportedType" | "invalidImage" | "tooLarge" | "timeout" | "cancelled";

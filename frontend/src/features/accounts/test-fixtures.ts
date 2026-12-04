@@ -169,6 +169,12 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     addActionItemNative: vi.fn<MailxClient['addActionItemNative']>().mockResolvedValue('unsupported'),
     openCalendarPrivacySettings: vi.fn<MailxClient['openCalendarPrivacySettings']>().mockResolvedValue(undefined),
     getSettings: vi.fn<MailxClient['getSettings']>().mockImplementation(async () => settingsSnapshot()),
+    listSystemFonts: vi.fn<MailxClient['listSystemFonts']>().mockResolvedValue([
+      { family: 'Georgia', label: 'Georgia' },
+      { family: 'Menlo', label: 'Menlo' },
+      { family: 'Noto Serif SC', label: 'Noto Serif SC' },
+      { family: 'PingFang SC', label: '苹方-简' },
+    ]),
     updateSettings: vi.fn<MailxClient['updateSettings']>().mockImplementation(async (patch) => {
       preferences = {
         ...preferences,

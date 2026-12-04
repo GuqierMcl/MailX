@@ -168,29 +168,51 @@ describe('settings dialog', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', accentColor: '#7c3aed' }) })
   })
 
-  it('folds custom fonts by default, commits the font list on Enter, and clears it back to the default', async () => {
+  it('picks an installed family and clears back to the default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    const disclosure = await screen.findByRole('button', { name: /自定义字体/ })
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-    expect(disclosure).toHaveTextContent('系统默认')
-    await userEvent.click(disclosure)
-    const input = await screen.findByLabelText('界面字体')
-    await userEvent.type(input, `  'Noto Serif SC', , Georgia{Enter}`)
+    await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
+    await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Noto Serif SC')
+    await userEvent.click(await screen.findByRole('option', { name: 'Noto Serif SC' }))
     expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, interfaceFont: 'Noto Serif SC, Georgia' },
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFont: 'Noto Serif SC' },
     })
-    expect(await screen.findByLabelText('界面字体')).toHaveValue('Noto Serif SC, Georgia')
+    expect(await screen.findByRole('button', { name: '界面字体' })).toHaveTextContent('Noto Serif SC')
 
-    await userEvent.click(screen.getByRole('button', { name: '恢复默认' }))
+    await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
+    await userEvent.click(await screen.findByRole('option', { name: '默认字体' }))
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: DEFAULT_APPEARANCE })
+  })
+
+  it('accepts a font list typed into the picker when the family is not installed', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+    await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
+    await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Missing Font, Georgia')
+    await userEvent.click(await screen.findByRole('option', { name: /Missing Font, Georgia/ }))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFont: 'Missing Font, Georgia' },
+    })
+  })
+
+  it('falls back to a name field when the host cannot list installed fonts', async () => {
+    const client = testClient()
+    client.listSystemFonts.mockRejectedValue(new Error('unavailable'))
+    renderDialog(client, { section: 'appearance' })
+    const input = await screen.findByLabelText('界面字体')
+    expect(input.tagName).toBe('INPUT')
+    await userEvent.type(input, 'Georgia{Enter}')
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFont: 'Georgia' },
+    })
   })
 
   it('saves the mail body font separately from the interface font', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
-    await userEvent.type(await screen.findByLabelText('邮件字体'), 'Georgia{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: '邮件字体' }))
+    await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Georgia')
+    await userEvent.click(await screen.findByRole('option', { name: 'Georgia' }))
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       appearance: { ...DEFAULT_APPEARANCE, mailFont: 'Georgia' },
     })
@@ -287,11 +309,13 @@ describe('settings dialog', () => {
       new MailxClientError({ code: 'validation', message: '输入内容无效。', field: 'appearance.interfaceFont' }),
     )
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
-    await userEvent.type(await screen.findByLabelText('界面字体'), 'Bad;Font{Enter}')
+    await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
+    await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Bad;Font')
+    await userEvent.click(await screen.findByRole('option', { name: /Bad;Font/ }))
     expect(await screen.findByText(/字体名里有不能使用的字符/)).toBeInTheDocument()
-    expect(screen.getByLabelText('界面字体')).toHaveValue('Bad;Font')
-    expect(screen.getByLabelText('界面字体')).toHaveAttribute('aria-invalid', 'true')
+    const input = screen.getByLabelText('界面字体')
+    expect(input).toHaveValue('Bad;Font')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('explains a settings file that had to be moved aside', async () => {

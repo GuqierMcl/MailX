@@ -96,6 +96,7 @@ import type {
   Folder,
   SettingsSnapshot,
   SettingsPatch,
+  SystemFont,
   UpdateConnectionRequest,
   UpdateProfileRequest,
   RemoveAccountRequest,
@@ -399,6 +400,8 @@ export interface MailxClient {
   openCalendarPrivacySettings(kind: 'event' | 'task'): Promise<void>
   /** App preferences from the core's `settings.json`; available even when startup failed. */
   getSettings(): Promise<SettingsSnapshot>
+  /** Installed font families for the appearance picker; the caller falls back to a text field on failure. */
+  listSystemFonts(): Promise<SystemFont[]>
   /** Updates preference sections (layout fields merge individually) and returns the canonical form. */
   updateSettings(settings: SettingsPatch): Promise<SettingsSnapshot>
   /** Opens the native folder picker to set the default attachment download folder. */
@@ -918,6 +921,7 @@ export function createDesktopClient(): MailxClient {
     addActionItemNative: (input) => call<NativeAddOutcome>('mail_add_action_item_native', { input }),
     openCalendarPrivacySettings: (kind) => call<void>('mail_open_calendar_privacy_settings', { kind }),
     getSettings: () => call<SettingsSnapshot>('settings_get'),
+    listSystemFonts: () => call<SystemFont[]>('settings_list_system_fonts'),
     async onSettingsChanged(listener) {
       if (!available) return () => undefined
       return getCurrentWebviewWindow().listen<{ revision: number }>(HOST_EVENTS.settingsChanged, (event) => listener(event.payload))
