@@ -441,4 +441,60 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector('strong')).toHaveTextContent('Text')
   })
 
+  it('applies font family and font size, handles mixed selections, and clears them cleanly', async () => {
+    const { onChange, editorRef } = renderEditor('<p>Hello World</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const first = { from: 1, to: 6 }
+    act(() => editorRef.current?.setSelection(first))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="serif">Hello</span> World</p>')
+    expect(body).toHaveFocus()
+    expect(editorRef.current?.getSelection()).toEqual(first)
+    expect(screen.getByRole('button', { name: '字体：衬线（宋体）' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '20px' }))
+    expect(body.querySelector('span[data-font="serif"]')).not.toBeNull()
+    expect(body.querySelector('span[data-size="20"]')).toHaveTextContent('Hello')
+    expect(body.querySelector('[style]')).toBeNull()
+    expect(screen.getByRole('button', { name: '字号：20px' })).toBeInTheDocument()
+
+    // Selecting across formatted and default text reports mixed state with nothing checked.
+    act(() => editorRef.current?.setSelection({ from: 1, to: 12 }))
+    expect(screen.getByRole('button', { name: '字体：多种字体' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '字号：多种字号' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '字号：多种字号' }))
+    expect(screen.queryByRole('menuitemradio', { checked: true })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(body).toHaveFocus()
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
+    expect(screen.getByRole('button', { name: '字体：默认' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '字号：默认' })).toBeInTheDocument()
+  })
+
+  it('keeps pending font and size on an empty caret and clears them via clear formatting', async () => {
+    const { editorRef } = renderEditor('<p></p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    act(() => editorRef.current?.setSelection({ from: 1, to: 1 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '等宽' }))
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '18px' }))
+    act(() => typeText((body as HTMLElement & { editor: Editor }).editor, 'Code'))
+    expect(body.querySelector('span[data-font="mono"]')).toHaveTextContent('Code')
+    expect(body.querySelector('span[data-size="18"]')).toHaveTextContent('Code')
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    act(() => typeText((body as HTMLElement & { editor: Editor }).editor, ' plain'))
+    expect(body.querySelector('p')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
+    expect(body.querySelector('p')?.lastChild?.textContent).toBe(' plain')
+  })
+
 })

@@ -1,4 +1,4 @@
-import { isMailColor, isMailHighlight, isMailTextAlign } from '@/features/composer/mail-body-format'
+import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign } from '@/features/composer/mail-body-format'
 
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
 const ALLOWED = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
@@ -166,6 +166,8 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     const signature = signatureBlockId(node)
     const signatureMode = signature && ['source', 'visual'].includes(node.getAttribute('data-mailx-signature-mode') ?? '') ? node.getAttribute('data-mailx-signature-mode') : null
     const color = node.tagName === 'SPAN' ? node.getAttribute('data-color') : null
+    const font = node.tagName === 'SPAN' ? node.getAttribute('data-font') : null
+    const size = node.tagName === 'SPAN' ? node.getAttribute('data-size') : null
     const highlight = node.tagName === 'MARK' ? node.getAttribute('data-highlight') : null
     const variable = node.tagName === 'SPAN' ? node.getAttribute('data-mailx-var') : null
     const recorded = variable ? node.getAttribute('data-mailx-value') : null
@@ -185,12 +187,14 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
     if (isMailColor(color)) node.setAttribute('data-color', color)
+    if (isMailFont(font)) node.setAttribute('data-font', font)
+    if (isMailFontSize(size)) node.setAttribute('data-size', size)
     if (isMailHighlight(highlight)) node.setAttribute('data-highlight', highlight)
     if (keepsVariable) node.setAttribute('data-mailx-var', variable)
     if (value !== null) node.setAttribute('data-mailx-value', value)
     if (fallback) node.setAttribute('data-fallback', fallback)
     if (filled) node.setAttribute('data-mailx-filled', '')
-    if ((!ALLOWED.has(node.tagName) && !signature) || (node.tagName === 'SPAN' && !isMailColor(color) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
+    if ((!ALLOWED.has(node.tagName) && !signature) || (node.tagName === 'SPAN' && !isMailColor(color) && !isMailFont(font) && !isMailFontSize(size) && !keepsVariable && !filled) || (node.tagName === 'MARK' && !isMailHighlight(highlight)) || (node.tagName === 'IMG' && !cid)) {
       node.replaceWith(...node.childNodes)
     }
   }

@@ -1,7 +1,7 @@
-import { Extension, Mark, type Command } from '@tiptap/core'
+import { Extension, Mark, type Command, type Editor } from '@tiptap/core'
 import {
-  isMailColor, isMailHighlight, isMailTextAlign,
-  type MailColor, type MailHighlight, type MailTextAlign,
+  isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign,
+  type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
 
 declare module '@tiptap/core' {
@@ -18,7 +18,60 @@ declare module '@tiptap/core' {
       setMailHighlight: (highlight: MailHighlight) => ReturnType
       unsetMailHighlight: () => ReturnType
     }
+    mailFont: {
+      setMailFont: (font: MailFont) => ReturnType
+      unsetMailFont: () => ReturnType
+    }
+    mailSize: {
+      setMailSize: (size: MailFontSize) => ReturnType
+      unsetMailSize: () => ReturnType
+    }
   }
+}
+
+export type MarkSelectionState = {
+  /** Exact attribute value shared by the entire selection, or `''` when absent / mixed. */
+  value: string
+  /** `true` when a non-empty selection spans text with different attribute values. */
+  mixed: boolean
+}
+
+/**
+ * Reads a mark attribute across the whole selection so toolbar dropdowns can
+ * distinguish a uniform value from a mixed selection (e.g. 12px + 18px).
+ */
+export function selectionMarkState(editor: Editor, markName: string, attrName: string): MarkSelectionState {
+  const { state } = editor
+  const { selection } = state
+  const markType = state.schema.marks[markName]
+  if (!markType) return { value: '', mixed: false }
+  if (selection.empty) {
+    const marks = state.storedMarks ?? selection.$from.marks()
+    const value = String(markType.isInSet(marks)?.attrs?.[attrName] ?? '')
+    return { value, mixed: false }
+  }
+  let seen = false
+  let first = ''
+  let mixed = false
+  for (const range of selection.ranges) {
+    state.doc.nodesBetween(range.$from.pos, range.$to.pos, (node) => {
+      if (mixed || !node.isText) return
+      const value = String(markType.isInSet(node.marks)?.attrs?.[attrName] ?? '')
+      if (!seen) {
+        seen = true
+        first = value
+      } else if (value !== first) {
+        mixed = true
+      }
+    })
+    if (mixed) break
+  }
+  if (mixed) return { value: '', mixed: true }
+  if (!seen) {
+    const value = String(markType.isInSet(selection.$from.marks())?.attrs?.[attrName] ?? '')
+    return { value, mixed: false }
+  }
+  return { value: first, mixed: false }
 }
 
 function alignText(alignment: MailTextAlign): Command {
@@ -89,7 +142,7 @@ export const MailTextColor = Mark.create({
     }
   },
   parseHTML() {
-    return [{ tag: 'span[data-color]', getAttrs: (element) => isMailColor(element.getAttribute('data-color')) ? null : false }]
+    return [{ tag: 'span[data-color]', consuming: false, getAttrs: (element) => isMailColor(element.getAttribute('data-color')) ? null : false }]
   },
   renderHTML({ HTMLAttributes }) {
     return ['span', HTMLAttributes, 0]
@@ -126,6 +179,64 @@ export const MailTextHighlight = Mark.create({
     return {
       setMailHighlight: (highlight) => ({ commands }) => isMailHighlight(highlight) && commands.setMark(this.name, { highlight }),
       unsetMailHighlight: () => ({ commands }) => commands.unsetMark(this.name),
+    }
+  },
+})
+
+/** CSP-safe font family mark backed by fixed cross-platform stacks in CSS / core. */
+export const MailTextFont = Mark.create({
+  name: 'mailFont',
+  addAttributes() {
+    return {
+      font: {
+        default: null,
+        parseHTML: (element) => {
+          const font = element.getAttribute('data-font')
+          return isMailFont(font) ? font : null
+        },
+        renderHTML: (attributes) => isMailFont(attributes.font) ? { 'data-font': attributes.font } : {},
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-font]', consuming: false, getAttrs: (element) => isMailFont(element.getAttribute('data-font')) ? null : false }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', HTMLAttributes, 0]
+  },
+  addCommands() {
+    return {
+      setMailFont: (font) => ({ commands }) => isMailFont(font) && commands.setMark(this.name, { font }),
+      unsetMailFont: () => ({ commands }) => commands.unsetMark(this.name),
+    }
+  },
+})
+
+/** CSP-safe inline font size mark backed by discrete pixel steps in CSS / core. */
+export const MailTextSize = Mark.create({
+  name: 'mailSize',
+  addAttributes() {
+    return {
+      size: {
+        default: null,
+        parseHTML: (element) => {
+          const size = element.getAttribute('data-size')
+          return isMailFontSize(size) ? size : null
+        },
+        renderHTML: (attributes) => isMailFontSize(attributes.size) ? { 'data-size': attributes.size } : {},
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-size]', consuming: false, getAttrs: (element) => isMailFontSize(element.getAttribute('data-size')) ? null : false }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', HTMLAttributes, 0]
+  },
+  addCommands() {
+    return {
+      setMailSize: (size) => ({ commands }) => isMailFontSize(size) && commands.setMark(this.name, { size }),
+      unsetMailSize: () => ({ commands }) => commands.unsetMark(this.name),
     }
   },
 })
