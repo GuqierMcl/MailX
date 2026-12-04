@@ -148,6 +148,14 @@ pub enum DiagnosticEvent {
     ReceivedAsFailure {
         code: crate::ErrorCode,
     },
+    /// Unretired orphan blobs found at startup and moved into `blobs/orphans/<YYYYMMDD>/`.
+    OrphanBlobsQuarantined {
+        count: usize,
+    },
+    /// A `local_only` message row was observed without a `ready` body.
+    LocalBodyUnavailable,
+    /// An `authoritative` message's raw MIME blob was missing or failed SHA-256 verification.
+    AuthoritativeBodyCorrupt,
 }
 
 /// Interface areas that report their own render failures. Names only, so a

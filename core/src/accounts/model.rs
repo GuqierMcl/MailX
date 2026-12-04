@@ -83,6 +83,10 @@ pub(crate) struct Snapshot {
     pub account: Account,
     pub profiles: Vec<AuthRecord>,
     pub proxy_secret: Option<ProxySecret>,
+    #[serde(default)]
+    pub local_folder_source_policy: LocalFolderSourcePolicy,
+    #[serde(default)]
+    pub confirm_authoritative_destroy: bool,
 }
 impl Snapshot {
     pub fn refs(&self) -> Vec<String> {

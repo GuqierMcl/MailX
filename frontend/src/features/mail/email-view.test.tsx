@@ -69,7 +69,7 @@ describe('body failure guidance', () => {
         senderGroup: null,
         id: 'policy-mail', accountId: account.id, folderId: 'inbox', subject: 'Policy failure',
         from: { name: null, address: 'synthetic@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
-        isRead: false, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', preview: '',
+        isRead: false, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', offlineState: 'headersOnly', preview: '',
       },
       to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, body: null, bodyFailure,
     }
@@ -90,6 +90,23 @@ describe('body failure guidance', () => {
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(onDownload).toHaveBeenCalledOnce()
   })
+
+  it('hides retry for permanent corrupt / bodyUnavailable messages', () => {
+    const account = exampleAccount()
+    const email: EmailDetail = {
+      summary: {
+        senderGroup: null,
+        id: 'corrupt-mail', accountId: account.id, folderId: 'inbox', subject: 'Corrupt local copy',
+        from: { name: null, address: 'synthetic@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
+        isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', offlineState: 'bodyUnavailable', preview: '',
+      },
+      to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, body: null, bodyFailure: 'corrupt',
+    }
+    render(<TooltipProvider><EmailView client={testClient([account])} email={email} providerId={null} loading={false} error={null} downloading={false}
+      onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
+    expect(screen.getByRole('alert')).toHaveTextContent(/已损坏或丢失/)
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+  })
 })
 
 describe('local-only sent copy', () => {
@@ -100,7 +117,7 @@ describe('local-only sent copy', () => {
         id: localOnly ? 'local-sent:1' : 'sent-1', accountId: 'a', folderId: 'sent', subject: 'Sent copy',
         from: { name: null, address: 'me@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
         isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [{ name: null, address: 'you@example.com' }], total: 1 }, localOnly, archived: false,
-        hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
+        hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
       },
       to: [{ name: null, address: 'you@example.com' }], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
     }
@@ -148,7 +165,7 @@ describe('local archive button', () => {
         id: 'mail-1', accountId: 'a', folderId, subject: 'Hi',
         from: { name: null, address: 'lin@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
         isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived,
-        hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
+        hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
       },
       to: [], cc: [], replyTo: [], attachments: [], body: { kind: 'text', text: 'hi' } as never, receivedAs: null, bodyFailure: null,
     }

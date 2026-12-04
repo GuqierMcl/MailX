@@ -25,7 +25,7 @@ function mail(id = 'mail-1', changes: { text?: string; from?: string; accountId?
       senderGroup: null, id, accountId: changes.accountId ?? 'a', folderId: 'inbox', subject: `Subject ${id}`,
       from: { name: 'Apple', address: changes.from ?? 'news@apple.com' }, receivedAt: '2026-10-28T00:00:00Z',
       isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 },
-      localOnly: false, archived: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
+      localOnly: false, archived: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
     },
     to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
     body: changes.body === false ? null : { text: changes.text ?? 'hello', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },

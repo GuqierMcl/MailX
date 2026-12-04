@@ -86,6 +86,7 @@ import { VerificationCodeBar } from './verification-code-bar'
 
 const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get tooLarge() { return t('mail:messageTooLarge') },
+  get corrupt() { return t('mail:bodyCorrupt') },
   get stale() { return t('mail:messageMovedOrDeleted') },
   get network() { return t('mail:mailConnectionFailed') },
   get authentication() { return t('mail:mailAuthenticationFailed') },
@@ -1246,16 +1247,18 @@ function CardBodyContent({
   useTranslation()
   const { body, summary, bodyFailure } = email
   const report = reportFailureTo(client)
-  if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
+  const canRetry = summary.offlineState !== 'bodyUnavailable'
+  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
     return <div className="px-4"><BodySkeleton /></div>
   }
   if (!body) {
+    const canRetry = summary.offlineState !== 'bodyUnavailable'
     return (
       <div className="px-4">
         <ErrorNotice
           message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
-          actionLabel={t('mail:retry')}
-          onAction={onDownload}
+          actionLabel={canRetry ? t('mail:retry') : undefined}
+          onAction={canRetry ? onDownload : undefined}
         >
           {bodyFailure === 'providerPolicy' && (
             <FailureBoundary area="providerHelp" onFailure={report}>

@@ -119,6 +119,23 @@ fn drop_unreferenced_inline(tx: &Connection, draft_id: &str) -> Result<(), AppEr
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     for id in stale {
+        if let Some(hash) = tx
+            .query_row(
+                "SELECT blob_hash FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
+                params![draft_id, id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            let retired_at =
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            super::bodies::retire_blob_hashes(
+                tx,
+                [hash.as_str()],
+                "prune_attachment_inline",
+                &retired_at,
+            )?;
+        }
         tx.execute(
             "DELETE FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
             params![draft_id, id],
@@ -225,6 +242,16 @@ impl Storage {
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         begin_change(&tx, draft_id, expected_revision, now)?;
+        if let Some(hash) = tx
+            .query_row(
+                "SELECT blob_hash FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
+                params![draft_id, attachment_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            super::bodies::retire_blob_hashes(&tx, [hash.as_str()], "remove_attachment", now)?;
+        }
         let removed = tx.execute(
             "DELETE FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
             params![draft_id, attachment_id],

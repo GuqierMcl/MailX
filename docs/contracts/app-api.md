@@ -85,7 +85,7 @@ type EmailPage = {
 };
 ```
 
-`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、hasAttachment、bodyState、previewState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed，`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
+`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、hasAttachment、bodyState、previewState、offlineState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed；`offlineState` 为只读派生属性 `offlineReady | headersOnly | bodyUnavailable`（`bodyState=ready` 恒为 `offlineReady`，不受渲染截断 `EmailBody.truncated` 影响；远端仍关联且可按需拉取或重试为 `headersOnly`；永久失败 `tooLarge`/`corrupt`、代际失效 `stale` 或已脱离远端但未缓存正文为 `bodyUnavailable`，不再触发自动下载或展示重试按钮）；`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
 
 已发送副本（发信设计第 9 节，已实现，macOS 用户手测通过）：`EmailSummary` 新增 `to`（`EmailRecipients { addresses, total }`，最多 3 个地址与总数；已发送角色文件夹的列表行据此显示“致：收件人”）与 `localOnly`（本机已发送副本为 true）。本机副本的 `id` 为 `local-sent:<outbox id>`，恒为已读、无星标、`bodyState=ready`、`pendingChanges=false`；`emails_get`、正文准备、附件保存、回复与转发按 ID 前缀改从快照读取；`emails_fetch_body` 直接返回已就绪，`emails_request_previews` 忽略本机副本，`emails_set_flag` 对其返回 `validation`。本机副本的收件人 `name` 为空。没有已发送角色文件夹的账号不返回本机副本。新增 `outbox_remove_local_copy { emailId }` → `ApiResult<null>`（仅主窗口）：写入 `deleted_locally_at` 并释放快照，不影响服务器，重复调用无副作用；ID 必须是 `local-sent:` 加小写标准 UUID，否则 `validation`（字段 `emailId`），不是可移除的本机副本时 `notFound`。移除成功后宿主向主窗口发出 `mailx://sent-copies` 事件（`SentCopiesChanged { accountId }`），显示已发送的列表据此重新获取。
 
@@ -125,7 +125,7 @@ type EmailPage = {
 | `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` |
 
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
-`bodyFailure` 为 null 或 `tooLarge | stale | network | authentication | providerPolicy | protocol | storage`。`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，失败下载由用户处理后手动重试。
+`bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
 `AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本；本轮不提供附件保存接口。
 HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
@@ -156,13 +156,13 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `listAccounts()` | `accounts_list`，无参数 | `AccountService::list` | `Account[]` |
 | `getAccount(accountId)` | `accounts_get`，`{ accountId }` | `AccountService::get` | `Account` |
 | `createAccount(request)` | `accounts_create`，`{ request: { requestId, config } }` | `AccountService::create` | `Account` |
-| `updateConnection(request)` | `accounts_update_connection`，`{ request: { accountId, expectedRevision, connection } }` | `AccountService::update_connection` | `Account` |
+| `updateConnection(request)` | `accounts_update_connection`，`{ request: { accountId, expectedRevision, connection, confirmAuthoritativeDestroy?, localFolderSourcePolicy? } }` | `AccountService::update_connection` | `Account` |
 | `updateProfile(request)` | `accounts_update_profile`，`{ request: { accountId, profile } }` | `AccountService::update_profile` | `Account` |
 
 账号分两部分，各自一个修改请求，生命周期不同：
 
 - **资料**（`profile`：`displayName`、`color`、`senderName`、`useProviderIcon`）只影响显示或发件人署名。`senderName` 是收件人在 `From` 中看到的名字，保存时去首尾空白，空值或 `null` 清除；含控制字符（含 CR / LF，防头部注入）或超过 128 个字符返回 `validation`，`field` 为 `senderName`；省略等同 `null`。`useProviderIcon` 是是否使用可用服务商图标的布尔偏好，默认 `true`。修改资料不推进 `revision`、不修改凭证、不重启同步；以最后一次写入为准，不做乐观锁。`color` 为 `#rrggbb`（规范为小写）或 `null`，空字符串等同 `null`。
-- **连接**（`connection`：`emailAddress`、可空 `providerId`、`imap` / `smtp`、`authentication`、`route`）决定 MailX 如何访问邮箱。修改必须匹配 `expectedRevision`，成功后推进 `revision`，宿主立即重启该账号的同步与正文下载，旧连接不会沿用。修改连接及其 journal 恢复不会改动资料，已关闭的 `useProviderIcon` 也保持关闭。
+- **连接**（`connection`：`emailAddress`、可空 `providerId`、`imap` / `smtp`、`authentication`、`route`）决定 MailX 如何访问邮箱。修改必须匹配 `expectedRevision`，成功后推进 `revision`，宿主立即重启该账号的同步与正文下载，旧连接不会沿用。若修改连接导致 `mailboxSourceId` 切换且旧来源下存在本机目录里的邮件或 `authoritative` 邮件，可传入 `localFolderSourcePolicy`（`'reject' | 'migrateLocalFolders'`，默认 `'reject'`）与 `confirmAuthoritativeDestroy`（默认 `false`）；未确认销毁仅保存在本机的邮件时返回 `authoritativeDestroyConfirmationRequired`（`affectedCount` 为受影响的邮件数），选择 `migrateLocalFolders` 时核心在单事务内将 `origin = 'local'` 目录及其邮件、待执行本地删除同步迁移至新来源。修改连接及其 journal 恢复不会改动资料，已关闭的 `useProviderIcon` 也保持关闭。
 
 创建仍是一个请求：`config` 同时包含资料字段（`displayName`、可省略的 `color`、`senderName` 与 `useProviderIcon`）和全部连接字段；省略 `useProviderIcon` 时使用 `true`。连接配置为 `{ host, port, tls, username, trustedCertificate? }`，TLS 为 `implicit`、`startTls` 或用户确认后的 `none`；`trustedCertificate` 是用户信任的服务器证书 SHA-256（64 位小写十六进制），`none` 时不得携带，格式不符返回 `validation`（字段 `imap.trustedCertificate` / `smtp.trustedCertificate`）。连接验证结果的 `code` 为 `certificate` 时，`certificate` 字段带回被拒绝证书的摘要；界面确认后把其中的 `sha256` 写入对应端点的 `trustedCertificate` 再保存。密码认证分 `shared` 和 `separate`；秘密输入必须使用 `keep` / `replace`，完整语义见[账号配置](../architecture/account-configuration.md)。普通创建 / 修改接口中的 OAuth2 输入仍返回 `unsupported`；可信宿主的专用授权会话接口见下文。
 
@@ -1189,11 +1189,11 @@ type EwsSettingsDiscovery = {
 `MailxClient.removeAccount(request)` 调用主窗口专用 `accounts_remove`，参数为 `{ request: { accountId, expectedRevision } }`。UUID 和版本由 core 校验，未知字段被拒绝，启动必须 Ready；写信窗口、邮件正文、HTTP 和 MCP 没有此操作权限。
 
 ```ts
-type RemoveAccountRequest = { accountId: string; expectedRevision: number };
+type RemoveAccountRequest = { accountId: string; expectedRevision: number; confirmAuthoritativeDestroy?: boolean };
 type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPending: boolean };
 ```
 
-`MailxCore::remove_account` 在与发送领取共享的服务锁和删除事务内检查连接版本与队列状态。有 `sending` 项返回 `alreadySending`，版本不匹配返回 `conflict`，两者均不修改数据；未知账号且无删除收据为 `notFound`。成功清除该账号所有来源的配置、邮件引用、草稿与发件记录，保留删除收据和创建请求墓碑；以同一账号 ID 和原版本重试返回原来的 `draftIds`，凭证待清理状态按当时结果返回。旧创建请求 ID 返回 `idempotencyConflict`。
+`MailxCore::remove_account` 在与发送领取共享的服务锁和删除事务内检查连接版本、队列状态与本地唯一邮件保护。有 `sending` 项返回 `alreadySending`，版本不匹配返回 `conflict`；账号包含未删除的 `authoritative` 邮件且 `confirmAuthoritativeDestroy` 未设为 `true` 时返回 `authoritativeDestroyConfirmationRequired`（附 `affectedCount`），以上均不修改数据；未知账号且无删除收据为 `notFound`。成功清除该账号所有来源的配置、邮件引用、草稿与发件记录，保留删除收据和创建请求墓碑；以同一账号 ID 和原版本重试返回原来的 `draftIds`，凭证待清理状态按当时结果返回。旧创建请求 ID 返回 `idempotencyConflict`。
 
 该操作不联系服务商、不发送 IMAP 删除命令，也不撤回已提交邮件或撤销服务商授权码。终态和 `unknown` 发件记录随账号清除，确认文案必须始终说明邮件可能已经送达。有在途 SMTP 时拒绝移除，不强制中断后声称发送已撤销。
 

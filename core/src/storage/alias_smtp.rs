@@ -2,6 +2,7 @@ use super::{Storage, decode, encode, enum_name};
 use crate::{
     AppError, ErrorCode,
     accounts::{
+        backend::MailBackend,
         model::{AliasSmtpSnapshot, AuthRecord, Journal},
         types::ConnectionConfig,
     },
@@ -63,9 +64,17 @@ impl Storage {
         alias: &AliasSmtpSnapshot,
     ) -> Result<(), AppError> {
         let tx = self.db.transaction()?;
+        let backend = match Self::account_backend_in(&tx, &alias.account_id) {
+            Ok(profile) => Some(profile.backend),
+            Err(error) if error.code == ErrorCode::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if backend != Some(MailBackend::ImapSmtp) {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
         let revision: Option<u32> = tx
             .query_row(
-                "SELECT revision FROM accounts WHERE id=?1 AND mail_backend='imapSmtp'",
+                "SELECT revision FROM accounts WHERE id=?1",
                 [&alias.account_id],
                 |row| row.get(0),
             )

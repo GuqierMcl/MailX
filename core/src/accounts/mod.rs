@@ -91,6 +91,11 @@ impl AccountService {
         Ok(service)
     }
 
+    pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
+        self.diagnostics = sink.clone();
+        self.storage.set_diagnostics(sink);
+    }
+
     pub fn list(&self) -> Result<Vec<Account>, AppError> {
         self.storage
             .account_ids()?
@@ -267,7 +272,17 @@ impl AccountService {
             use_provider_icon: old.account.use_provider_icon,
             sync_window: old.account.sync_window,
         };
-        let (snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
+        let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
+        snapshot.local_folder_source_policy = request.local_folder_source_policy;
+        snapshot.confirm_authoritative_destroy = request.confirm_authoritative_destroy;
+        if old.account.mailbox_source_id != snapshot.account.mailbox_source_id {
+            self.storage.check_source_switch_guard(
+                &old.account.id,
+                &old.account.mailbox_source_id,
+                request.local_folder_source_policy,
+                request.confirm_authoritative_destroy,
+            )?;
+        }
         let current_refs = snapshot.refs();
         let journal = Journal {
             id: new_id(),
@@ -396,7 +411,8 @@ impl AccountService {
         old: Option<&Snapshot>,
     ) -> Result<(Snapshot, Vec<(String, SecretValue)>), AppError> {
         let id = old.map(|s| s.account.id.clone()).unwrap_or_else(new_id);
-        if old.is_some_and(|old| old.account.connection.is_ews() != config.connection.is_ews()) {
+        let target_backend = config.connection.backend();
+        if old.is_some_and(|old| old.account.connection.backend() != target_backend) {
             return Err(AppError::validation("backend"));
         }
         let (imap_endpoint, smtp_endpoint) = match &config.connection {
@@ -417,10 +433,14 @@ impl AccountService {
         };
         let (profiles, mode, imap_summary, smtp_summary) = match credentials {
             PasswordAuthenticationInput::Shared { password } => {
-                let endpoints = if config.connection.is_ews() {
-                    vec![imap_endpoint.clone()]
-                } else {
-                    vec![imap_endpoint.clone(), smtp_endpoint.clone()]
+                let endpoints = match target_backend {
+                    backend::MailBackend::Ews => vec![imap_endpoint.clone()],
+                    backend::MailBackend::ImapSmtp => {
+                        vec![imap_endpoint.clone(), smtp_endpoint.clone()]
+                    }
+                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                        return Err(AppError::new(ErrorCode::Unsupported));
+                    }
                 };
                 let profile =
                     self.build_profile(&id, old_imap, password, &endpoints, false, &mut writes)?;
@@ -489,16 +509,22 @@ impl AccountService {
             email_address: config.email_address,
             provider_id: config.provider_id,
             mailbox_source_id: source,
-            authentication: if config.connection.is_ews() {
-                AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
-                    credential: imap_summary,
-                })
-            } else {
-                AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
-                    mode,
-                    imap: imap_summary,
-                    smtp: smtp_summary,
-                })
+            authentication: match target_backend {
+                backend::MailBackend::Ews => {
+                    AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
+                        credential: imap_summary,
+                    })
+                }
+                backend::MailBackend::ImapSmtp => {
+                    AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
+                        mode,
+                        imap: imap_summary,
+                        smtp: smtp_summary,
+                    })
+                }
+                backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
             },
             connection: config.connection,
             default_route_revision: if matches!(route, RouteConfig::Inherit) {
@@ -519,6 +545,8 @@ impl AccountService {
                 account,
                 profiles,
                 proxy_secret,
+                local_folder_source_policy: LocalFolderSourcePolicy::default(),
+                confirm_authoritative_destroy: false,
             },
             writes,
         ))
@@ -734,7 +762,9 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         (MailConnection::ImapSmtp { imap: a, .. }, MailConnection::ImapSmtp { imap: b, .. }) => {
             same_source(a, b)
         }
-        (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => a == b,
+        (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => {
+            a.url == b.url && a.username == b.username
+        }
         _ => false,
     }
 }

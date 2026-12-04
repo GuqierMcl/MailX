@@ -17,7 +17,7 @@ function email(id: string, from: { name: string | null; address: string }, overr
     senderGroup: null,
     id, accountId: account.id, folderId: inbox.id, subject: `主题 ${id}`, from, preview: `预览 ${id}`,
     receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }
 

@@ -207,6 +207,20 @@ fn unlocked(item: &OutboxItem) -> Option<DraftChanged> {
 /// Lets go of the snapshots of a draft's failed and canceled items: nothing
 /// resends them, and the next cleanup may free the blobs.
 fn release_snapshots(tx: &rusqlite::Connection, draft_id: &str, now: &str) -> Result<(), AppError> {
+    let hashes: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT snapshot_hash FROM outbox
+             WHERE draft_id = ?1 AND state IN ('failed', 'canceled') AND snapshot_hash IS NOT NULL",
+        )?;
+        stmt.query_map([draft_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    super::bodies::retire_blob_hashes(
+        tx,
+        hashes.iter().map(String::as_str),
+        "release_outbox_snapshots",
+        now,
+    )?;
     tx.execute(
         "UPDATE outbox SET snapshot_hash = NULL, snapshot_size = NULL, snapshot_released_at = ?2
          WHERE draft_id = ?1 AND state IN ('failed', 'canceled') AND snapshot_hash IS NOT NULL",
@@ -224,11 +238,31 @@ pub(super) fn delete_draft_and_dead_sends(
     tx: &rusqlite::Connection,
     draft_id: &str,
 ) -> Result<bool, AppError> {
+    let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let hashes: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT snapshot_hash FROM outbox
+             WHERE draft_id = ?1 AND state IN ('failed', 'canceled') AND snapshot_hash IS NOT NULL
+             UNION
+             SELECT blob_hash FROM draft_attachments WHERE draft_id = ?1",
+        )?;
+        stmt.query_map([draft_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
     tx.execute(
         "DELETE FROM outbox WHERE draft_id = ?1 AND state IN ('failed', 'canceled')",
         [draft_id],
     )?;
-    Ok(tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 1)
+    let deleted = tx.execute("DELETE FROM drafts WHERE id = ?1", [draft_id])? == 1;
+    if deleted {
+        super::bodies::retire_blob_hashes(
+            tx,
+            hashes.iter().map(String::as_str),
+            "delete_draft",
+            &retired_at,
+        )?;
+    }
+    Ok(deleted)
 }
 
 /// Reconcile accepted sends against current, visible Sent identities. Used in
@@ -260,6 +294,11 @@ pub(super) fn reconcile_sent_copies(
         .optional()?
         .unwrap_or_default();
     let policy = crate::providers::for_imap_host(&host).policy_key();
+    let is_ews = match Storage::account_backend_in(tx, account_id) {
+        Ok(profile) => profile.backend == crate::accounts::backend::MailBackend::Ews,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
     let ids = {
         let mut select = tx.prepare_cached(
             "SELECT o.id FROM outbox o
@@ -271,9 +310,9 @@ pub(super) fn reconcile_sent_copies(
                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                  AND f.mailbox_source_id = m.mailbox_source_id
                WHERE m.account_id = o.account_id AND (?3 IS NULL OR m.folder_id = ?3)
-                 AND f.selectable = 1 AND f.role NOT IN ('junk','trash')
+                 AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk','trash')
                  AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
-                      OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND a.mail_backend='ews'))
+                      OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
                  AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
                  AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
                  AND (f.id = o.copy_folder_id OR
@@ -288,12 +327,24 @@ pub(super) fn reconcile_sent_copies(
                        AND trim(direct.message_id, '<>') = m.message_id_header))))",
         )?;
         select
-            .query_map(params![account_id, policy, folder_id], |row| {
+            .query_map(params![account_id, policy, folder_id, is_ews], |row| {
                 row.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for id in &ids {
+        if let Some(hash) = tx
+            .query_row(
+                "SELECT snapshot_hash FROM outbox
+                 WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+        {
+            super::bodies::retire_blob_hashes(tx, [hash.as_str()], "reconcile_sent_copy", now)?;
+        }
         tx.execute(
             "UPDATE outbox SET server_copy_message_id = message_id, snapshot_hash = NULL,
              snapshot_size = NULL, snapshot_released_at = ?2, updated_at = ?2,
@@ -471,21 +522,22 @@ impl Storage {
         let identities = self.identities_of_account(account_id)?;
         let sender = sender_identity(&identities, from)
             .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
-        let (source, ews, alias_server): (String, bool, bool) = self.db.query_row(
-            "SELECT mailbox_source_id, mail_backend='ews',
+        let capabilities = self.account_capabilities(account_id)?;
+        let (source, alias_server): (String, bool) = self.db.query_row(
+            "SELECT mailbox_source_id,
                     EXISTS(SELECT 1 FROM identity_smtp WHERE identity_id=?2 AND account_id=?1)
              FROM accounts WHERE id=?1",
             params![account_id, sender.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut folder = sender.sent_folder.clone();
-        let write = !ews && (folder.is_some() || alias_server);
+        let write = capabilities.supports_sent_copy_append && (folder.is_some() || alias_server);
         if write && folder.is_none() {
             folder = self
                 .db
                 .query_row(
                     "SELECT id FROM folders WHERE account_id=?1 AND mailbox_source_id=?2
-                 AND role='sent' AND selectable=1 ORDER BY id LIMIT 1",
+                 AND origin='remote' AND role='sent' AND selectable=1 ORDER BY id LIMIT 1",
                     params![account_id, source],
                     |r| r.get(0),
                 )
@@ -603,33 +655,45 @@ impl Storage {
         let row = self
             .db
             .query_row(
-                "SELECT o.copy_folder_id, a.mail_backend='imapSmtp' AND o.copy_source_id IS a.mailbox_source_id,
+                "SELECT o.account_id, o.copy_folder_id, o.copy_source_id IS a.mailbox_source_id,
                         f.remote_name, o.copy_remote_name, o.copy_target_uid_validity,
                         COALESCE(NULLIF(f.uid_validity,0), NULLIF(c.uid_validity,0))
                  FROM outbox o JOIN accounts a ON a.id=o.account_id
                  LEFT JOIN folders f ON f.id=o.copy_folder_id AND f.account_id=a.id
-                     AND f.mailbox_source_id=o.copy_source_id AND f.selectable=1 AND f.role NOT IN ('trash','junk')
+                     AND f.mailbox_source_id=o.copy_source_id AND f.origin='remote'
+                     AND f.selectable=1 AND f.role NOT IN ('trash','junk')
                  LEFT JOIN folder_sync_cursors c ON c.folder_id=f.id
                  WHERE o.id=?1 AND o.state='accepted' AND o.copy_status='pending'",
                 [id],
                 |row| {
                     Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, bool>(1)?,
-                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
                         row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<u32>>(4)?,
+                        row.get::<_, Option<String>>(4)?,
                         row.get::<_, Option<u32>>(5)?,
+                        row.get::<_, Option<u32>>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((folder_id, same_source, name, frozen_name, frozen_validity, cached_validity)) =
-            row
+        let Some((
+            account_id,
+            folder_id,
+            same_source,
+            name,
+            frozen_name,
+            frozen_validity,
+            cached_validity,
+        )) = row
         else {
             return Ok(Err("folderUnavailable"));
         };
-        if !same_source {
+        let supports_append = self
+            .account_capabilities(&account_id)?
+            .supports_sent_copy_append;
+        if !supports_append || !same_source {
             return Ok(Err("sourceChanged"));
         }
         if folder_id.is_none() {
@@ -1040,6 +1104,17 @@ impl Storage {
     ) -> Result<Option<Changed>, AppError> {
         let tx = self.db.unchecked_transaction()?;
         let stamped = stamp(now);
+        let releasing_hash: Option<String> = tx
+            .query_row(
+                "SELECT snapshot_hash FROM outbox
+                 WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL
+                   AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
+                   AND copy_status NOT IN ('pending','failed')",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
         let rows = tx.execute(
             "UPDATE outbox SET deleted_locally_at = ?2,
                     snapshot_hash = CASE WHEN copy_status IN ('pending','failed') THEN snapshot_hash END,
@@ -1051,6 +1126,9 @@ impl Storage {
             params![id, stamped],
         )?;
         if rows > 0 {
+            if let Some(hash) = releasing_hash.as_deref() {
+                super::bodies::retire_blob_hashes(&tx, [hash], "remove_local_sent_copy", &stamped)?;
+            }
             super::search_index::remove_local(&tx, id)?;
         }
         if rows == 0 {

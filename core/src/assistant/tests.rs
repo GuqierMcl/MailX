@@ -3401,6 +3401,7 @@ async fn removing_an_account_deletes_the_conversations_that_touched_it_and_only_
         .remove_account(crate::RemoveAccountRequest {
             account_id: other.clone(),
             expected_revision: 1,
+            confirm_authoritative_destroy: false,
         })
         .unwrap();
     let left: Vec<String> = fx.list().await.into_iter().map(|c| c.id).collect();
@@ -3554,6 +3555,7 @@ async fn contact_lookup_tracks_every_queried_account_for_saved_history_cleanup()
         .remove_account(crate::RemoveAccountRequest {
             account_id: other,
             expected_revision: 1,
+            confirm_authoritative_destroy: false,
         })
         .unwrap();
     assert!(fx.list().await.iter().all(|item| item.id != id));

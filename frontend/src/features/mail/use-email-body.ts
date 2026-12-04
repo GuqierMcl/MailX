@@ -83,7 +83,8 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   }, [detail.data, identity, pending, flightKey, key, mutate])
   useEffect(() => {
     const state = detail.data?.summary.bodyState
-    if ((state === 'missing' || state === 'fetching') && !pending && !attempted.current.has(flightKey)) download()
+    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
+    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !pending && !attempted.current.has(flightKey)) download()
   }, [detail.data, pending, flightKey, download])
 
   // The message is the single source for what the reader shows, flags included:
@@ -175,7 +176,8 @@ export function useConversationCardBody({
   useEffect(() => {
     if (!enabled) return
     const state = detail.data?.summary.bodyState
-    if ((state === 'missing' || state === 'fetching') && !attempted.current.has(flightId)) {
+    const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
+    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !attempted.current.has(flightId)) {
       download()
     }
   }, [enabled, detail.data, flightId, download])

@@ -20,7 +20,7 @@ function mail(id = 'mail-1', changes: { localOnly?: boolean; hasHtml?: boolean; 
       senderGroup: null, id, accountId: 'a', folderId: 'inbox', subject: changes.subject ?? `Subject ${id}`,
       from: { name: 'Yuki', address: 'yuki@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
       isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 },
-      localOnly: changes.localOnly ?? false, archived: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
+      localOnly: changes.localOnly ?? false, archived: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
     },
     to: [], cc: [], replyTo: [], attachments: [], receivedAs: null, bodyFailure: null,
     body: { text: 'hello', hasHtml: changes.hasHtml ?? true, truncated: false, remoteImagesBlocked: 0 },

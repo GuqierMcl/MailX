@@ -19,7 +19,7 @@ function email(): EmailDetail {
       id: 'mail-1', accountId: 'a', folderId: 'inbox', subject: '生日快乐',
       from: { name: null, address: 'sender@example.com' }, receivedAt: '2026-11-29T07:58:31Z',
       isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
-      hasAttachment: false, bodyState: 'ready', previewState: 'ready', preview: '',
+      hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', preview: '',
     },
     to: [], cc: [], replyTo: [], attachments: [],
     body: { hasHtml: false, text: '今天(11月22日)是你的生日', truncated: false, remoteImagesBlocked: 0 } as never,

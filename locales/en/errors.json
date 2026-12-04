@@ -36,6 +36,7 @@
   "tooManyAttachments": "Too many attachments.",
   "unsupportedImage": "This image can't be inserted inline. Add it as a regular attachment instead.",
   "confirmationRequired": "Deleting forever needs your confirmation first.",
+  "authoritativeDestroyConfirmationRequired": "This action will permanently delete messages stored only on this device. Move them to local folders first or confirm deletion.",
   "alreadyDeleting": "Deleting has started and can no longer be undone.",
   "alreadyMoving": "Moving has started and can no longer be undone.",
   "oauthNetwork": "Can't reach your email provider right now. Check your internet connection and try again.",

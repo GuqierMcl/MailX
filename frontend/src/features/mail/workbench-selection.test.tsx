@@ -20,7 +20,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
     id, accountId: account.id, folderId: inbox.id, subject: `邮件 ${id}`,
     from: { name: '发件人', address: 'sender@example.com' }, preview: '',
     receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }
 

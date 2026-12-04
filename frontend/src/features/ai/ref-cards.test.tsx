@@ -13,7 +13,7 @@ const FOLDER = '9a8b7c6d-1111-4222-8333-444455556666'
 
 const summary = (over: Partial<EmailSummary> = {}): EmailSummary => ({
   senderGroup: null, id: MAIL, accountId: account.id, folderId: FOLDER, subject: '第三季度账单', from: { name: '王五', address: 'wang@example.com' }, preview: '',
-  receivedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready',
+  receivedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady',
   pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...over,
 })
 const detail = (over: Partial<EmailSummary> = {}): EmailDetail => ({ summary: summary(over), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })

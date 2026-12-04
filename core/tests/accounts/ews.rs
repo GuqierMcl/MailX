@@ -226,6 +226,7 @@ fn removing_an_ews_account_clears_its_endpoint_and_secret_only() {
         .remove(mailx_core::RemoveAccountRequest {
             account_id: exchange.id.clone(),
             expected_revision: exchange.revision,
+            confirm_authoritative_destroy: false,
         })
         .unwrap();
     assert!(!removed.credentials_pending);

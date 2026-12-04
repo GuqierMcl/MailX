@@ -20,7 +20,7 @@ function email(id: string, hour: number, overrides: Partial<EmailSummary> = {}):
     id, accountId: account.id, folderId: inbox.id, subject: id === 'm1' ? '团建地点' : `回复：团建地点`,
     from: { name: '王芳', address: 'wang@example.com' }, preview: `预览 ${id}`,
     receivedAt: `2026-10-18T${String(hour).padStart(2, '0')}:00:00.000Z`, isRead: true, isStarred: false,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null,
     to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }

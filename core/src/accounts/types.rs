@@ -323,6 +323,21 @@ pub struct CreateAccountRequest {
     pub config: AccountConfigInput,
 }
 
+/// How `origin = 'local'` folders of an account are handled when editing its
+/// connection changes `mailbox_source_id`.
+///
+/// `Reject` is the default: the change is refused unless the caller confirms
+/// that this device's only copies may be discarded. Once confirmed it drops the
+/// old source's folders and mail — including its remote cache, which no longer
+/// belongs to any server this account can reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalFolderSourcePolicy {
+    #[default]
+    Reject,
+    MigrateLocalFolders,
+}
+
 /// Replaces the connection. Advances `revision` and restarts sync.
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -331,6 +346,12 @@ pub struct UpdateConnectionRequest {
     #[ts(type = "number")]
     pub expected_revision: u32,
     pub connection: ConnectionInput,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub confirm_authoritative_destroy: bool,
+    #[serde(default)]
+    #[ts(as = "Option<LocalFolderSourcePolicy>", optional)]
+    pub local_folder_source_policy: LocalFolderSourcePolicy,
 }
 
 /// Removes only the account's local data; never deletes mail on its server.
@@ -340,6 +361,9 @@ pub struct RemoveAccountRequest {
     pub account_id: String,
     #[ts(type = "number")]
     pub expected_revision: u32,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub confirm_authoritative_destroy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]

@@ -78,7 +78,7 @@ impl AccountService {
         Ok(SyncIdentity {
             mailbox_source_id: account.mailbox_source_id,
             revision: account.revision,
-            is_ews: account.connection.is_ews(),
+            is_ews: account.connection.backend() == super::backend::MailBackend::Ews,
         })
     }
 

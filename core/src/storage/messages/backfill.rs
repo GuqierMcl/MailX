@@ -88,6 +88,7 @@ fn settle_completed_if_account_idle(
             SELECT 1 FROM folder_sync_cursors c
             JOIN folders f ON f.id = c.folder_id
             WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.selectable = 1
+              AND f.origin = 'remote'
               AND c.history_state IN ('running', 'paused', 'failed')
         )",
         params![account_id, source],
@@ -99,7 +100,7 @@ fn settle_completed_if_account_idle(
              SET history_state = 'idle', history_fetched = 0, history_total = NULL,
                  history_cursor_before = NULL, history_failure_code = NULL
              WHERE history_state = 'completed'
-               AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+               AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote')",
             params![account_id, source],
         )?;
     }
@@ -116,6 +117,10 @@ impl Storage {
         window: SyncWindow,
         today: NaiveDate,
     ) -> Result<bool, AppError> {
+        let capabilities = self.account_capabilities(account_id)?;
+        if !capabilities.supports_sync || !capabilities.supports_backfill {
+            return Ok(false);
+        }
         let tx = self.db.transaction()?;
         let source: Option<String> = tx
             .query_row(
@@ -146,6 +151,7 @@ impl Storage {
              FROM folders f
              JOIN folder_sync_cursors c ON c.folder_id = f.id
              WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.selectable = 1
+               AND f.origin = 'remote'
                AND f.role NOT IN ('junk', 'trash')",
         )?;
         let rows: Vec<ScheduledRow> = stmt
@@ -225,6 +231,7 @@ impl Storage {
         struct LoadOlderRow {
             account_id: String,
             source: String,
+            origin: String,
             window_start: String,
             covered_since: Option<String>,
             existing_target: Option<String>,
@@ -232,7 +239,7 @@ impl Storage {
         }
         let row: Option<LoadOlderRow> = tx
             .query_row(
-                "SELECT f.account_id, f.mailbox_source_id, c.window_start,
+                "SELECT f.account_id, f.mailbox_source_id, f.origin, c.window_start,
                         c.history_covered_since, c.history_target_date, c.history_state
                  FROM folders f
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
@@ -243,10 +250,11 @@ impl Storage {
                     Ok(LoadOlderRow {
                         account_id: row.get(0)?,
                         source: row.get(1)?,
-                        window_start: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                        covered_since: row.get(3)?,
-                        existing_target: row.get(4)?,
-                        state: row.get::<_, Option<String>>(5)?
+                        origin: row.get(2)?,
+                        window_start: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        covered_since: row.get(4)?,
+                        existing_target: row.get(5)?,
+                        state: row.get::<_, Option<String>>(6)?
                             .unwrap_or_else(|| "idle".into()),
                     })
                 },
@@ -255,6 +263,7 @@ impl Storage {
         let Some(LoadOlderRow {
             account_id,
             source,
+            origin,
             window_start,
             covered_since,
             existing_target,
@@ -263,6 +272,15 @@ impl Storage {
         else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
+        let origin = crate::mail::FolderOrigin::from_db_str(&origin)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if origin != crate::mail::FolderOrigin::Remote
+            || !Self::account_backend_in(&tx, &account_id)?
+                .capabilities
+                .supports_backfill
+        {
+            return Ok((account_id, false));
+        }
         if window_start.is_empty() {
             return Ok((account_id, false));
         }
@@ -322,14 +340,14 @@ impl Storage {
                 "UPDATE folder_sync_cursors
                  SET history_state = 'paused', updated_at = ?3
                  WHERE history_state = 'running'
-                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote')",
                 params![account_id, source, timestamp],
             )?,
             BackfillControlAction::Resume => tx.execute(
                 "UPDATE folder_sync_cursors
                  SET history_state = 'running', history_failure_code = NULL, updated_at = ?3
                  WHERE history_state IN ('paused', 'failed')
-                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote')",
                 params![account_id, source, timestamp],
             )?,
             BackfillControlAction::Cancel => tx.execute(
@@ -338,7 +356,7 @@ impl Storage {
                      history_cursor_before = NULL, history_fetched = 0, history_total = NULL,
                      updated_at = ?3
                  WHERE history_state IN ('running', 'paused', 'failed', 'completed')
-                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+                   AND folder_id IN (SELECT id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote')",
                 params![account_id, source, timestamp],
             )?,
         };
@@ -361,6 +379,7 @@ impl Storage {
                  JOIN folders f ON f.id = c.folder_id
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.selectable = 1
+                   AND f.origin = 'remote'
                    AND c.history_state = 'running' AND c.history_target_date IS NOT NULL
                  ORDER BY (f.role = 'inbox') DESC, (f.role = 'sent') DESC, f.remote_name, f.id
                  LIMIT 1",
@@ -495,7 +514,8 @@ impl Storage {
              FROM folder_sync_cursors c
              JOIN folders f ON f.id = c.folder_id
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-             WHERE f.selectable = 1 AND c.history_state IN ('running', 'paused', 'failed', 'completed')
+             WHERE f.selectable = 1 AND f.origin = 'remote'
+               AND c.history_state IN ('running', 'paused', 'failed', 'completed')
              ORDER BY a.created_at, a.id, (f.role = 'inbox') DESC, (f.role = 'sent') DESC, f.remote_name, f.id",
         )?;
         struct RowData {

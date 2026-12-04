@@ -123,6 +123,7 @@
   "ccLabel": "抄送：",
   "receivedAs": "发给 {{address}}",
   "messageTooLarge": "邮件超过 100 MB，暂不支持下载",
+  "bodyCorrupt": "本机保存的邮件正文已损坏或丢失，无法加载。",
   "messageMovedOrDeleted": "邮件已移动、删除或邮箱状态已变化，请刷新列表后重试。",
   "mailConnectionFailed": "暂时无法连接邮箱，正文未能加载。",
   "mailAuthenticationFailed": "邮箱登录失败，请检查账号设置后重试。",

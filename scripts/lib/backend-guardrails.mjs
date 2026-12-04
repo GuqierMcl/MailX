@@ -3,18 +3,18 @@ import { relative, resolve } from "node:path";
 
 /**
  * Temporary Phase 0 allowlist for legacy direct `mail_backend` references in
- * Rust and SQL. Every entry here must be replaced by `MailBackend` single-point
- * resolution or `BackendCapabilities` in Phase 2, emptying this set (leaving only
- * the canonical `COALESCE(protocol_kind, mail_backend)` / persistence adapter).
+ * Rust and SQL. Drained to empty in Phase 2 and enforced by CI.
  */
-export const TEMPORARY_MAIL_BACKEND_ALLOWLIST = new Set([
-  "core/src/accounts/alias_smtp.rs",
-  "core/src/storage/alias_smtp.rs",
-  "core/src/storage/mod.rs",
-  "core/src/storage/outbox.rs",
-]);
+export const TEMPORARY_MAIL_BACKEND_ALLOWLIST = new Set();
 
 const CANONICAL_BACKEND_ENUM_PATHS = new Set(["core/src/accounts/backend.rs"]);
+
+/**
+ * Single-point persistence adapter allowed to name the legacy SQL column
+ * `mail_backend` (in `SELECT protocol_kind, mail_backend` and `INSERT`/`UPDATE`),
+ * while still forbidden from comparing backend string literals directly.
+ */
+const CANONICAL_BACKEND_PERSISTENCE_PATHS = new Set(["core/src/storage/mod.rs"]);
 
 const WORKSPACE_RUST_SRC_DIRS = [
   "core/src",
@@ -42,6 +42,15 @@ const UNAMBIGUOUS_BACKEND_LITERAL_USAGE =
 
 const LOCAL_BACKEND_LITERAL_USAGE =
   /(?:==|!=)\s*"local"|"local"\s*(?:==|!=)|\b(?:match|matches!)\b[^;{]*(?:backend|protocol_kind)[^{;]*\{?[\s\S]{0,200}?"local"/g;
+
+/**
+ * A backend column compared against a string literal inside SQL text. The
+ * persistence adapter legitimately names the legacy column, but comparing it
+ * with a literal would scatter backend branching back into the storage layer,
+ * so this pattern applies to that file too.
+ */
+const BACKEND_SQL_LITERAL_COMPARISON =
+  /(?:mail_backend|protocol_kind)\s*=\s*'(?:imapSmtp|ews|pop3|local)'/g;
 
 const RUST_CMP_OP = "(?:==|!=|>=|<=|(?<![=<>-])>(?![=>])|(?<![<>])<(?![=<>-]))";
 
@@ -402,11 +411,19 @@ export function checkBackendGuardrails(
 
     if (!CANONICAL_BACKEND_ENUM_PATHS.has(filePath)) {
       const backendOffsets = [];
-      for (const regex of [
-        BARE_MAIL_BACKEND_IDENTIFIER,
-        UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
-        LOCAL_BACKEND_LITERAL_USAGE,
-      ]) {
+      const regexes = CANONICAL_BACKEND_PERSISTENCE_PATHS.has(filePath)
+        ? [
+            UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
+            LOCAL_BACKEND_LITERAL_USAGE,
+            BACKEND_SQL_LITERAL_COMPARISON,
+          ]
+        : [
+            BARE_MAIL_BACKEND_IDENTIFIER,
+            UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
+            LOCAL_BACKEND_LITERAL_USAGE,
+            BACKEND_SQL_LITERAL_COMPARISON,
+          ];
+      for (const regex of regexes) {
         for (const match of codeWithStrings.matchAll(regex)) {
           backendOffsets.push(match.index);
         }
