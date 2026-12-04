@@ -571,15 +571,10 @@ fn only_valid_passive_data_images_are_restored() {
         .iter()
         .map(|byte| format!("%{byte:02x}"))
         .collect::<String>();
-    // A percent-encoded data URL is re-encoded as the canonical static PNG form.
-    let canonical = images::data_url(&format!("data:image/png,{percent}")).unwrap();
-    let base64 = canonical
-        .strip_prefix("data:image/png;base64,")
-        .expect("canonical data URL");
-    let decoded = STANDARD.decode(base64).unwrap();
+    // A percent-encoded data URL resolves to the same canonical static PNG form.
     assert_eq!(
-        image::guess_format(&decoded).unwrap(),
-        image::ImageFormat::Png
+        images::data_url(&format!("data:image/png,{percent}")),
+        Some(data)
     );
 }
 
@@ -590,6 +585,9 @@ fn images_are_sniffed_from_bytes_and_real_decoding_limits_still_apply() {
     // A looser label must not change what the bytes are: the canonical type wins.
     let aliased = images::validate(&bytes, "image/jpeg").unwrap();
     assert_eq!(aliased.mime_type, "image/png");
+    // Composition keeps the stricter declared-type rule.
+    assert!(images::validate_upload(&bytes, "image/png").is_ok());
+    assert!(images::validate_upload(&bytes, "image/jpeg").is_err());
     assert!(images::validate(b"<svg><script>bad()</script></svg>", "image/png").is_err());
     assert!(images::validate(&bytes[..bytes.len() - 4], "image/png").is_err());
     let mut appended = bytes.clone();
@@ -728,6 +726,25 @@ fn duplicate_cid_is_deterministic_and_never_bypasses_part_identity() {
     let result = render(&raw, "owner").unwrap();
     assert_eq!(result.parts.len(), 2);
     assert!(inline_image(&raw, result.parts[0].part_index, "same").is_ok());
+    assert_eq!(
+        inline_image(&raw, result.parts[1].part_index, "same").err(),
+        Some(RenderError::InvalidImage)
+    );
+}
+
+#[test]
+fn duplicate_cids_differing_only_by_case_stay_deterministic() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<img src=cid:same>\r\n--m\r\nContent-Type: image/png\r\nContent-ID: <Same>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m\r\nContent-Type: image/png\r\nContent-ID: <same>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    assert_eq!(result.parts.len(), 2);
+    // The first part in pre-order wins for either spelling; the other index is refused.
+    assert!(inline_image(&raw, result.parts[0].part_index, "same").is_ok());
+    assert!(inline_image(&raw, result.parts[0].part_index, "SAME").is_ok());
     assert_eq!(
         inline_image(&raw, result.parts[1].part_index, "same").err(),
         Some(RenderError::InvalidImage)

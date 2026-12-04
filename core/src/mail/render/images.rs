@@ -54,17 +54,18 @@ pub fn validate_upload(bytes: &[u8], declared: &str) -> Result<InlineImage, Rend
     if bytes.len() > MAX_INLINE_IMAGE_BYTES {
         return Err(RenderError::InvalidImage);
     }
-    let matches = match image::guess_format(bytes) {
-        Ok(ImageFormat::Png) => declared.eq_ignore_ascii_case("image/png"),
-        Ok(ImageFormat::Jpeg) => declared.eq_ignore_ascii_case("image/jpeg"),
-        Ok(ImageFormat::Gif) => declared.eq_ignore_ascii_case("image/gif"),
-        Ok(ImageFormat::WebP) => declared.eq_ignore_ascii_case("image/webp"),
+    let format = image::guess_format(bytes).map_err(|_| RenderError::InvalidImage)?;
+    let matches = match format {
+        ImageFormat::Png => declared.eq_ignore_ascii_case("image/png"),
+        ImageFormat::Jpeg => declared.eq_ignore_ascii_case("image/jpeg"),
+        ImageFormat::Gif => declared.eq_ignore_ascii_case("image/gif"),
+        ImageFormat::WebP => declared.eq_ignore_ascii_case("image/webp"),
         _ => false,
     };
     if !matches {
         return Err(RenderError::InvalidImage);
     }
-    if matches!(image::guess_format(bytes), Ok(ImageFormat::Png)) {
+    if format == ImageFormat::Png {
         // Composition refuses animation outright instead of flattening it.
         check_png_container(bytes, false)?;
     }

@@ -124,26 +124,28 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
         sanitized.html
     });
     let mut references = Vec::new();
-    let parts = entities
-        .into_iter()
-        .filter(|entity| !entity.is_body && !matches!(entity.part.body, PartType::Multipart(_)))
-        .map(|entity| {
-            references.push(html::PartReference {
-                part_index: entity.index,
-                content_id: entity.part.content_id().map(normalize_cid),
-                filename: entity.part.attachment_name().map(str::to_owned),
-                content_location: entity.part.content_location().map(str::to_owned),
-            });
-            RenderedPart {
-                part_index: entity.index,
-                content_id: entity.part.content_id().map(normalize_cid),
-                filename: entity.part.attachment_name().map(str::to_owned),
-                mime_type: mime_type(entity.part),
-                size: part_bytes(entity.part).len() as u64,
-                is_inline: is_inline(entity.part),
-            }
-        })
-        .collect();
+    let mut parts = Vec::new();
+    for entity in entities {
+        if entity.is_body || matches!(entity.part.body, PartType::Multipart(_)) {
+            continue;
+        }
+        let content_id = entity.part.content_id().map(normalize_cid);
+        let filename = entity.part.attachment_name().map(str::to_owned);
+        references.push(html::PartReference {
+            part_index: entity.index,
+            content_id: content_id.clone(),
+            filename: filename.clone(),
+            content_location: entity.part.content_location().map(str::to_owned),
+        });
+        parts.push(RenderedPart {
+            part_index: entity.index,
+            content_id,
+            filename,
+            mime_type: mime_type(entity.part),
+            size: part_bytes(entity.part).len() as u64,
+            is_inline: is_inline(entity.part),
+        });
+    }
     // Some senders reference a related part by its file name or Content-Location
     // instead of a `cid:` URL. Those references can only be resolved here, where
     // the MIME tree is available; the result is an ordinary part slot.
@@ -227,7 +229,7 @@ pub fn inline_image(
 /// Re-read one referenced part by its stable index. Used when a message points
 /// at a related part by file name or Content-Location, so no Content-ID exists to
 /// name it. The bytes still have to validate as an image; anything else is refused.
-pub fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineImage, RenderError> {
+pub(crate) fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineImage, RenderError> {
     let message = parse(raw)?;
     let entities = entities(&message)?;
     let entity = entities

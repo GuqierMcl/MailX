@@ -363,6 +363,7 @@ impl MailxCore {
         .await
         .map_err(|_| internal())?
     }
+
     pub async fn body_remote_image(
         &self,
         binding: BodyBinding,

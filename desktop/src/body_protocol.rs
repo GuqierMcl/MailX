@@ -991,7 +991,8 @@ impl BodyProtocol {
                     base_css = self.base_css.lock().map_err(|_| missing())?,
                     dark_css = if dark { DARK_CSS } else { "" },
                 );
-                let scope = format!("{origin}/part/{id}/ {origin}/remote/{id}/");
+                let scope =
+                    format!("{origin}/part/{id}/ {origin}/partindex/{id}/ {origin}/remote/{id}/");
                 document.delivered.store(true, Ordering::SeqCst);
                 Ok((
                     response(

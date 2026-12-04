@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use html5ever::QualName;
 use scraper::{Html, Node, node::Text};
@@ -302,6 +302,9 @@ fn canonical_link(value: &str) -> Option<String> {
 }
 
 pub const MAX_REMOTE_IMAGES: usize = 32;
+/// Bound on how many file-name/Content-Location references one body may resolve,
+/// so a crafted message cannot turn render into unbounded resolution work.
+const MAX_RELATIVE_IMAGES: usize = 128;
 
 /// A `cid:` reference normalized to the same form `render` stores in
 /// `RenderedPart::content_id`. Percent escapes are decoded because senders
@@ -347,8 +350,26 @@ fn reference_key(value: &str) -> Option<String> {
 /// Resolve the relative references a sanitized document kept against the parts
 /// of the message it came from. A match becomes an ordinary CID slot when the
 /// part has one, otherwise a part-index slot. Unmatched references are removed,
-/// so a message can never name a part it does not carry.
+/// so a message can never name a part it does not carry. Matching is indexed
+/// once, and the number of resolved images is bounded like remote slots.
 pub(crate) fn resolve_part_references(html: &str, references: &[PartReference]) -> String {
+    let mut lookup: HashMap<String, &PartReference> = HashMap::new();
+    for reference in references {
+        for name in [
+            reference.filename.as_deref(),
+            reference.content_location.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(key) = reference_key(name) {
+                lookup.entry(key).or_insert(reference);
+            }
+        }
+    }
+    if lookup.is_empty() {
+        return html.to_owned();
+    }
     let mut document = Html::parse_fragment(html);
     let ids: Vec<_> = document
         .tree
@@ -356,6 +377,7 @@ pub(crate) fn resolve_part_references(html: &str, references: &[PartReference]) 
         .descendants()
         .map(|node| node.id())
         .collect();
+    let mut resolved = 0usize;
     for id in ids {
         let mut node = document.tree.get_mut(id).unwrap();
         let Node::Element(element) = node.value() else {
@@ -371,22 +393,16 @@ pub(crate) fn resolve_part_references(html: &str, references: &[PartReference]) 
             element
                 .attrs
                 .retain(|(name, _)| name.local.as_ref() != from);
+            if resolved >= MAX_RELATIVE_IMAGES {
+                continue;
+            }
             let Some(key) = reference_key(&value) else {
                 continue;
             };
-            let matched = references.iter().find(|reference| {
-                [
-                    reference.filename.as_deref(),
-                    reference.content_location.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .filter_map(reference_key)
-                .any(|candidate| candidate == key)
-            });
-            let Some(reference) = matched else {
+            let Some(reference) = lookup.get(&key) else {
                 continue;
             };
+            resolved += 1;
             match reference
                 .content_id
                 .as_deref()

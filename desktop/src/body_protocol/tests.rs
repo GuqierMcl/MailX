@@ -100,7 +100,7 @@ async fn document(
         "text/html; charset=utf-8",
         APP_ORIGIN,
         Some(&format!(
-            "{BODY_ORIGIN}/part/{id}/ {BODY_ORIGIN}/remote/{id}/"
+            "{BODY_ORIGIN}/part/{id}/ {BODY_ORIGIN}/partindex/{id}/ {BODY_ORIGIN}/remote/{id}/"
         )),
     );
     let html = String::from_utf8(response.into_body()).unwrap();
@@ -361,6 +361,58 @@ async fn document_loads_real_png_with_current_message_only_csp_and_new_tokens() 
         assert_ne!(second_part_url, part_url);
     }
     assert!(protocol.confirmations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn part_index_route_serves_relative_references_under_the_document_csp() {
+    let directory = TempDir::new().unwrap();
+    let raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+         --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Relative reference</p><img src=\"photo.png\">\r\n\
+         --rel\r\nContent-Type: application/octet-stream\r\n\
+         Content-Location: photo.png\r\n\
+         Content-Disposition: inline; filename=\"photo.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n\
+         --rel--\r\n"
+    )
+    .into_bytes();
+    let (core, ids) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[&raw, &raw],
+    )
+    .unwrap();
+    let protocol = BodyProtocol::new(false);
+    let origin = "mailx-body://localhost";
+    let prepared = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    let url = format!(
+        "{origin}/document/{}?token={}",
+        ids[0], prepared.document_token
+    );
+    let (response, event) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(event.is_none());
+    let csp = response.headers()["Content-Security-Policy"]
+        .to_str()
+        .unwrap_or_default()
+        .to_owned();
+    let html = String::from_utf8(response.into_body()).unwrap();
+    let src = attribute(&html, "src");
+    assert!(src.contains(&format!("/partindex/{}/", ids[0])), "{src}");
+    assert!(
+        csp.contains(&format!("/partindex/{}/", ids[0])),
+        "the image scope must allow the route it emits: {csp}"
+    );
+    let (image, event) = protocol
+        .serve(&core, request(Method::GET, &src), APP_ORIGIN)
+        .await;
+    assert_eq!(image.status(), StatusCode::OK);
+    response_headers(&image, "image/png", APP_ORIGIN, None);
+    assert!(image.body().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(event.is_none());
 }
 
 #[tokio::test]

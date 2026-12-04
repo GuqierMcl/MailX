@@ -721,7 +721,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 - **工具栏**：编辑器工具栏加一个图片 `IconButton`（带 Tooltip）。宿主打开只列图片类型的原生选择框，读字节交给核心，路径不出宿主；成功后返回新插入图片的附件 ID、Content-ID 和文件名，前端把图片节点插在光标处。
 - **粘贴**：剪贴板里的图片文件（截图、从网页复制的图片）走 `inline_images_add_bytes`，请求体是原始字节，草稿 ID、修订号和文件名放在请求头里。一次粘贴多张时逐张调用。粘贴的 HTML 里的 `<img>`（远程地址或 `data:`）照旧去掉。
-- **格式**：先按文件头嗅探，只接受 PNG、JPEG、GIF、WebP，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate` 检查一遍，这一步同时拦下 APNG、超过 8192 像素边长和解码失败的图片。被拒的图片报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不放行。
+- **格式**：先按文件头嗅探，只接受 PNG、JPEG、GIF、WebP，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate_upload` 检查一遍，这一步同时拦下 APNG、超过 8192 像素边长和解码失败的图片。写信用图不套用阅读端的宽松声明规则：声明类型必须与字节一致，动画 PNG 直接拒绝。被拒的图片报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不放行。
 - 插入走 `begin_change` 的修订号 CAS 与 `DraftLocked` 规则，与普通附件相同；前端沿用 `mutateAttachments` 的串行与修订号推进方式。
 - 内嵌图片计入 16.4 的合计字节数与数量上限（只算会发出去的，见 16.11.8）。
 - 内嵌图片不在附件栏里列出。`Draft.attachments` 照常返回它们并带 `inline: true`，附件栏过滤掉。
