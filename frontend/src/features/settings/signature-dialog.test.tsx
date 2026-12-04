@@ -83,9 +83,10 @@ describe('signature dialog text color', () => {
     await userEvent.click(body)
     await userEvent.keyboard('{Control>}a{/Control}')
     await userEvent.click(screen.getByRole('button', { name: '文字颜色' }))
-    const red = await screen.findByRole('button', { name: '红色' })
-    // The swatch sits in a portaled popover, outside the editor, and still has to show its color.
-    expect(matchedDeclarations(red).get('background')).toBe('var(--mail-red)')
+    const red = await screen.findByRole('menuitemradio', { name: '红色' })
+    const swatch = red.querySelector('[data-swatch-color="red"]')!
+    expect(swatch).not.toBeNull()
+    expect(matchedDeclarations(swatch).get('background')).toBe('var(--mail-red)')
     expect(matchedDeclarations(document.documentElement).get('--mail-red')).toBeTruthy()
     await userEvent.click(red)
 
@@ -96,11 +97,33 @@ describe('signature dialog text color', () => {
     })
     expect(colored).toHaveTextContent('Best Regards,')
     expect(matchedDeclarations(colored).get('color')).toBe('var(--mail-red)')
-    expect(screen.getByRole('button', { name: '文字颜色' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '文字颜色' }).querySelector('[data-color="red"]')).not.toBeNull()
 
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(client.saveSignature).toHaveBeenCalled())
     expect(client.saveSignature.mock.calls[0][0].bodyHtml).toBe('<p><span data-color="red">Best Regards,</span></p>')
+  })
+
+  it('supports font family and font size while keeping the compact signature preset', async () => {
+    const client = testClient([])
+    render(<SignatureDialog client={client} editing={signature} onClose={() => undefined} />)
+
+    expect(screen.queryByRole('button', { name: /^段落样式：/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '高亮' })).toBeNull()
+
+    const body = await screen.findByRole('textbox', { name: '内容' })
+    await userEvent.click(body)
+    await userEvent.keyboard('{Control>}a{/Control}')
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Georgia' }))
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '12px' }))
+
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveSignature).toHaveBeenCalled())
+    const savedHtml = client.saveSignature.mock.calls[0][0].bodyHtml
+    expect(savedHtml).toContain('data-font="georgia"')
+    expect(savedHtml).toContain('data-size="12"')
   })
 })
 

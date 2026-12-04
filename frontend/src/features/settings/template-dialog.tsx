@@ -161,8 +161,8 @@ export function TemplateDialog({ client, editing, onClose }: TemplateDialogProps
               handleRef={body}
               variables
               extraTools={(
-                <IconButton label={t('settings:templatesAddAttachment')} disabled={picking} onClick={() => void addFiles()}>
-                  <HugeiconsIcon icon={Attachment01Icon} aria-hidden />
+                <IconButton size="icon-sm" className="mail-format-button" label={t('settings:templatesAddAttachment')} disabled={picking} onMouseDown={(event) => event.preventDefault()} onClick={() => void addFiles()}>
+                  <HugeiconsIcon icon={Attachment01Icon} strokeWidth={1.8} aria-hidden />
                 </IconButton>
               )}
             />
