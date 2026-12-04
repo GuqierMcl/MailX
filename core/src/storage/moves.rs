@@ -125,7 +125,7 @@ fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
 }
 
 /// Mail moved into an inbox must show there, not as archived on this device.
-fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
+pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
     tx.execute(
         "DELETE FROM message_archives WHERE (account_id, mailbox_source_id, archive_key) IN (
            SELECT m.account_id, m.mailbox_source_id,
@@ -166,10 +166,11 @@ impl Storage {
         if ids.is_empty() || ids.len() > MAX_MOVE_BATCH {
             return Err(AppError::new(ErrorCode::Validation));
         }
+        let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
-        let target: Option<(String, String, String, bool, String, bool)> = tx
+        let target: Option<(String, String, String, bool, bool)> = tx
             .query_row(
-                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable, a.mail_backend,
+                "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable,
                         EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
                  FROM folders f JOIN accounts a ON a.id = f.account_id
                       AND a.mailbox_source_id = f.mailbox_source_id
@@ -182,17 +183,20 @@ impl Storage {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
-                        row.get(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((account_id, source_id, target_role, selectable, backend, target_is_all_mail)) =
-            target
+        let Some((account_id, source_id, target_role, selectable, target_is_all_mail)) = target
         else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        if backend == "ews" {
+        let supports_move = backends
+            .get(&account_id)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+            .capabilities
+            .supports_server_move;
+        if !supports_move {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         if !selectable || target_role == "drafts" {
@@ -217,7 +221,6 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",

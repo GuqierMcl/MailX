@@ -646,31 +646,66 @@ impl Storage {
 
     fn email_coverage(&self, query: &EmailListQuery) -> Result<Coverage, AppError> {
         let filter = ScopeFilter::new(query)?;
+        let backends = self.account_backend_map()?;
         let sql = format!(
-            "SELECT COUNT(*),
-                    COALESCE(SUM(CASE WHEN c.backfill_done = 1 AND c.window_capped = 0 THEN 1 ELSE 0 END), 0),
-                    MAX(CASE WHEN c.history_covered_since = 'all' THEN NULL ELSE COALESCE(c.history_covered_since, c.window_start) END),
-                    COALESCE(MAX(c.window_capped), 0),
-                    COALESCE(SUM(CASE WHEN c.history_covered_since = 'all' THEN 1 ELSE 0 END), 0)
+            "SELECT f.account_id, c.folder_id IS NOT NULL,
+                    COALESCE(c.backfill_done, 0), COALESCE(c.window_capped, 0),
+                    c.history_covered_since, c.window_start
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id WHERE {}", filter.sql());
-        let (total, complete, synced_after, window_capped, reached_end_count): (
-            i64,
-            i64,
-            Option<String>,
-            bool,
-            i64,
-        ) = self
+        type FolderCoverageRow = (String, bool, bool, bool, Option<String>, Option<String>);
+        let rows: Vec<FolderCoverageRow> = self
             .db
-            .query_row(&sql, params_from_iter(filter.values), |row| {
+            .prepare(&sql)?
+            .query_map(params_from_iter(filter.values), |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
-            })?;
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut total = 0i64;
+        let mut complete = 0i64;
+        let mut reached_end_count = 0i64;
+        let mut window_capped = false;
+        let mut synced_after: Option<String> = None;
+        for (account_id, has_cursor, backfill_done, capped, covered_since, window_start) in rows {
+            total += 1;
+            let supports_backfill = backends
+                .get(&account_id)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                .capabilities
+                .supports_backfill;
+            if !supports_backfill {
+                // A backend that never backfills has no remote history to
+                // miss: every local folder is inherently complete.
+                complete += 1;
+                reached_end_count += 1;
+                continue;
+            }
+            if !has_cursor {
+                continue;
+            }
+            if backfill_done && !capped {
+                complete += 1;
+            }
+            window_capped |= capped;
+            match covered_since.as_deref() {
+                Some("all") => reached_end_count += 1,
+                _ => {
+                    if let Some(boundary) = covered_since.or(window_start) {
+                        synced_after = Some(match synced_after {
+                            Some(current) => current.max(boundary),
+                            None => boundary,
+                        });
+                    }
+                }
+            }
+        }
         let history_reached_end = total > 0 && total == reached_end_count;
         let indexed_filter = ScopeFilter::new(query)?;
         let indexed_bodies: i64 = self.db.query_row(
@@ -741,15 +776,24 @@ impl Storage {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let messages = collapse_copies(rows, email_id);
-        let possibly_incomplete: bool = self.db.query_row(
-            "SELECT EXISTS(
-               SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-               LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-               WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
-                 AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-            [&own.account_id],
-            |row| row.get(0),
-        )?;
+        // A backend that never backfills has no remote history to miss:
+        // cursorless folders there are complete by definition.
+        let possibly_incomplete = if !self
+            .account_capabilities(&own.account_id)?
+            .supports_backfill
+        {
+            false
+        } else {
+            self.db.query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                   LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
+                   WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                     AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
+                [&own.account_id],
+                |row| row.get(0),
+            )?
+        };
         Ok(ConversationPage {
             messages,
             possibly_incomplete,
@@ -811,13 +855,20 @@ impl Storage {
                 summary,
             )?
             .collect::<Result<Vec<_>, _>>()?;
-        let possibly_incomplete = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM folders f
-               JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-               LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-               WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
-                 AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-            [&own.account_id], |row| row.get(0))?;
+        let possibly_incomplete = if !self
+            .account_capabilities(&own.account_id)?
+            .supports_backfill
+        {
+            false
+        } else {
+            self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM folders f
+                   JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                   LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
+                   WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                     AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
+                [&own.account_id], |row| row.get(0))?
+        };
         Ok(ConversationPage {
             messages,
             possibly_incomplete,
@@ -1031,7 +1082,7 @@ const LOCAL_SELECTED_COLUMNS: &str =
 pub(super) const MOVING_MESSAGES: &str = "FROM message_moves mv JOIN messages m ON m.id = mv.message_id
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = mv.target_folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity WHERE m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.remote_state = 'present' AND f.selectable = 1
  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 pub(super) const NOT_MOVING: &str =
     "NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
@@ -1042,9 +1093,14 @@ pub(super) const LOCAL_COPIES: &str = "FROM outbox o JOIN accounts a ON a.id = o
    AND f.id = (SELECT MIN(s.id) FROM folders s WHERE s.account_id = o.account_id AND s.mailbox_source_id = a.mailbox_source_id AND s.role = 'sent' AND s.selectable = 1)
  WHERE o.state = 'accepted' AND o.server_copy_message_id IS NULL AND o.deleted_locally_at IS NULL
    AND o.snapshot_released_at IS NULL AND o.snapshot_hash IS NOT NULL";
+/// Visibility is the local row's own state: present, under the account's
+/// current source, in a selectable folder and not hidden by a queued
+/// deletion. `ensure_generation` atomically marks the replaced generation
+/// stale, so read paths must not join `folder_sync_cursors`; cursorless local
+/// folders are visible by the same rule.
 pub(super) const VISIBLE_MESSAGES: &str = "FROM messages m JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity WHERE m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.remote_state = 'present' AND f.selectable = 1
  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 /// Collapses rows sharing a Message-ID (the same message filed in several

@@ -1,6 +1,10 @@
 use crate::{
     AppError, ErrorCode,
-    accounts::{model::*, types::*},
+    accounts::{
+        backend::{BackendCapabilities, MailBackend},
+        model::*,
+        types::*,
+    },
 };
 use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,10 +45,25 @@ pub(crate) mod summaries;
 pub(crate) mod templates;
 pub(crate) mod translations;
 
+#[cfg(test)]
+mod phase1_tests;
+
 pub(crate) struct Storage {
     pub db: Connection,
     pub(crate) blobs: bodies::BlobStore,
+    /// Test-only overrides for accounts whose real column cannot express the
+    /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
+    /// outside `cfg(test)`.
+    #[cfg(test)]
+    pub(crate) test_backends: std::collections::HashMap<String, AccountBackend>,
     _lock: File,
+}
+
+/// The effective backend and capability profile of one account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AccountBackend {
+    pub backend: MailBackend,
+    pub capabilities: BackendCapabilities,
 }
 
 pub(crate) fn encode<T: serde::Serialize>(value: &T) -> Result<String, AppError> {
@@ -91,6 +110,8 @@ impl Storage {
         let mut storage = Self {
             db,
             blobs,
+            #[cfg(test)]
+            test_backends: std::collections::HashMap::new(),
             _lock: lock,
         };
         storage.migrate_outbox_snapshots()?;
@@ -108,6 +129,87 @@ impl Storage {
         Ok(statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The single point that resolves an account's effective backend.
+    ///
+    /// Phase 1 has no `accounts.protocol_kind` column; Phase 2 changes this
+    /// query to `COALESCE(protocol_kind, mail_backend)` without touching any
+    /// caller. Tests may override the result to exercise backends that the
+    /// legacy column cannot store yet.
+    pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
+        #[cfg(test)]
+        if let Some(backend) = self.test_backends.get(account_id) {
+            return Ok(*backend);
+        }
+        let legacy: String = self
+            .db
+            .query_row(
+                "SELECT mail_backend FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let backend = MailBackend::resolve_db(None, &legacy)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        Ok(AccountBackend {
+            backend,
+            capabilities: backend.capabilities(),
+        })
+    }
+
+    pub(crate) fn account_capabilities(
+        &self,
+        account_id: &str,
+    ) -> Result<BackendCapabilities, AppError> {
+        Ok(self.account_backend(account_id)?.capabilities)
+    }
+
+    /// Every account's effective profile, for multi-account reads that need
+    /// to decide completeness per account inside one snapshot.
+    pub(crate) fn account_backend_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, AccountBackend>, AppError> {
+        let mut map = std::collections::HashMap::new();
+        for id in self.account_ids()? {
+            let profile = self.account_backend(&id)?;
+            map.insert(id, profile);
+        }
+        Ok(map)
+    }
+
+    /// Tests use this to model a `Local` or custom-capability account before
+    /// Phase 2 can persist `protocol_kind`.
+    #[cfg(test)]
+    pub(crate) fn set_test_backend(&mut self, account_id: &str, backend: MailBackend) {
+        self.test_backends.insert(
+            account_id.to_owned(),
+            AccountBackend {
+                backend,
+                capabilities: backend.capabilities(),
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_capabilities(
+        &mut self,
+        account_id: &str,
+        capabilities: BackendCapabilities,
+    ) {
+        let backend = self
+            .test_backends
+            .get(account_id)
+            .map(|profile| profile.backend)
+            .unwrap_or(MailBackend::ImapSmtp);
+        self.test_backends.insert(
+            account_id.to_owned(),
+            AccountBackend {
+                backend,
+                capabilities,
+            },
+        );
     }
 
     pub(crate) fn account_identities(&self) -> Result<Vec<AccountIdentity>, AppError> {

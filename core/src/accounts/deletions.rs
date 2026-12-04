@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use super::AccountService;
 use crate::error::AppError;
-use crate::storage::deletions::{PendingDeletion, ScheduledDeletion};
+use crate::storage::deletions::{LocalDeletionReport, PendingDeletion, ScheduledDeletion};
 
 impl AccountService {
     #[cfg(test)]
@@ -40,6 +40,14 @@ impl AccountService {
         now: DateTime<Utc>,
     ) -> Result<(Vec<PendingDeletion>, u32), AppError> {
         self.storage.claim_due_deletions(account_id, now)
+    }
+
+    pub(crate) fn execute_local_deletions(
+        &mut self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LocalDeletionReport, AppError> {
+        self.storage.execute_local_deletions(account_id, now)
     }
 
     pub(crate) fn next_deletion_due(

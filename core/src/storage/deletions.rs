@@ -42,6 +42,17 @@ pub(crate) struct PendingDeletion {
     pub(crate) attempts: u32,
 }
 
+/// What a network-free local deletion round did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LocalDeletionReport {
+    /// Messages turned into tombstones (expunged for good).
+    pub(crate) deleted: u32,
+    /// Messages moved into the account's local Trash, keeping their local id.
+    pub(crate) moved_to_trash: u32,
+    /// Messages given back because their folder or Trash vanished.
+    pub(crate) abandoned: u32,
+}
+
 /// Rows still claimed by the worker after this many failed rounds are given
 /// back to the user instead of staying hidden for ever.
 pub(crate) const MAX_DELETION_ATTEMPTS: u32 = 5;
@@ -57,12 +68,21 @@ fn parse_timestamp(value: &str) -> Result<DateTime<Utc>, AppError> {
 }
 
 /// Puts back the unread number a hidden unread message took away.
-fn adjust_unread(tx: &Transaction<'_>, message_id: &str, delta: i64) -> Result<(), AppError> {
+///
+/// Mirror accounts only adjust a count the server has actually reported;
+/// local/owning accounts keep their count locally, whether or not a STATUS
+/// observation ever stamped the folder.
+fn adjust_unread(
+    tx: &Transaction<'_>,
+    message_id: &str,
+    delta: i64,
+    local_counts: bool,
+) -> Result<(), AppError> {
     tx.execute(
         "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
          WHERE id = (SELECT folder_id FROM messages WHERE id = ?1 AND is_read = 0)
-           AND synced_at <> ''",
-        params![message_id, delta],
+           AND (synced_at <> '' OR ?3)",
+        params![message_id, delta, local_counts],
     )?;
     Ok(())
 }
@@ -94,6 +114,7 @@ impl Storage {
         if ids.is_empty() || ids.len() > MAX_DELETION_BATCH {
             return Err(AppError::new(ErrorCode::Validation));
         }
+        let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         let batch_id = Uuid::new_v4().to_string();
         let due_at = now + delay;
@@ -101,9 +122,8 @@ impl Storage {
         let mut account_ids: Vec<String> = Vec::new();
         let mut skipped_ids: Vec<String> = Vec::new();
         for id in ids {
-            // Only a message the user can see, from the server generation the
-            // cursor still trusts, can be deleted; one already waiting for
-            // deletion is hidden and so reads as missing too.
+            // Only a message the user can see can be deleted; one already
+            // waiting for deletion is hidden and so reads as missing too.
             let row: Option<(String, String, String, String, u32, u32)> = tx
                 .query_row(
                     "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid
@@ -111,7 +131,6 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
@@ -172,7 +191,12 @@ impl Storage {
                     timestamp(now),
                 ],
             )?;
-            adjust_unread(&tx, id, -1)?;
+            let local_counts = !backends
+                .get(&account_id)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                .capabilities
+                .supports_server_delete;
+            adjust_unread(&tx, id, -1, local_counts)?;
             if !account_ids.contains(&account_id) {
                 account_ids.push(account_id);
             }
@@ -195,6 +219,7 @@ impl Storage {
     /// again. Returns the accounts touched. A batch that is already running is
     /// refused; one that is gone (finished or given back) reads as missing.
     pub(crate) fn cancel_deletion(&mut self, batch_id: &str) -> Result<Vec<String>, AppError> {
+        let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         let rows: Vec<(String, String, bool)> = {
             let mut statement = tx.prepare(
@@ -215,7 +240,12 @@ impl Storage {
         }
         let mut account_ids: Vec<String> = Vec::new();
         for (message_id, account_id, _) in rows {
-            adjust_unread(&tx, &message_id, 1)?;
+            let local_counts = !backends
+                .get(&account_id)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                .capabilities
+                .supports_server_delete;
+            adjust_unread(&tx, &message_id, 1, local_counts)?;
             if !account_ids.contains(&account_id) {
                 account_ids.push(account_id);
             }
@@ -238,6 +268,19 @@ impl Storage {
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<(Vec<PendingDeletion>, u32), AppError> {
+        // A backend that never writes deletions back to a server has no
+        // cursor to validate; its source and target folders are the whole
+        // address. Local work normally runs in `execute_local_deletions`
+        // before this is called, but claiming here must still never abandon
+        // cursorless rows.
+        let supports_server_delete = self
+            .account_capabilities(account_id)?
+            .supports_server_delete;
+        let generation_check = if supports_server_delete {
+            "c.uid_validity = d.uid_validity"
+        } else {
+            "1"
+        };
         let tx = self.db.transaction()?;
         type Row = (
             String,
@@ -251,20 +294,22 @@ impl Storage {
             bool,
         );
         let rows: Vec<Row> = {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare(&format!(
                 "SELECT d.message_id, d.folder_id, f.remote_name, d.uid_validity, d.uid, d.permanent,
                         t.remote_name, d.attempts,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
-                         AND c.uid_validity = d.uid_validity
+                         AND {generation_check}
                          AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1))) AS usable
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
-                 LEFT JOIN folders f ON f.id = d.folder_id
+                 LEFT JOIN folders f ON f.id = d.folder_id AND f.account_id = d.account_id
+                      AND f.mailbox_source_id = d.mailbox_source_id
                  LEFT JOIN folder_sync_cursors c ON c.folder_id = d.folder_id
-                 LEFT JOIN folders t ON t.id = d.target_folder_id
+                 LEFT JOIN folders t ON t.id = d.target_folder_id AND t.account_id = d.account_id
+                      AND t.mailbox_source_id = d.mailbox_source_id
                  WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
-                 ORDER BY d.due_at, d.folder_id, d.uid",
-            )?;
+                 ORDER BY d.due_at, d.folder_id, d.uid"
+            ))?;
             statement
                 .query_map(params![account_id, timestamp(now)], |row| {
                     Ok((
@@ -296,7 +341,7 @@ impl Storage {
         ) in rows
         {
             let (true, Some(folder_remote_name)) = (usable, folder_name) else {
-                adjust_unread(&tx, &message_id, 1)?;
+                adjust_unread(&tx, &message_id, 1, !supports_server_delete)?;
                 tx.execute(
                     "DELETE FROM message_deletions WHERE message_id = ?1",
                     [&message_id],
@@ -320,6 +365,181 @@ impl Storage {
         }
         tx.commit()?;
         Ok((due, abandoned))
+    }
+
+    /// Executes due deletions for an account that never writes them back to a
+    /// server. Everything happens in one transaction: moving to Trash keeps
+    /// the message row and local id and allocates a fresh target UID, while an
+    /// expunge leaves a tombstone. A folder, source or Trash that disappeared
+    /// gives the message back instead of abandoning it.
+    pub(crate) fn execute_local_deletions(
+        &mut self,
+        account_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<LocalDeletionReport, AppError> {
+        if self
+            .account_capabilities(account_id)?
+            .supports_server_delete
+        {
+            return Ok(LocalDeletionReport::default());
+        }
+        let tx = self.db.transaction()?;
+        let stamp = timestamp(now);
+        type Row = (
+            String,
+            String,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            bool,
+        );
+        let rows: Vec<Row> = {
+            let mut statement = tx.prepare(
+                "SELECT d.message_id, d.folder_id, d.target_folder_id, d.permanent,
+                        f.role, m.remote_state, m.is_read,
+                        (a.mailbox_source_id = d.mailbox_source_id AND f.id IS NOT NULL
+                         AND (d.permanent = 1 OR t.id IS NOT NULL)) AS usable
+                 FROM message_deletions d
+                 JOIN accounts a ON a.id = d.account_id
+                 LEFT JOIN folders f ON f.id = d.folder_id AND f.account_id = d.account_id
+                      AND f.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
+                 LEFT JOIN folders t ON t.id = d.target_folder_id AND t.account_id = d.account_id
+                      AND t.mailbox_source_id = d.mailbox_source_id AND t.selectable = 1
+                 LEFT JOIN messages m ON m.id = d.message_id
+                 WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
+                 ORDER BY d.due_at, d.folder_id, d.uid",
+            )?;
+            statement
+                .query_map(params![account_id, timestamp(now)], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get::<_, Option<bool>>(7)?.unwrap_or(false),
+                    ))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        let mut report = LocalDeletionReport::default();
+        for (
+            message_id,
+            folder_id,
+            target_folder_id,
+            permanent,
+            source_role,
+            remote_state,
+            is_read,
+            usable,
+        ) in rows
+        {
+            if !usable {
+                adjust_unread(&tx, &message_id, 1, true)?;
+                tx.execute(
+                    "DELETE FROM message_deletions WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                report.abandoned += 1;
+                continue;
+            }
+            // A row that is already gone or tombstoned has nothing left to
+            // hide; drop the queue entry without reporting a give-back.
+            if remote_state.as_deref() != Some("present") {
+                tx.execute(
+                    "DELETE FROM message_deletions WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                continue;
+            }
+            let unread = !is_read.unwrap_or(false);
+            if permanent {
+                tx.execute(
+                    "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
+                     WHERE id = ?1 AND remote_state = 'present'",
+                    params![message_id, stamp],
+                )?;
+                search_index::refresh_message(&tx, &message_id)?;
+                tx.execute(
+                    "DELETE FROM flag_changes WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                super::moves::clear_archive(&tx, &message_id)?;
+                tx.execute(
+                    "UPDATE folders SET total_count = MAX(0, total_count - 1)
+                     WHERE id = ?1",
+                    [&folder_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_deletions WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                report.deleted += 1;
+                continue;
+            }
+            let Some(target_folder_id) = target_folder_id else {
+                // `usable` already checked this; keep the guard for clarity.
+                adjust_unread(&tx, &message_id, 1, true)?;
+                tx.execute(
+                    "DELETE FROM message_deletions WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                report.abandoned += 1;
+                continue;
+            };
+            let proxy_generation = i64::from(crate::mail::PROXY_GENERATION.get());
+            let (generation, uid): (i64, i64) = tx.query_row(
+                "SELECT COALESCE(NULLIF(t.uid_validity, 0), ?2),
+                        COALESCE((SELECT MAX(m2.uid) FROM messages m2
+                                  WHERE m2.folder_id = t.id
+                                    AND m2.uid_validity = COALESCE(NULLIF(t.uid_validity, 0), ?2)),
+                                 0) + 1
+                 FROM folders t WHERE t.id = ?1",
+                params![target_folder_id, proxy_generation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let generation =
+                u32::try_from(generation).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let uid = u32::try_from(uid).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            tx.execute(
+                "UPDATE messages SET folder_id = ?2, uid_validity = ?3, uid = ?4,
+                        remote_state = 'present', updated_at = ?5
+                 WHERE id = ?1",
+                params![message_id, target_folder_id, generation, uid, stamp],
+            )?;
+            // `search_docs` has no folder column; list and search visibility
+            // re-join the live message row, so a folder-only move needs no
+            // index refresh.
+            if source_role.as_deref() == Some("inbox") {
+                super::moves::clear_archive(&tx, &message_id)?;
+            }
+            tx.execute(
+                "DELETE FROM flag_changes WHERE message_id = ?1",
+                [&message_id],
+            )?;
+            tx.execute(
+                "UPDATE folders SET total_count = MAX(0, total_count - 1)
+                 WHERE id = ?1",
+                [&folder_id],
+            )?;
+            tx.execute(
+                "UPDATE folders SET total_count = total_count + 1,
+                        unread_count = unread_count + CASE WHEN ?2 THEN 0 ELSE 1 END
+                 WHERE id = ?1",
+                params![target_folder_id, !unread],
+            )?;
+            tx.execute(
+                "DELETE FROM message_deletions WHERE message_id = ?1",
+                [&message_id],
+            )?;
+            report.moved_to_trash += 1;
+        }
+        tx.commit()?;
+        Ok(report)
     }
 
     /// When the account's next not-yet-started deletion falls due, if any.
@@ -373,7 +593,7 @@ impl Storage {
                 )
                 .optional()?;
             if attempts.is_some_and(|attempts| attempts >= MAX_DELETION_ATTEMPTS) {
-                adjust_unread(&tx, id, 1)?;
+                adjust_unread(&tx, id, 1, false)?;
                 tx.execute("DELETE FROM message_deletions WHERE message_id = ?1", [id])?;
                 given_back += 1;
             }
@@ -388,7 +608,7 @@ impl Storage {
         for id in message_ids {
             // Only a row still waiting took the unread number away.
             if tx.execute("DELETE FROM message_deletions WHERE message_id = ?1", [id])? > 0 {
-                adjust_unread(&tx, id, 1)?;
+                adjust_unread(&tx, id, 1, false)?;
             }
         }
         tx.commit()?;

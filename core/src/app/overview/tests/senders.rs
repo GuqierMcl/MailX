@@ -83,9 +83,15 @@ fn new_mail_senders_stop_at_five_and_follow_visibility() {
     assert_eq!(senders[4].address, "e@example.test");
 
     // A new UIDVALIDITY hides the old rows here as it does for the total.
+    let folder = f.targets[&(0, "INBOX")].folder_id.clone();
     f.db.execute(
         "UPDATE folder_sync_cursors SET uid_validity = 11 WHERE folder_id = ?1",
-        [&f.targets[&(0, "INBOX")].folder_id],
+        [&folder],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET remote_state = 'stale' WHERE folder_id = ?1",
+        [&folder],
     )
     .unwrap();
     let overview = f.overview(Some(60));
