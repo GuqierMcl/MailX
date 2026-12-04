@@ -22,7 +22,7 @@ function mail(id: string, subject: string): EmailSummary {
   return {
     senderGroup: null,
     id, accountId: account.id, folderId: 'inbox', subject, from: { name: '陈晓', address: 'chen@example.com' }, preview: '',
-    receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
+    receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
   }
 }
 const mails = [mail('mail-1', '季度计划'), mail('mail-2', '周会纪要')]

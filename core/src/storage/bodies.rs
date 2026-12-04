@@ -20,7 +20,7 @@ use super::{Storage, decode, encode, messages::LOCAL_COPIES};
 use crate::{
     AppError, ErrorCode,
     mail::{
-        BodyFailureCode, LOCAL_SENT_PREFIX,
+        BodyFailureCode, BodyRetention, LOCAL_SENT_PREFIX, SyncLinkState,
         render::{MAX_MESSAGE_BYTES, Rendered, RenderedPart, SANITIZER_VERSION, preview},
     },
 };
@@ -66,7 +66,19 @@ pub(crate) struct CachedBody {
     pub raw: StoredBlob,
     pub rendered: Rendered,
     pub sanitizer_version: u32,
+    pub authoritative: bool,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BlobRecoveryReport {
+    pub removed_temporaries: usize,
+    pub removed_retired: usize,
+    pub quarantined_orphans: usize,
+    pub pruned_quarantine_files: usize,
+}
+
+/// Days an unregistered orphan blob stays in `blobs/orphans/<YYYYMMDD>/` before pruning.
+pub(crate) const ORPHAN_QUARANTINE_RETENTION_DAYS: i64 = 30;
 
 #[derive(Clone)]
 pub(crate) struct BlobStore {
@@ -92,6 +104,13 @@ fn valid_shard(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn parse_quarantine_date(value: &str) -> Option<chrono::NaiveDate> {
+    if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()
 }
 
 fn owned_temporary(value: &str) -> bool {
@@ -239,10 +258,38 @@ impl BlobStore {
 
     /// Startup only, while Storage owns the data-directory instance lock and
     /// before workers exist. Unknown names and all symlinks are left untouched.
+    #[cfg(test)]
     pub(crate) fn cleanup(&self, referenced: &HashSet<String>) -> Result<usize, AppError> {
+        let report = self.recover(
+            referenced,
+            &HashSet::new(),
+            chrono::Utc::now().date_naive(),
+            true,
+        )?;
+        Ok(report.removed_temporaries + report.removed_retired + report.quarantined_orphans)
+    }
+
+    /// Startup recovery with quarantine (`blobs/orphans/<YYYYMMDD>/`) + retirement
+    /// log consumption:
+    /// - Temporary `.mailx-blob-*.tmp` files are deleted immediately.
+    /// - Unreferenced hashes listed in `retired` are unlinked (tolerating `NotFound`).
+    /// - Unreferenced hashes NOT in `retired` are atomically moved into
+    ///   `blobs/orphans/<YYYYMMDD>/<sha256>` instead of unlinked.
+    /// - Quarantine date directories at least [`ORPHAN_QUARANTINE_RETENTION_DAYS`]
+    ///   days old are pruned when `prune_quarantine` is true.
+    pub(crate) fn recover(
+        &self,
+        referenced: &HashSet<String>,
+        retired: &HashSet<String>,
+        today: chrono::NaiveDate,
+        prune_quarantine: bool,
+    ) -> Result<BlobRecoveryReport, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
         check_directory(&self.root)?;
-        let mut removed = 0;
+        let mut report = BlobRecoveryReport::default();
+        let mut root_changed = false;
+        let day_folder = today.format("%Y%m%d").to_string();
+
         for entry in fs::read_dir(&*self.root).map_err(|_| storage_error())? {
             let entry = entry.map_err(|_| storage_error())?;
             let kind = entry.file_type().map_err(|_| storage_error())?;
@@ -251,7 +298,8 @@ impl BlobStore {
             };
             if kind.is_file() && owned_temporary(&name) {
                 fs::remove_file(entry.path()).map_err(|_| storage_error())?;
-                removed += 1;
+                report.removed_temporaries += 1;
+                root_changed = true;
                 continue;
             }
             if !kind.is_dir() || kind.is_symlink() || !valid_shard(&name) {
@@ -268,24 +316,179 @@ impl BlobStore {
                 let Some(filename) = candidate.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
+                if owned_temporary(&filename) {
+                    fs::remove_file(candidate.path()).map_err(|_| storage_error())?;
+                    report.removed_temporaries += 1;
+                    changed = true;
+                    continue;
+                }
                 let orphan = valid_hash(&filename)
                     && filename.starts_with(&name)
                     && !referenced.contains(&filename);
-                if orphan || owned_temporary(&filename) {
-                    fs::remove_file(candidate.path()).map_err(|_| storage_error())?;
-                    removed += 1;
+                if !orphan {
+                    continue;
+                }
+                if retired.contains(&filename) {
+                    match fs::remove_file(candidate.path()) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return Err(storage_error()),
+                    }
+                    report.removed_retired += 1;
                     changed = true;
+                } else {
+                    let orphans_root = self.root.join("orphans");
+                    create_directory(&orphans_root)?;
+                    let day_dir = orphans_root.join(&day_folder);
+                    create_directory(&day_dir)?;
+                    let destination = day_dir.join(&filename);
+                    match fs::symlink_metadata(&destination) {
+                        Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
+                            return Err(storage_error());
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return Err(storage_error()),
+                    }
+                    fs::rename(candidate.path(), &destination).map_err(|_| storage_error())?;
+                    sync_directory(&day_dir)?;
+                    report.quarantined_orphans += 1;
+                    changed = true;
+                    root_changed = true;
                 }
             }
             if changed {
                 sync_directory(&shard)?;
             }
         }
-        if removed > 0 {
+
+        let orphans_root = self.root.join("orphans");
+        if prune_quarantine
+            && let Ok(meta) = fs::symlink_metadata(&orphans_root)
+            && meta.is_dir()
+            && !meta.file_type().is_symlink()
+        {
+            let mut orphans_changed = false;
+            for entry in fs::read_dir(&orphans_root).map_err(|_| storage_error())? {
+                let entry = entry.map_err(|_| storage_error())?;
+                let kind = entry.file_type().map_err(|_| storage_error())?;
+                if !kind.is_dir() || kind.is_symlink() {
+                    continue;
+                }
+                let Some(dir_name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(dir_date) = parse_quarantine_date(&dir_name) else {
+                    continue;
+                };
+                if today.signed_duration_since(dir_date).num_days()
+                    < ORPHAN_QUARANTINE_RETENTION_DAYS
+                {
+                    continue;
+                }
+                let day_path = entry.path();
+                for item in fs::read_dir(&day_path).map_err(|_| storage_error())? {
+                    let item = item.map_err(|_| storage_error())?;
+                    let item_kind = item.file_type().map_err(|_| storage_error())?;
+                    if !item_kind.is_file() || item_kind.is_symlink() {
+                        continue;
+                    }
+                    let Some(fname) = item.file_name().to_str().map(str::to_owned) else {
+                        continue;
+                    };
+                    if valid_hash(&fname) {
+                        match fs::remove_file(item.path()) {
+                            Ok(()) => report.pruned_quarantine_files += 1,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(_) => return Err(storage_error()),
+                        }
+                    }
+                }
+                if fs::remove_dir(&day_path).is_ok() {
+                    orphans_changed = true;
+                }
+            }
+            if orphans_changed {
+                sync_directory(&orphans_root)?;
+            }
+        }
+
+        if root_changed {
             sync_directory(&self.root)?;
         }
-        Ok(removed)
+        Ok(report)
     }
+
+    pub(crate) fn has_any_shard_blob(&self) -> Result<bool, AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        check_directory(&self.root)?;
+        for entry in fs::read_dir(&*self.root).map_err(|_| storage_error())? {
+            let entry = entry.map_err(|_| storage_error())?;
+            let kind = entry.file_type().map_err(|_| storage_error())?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !kind.is_dir() || kind.is_symlink() || !valid_shard(&name) {
+                continue;
+            }
+            for candidate in fs::read_dir(entry.path()).map_err(|_| storage_error())? {
+                let candidate = candidate.map_err(|_| storage_error())?;
+                let kind = candidate.file_type().map_err(|_| storage_error())?;
+                if !kind.is_file() || kind.is_symlink() {
+                    continue;
+                }
+                if let Some(filename) = candidate.file_name().to_str()
+                    && valid_hash(filename)
+                    && filename.starts_with(&name)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Records message body blob hashes into `blob_retirements` for folders matching
+/// `folder_predicate` before those folders are deleted in the same transaction.
+pub(super) fn retire_folder_blobs_where<P: rusqlite::Params>(
+    tx: &Connection,
+    folder_predicate: &str,
+    params: P,
+    reason: &str,
+    retired_at: &str,
+) -> Result<(), AppError> {
+    let hashes: Vec<String> = {
+        let sql = format!(
+            "SELECT DISTINCT b.raw_sha256
+             FROM message_bodies b
+             JOIN messages m ON m.id = b.message_id
+             JOIN folders f ON f.id = m.folder_id
+             WHERE {folder_predicate}"
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        stmt.query_map(params, |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    retire_blob_hashes(tx, hashes.iter().map(String::as_str), reason, retired_at)
+}
+
+pub(super) fn retire_blob_hashes<'a>(
+    tx: &Connection,
+    hashes: impl IntoIterator<Item = &'a str>,
+    reason: &str,
+    retired_at: &str,
+) -> Result<(), AppError> {
+    let mut stmt = tx.prepare(
+        "INSERT OR IGNORE INTO blob_retirements (raw_sha256, reason, retired_at)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    for hash in hashes {
+        if valid_hash(hash) {
+            stmt.execute(params![hash, reason, retired_at])?;
+        }
+    }
+    Ok(())
 }
 
 const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.revision,
@@ -366,14 +569,47 @@ pub(super) fn current(db: &Connection, identity: &BodyIdentity) -> Result<bool, 
 }
 
 fn failure_value(failure: BodyFailureCode) -> &'static str {
-    match failure {
-        BodyFailureCode::TooLarge => "tooLarge",
-        BodyFailureCode::Stale => "stale",
-        BodyFailureCode::Network => "network",
-        BodyFailureCode::Authentication => "authentication",
-        BodyFailureCode::ProviderPolicy => "providerPolicy",
-        BodyFailureCode::Protocol => "protocol",
-        BodyFailureCode::Storage => "storage",
+    failure.as_db_str()
+}
+
+fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+        return Ok(false);
+    }
+    let profile = match Storage::account_backend_in(conn, &identity.account_id) {
+        Ok(profile) => profile,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !profile.capabilities.supports_on_demand_body {
+        return Ok(false);
+    }
+    let row: Option<(String, Option<String>, String)> = conn
+        .query_row(
+            "SELECT body_state, body_failure, sync_link_state FROM messages WHERE id = ?1",
+            [&identity.message_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((state, failure, link_raw)) = row else {
+        return Ok(false);
+    };
+    let link = SyncLinkState::from_db_str(&link_raw)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    if link != SyncLinkState::Linked {
+        return Ok(false);
+    }
+    match state.as_str() {
+        "missing" | "fetching" => Ok(true),
+        "failed" => match failure {
+            None => Ok(true),
+            Some(raw) => {
+                let code = BodyFailureCode::from_db_str(&raw)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                Ok(code.is_retryable())
+            }
+        },
+        _ => Ok(false),
     }
 }
 
@@ -455,14 +691,40 @@ impl Storage {
             .optional()?)
     }
 
+    pub(crate) fn body_can_fetch_remote(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+            return Ok(false);
+        }
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
+        can_fetch_remote_in(&self.db, identity)
+    }
+
     pub(crate) fn body_begin(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
         let tx = self.db.transaction()?;
         if !current(&tx, identity)? {
             return Ok(false);
         }
+        if !can_fetch_remote_in(&tx, identity)? {
+            return Ok(false);
+        }
         let changed = tx.execute(
             "UPDATE messages SET body_state = 'fetching', body_failure = NULL
-             WHERE id = ?1 AND body_state IN ('missing', 'failed')",
+             WHERE id = ?1 AND sync_link_state = 'linked'
+               AND (body_state = 'missing'
+                    OR (body_state = 'failed'
+                        AND (body_failure IS NULL
+                             OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale'))))",
             [&identity.message_id],
         )? > 0;
         tx.commit()?;
@@ -500,6 +762,9 @@ impl Storage {
             params![identity.message_id, failure_value(failure)],
         )? > 0;
         tx.commit()?;
+        if changed && failure == BodyFailureCode::Corrupt {
+            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt);
+        }
         Ok(changed)
     }
 
@@ -512,7 +777,7 @@ impl Storage {
         }
         let changed = tx.execute(
             "UPDATE messages SET body_state = 'missing', body_failure = NULL
-             WHERE id = ?1 AND body_state = 'fetching'",
+             WHERE id = ?1 AND body_state = 'fetching' AND body_retention <> 'authoritative'",
             [&identity.message_id],
         )? > 0;
         tx.commit()?;
@@ -532,13 +797,15 @@ impl Storage {
                 raw,
                 rendered,
                 sanitizer_version: SANITIZER_VERSION,
+                authoritative: true,
             }));
         }
         let result = self
             .db
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html,
-                b.sanitizer_version, b.links, b.remote_images_blocked, b.truncated
+                b.sanitizer_version, b.links, b.remote_images_blocked, b.truncated,
+                m.body_retention
              FROM message_bodies b JOIN messages m ON m.id = b.message_id
              WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
@@ -554,6 +821,7 @@ impl Storage {
                         row.get::<_, String>(5)?,
                         row.get::<_, u32>(6)?,
                         row.get::<_, bool>(7)?,
+                        row.get::<_, String>(8)?,
                     ))
                 },
             )
@@ -566,10 +834,13 @@ impl Storage {
             links,
             remote_images_blocked,
             truncated,
+            retention_raw,
         )) = result
         else {
             return Ok(None);
         };
+        let retention = BodyRetention::from_db_str(&retention_raw)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         if !valid_hash(&raw.sha256) || raw.size > MAX_MESSAGE_BYTES as u64 {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
@@ -600,6 +871,7 @@ impl Storage {
                 parts,
             },
             sanitizer_version,
+            authoritative: retention == BodyRetention::Authoritative,
         }))
     }
 
@@ -782,6 +1054,18 @@ impl Storage {
             return Ok(false);
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let previous_sha: Option<String> = tx
+            .query_row(
+                "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                [&identity.message_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(prev) = previous_sha.as_deref()
+            && prev != blob.sha256
+        {
+            retire_blob_hashes(&tx, [prev], "body_replace", &now)?;
+        }
         tx.execute(
             "INSERT INTO message_bodies
                 (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
@@ -840,8 +1124,56 @@ impl Storage {
 
     /// Called exactly once by open(), before any service/worker exists.
     pub(crate) fn recover_bodies(&mut self) -> Result<(), AppError> {
+        let _ = self.recover_bodies_at(chrono::Utc::now())?;
+        Ok(())
+    }
+
+    pub(crate) fn recover_bodies_at(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<BlobRecoveryReport, AppError> {
+        let authoritative_fetching: Vec<(String, Option<(String, i64)>)> = {
+            let mut stmt = self.db.prepare(
+                "SELECT m.id, b.raw_sha256, b.raw_size
+                 FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'",
+            )?;
+            stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let sha: Option<String> = row.get(1)?;
+                let size: Option<i64> = row.get(2)?;
+                Ok((id, sha.zip(size)))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        for (id, stored) in authoritative_fetching {
+            let intact = stored.is_some_and(|(sha256, raw_size)| {
+                u64::try_from(raw_size)
+                    .ok()
+                    .is_some_and(|size| self.blobs.read(&StoredBlob { sha256, size }).is_ok())
+            });
+            if intact {
+                self.db.execute(
+                    "UPDATE messages SET body_state = 'ready', body_failure = NULL WHERE id = ?1",
+                    [&id],
+                )?;
+            } else {
+                self.db.execute(
+                    "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt' WHERE id = ?1",
+                    [&id],
+                )?;
+                let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
+                if let Some(sink) = &self.diagnostics {
+                    sink(event);
+                } else {
+                    self.startup_diagnostics.push(event);
+                }
+            }
+        }
         self.db.execute(
-            "UPDATE messages SET body_state = 'missing', body_failure = NULL WHERE body_state = 'fetching'",
+            "UPDATE messages SET body_state = 'missing', body_failure = NULL
+             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'",
             [],
         )?;
         // Message bodies, draft attachments and the unreleased send snapshots.
@@ -857,8 +1189,45 @@ impl Storage {
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<HashSet<_>, _>>()?
         };
-        self.blobs.cleanup(&referenced)?;
-        Ok(())
+        let retired: HashSet<String> = {
+            let mut statement = self
+                .db
+                .prepare("SELECT DISTINCT raw_sha256 FROM blob_retirements")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?
+        };
+        let body_rows: i64 =
+            self.db
+                .query_row("SELECT COUNT(*) FROM message_bodies", [], |row| row.get(0))?;
+        let prune_quarantine = !(body_rows == 0
+            && referenced.is_empty()
+            && retired.is_empty()
+            && !self.blobs.has_any_shard_blob()?);
+        let report =
+            self.blobs
+                .recover(&referenced, &retired, now.date_naive(), prune_quarantine)?;
+        if !retired.is_empty() {
+            let tx = self.db.transaction()?;
+            {
+                let mut del = tx.prepare("DELETE FROM blob_retirements WHERE raw_sha256 = ?1")?;
+                for sha256 in &retired {
+                    del.execute([sha256])?;
+                }
+            }
+            tx.commit()?;
+        }
+        if report.quarantined_orphans > 0 {
+            let event = crate::diagnostics::DiagnosticEvent::OrphanBlobsQuarantined {
+                count: report.quarantined_orphans,
+            };
+            if let Some(sink) = &self.diagnostics {
+                sink(event);
+            } else {
+                self.startup_diagnostics.push(event);
+            }
+        }
+        Ok(report)
     }
 }
 

@@ -347,6 +347,18 @@ impl Storage {
             if updated == 0 {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            let hashes: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT blob_hash FROM template_files WHERE template_id = ?1")?;
+                stmt.query_map([row.id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_blob_hashes(
+                &tx,
+                hashes.iter().map(String::as_str),
+                "update_template",
+                row.now,
+            )?;
             tx.execute(
                 "DELETE FROM template_files WHERE template_id = ?1",
                 [row.id],
@@ -396,13 +408,24 @@ impl Storage {
     }
 
     pub(crate) fn delete_template(&mut self, id: &str) -> Result<(), AppError> {
-        if self
-            .db
-            .execute("DELETE FROM templates WHERE id = ?1", [id])?
-            == 0
-        {
+        let tx = self.db.transaction()?;
+        let hashes: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT blob_hash FROM template_files WHERE template_id = ?1")?;
+            stmt.query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        if tx.execute("DELETE FROM templates WHERE id = ?1", [id])? == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        super::bodies::retire_blob_hashes(
+            &tx,
+            hashes.iter().map(String::as_str),
+            "delete_template",
+            &retired_at,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

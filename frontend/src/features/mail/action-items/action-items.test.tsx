@@ -26,6 +26,7 @@ const SAMPLE_SUMMARY: EmailSummary = {
   archived: false,
   hasAttachment: false,
   bodyState: 'ready',
+  offlineState: 'offlineReady',
   pendingChanges: false,
   localOnly: false,
   matchSnippet: null,

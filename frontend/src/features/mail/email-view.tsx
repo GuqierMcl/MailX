@@ -335,6 +335,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
 
 const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get tooLarge() { return t('mail:messageTooLarge') },
+  get corrupt() { return t('mail:bodyCorrupt') },
   get stale() { return t('mail:messageMovedOrDeleted') },
   get network() { return t('mail:mailConnectionFailed') },
   get authentication() { return t('mail:mailAuthenticationFailed') },
@@ -347,9 +348,10 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   useTranslation()
   const { body, summary, bodyFailure } = email
   if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
+  const canRetry = summary.offlineState !== 'bodyUnavailable'
   if (!body) return (
     <ErrorNotice layout="centered" message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
-      actionLabel={t('mail:retry')} onAction={onDownload}>
+      actionLabel={canRetry ? t('mail:retry') : undefined} onAction={canRetry ? onDownload : undefined}>
       {bodyFailure === 'providerPolicy' && <FailureBoundary area="providerHelp" onFailure={reportFailureTo(client)}><ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" /></FailureBoundary>}
     </ErrorNotice>
   )

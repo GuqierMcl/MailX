@@ -1101,6 +1101,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         email.summary.bodyState = 'ready'
         email.summary.preview = (email.body?.text ?? '').replace(/\s+/g, ' ').slice(0, 120)
         email.summary.previewState = 'ready'
+        email.summary.offlineState = 'offlineReady'
       }
       return readerDetail(email)
     },
@@ -2751,6 +2752,7 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       // Lazy rows look like synced headers: no body or preview yet.
       bodyState: lazy || seed.unfetched ? 'missing' : 'ready',
       previewState: lazy || seed.unfetched ? 'missing' : 'ready',
+      offlineState: lazy || seed.unfetched ? 'headersOnly' : 'offlineReady',
       pendingChanges: false,
       matchSnippet: null,
       senderGroup: null,

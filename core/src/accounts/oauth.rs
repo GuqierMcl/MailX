@@ -570,6 +570,8 @@ impl AccountService {
                 account,
                 profiles: vec![auth],
                 proxy_secret,
+                local_folder_source_policy: LocalFolderSourcePolicy::default(),
+                confirm_authoritative_destroy: false,
             }
             .into(),
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),
@@ -1015,6 +1017,7 @@ pub(crate) mod tests {
             .remove(RemoveAccountRequest {
                 account_id: account.id,
                 expected_revision: 1,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         assert!(!manager.is_valid());
@@ -1508,6 +1511,7 @@ pub(crate) mod tests {
             .remove(RemoveAccountRequest {
                 account_id: account.id.clone(),
                 expected_revision: 1,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         assert!(removal.credentials_pending);

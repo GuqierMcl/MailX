@@ -383,6 +383,7 @@ async fn account_removal_settles_pending_bodies_and_rejects_late_completion() {
             .remove(crate::RemoveAccountRequest {
                 account_id: fixture.account.id.clone(),
                 expected_revision: fixture.account.revision,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         fixture.manager.retire(&fixture.account.id);
@@ -465,7 +466,7 @@ async fn known_oversize_is_persisted_without_opening_any_connection() {
 
 #[tokio::test]
 async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed() {
-    let mut fixture = fixture(&[None]);
+    let mut fixture = fixture(&[None, None]);
     for (error, expected) in [
         (
             ImapError::Authentication("private-marker".into()),
@@ -479,7 +480,6 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
             ImapError::Protocol("private-marker".into()),
             BodyFailureCode::Protocol,
         ),
-        (ImapError::TooLarge, BodyFailureCode::TooLarge),
         (ImapError::Timeout, BodyFailureCode::Network),
     ] {
         let job = fetch(&fixture, 0);
@@ -493,6 +493,21 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
                 .contains("private-marker")
         );
     }
+    // Permanent failures (`tooLarge`) never open a retry connection.
+    let oversize_job = fetch(&fixture, 1);
+    assert!(
+        connection(&mut fixture)
+            .await
+            .send(Err(ImapError::TooLarge))
+            .is_ok()
+    );
+    let oversize = finished(oversize_job).await.unwrap();
+    assert_eq!(oversize.summary.body_state, BodyState::Failed);
+    assert_eq!(oversize.body_failure, Some(BodyFailureCode::TooLarge));
+    let no_retry = finished(fetch(&fixture, 1)).await.unwrap();
+    assert_eq!(no_retry.body_failure, Some(BodyFailureCode::TooLarge));
+    assert!(fixture.connections.try_recv().is_err());
+
     let job = fetch(&fixture, 0);
     let request = connection(&mut fixture).await;
     let (session, release, server) = session(1, 7, RAW).await;

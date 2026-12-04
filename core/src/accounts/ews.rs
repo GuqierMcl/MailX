@@ -7,6 +7,14 @@ use crate::{
 };
 
 impl AccountService {
+    pub(crate) fn folder_seq_highest_uid(
+        &self,
+        folder_id: &str,
+        generation: crate::mail::Generation,
+    ) -> Result<u32, AppError> {
+        self.storage.folder_seq_highest_uid(folder_id, generation)
+    }
+
     pub(crate) fn ews_assign(
         &mut self,
         target: &SyncTarget,

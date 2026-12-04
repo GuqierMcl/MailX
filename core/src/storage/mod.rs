@@ -26,6 +26,7 @@ pub(crate) mod deletions;
 pub(crate) mod drafts;
 pub(crate) mod ews;
 mod flag_changes;
+pub(crate) mod folder_seq;
 mod folders;
 pub(crate) mod identities;
 mod identity_suggestions;
@@ -47,10 +48,14 @@ pub(crate) mod translations;
 
 #[cfg(test)]
 mod phase1_tests;
+#[cfg(test)]
+mod phase2_tests;
 
 pub(crate) struct Storage {
     pub db: Connection,
     pub(crate) blobs: bodies::BlobStore,
+    pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+    pub(crate) startup_diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
     /// Test-only overrides for accounts whose real column cannot express the
     /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
     /// outside `cfg(test)`.
@@ -110,6 +115,8 @@ impl Storage {
         let mut storage = Self {
             db,
             blobs,
+            diagnostics: None,
+            startup_diagnostics: Vec::new(),
             #[cfg(test)]
             test_backends: std::collections::HashMap::new(),
             _lock: lock,
@@ -120,6 +127,21 @@ impl Storage {
         storage.ensure_search_index_version()?;
         storage.reconcile_cached_sent_copies()?;
         Ok(storage)
+    }
+
+    pub(crate) fn emit_diagnostic(&self, event: crate::diagnostics::DiagnosticEvent) {
+        if let Some(sink) = &self.diagnostics {
+            sink(event);
+        }
+    }
+
+    pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
+        if let Some(active) = &sink {
+            for event in self.startup_diagnostics.drain(..) {
+                active(event);
+            }
+        }
+        self.diagnostics = sink;
     }
 
     pub fn account_ids(&self) -> Result<Vec<String>, AppError> {
@@ -133,30 +155,34 @@ impl Storage {
 
     /// The single point that resolves an account's effective backend.
     ///
-    /// Phase 1 has no `accounts.protocol_kind` column; Phase 2 changes this
-    /// query to `COALESCE(protocol_kind, mail_backend)` without touching any
-    /// caller. Tests may override the result to exercise backends that the
-    /// legacy column cannot store yet.
-    pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
-        #[cfg(test)]
-        if let Some(backend) = self.test_backends.get(account_id) {
-            return Ok(*backend);
-        }
-        let legacy: String = self
-            .db
+    /// Reads `protocol_kind` with `mail_backend` as legacy fallback
+    /// (`COALESCE(protocol_kind, mail_backend)`).
+    pub(crate) fn account_backend_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<AccountBackend, AppError> {
+        let (protocol_kind, legacy): (Option<String>, String) = conn
             .query_row(
-                "SELECT mail_backend FROM accounts WHERE id = ?1",
+                "SELECT protocol_kind, mail_backend FROM accounts WHERE id = ?1",
                 [account_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        let backend = MailBackend::resolve_db(None, &legacy)
+        let backend = MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         Ok(AccountBackend {
             backend,
             capabilities: backend.capabilities(),
         })
+    }
+
+    pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
+        #[cfg(test)]
+        if let Some(backend) = self.test_backends.get(account_id) {
+            return Ok(*backend);
+        }
+        Self::account_backend_in(&self.db, account_id)
     }
 
     pub(crate) fn account_capabilities(
@@ -183,6 +209,10 @@ impl Storage {
     /// Phase 2 can persist `protocol_kind`.
     #[cfg(test)]
     pub(crate) fn set_test_backend(&mut self, account_id: &str, backend: MailBackend) {
+        let _ = self.db.execute(
+            "UPDATE accounts SET protocol_kind = ?2, mail_backend = ?3 WHERE id = ?1",
+            params![account_id, backend.as_db_str(), backend.legacy_db_str()],
+        );
         self.test_backends.insert(
             account_id.to_owned(),
             AccountBackend {
@@ -237,11 +267,12 @@ impl Storage {
     }
 
     pub fn load(&self, id: &str) -> Result<Snapshot, AppError> {
-        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,mail_backend,sync_window FROM accounts WHERE id=?1", [id], |r| {
-            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, String>(10)?,r.get::<_, Option<String>>(11)?))
+        let backend = self.account_backend(id)?.backend;
+        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window FROM accounts WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?))
         }).optional()?.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let sync_window = basic
-            .11
+            .10
             .as_deref()
             .map(|value| {
                 crate::settings::SyncWindow::from_db_str(value)
@@ -285,64 +316,74 @@ impl Storage {
                 auth,
             ))
         };
-        let (mail_connection, authentication, imap_id, smtp_id) = if basic.10 == "ews" {
-            let (url, username, auth_id, trusted_certificate): (String, String, String, Option<String>) = self.db.query_row(
-                "SELECT url,username,auth_profile_id,trusted_certificate FROM ews_connections WHERE account_id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-            let config = EwsConnectionConfig {
-                url,
-                username,
-                trusted_certificate,
-            };
-            let profile = profiles
-                .iter()
-                .find(|p| p.id == auth_id && p.oauth.is_none())
-                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-            let authentication = AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
-                credential: profile.summary(&TrustEndpoint::ews(&config)?),
-            });
-            (
-                MailConnection::Ews {
-                    backend: EwsBackend::Ews,
-                    ews: config,
-                },
-                authentication,
-                auth_id.clone(),
-                auth_id,
-            )
-        } else if basic.10 == "imapSmtp" {
-            let (imap, imap_id) = connection("imap")?;
-            let (smtp, smtp_id) = connection("smtp")?;
-            let find = |profile_id: &str,
-                        protocol: &str,
-                        connection: &ConnectionConfig|
-             -> Result<AuthenticationSummary, AppError> {
-                Ok(profiles
+        let (mail_connection, authentication, imap_id, smtp_id) = match backend {
+            MailBackend::Ews => {
+                let (url, username, auth_id, trusted_certificate): (
+                    String,
+                    String,
+                    String,
+                    Option<String>,
+                ) = self.db.query_row(
+                    "SELECT url,username,auth_profile_id,trusted_certificate FROM ews_connections WHERE account_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )?;
+                let config = EwsConnectionConfig {
+                    url,
+                    username,
+                    trusted_certificate,
+                };
+                let profile = profiles
                     .iter()
-                    .find(|p| p.id == profile_id)
-                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
-                    .summary(&TrustEndpoint::mail(protocol, connection)))
-            };
-            let authentication =
-                AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
-                    mode: if imap_id == smtp_id {
-                        AuthenticationMode::Shared
-                    } else {
-                        AuthenticationMode::Separate
+                    .find(|p| p.id == auth_id && p.oauth.is_none())
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let authentication =
+                    AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
+                        credential: profile.summary(&TrustEndpoint::ews(&config)?),
+                    });
+                (
+                    MailConnection::Ews {
+                        backend: EwsBackend::Ews,
+                        ews: config,
                     },
-                    imap: find(&imap_id, "imap", &imap)?,
-                    smtp: find(&smtp_id, "smtp", &smtp)?,
-                });
-            (
-                MailConnection::ImapSmtp { imap, smtp },
-                authentication,
-                imap_id,
-                smtp_id,
-            )
-        } else {
-            return Err(AppError::new(ErrorCode::StorageIncompatible));
+                    authentication,
+                    auth_id.clone(),
+                    auth_id,
+                )
+            }
+            MailBackend::ImapSmtp => {
+                let (imap, imap_id) = connection("imap")?;
+                let (smtp, smtp_id) = connection("smtp")?;
+                let find = |profile_id: &str,
+                            protocol: &str,
+                            connection: &ConnectionConfig|
+                 -> Result<AuthenticationSummary, AppError> {
+                    Ok(profiles
+                        .iter()
+                        .find(|p| p.id == profile_id)
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                        .summary(&TrustEndpoint::mail(protocol, connection)))
+                };
+                let authentication =
+                    AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
+                        mode: if imap_id == smtp_id {
+                            AuthenticationMode::Shared
+                        } else {
+                            AuthenticationMode::Separate
+                        },
+                        imap: find(&imap_id, "imap", &imap)?,
+                        smtp: find(&smtp_id, "smtp", &smtp)?,
+                    });
+                (
+                    MailConnection::ImapSmtp { imap, smtp },
+                    authentication,
+                    imap_id,
+                    smtp_id,
+                )
+            }
+            MailBackend::Pop3 | MailBackend::Local => {
+                return Err(AppError::new(ErrorCode::StorageIncompatible));
+            }
         };
         let (route_revision, route, proxy_secret) = self.load_route(id)?;
         let mut snapshot = Snapshot {
@@ -372,6 +413,8 @@ impl Storage {
             },
             profiles,
             proxy_secret,
+            local_folder_source_policy: LocalFolderSourcePolicy::default(),
+            confirm_authoritative_destroy: false,
         };
         if let Some(binding) = snapshot.profiles.iter().find_map(|p| p.oauth.as_ref()) {
             let imap = snapshot
@@ -497,6 +540,80 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn check_source_switch_guard(
+        &self,
+        account_id: &str,
+        previous_source: &str,
+        policy: LocalFolderSourcePolicy,
+        confirm_destroy: bool,
+    ) -> Result<(), AppError> {
+        Self::check_source_switch_guard_in(
+            &self.db,
+            account_id,
+            previous_source,
+            policy,
+            confirm_destroy,
+        )
+    }
+
+    fn check_source_switch_guard_in(
+        conn: &Connection,
+        account_id: &str,
+        previous_source: &str,
+        policy: LocalFolderSourcePolicy,
+        confirm_destroy: bool,
+    ) -> Result<(), AppError> {
+        let local_folders: u32 = conn.query_row(
+            "SELECT COUNT(*) FROM folders
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local'",
+            params![account_id, previous_source],
+            |row| row.get(0),
+        )?;
+        let remote_authoritative: u32 = conn.query_row(
+            "SELECT COUNT(*) FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+               AND f.origin = 'remote' AND m.body_retention = 'authoritative'
+               AND m.remote_state <> 'deleted'",
+            params![account_id, previous_source],
+            |row| row.get(0),
+        )?;
+        let local_authoritative: u32 = conn.query_row(
+            "SELECT COUNT(*) FROM messages m
+             JOIN folders f ON f.id = m.folder_id
+             WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+               AND f.origin = 'local' AND m.body_retention = 'authoritative'
+               AND m.remote_state <> 'deleted'",
+            params![account_id, previous_source],
+            |row| row.get(0),
+        )?;
+        let total_authoritative = remote_authoritative.saturating_add(local_authoritative);
+        match policy {
+            LocalFolderSourcePolicy::MigrateLocalFolders => {
+                if remote_authoritative > 0 && !confirm_destroy {
+                    return Err(AppError::authoritative_destroy_confirmation_required(
+                        remote_authoritative,
+                    ));
+                }
+            }
+            LocalFolderSourcePolicy::DestroyAll => {
+                if total_authoritative > 0 && !confirm_destroy {
+                    return Err(AppError::authoritative_destroy_confirmation_required(
+                        total_authoritative,
+                    ));
+                }
+            }
+            LocalFolderSourcePolicy::Reject => {
+                if (total_authoritative > 0 || local_folders > 0) && !confirm_destroy {
+                    return Err(AppError::authoritative_destroy_confirmation_required(
+                        total_authoritative,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(&mut self, journal: &Journal) -> Result<(), AppError> {
         let snapshot = match &journal.snapshot {
             CredentialSnapshot::Alias(alias) => return self.apply_alias_smtp(journal, alias),
@@ -504,13 +621,14 @@ impl Storage {
         };
         let account = &snapshot.account;
         let tx = self.db.transaction()?;
-        let current: Option<u32> = tx
+        let existing: Option<(u32, String)> = tx
             .query_row(
-                "SELECT revision FROM accounts WHERE id=?1",
+                "SELECT revision, mailbox_source_id FROM accounts WHERE id=?1",
                 [&account.id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let current = existing.as_ref().map(|(revision, _)| *revision);
         if current != journal.expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
@@ -518,11 +636,101 @@ impl Storage {
             let sync_window = account
                 .sync_window
                 .map(crate::settings::SyncWindow::as_db_str);
-            tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at])?;
+            let backend = account.connection.backend();
+            tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
         } else {
+            let previous_source = &existing.as_ref().unwrap().1;
+            let source_changed = previous_source != &account.mailbox_source_id;
+            if source_changed {
+                Self::check_source_switch_guard_in(
+                    &tx,
+                    &account.id,
+                    previous_source,
+                    snapshot.local_folder_source_policy,
+                    snapshot.confirm_authoritative_destroy,
+                )?;
+                if snapshot.local_folder_source_policy
+                    == LocalFolderSourcePolicy::MigrateLocalFolders
+                {
+                    // `messages` holds a composite FK `(folder_id, account_id, mailbox_source_id)`
+                    // referencing `folders(id, account_id, mailbox_source_id)` without
+                    // `ON UPDATE CASCADE`. Defer FK enforcement to `COMMIT` so all four
+                    // tables transition atomically inside this write transaction.
+                    tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+                }
+            }
             // A connection commit never writes the profile; those fields
             // have their own update and must not be reverted by a replayed journal.
-            tx.execute("UPDATE accounts SET revision=?2,email_address=?3,provider_id=?4,mailbox_source_id=?5,updated_at=?6 WHERE id=?1",params![account.id,account.revision,account.email_address,account.provider_id,account.mailbox_source_id,account.updated_at])?;
+            let backend = account.connection.backend();
+            tx.execute("UPDATE accounts SET revision=?2,email_address=?3,provider_id=?4,mailbox_source_id=?5,updated_at=?6,mail_backend=?7,protocol_kind=?8 WHERE id=?1",params![account.id,account.revision,account.email_address,account.provider_id,account.mailbox_source_id,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
+            if source_changed {
+                match snapshot.local_folder_source_policy {
+                    LocalFolderSourcePolicy::MigrateLocalFolders => {
+                        tx.execute(
+                            "UPDATE folders SET mailbox_source_id = ?3
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local'",
+                            params![account.id, previous_source, account.mailbox_source_id],
+                        )?;
+                        tx.execute(
+                            "UPDATE messages SET mailbox_source_id = ?3
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2
+                               AND folder_id IN (
+                                   SELECT id FROM folders
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                               )",
+                            params![account.id, previous_source, account.mailbox_source_id],
+                        )?;
+                        tx.execute(
+                            "UPDATE message_deletions SET mailbox_source_id = ?3
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2
+                               AND folder_id IN (
+                                   SELECT id FROM folders
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                               )",
+                            params![account.id, previous_source, account.mailbox_source_id],
+                        )?;
+                        tx.execute(
+                            "UPDATE message_moves SET mailbox_source_id = ?3
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2
+                               AND folder_id IN (
+                                   SELECT id FROM folders
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                               )
+                               AND target_folder_id IN (
+                                   SELECT id FROM folders
+                                   WHERE account_id = ?1 AND mailbox_source_id = ?3 AND origin = 'local'
+                               )",
+                            params![account.id, previous_source, account.mailbox_source_id],
+                        )?;
+                        bodies::retire_folder_blobs_where(
+                            &tx,
+                            "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.origin = 'remote'",
+                            params![account.id, previous_source],
+                            "source_switch_remote",
+                            &account.updated_at,
+                        )?;
+                        tx.execute(
+                            "DELETE FROM folders
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+                            params![account.id, previous_source],
+                        )?;
+                    }
+                    LocalFolderSourcePolicy::DestroyAll | LocalFolderSourcePolicy::Reject => {
+                        bodies::retire_folder_blobs_where(
+                            &tx,
+                            "f.account_id = ?1 AND f.mailbox_source_id = ?2",
+                            params![account.id, previous_source],
+                            "source_switch_destroy",
+                            &account.updated_at,
+                        )?;
+                        tx.execute(
+                            "DELETE FROM folders
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2",
+                            params![account.id, previous_source],
+                        )?;
+                    }
+                }
+            }
         }
         tx.execute(
             "DELETE FROM mail_connections WHERE account_id=?1",
@@ -531,17 +739,6 @@ impl Storage {
         tx.execute(
             "DELETE FROM ews_connections WHERE account_id=?1",
             [&account.id],
-        )?;
-        tx.execute(
-            "UPDATE accounts SET mail_backend=?2 WHERE id=?1",
-            params![
-                account.id,
-                if account.connection.is_ews() {
-                    "ews"
-                } else {
-                    "imapSmtp"
-                }
-            ],
         )?;
         tx.execute(
             "DELETE FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)",

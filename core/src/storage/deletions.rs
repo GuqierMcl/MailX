@@ -124,9 +124,11 @@ impl Storage {
         for id in ids {
             // Only a message the user can see can be deleted; one already
             // waiting for deletion is hidden and so reads as missing too.
-            let row: Option<(String, String, String, String, u32, u32)> = tx
+            type CandidateRow = (String, String, String, String, String, String, u32, u32);
+            let row: Option<CandidateRow> = tx
                 .query_row(
-                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid
+                    "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, f.origin,
+                            m.sync_link_state, m.uid_validity, m.uid
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -143,25 +145,72 @@ impl Storage {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((account_id, source_id, folder_id, role, uid_validity, uid)) = row else {
+            let Some((
+                account_id,
+                source_id,
+                folder_id,
+                role,
+                origin,
+                sync_link_state,
+                uid_validity,
+                uid,
+            )) = row
+            else {
                 if partial {
                     skipped_ids.push(id.to_owned());
                     continue;
                 }
                 return Err(AppError::new(ErrorCode::NotFound));
             };
+            let capabilities = backends
+                .get(&account_id)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                .capabilities;
+            let supports_server_delete = capabilities.supports_server_delete;
+            let origin = crate::mail::FolderOrigin::from_db_str(&origin)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let needs_server = supports_server_delete
+                && origin == crate::mail::FolderOrigin::Remote
+                && sync_link == crate::mail::SyncLinkState::Linked;
             let trash: Option<String> = if role == "trash" {
                 None
+            } else if needs_server {
+                tx.query_row(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                       AND origin = 'remote' AND selectable = 1
+                     ORDER BY remote_name LIMIT 1",
+                    params![account_id, source_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            } else if capabilities.supports_server_folders {
+                // On mirror backends (IMAP/EWS), a local-only deletion must never
+                // move a row into a server-mirrored `origin = 'remote'` Trash folder
+                // without server upload; only an `origin = 'local'` Trash qualifies.
+                tx.query_row(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
+                       AND origin = 'local' AND selectable = 1
+                     ORDER BY remote_name LIMIT 1",
+                    params![account_id, source_id],
+                    |row| row.get(0),
+                )
+                .optional()?
             } else {
                 tx.query_row(
                     "SELECT id FROM folders
                      WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
                        AND selectable = 1
-                     ORDER BY remote_name LIMIT 1",
+                     ORDER BY (origin = 'local') DESC, remote_name LIMIT 1",
                     params![account_id, source_id],
                     |row| row.get(0),
                 )
@@ -191,11 +240,7 @@ impl Storage {
                     timestamp(now),
                 ],
             )?;
-            let local_counts = !backends
-                .get(&account_id)
-                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
-                .capabilities
-                .supports_server_delete;
+            let local_counts = !needs_server;
             adjust_unread(&tx, id, -1, local_counts)?;
             if !account_ids.contains(&account_id) {
                 account_ids.push(account_id);
@@ -221,13 +266,18 @@ impl Storage {
     pub(crate) fn cancel_deletion(&mut self, batch_id: &str) -> Result<Vec<String>, AppError> {
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
-        let rows: Vec<(String, String, bool)> = {
+        let rows: Vec<(String, String, bool, bool)> = {
             let mut statement = tx.prepare(
-                "SELECT message_id, account_id, started FROM message_deletions WHERE batch_id = ?1",
+                "SELECT d.message_id, d.account_id, d.started,
+                        COALESCE(f.origin = 'local' OR m.sync_link_state <> 'linked', 0)
+                 FROM message_deletions d
+                 LEFT JOIN folders f ON f.id = d.folder_id
+                 LEFT JOIN messages m ON m.id = d.message_id
+                 WHERE d.batch_id = ?1",
             )?;
             statement
                 .query_map([batch_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                 })?
                 .collect::<Result<_, _>>()?
         };
@@ -235,16 +285,17 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         // Undo is all or nothing: half a batch coming back would be confusing.
-        if rows.iter().any(|(_, _, started)| *started) {
+        if rows.iter().any(|(_, _, started, _)| *started) {
             return Err(AppError::new(ErrorCode::AlreadyDeleting));
         }
         let mut account_ids: Vec<String> = Vec::new();
-        for (message_id, account_id, _) in rows {
-            let local_counts = !backends
-                .get(&account_id)
-                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
-                .capabilities
-                .supports_server_delete;
+        for (message_id, account_id, _, local_row) in rows {
+            let local_counts = local_row
+                || !backends
+                    .get(&account_id)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                    .capabilities
+                    .supports_server_delete;
             adjust_unread(&tx, &message_id, 1, local_counts)?;
             if !account_ids.contains(&account_id) {
                 account_ids.push(account_id);
@@ -281,6 +332,12 @@ impl Storage {
         } else {
             "1"
         };
+        let remote_filter = if supports_server_delete {
+            "AND NOT (COALESCE(f_any.origin, 'remote') = 'local'
+                      OR COALESCE(m.sync_link_state, 'linked') <> 'linked')"
+        } else {
+            ""
+        };
         let tx = self.db.transaction()?;
         type Row = (
             String,
@@ -302,12 +359,15 @@ impl Storage {
                          AND (d.permanent = 1 OR (t.id IS NOT NULL AND t.selectable = 1))) AS usable
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
+                 LEFT JOIN folders f_any ON f_any.id = d.folder_id
                  LEFT JOIN folders f ON f.id = d.folder_id AND f.account_id = d.account_id
                       AND f.mailbox_source_id = d.mailbox_source_id
                  LEFT JOIN folder_sync_cursors c ON c.folder_id = d.folder_id
                  LEFT JOIN folders t ON t.id = d.target_folder_id AND t.account_id = d.account_id
                       AND t.mailbox_source_id = d.mailbox_source_id
+                 LEFT JOIN messages m ON m.id = d.message_id
                  WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
+                   {remote_filter}
                  ORDER BY d.due_at, d.folder_id, d.uid"
             ))?;
             statement
@@ -377,12 +437,13 @@ impl Storage {
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<LocalDeletionReport, AppError> {
-        if self
-            .account_capabilities(account_id)?
-            .supports_server_delete
-        {
-            return Ok(LocalDeletionReport::default());
-        }
+        let capabilities = self.account_capabilities(account_id)?;
+        let supports_server_delete = capabilities.supports_server_delete;
+        let target_origin_guard = if capabilities.supports_server_folders {
+            "AND t.origin = 'local'"
+        } else {
+            ""
+        };
         let tx = self.db.transaction()?;
         let stamp = timestamp(now);
         type Row = (
@@ -395,22 +456,31 @@ impl Storage {
             Option<bool>,
             bool,
         );
+        let local_filter = if supports_server_delete {
+            "AND (COALESCE(f_any.origin, 'remote') = 'local'
+                  OR COALESCE(m.sync_link_state, 'linked') <> 'linked')"
+        } else {
+            ""
+        };
         let rows: Vec<Row> = {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare(&format!(
                 "SELECT d.message_id, d.folder_id, d.target_folder_id, d.permanent,
                         f.role, m.remote_state, m.is_read,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.id IS NOT NULL
                          AND (d.permanent = 1 OR t.id IS NOT NULL)) AS usable
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
+                 LEFT JOIN folders f_any ON f_any.id = d.folder_id
                  LEFT JOIN folders f ON f.id = d.folder_id AND f.account_id = d.account_id
                       AND f.mailbox_source_id = d.mailbox_source_id AND f.selectable = 1
                  LEFT JOIN folders t ON t.id = d.target_folder_id AND t.account_id = d.account_id
                       AND t.mailbox_source_id = d.mailbox_source_id AND t.selectable = 1
+                      {target_origin_guard}
                  LEFT JOIN messages m ON m.id = d.message_id
                  WHERE d.account_id = ?1 AND (d.started = 1 OR d.due_at <= ?2)
-                 ORDER BY d.due_at, d.folder_id, d.uid",
-            )?;
+                   {local_filter}
+                 ORDER BY d.due_at, d.folder_id, d.uid"
+            ))?;
             statement
                 .query_map(params![account_id, timestamp(now)], |row| {
                     Ok((
@@ -458,6 +528,29 @@ impl Storage {
             }
             let unread = !is_read.unwrap_or(false);
             if permanent {
+                if let Some(sha256) = tx
+                    .query_row(
+                        "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                        [&message_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?
+                {
+                    super::bodies::retire_blob_hashes(
+                        &tx,
+                        [sha256.as_str()],
+                        "local_permanent_delete",
+                        &stamp,
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM message_bodies WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_parts WHERE message_id = ?1",
+                    [&message_id],
+                )?;
                 tx.execute(
                     "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
                      WHERE id = ?1 AND remote_state = 'present'",
@@ -492,19 +585,19 @@ impl Storage {
                 continue;
             };
             let proxy_generation = i64::from(crate::mail::PROXY_GENERATION.get());
-            let (generation, uid): (i64, i64) = tx.query_row(
-                "SELECT COALESCE(NULLIF(t.uid_validity, 0), ?2),
-                        COALESCE((SELECT MAX(m2.uid) FROM messages m2
-                                  WHERE m2.folder_id = t.id
-                                    AND m2.uid_validity = COALESCE(NULLIF(t.uid_validity, 0), ?2)),
-                                 0) + 1
+            let generation: i64 = tx.query_row(
+                "SELECT COALESCE(NULLIF(t.uid_validity, 0), ?2)
                  FROM folders t WHERE t.id = ?1",
                 params![target_folder_id, proxy_generation],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )?;
             let generation =
                 u32::try_from(generation).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            let uid = u32::try_from(uid).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let uid = super::folder_seq::allocate_next(
+                &tx,
+                &target_folder_id,
+                crate::mail::Generation::new(generation),
+            )?;
             tx.execute(
                 "UPDATE messages SET folder_id = ?2, uid_validity = ?3, uid = ?4,
                         remote_state = 'present', updated_at = ?5

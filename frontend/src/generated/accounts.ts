@@ -1,8 +1,12 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
-export type AppError = { code: ErrorCode, message: string, field: string | null, };
+export type AppError = { code: ErrorCode, message: string, field: string | null,
+/**
+ * Affected item count for confirmation guards (such as authoritative mail count).
+ */
+affectedCount?: number, };
 
 export type StartupStatus = { "state": "initializing", revision: number, } | { "state": "ready", revision: number, } | { "state": "failed", revision: number, error: AppError, canRetry: boolean, };
 
@@ -118,11 +122,13 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 
 export type CreateAccountRequest = { requestId: string, config: AccountConfigInput, };
 
-export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, };
+export type LocalFolderSourcePolicy = "reject" | "migrateLocalFolders" | "destroyAll";
+
+export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, confirmAuthoritativeDestroy?: boolean, localFolderSourcePolicy?: LocalFolderSourcePolicy, };
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
 
-export type RemoveAccountRequest = { accountId: string, expectedRevision: number, };
+export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
 
 export type AccountRemoval = { accountId: string,
 /**
@@ -274,9 +280,11 @@ addresses: Array<MailAddress>, total: number, };
 
 export type BodyState = "missing" | "fetching" | "ready" | "failed";
 
-export type BodyFailureCode = "tooLarge" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
+export type BodyFailureCode = "tooLarge" | "corrupt" | "stale" | "network" | "authentication" | "providerPolicy" | "protocol" | "storage";
 
 export type PreviewState = "missing" | "ready" | "failed";
+
+export type OfflineState = "offlineReady" | "headersOnly" | "bodyUnavailable";
 
 export type EmailSummary = { id: string, accountId: string, folderId: string, subject: string, from: MailAddress,
 /**
@@ -291,6 +299,10 @@ preview: string,
  * RFC 3339 timestamp.
  */
 receivedAt: string, isRead: boolean, isStarred: boolean, hasAttachment: boolean, bodyState: BodyState, previewState: PreviewState,
+/**
+ * Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).
+ */
+offlineState: OfflineState,
 /**
  * Local read or star changes not yet confirmed by the server. A queued
  * folder move is not included, so the desktop still auto-marks a moved

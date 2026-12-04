@@ -351,9 +351,23 @@ impl Storage {
         let drafts = statement
             .query_map([], parse)?
             .collect::<Result<Vec<_>, _>>()?;
+        let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for draft in drafts {
             let draft = self.with_attachments(draft?)?;
             if draft.is_blank() && !self.draft_locked(&draft.id)? {
+                let hashes: Vec<String> = {
+                    let mut stmt = self
+                        .db
+                        .prepare("SELECT blob_hash FROM draft_attachments WHERE draft_id = ?1")?;
+                    stmt.query_map([&draft.id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?
+                };
+                super::bodies::retire_blob_hashes(
+                    &self.db,
+                    hashes.iter().map(String::as_str),
+                    "purge_blank_draft",
+                    &retired_at,
+                )?;
                 self.db
                     .execute("DELETE FROM drafts WHERE id = ?1", [&draft.id])?;
             }
@@ -505,6 +519,20 @@ impl Storage {
         }
         if template.is_some() {
             // The previous template's files make way for the new one's.
+            let hashes: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT blob_hash FROM draft_attachments
+                     WHERE draft_id = ?1 AND inline = 0 AND from_template = 1",
+                )?;
+                stmt.query_map([id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_blob_hashes(
+                &tx,
+                hashes.iter().map(String::as_str),
+                "replace_draft_template",
+                now,
+            )?;
             tx.execute(
                 "DELETE FROM draft_attachments WHERE draft_id = ?1 AND inline = 0 AND from_template = 1",
                 [id],
@@ -526,6 +554,16 @@ impl Storage {
             .collect()
         };
         for img_id in stale {
+            if let Some(hash) = tx
+                .query_row(
+                    "SELECT blob_hash FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
+                    params![id, img_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                super::bodies::retire_blob_hashes(&tx, [hash.as_str()], "prune_draft_inline", now)?;
+            }
             tx.execute(
                 "DELETE FROM draft_attachments WHERE draft_id = ?1 AND id = ?2",
                 params![id, img_id],

@@ -96,10 +96,10 @@ impl Storage {
         let tx = self.db.transaction()?;
         // A message the user can no longer see (deleted, or from a replaced
         // server generation) is refused rather than silently edited.
-        let row: Option<(String, bool, Option<bool>)> = tx
+        let row: Option<(String, bool, Option<bool>, String, String)> = tx
             .query_row(
                 &format!(
-                    "SELECT m.account_id, m.{column}, f.can_flag
+                    "SELECT m.account_id, m.{column}, f.can_flag, f.origin, m.sync_link_state
                      FROM messages m
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -108,20 +108,35 @@ impl Storage {
                     column = flag.column()
                 ),
                 [message_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((account_id, current, folder_can_flag)) = row else {
+        let Some((account_id, current, folder_can_flag, folder_origin, sync_link_state)) = row
+        else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
         if current == wanted {
             return Ok(LocalChange::Unchanged);
         }
-        let supports_writeback = backends
-            .get(&account_id)
-            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
-            .capabilities
-            .supports_flag_writeback;
+        let folder_origin = crate::mail::FolderOrigin::from_db_str(&folder_origin)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let supports_writeback = folder_origin == crate::mail::FolderOrigin::Remote
+            && sync_link == crate::mail::SyncLinkState::Linked
+            && backends
+                .get(&account_id)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                .capabilities
+                .supports_flag_writeback;
         let timestamp = now();
         tx.execute(
             &format!(

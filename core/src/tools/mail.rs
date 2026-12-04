@@ -695,7 +695,7 @@ fn download_body(call: &ToolCall<'_>, email_id: &str) -> Result<crate::EmailDeta
     Err(ToolError::new(match detail.body_failure {
         Some(BodyFailureCode::TooLarge) => ToolErrorCode::BodyTooLarge,
         Some(BodyFailureCode::Stale) => ToolErrorCode::NotFound,
-        Some(BodyFailureCode::Storage) => ToolErrorCode::Internal,
+        Some(BodyFailureCode::Storage | BodyFailureCode::Corrupt) => ToolErrorCode::Internal,
         Some(_) | None => ToolErrorCode::DownloadFailed,
     }))
 }

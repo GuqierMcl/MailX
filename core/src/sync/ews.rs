@@ -344,6 +344,8 @@ fn store_snapshot(
         .iter()
         .map(|item| (item.id.clone(), item.change_key.clone()))
         .collect();
+    let previous_highest =
+        service.folder_seq_highest_uid(&target.folder_id, crate::mail::PROXY_GENERATION)?;
     let assigned = service
         .ews_assign(target, &keys)?
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
@@ -381,7 +383,7 @@ fn store_snapshot(
         .map(|item| item.uid)
         .max()
         .unwrap_or(0)
-        .max(cursor.highest_uid);
+        .max(previous_highest);
     checked(service.begin_backfill(target, capped)?)?;
     // Existing messages are refreshed through apply_flags, which preserves a
     // local pending change; store_message_batch is for new/revived records.
@@ -418,10 +420,10 @@ fn store_snapshot(
         &target.mailbox_source_id,
         &target.folder_id,
     )?)? > 0;
-    if !cursor.created && (cursor.backfill_done || cursor.highest_uid > 0) {
+    if !cursor.created && (cursor.backfill_done || previous_highest > 0) {
         let arrived: Vec<_> = new
             .iter()
-            .filter(|item| item.uid > cursor.highest_uid)
+            .filter(|item| item.uid > previous_highest)
             .map(|item| item.uid)
             .collect();
         round.arrivals = service.new_arrivals(

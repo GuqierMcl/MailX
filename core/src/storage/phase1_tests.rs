@@ -458,10 +458,10 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
 #[test]
 fn cursorless_local_mail_is_readable_archivable_and_complete() {
     let mut f = setup();
-    make_local(&mut f);
     let first = message_id(&f.db, &f.inbox_id, 1);
     let second = message_id(&f.db, &f.inbox_id, 2);
     cache_body(&mut f.service, &second, "cursorless body");
+    make_local(&mut f);
 
     let page = f.service.list_emails(&inbox_query()).unwrap();
     assert_eq!(page.items.len(), 2);
@@ -628,6 +628,9 @@ fn local_and_exchange_accounts_refuse_server_moves() {
 #[test]
 fn local_deletion_undo_and_cursorless_trash_move_preserve_ids_and_uids() {
     let mut f = setup();
+    let inbox_first = message_id(&f.db, &f.inbox_id, 1);
+    let project_first = message_id(&f.db, &f.projects_id, 1);
+    cache_body(&mut f.service, &inbox_first, "deleted later");
     make_local(&mut f);
     // Local folders and Trash keep authoritative counts without any server
     // STATUS observation.
@@ -636,9 +639,6 @@ fn local_deletion_undo_and_cursorless_trash_move_preserve_ids_and_uids() {
         params![&f.inbox_id, &f.projects_id, &f.trash_id],
     )
     .unwrap();
-    let inbox_first = message_id(&f.db, &f.inbox_id, 1);
-    let project_first = message_id(&f.db, &f.projects_id, 1);
-    cache_body(&mut f.service, &inbox_first, "deleted later");
     f.service
         .set_contact_aggregation("sender@example.test", true)
         .unwrap();

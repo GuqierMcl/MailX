@@ -46,7 +46,7 @@ const summary: EmailSummary = {
   senderGroup: null,
   id: 'birthday', accountId: account.id, folderId: inbox.id, subject: '生日快乐', preview: '',
   from: { name: null, address: 'sender@example.com' }, receivedAt: '2026-11-29T07:58:31.000Z',
-  isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
+  isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null,
   to: { addresses: [], total: 0 }, localOnly: false, archived: false,
 }
 const detail: EmailDetail = {

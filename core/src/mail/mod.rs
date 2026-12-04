@@ -113,6 +113,7 @@ pub enum PreviewState {
 #[serde(rename_all = "camelCase")]
 pub enum BodyFailureCode {
     TooLarge,
+    Corrupt,
     Stale,
     Network,
     Authentication,
@@ -133,9 +134,36 @@ pub enum BodyFailureKind {
 }
 
 impl BodyFailureCode {
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "tooLarge" => Some(Self::TooLarge),
+            "corrupt" => Some(Self::Corrupt),
+            "stale" => Some(Self::Stale),
+            "network" => Some(Self::Network),
+            "authentication" => Some(Self::Authentication),
+            "providerPolicy" => Some(Self::ProviderPolicy),
+            "protocol" => Some(Self::Protocol),
+            "storage" => Some(Self::Storage),
+            _ => None,
+        }
+    }
+
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::TooLarge => "tooLarge",
+            Self::Corrupt => "corrupt",
+            Self::Stale => "stale",
+            Self::Network => "network",
+            Self::Authentication => "authentication",
+            Self::ProviderPolicy => "providerPolicy",
+            Self::Protocol => "protocol",
+            Self::Storage => "storage",
+        }
+    }
+
     pub const fn kind(self) -> BodyFailureKind {
         match self {
-            Self::TooLarge => BodyFailureKind::Permanent,
+            Self::TooLarge | Self::Corrupt => BodyFailureKind::Permanent,
             Self::Stale => BodyFailureKind::Stale,
             Self::Network
             | Self::Authentication
@@ -147,6 +175,99 @@ impl BodyFailureCode {
 
     pub const fn is_retryable(self) -> bool {
         matches!(self.kind(), BodyFailureKind::Transient)
+    }
+}
+
+/// Derived read-only offline availability of a message.
+///
+/// Never persisted as a database column: computed from `(body_state, body_failure, sync_link_state)`.
+/// Display truncation (`EmailBody.truncated`) never degrades `OfflineReady` because
+/// `BlobStore` always stores the complete raw RFC 5322 MIME payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflineState {
+    OfflineReady,
+    HeadersOnly,
+    BodyUnavailable,
+}
+
+/// Origin of a folder (`folders.origin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FolderOrigin {
+    Remote,
+    Local,
+}
+
+impl FolderOrigin {
+    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "remote" => Some(Self::Remote),
+            "local" => Some(Self::Local),
+            _ => None,
+        }
+    }
+}
+
+/// Relationship between a local `messages` row and a remote server copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SyncLinkState {
+    Linked,
+    Detached,
+    LocalOnly,
+}
+
+impl SyncLinkState {
+    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "linked" => Some(Self::Linked),
+            "detached" => Some(Self::Detached),
+            "local_only" => Some(Self::LocalOnly),
+            _ => None,
+        }
+    }
+}
+
+/// Local retention ownership of a message body (`authoritative > pinned > cache`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BodyRetention {
+    Cache,
+    Pinned,
+    Authoritative,
+}
+
+impl BodyRetention {
+    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "cache" => Some(Self::Cache),
+            "pinned" => Some(Self::Pinned),
+            "authoritative" => Some(Self::Authoritative),
+            _ => None,
+        }
+    }
+}
+
+impl OfflineState {
+    /// Computes `(offline_state, local_only_unready_anomaly)` according to §4.3.
+    pub(crate) const fn derive(
+        body_state: BodyState,
+        body_failure: Option<BodyFailureCode>,
+        sync_link_state: SyncLinkState,
+    ) -> (Self, bool) {
+        if matches!(body_state, BodyState::Ready) {
+            return (Self::OfflineReady, false);
+        }
+        if matches!(sync_link_state, SyncLinkState::LocalOnly) {
+            return (Self::BodyUnavailable, true);
+        }
+        if let Some(failure) = body_failure
+            && !failure.is_retryable()
+        {
+            return (Self::BodyUnavailable, false);
+        }
+        match sync_link_state {
+            SyncLinkState::Detached | SyncLinkState::LocalOnly => (Self::BodyUnavailable, false),
+            SyncLinkState::Linked => (Self::HeadersOnly, false),
+        }
     }
 }
 
@@ -207,6 +328,8 @@ pub struct EmailSummary {
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub preview_state: PreviewState,
+    /// Derived offline availability (`offlineReady | headersOnly | bodyUnavailable`).
+    pub offline_state: OfflineState,
     /// Local read or star changes not yet confirmed by the server. A queued
     /// folder move is not included, so the desktop still auto-marks a moved
     /// message read when it is opened.
@@ -459,6 +582,8 @@ mod tests {
     fn body_failure_classification_covers_all_existing_variants() {
         assert_eq!(BodyFailureCode::TooLarge.kind(), BodyFailureKind::Permanent);
         assert!(!BodyFailureCode::TooLarge.is_retryable());
+        assert_eq!(BodyFailureCode::Corrupt.kind(), BodyFailureKind::Permanent);
+        assert!(!BodyFailureCode::Corrupt.is_retryable());
 
         assert_eq!(BodyFailureCode::Stale.kind(), BodyFailureKind::Stale);
         assert!(!BodyFailureCode::Stale.is_retryable());
