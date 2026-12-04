@@ -1466,4 +1466,47 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oauth_authorize_spa_route_returns_http_200_with_static_dir() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(
+            static_dir.join("index.html"),
+            "<!doctype html><html><body><div id=\"root\"></div></body></html>",
+        )
+        .unwrap();
+
+        let data_str = data_dir.to_string_lossy().into_owned();
+        let static_str = static_dir.to_string_lossy().into_owned();
+        let cfg = ServerConfig::from_lookup(move |k| match k {
+            "MAILX_DATA_DIR" => Some(data_str.clone()),
+            "MAILX_STATIC_DIR" => Some(static_str.clone()),
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let state = AppState::new(cfg).unwrap();
+        let app = api::router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/oauth/authorize?client_id=test&response_type=code")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&bytes);
+        assert!(html.contains("<div id=\"root\"></div>"));
+    }
 }

@@ -206,8 +206,10 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
-        let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(index_file));
-        api_router.fallback_service(spa_service)
+        let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
+        api_router
+            .route_service("/oauth/authorize", ServeFile::new(&index_file))
+            .fallback_service(spa_service)
     } else {
         api_router
     }
