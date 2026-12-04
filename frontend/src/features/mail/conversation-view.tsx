@@ -13,7 +13,11 @@ import {
   MailReply01Icon,
   MailReplyAll01Icon,
   MoreHorizontalIcon,
+  SortByDown02Icon,
+  SortByUp02Icon,
   StarIcon,
+  UnfoldLessIcon,
+  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { MoveButtons } from './move-buttons'
 import type { MoveMenu } from './email-menu-actions'
@@ -152,6 +156,7 @@ export type ConversationViewProps = {
   attachmentDisplay?: AttachmentDisplay
   /** Which end of the conversation shows the newest message. */
   threadOrder: ThreadOrder
+  onThreadOrderChange?: (order: ThreadOrder) => void
   hidden?: boolean
   backButton?: Ref<HTMLButtonElement>
   savedState?: SavedThreadUiState
@@ -188,6 +193,7 @@ export function ConversationView({
   downloadQueue,
   attachmentDisplay,
   threadOrder,
+  onThreadOrderChange,
   hidden = false,
   backButton,
   savedState,
@@ -244,6 +250,7 @@ export function ConversationView({
     anchor: null,
   })
   const lastScrollTopRef = useRef(savedState?.scrollTop ?? 0)
+  const prevOrderRef = useRef(threadOrder)
 
   const expandedIds = useMemo(() => new Set(expandedOrder), [expandedOrder])
 
@@ -372,6 +379,26 @@ export function ConversationView({
       container.removeEventListener('keydown', release)
     }
   }, [scrollCardToTop])
+
+  // Keep the reading position sensible when the user flips conversation order:
+  // newest-on-top jumps to the top; oldest-first brings the active (or newest) card into view.
+  useLayoutEffect(() => {
+    if (prevOrderRef.current === threadOrder) return
+    prevOrderRef.current = threadOrder
+    pinnedTargetRef.current = null
+    const container = scrollRef.current
+    if (!container) return
+    if (threadOrder === 'newestFirst') {
+      container.scrollTop = 0
+      lastScrollTopRef.current = 0
+      latestUiStateRef.current.scrollTop = 0
+      return
+    }
+    const target = expandedIds.has(activeMessageId)
+      ? activeMessageId
+      : messages[messages.length - 1]?.id
+    if (target) scrollCardToTop(target)
+  }, [activeMessageId, expandedIds, messages, scrollCardToTop, threadOrder])
 
   // With newest-on-top, a reply that arrives while the user reads further down is
   // inserted above the viewport, so keep the text they were reading in place. Near
@@ -608,19 +635,27 @@ export function ConversationView({
           </FailureBoundary>
         )}
 
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {messages.length >= 3 && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 shrink-0 px-2 text-xs text-muted-foreground"
+            <IconButton
+              label={allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
               onClick={toggleExpandAll}
             >
-              {allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
-            </Button>
+              <HugeiconsIcon icon={allExpanded ? UnfoldLessIcon : UnfoldMoreIcon} />
+            </IconButton>
           )}
-          <Tabs className="shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
+          {onThreadOrderChange && (
+            <IconButton
+              label={t('mail:threadOrderToggle', {
+                current: t(threadOrder === 'newestFirst' ? 'mail:threadOrderNewestFirst' : 'mail:threadOrderOldestFirst'),
+                next: t(threadOrder === 'newestFirst' ? 'mail:threadOrderOldestFirst' : 'mail:threadOrderNewestFirst'),
+              })}
+              onClick={() => onThreadOrderChange(threadOrder === 'newestFirst' ? 'oldestFirst' : 'newestFirst')}
+            >
+              <HugeiconsIcon icon={threadOrder === 'newestFirst' ? SortByUp02Icon : SortByDown02Icon} />
+            </IconButton>
+          )}
+          <Tabs className="ml-0.5 shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
             <TabsList aria-label={t('mail:threadViewLabel')}>
               <TabsTrigger value="single">{t('mail:threadViewSingle')}</TabsTrigger>
               <TabsTrigger value="thread">{t('mail:threadViewConversation')}</TabsTrigger>
