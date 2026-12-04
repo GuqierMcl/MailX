@@ -121,6 +121,73 @@ pub enum BodyFailureCode {
     Storage,
 }
 
+/// Retryability classification of a [`BodyFailureCode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BodyFailureKind {
+    /// Permanent failure (such as exceeding `MAX_MESSAGE_BYTES`); never auto-retry.
+    Permanent,
+    /// Folder generation changed and the stored message row is stale; never retry on this row.
+    Stale,
+    /// Transient failure; eligible for on-demand retry once conditions recover.
+    Transient,
+}
+
+impl BodyFailureCode {
+    pub const fn kind(self) -> BodyFailureKind {
+        match self {
+            Self::TooLarge => BodyFailureKind::Permanent,
+            Self::Stale => BodyFailureKind::Stale,
+            Self::Network
+            | Self::Authentication
+            | Self::ProviderPolicy
+            | Self::Protocol
+            | Self::Storage => BodyFailureKind::Transient,
+        }
+    }
+
+    pub const fn is_retryable(self) -> bool {
+        matches!(self.kind(), BodyFailureKind::Transient)
+    }
+}
+
+/// Opaque folder UID generation.
+///
+/// IMAP servers assign a per-folder `UIDVALIDITY` (including `0` on some
+/// servers). Non-UID backends (EWS, POP3) and local folders use the fixed
+/// [`PROXY_GENERATION`] (`1`) paired with monotonically allocated local UIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Generation(u32);
+
+/// Fixed proxy generation for non-UID protocols (EWS, POP3) and local folders.
+///
+/// `0` is intentionally avoided because real IMAP servers can report `UIDVALIDITY 0`.
+pub const PROXY_GENERATION: Generation = Generation(1);
+
+impl Generation {
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    pub const fn proxy() -> Self {
+        PROXY_GENERATION
+    }
+}
+
+impl From<u32> for Generation {
+    fn from(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+impl From<Generation> for u32 {
+    fn from(generation: Generation) -> Self {
+        generation.0
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmailSummary {
@@ -372,4 +439,39 @@ pub struct EmailDetail {
     pub body: Option<EmailBody>,
     pub body_failure: Option<BodyFailureCode>,
     pub attachments: Vec<AttachmentSummary>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_generation_matches_ews_and_avoids_zero() {
+        assert_eq!(PROXY_GENERATION, Generation::new(1));
+        assert_eq!(PROXY_GENERATION.get(), 1);
+        assert_eq!(Generation::proxy(), PROXY_GENERATION);
+        assert_eq!(PROXY_GENERATION.get(), crate::storage::ews::UID_VALIDITY);
+        assert_ne!(PROXY_GENERATION, Generation::new(0));
+        assert_eq!(u32::from(Generation::from(42)), 42);
+    }
+
+    #[test]
+    fn body_failure_classification_covers_all_existing_variants() {
+        assert_eq!(BodyFailureCode::TooLarge.kind(), BodyFailureKind::Permanent);
+        assert!(!BodyFailureCode::TooLarge.is_retryable());
+
+        assert_eq!(BodyFailureCode::Stale.kind(), BodyFailureKind::Stale);
+        assert!(!BodyFailureCode::Stale.is_retryable());
+
+        for transient in [
+            BodyFailureCode::Network,
+            BodyFailureCode::Authentication,
+            BodyFailureCode::ProviderPolicy,
+            BodyFailureCode::Protocol,
+            BodyFailureCode::Storage,
+        ] {
+            assert_eq!(transient.kind(), BodyFailureKind::Transient);
+            assert!(transient.is_retryable());
+        }
+    }
 }

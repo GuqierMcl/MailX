@@ -595,6 +595,66 @@ impl Storage {
         Ok(())
     }
 
+    /// Recheck frozen sent-copy destination by id, source, and generation.
+    pub(crate) fn verify_sent_copy_target(
+        &self,
+        id: &str,
+        observed_validity: Option<u32>,
+    ) -> Result<Result<String, &'static str>, AppError> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT o.copy_folder_id, a.mail_backend='imapSmtp' AND o.copy_source_id IS a.mailbox_source_id,
+                        f.remote_name, o.copy_remote_name, o.copy_target_uid_validity,
+                        COALESCE(NULLIF(f.uid_validity,0), NULLIF(c.uid_validity,0))
+                 FROM outbox o JOIN accounts a ON a.id=o.account_id
+                 LEFT JOIN folders f ON f.id=o.copy_folder_id AND f.account_id=a.id
+                     AND f.mailbox_source_id=o.copy_source_id AND f.selectable=1 AND f.role NOT IN ('trash','junk')
+                 LEFT JOIN folder_sync_cursors c ON c.folder_id=f.id
+                 WHERE o.id=?1 AND o.state='accepted' AND o.copy_status='pending'",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<u32>>(4)?,
+                        row.get::<_, Option<u32>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((folder_id, same_source, name, frozen_name, frozen_validity, cached_validity)) =
+            row
+        else {
+            return Ok(Err("folderUnavailable"));
+        };
+        if !same_source {
+            return Ok(Err("sourceChanged"));
+        }
+        if folder_id.is_none() {
+            return Ok(Err("noFolder"));
+        }
+        let Some(name) = name else {
+            return Ok(Err("folderUnavailable"));
+        };
+        let generation = frozen_validity.or(cached_validity).or(observed_validity);
+        if frozen_name.as_ref().is_some_and(|frozen| frozen != &name)
+            || cached_validity.is_some_and(|v| Some(v) != generation)
+            || observed_validity.is_some_and(|v| Some(v) != generation)
+        {
+            return Ok(Err("folderUnavailable"));
+        }
+        if frozen_name.is_none() || frozen_validity != generation {
+            self.db.execute(
+                "UPDATE outbox SET copy_remote_name=?2, copy_target_uid_validity=?3 WHERE id=?1",
+                params![id, name, generation],
+            )?;
+        }
+        Ok(Ok(name))
+    }
+
     pub(crate) fn outbox_read(&self, id: &str) -> Result<OutboxItem, AppError> {
         item_in(&self.db, id)
     }

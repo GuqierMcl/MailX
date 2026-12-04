@@ -19,6 +19,7 @@
 | [邮箱别名](identities.md) | 第一期已实现（仅自动测试）：账号的多个发件地址、回复时自动匹配、发信与 MCP 规则及分期 |
 | [写信与发送](sending.md) | 富文本草稿、写信窗口、附件与内嵌图片、SMTP 队列与已发送副本 |
 | [存储与搜索](storage-search.md) | 数据身份、表结构、缓存、全文索引和一致性备份 |
+| [本地优先邮件数据模型演进](local-first-mail-model.md) | Proposed：读路径去游标耦合、离线所有权与 Blob 保护、本机容器、`.eml` 导入导出与 POP3 数据底座 |
 | [阅读优先](reading-first.md) | Implemented：附加功能出错只影响自己，前后端兜底、钩子隔离、日志与测试要求 |
 | [网络与安全](network-security.md) | 代理、OAuth、密钥、HTML、日志和外部数据访问 |
 | [远程图片调研与优化](remote-image-loading.md) | Implemented：外部项目证据、图片兼容、代理信任策略；真实代理矩阵待补 |
