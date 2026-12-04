@@ -83,8 +83,6 @@
   "mailDarkModeDescription": "有些邮件在深色下显示不佳，可改为白底。",
   "accent": "强调色",
   "text": "文字",
-  "customFonts": "自定义字体",
-  "customFontsDefault": "系统默认",
   "interfaceFont": "界面字体",
   "mailFont": "邮件字体",
   "resetMailFont": "恢复默认邮件字体",

@@ -16,10 +16,10 @@ import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
 import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
-import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, parseFontFamilies } from '@/lib/appearance'
+import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
-import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 import { FontPicker } from './font-picker'
 
@@ -46,7 +46,6 @@ function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
 
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
-  const [fontsOpen, setFontsOpen] = useState(false)
   // Keep the value a rejected write tried to apply, so it can be corrected in
   // the text field instead of being lost with the rolled-back setting.
   const [interfaceFontAttempt, setInterfaceFontAttempt] = useState('')
@@ -116,15 +115,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   const appearanceFailure = update.error ? clientFailure(update.error) : null
   const fontRejected = appearanceFailure?.field === 'appearance.interfaceFont'
   const mailFontRejected = appearanceFailure?.field === 'appearance.mailFont'
-  const fontLabel = (font: string) => {
-    if (!font) return null
-    const families = parseFontFamilies(font)
-    if (families.length !== 1) return families.join(', ')
-    return systemFonts.data?.find((entry) => entry.family === families[0])?.label ?? families[0]
-  }
-  const customFontParts = [fontLabel(appearance.interfaceFont), fontLabel(appearance.mailFont)]
-    .filter((part): part is string => part !== null)
-  const customFontsSummary = customFontParts.length > 0 ? customFontParts.join(' · ') : t('settings:customFontsDefault')
 
   return (
     <SettingsPage>
@@ -233,14 +223,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <SettingsSaveError update={update} fields={['fontSize']} message={t('settings:saveFailed')} />
-      </SettingsGroup>
-
-      <SettingsDisclosure
-        title={t('settings:customFonts')}
-        summary={customFontsSummary}
-        open={fontsOpen || fontRejected || mailFontRejected}
-        onOpenChange={setFontsOpen}
-      >
         <FontPicker
           id="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
@@ -265,7 +247,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           onCommit={(mailFont) => change({ mailFont })}
         />
         {!fontRejected && !mailFontRejected && <SettingsSaveError update={update} fields={['interfaceFont', 'mailFont']} message={t('settings:saveFailed')} />}
-      </SettingsDisclosure>
+      </SettingsGroup>
     </SettingsPage>
   )
 }

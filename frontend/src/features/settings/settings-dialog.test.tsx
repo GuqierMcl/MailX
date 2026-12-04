@@ -168,14 +168,9 @@ describe('settings dialog', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', accentColor: '#7c3aed' }) })
   })
 
-  it('folds custom fonts by default, picks an installed family, and clears back to the default', async () => {
+  it('picks an installed family and clears back to the default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    const disclosure = await screen.findByRole('button', { name: /自定义字体/ })
-    expect(disclosure).toHaveAttribute('aria-expanded', 'false')
-    expect(disclosure).toHaveTextContent('系统默认')
-    await userEvent.click(disclosure)
-
     await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
     await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Noto Serif SC')
     await userEvent.click(await screen.findByRole('option', { name: 'Noto Serif SC' }))
@@ -192,7 +187,6 @@ describe('settings dialog', () => {
   it('accepts a font list typed into the picker when the family is not installed', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
     await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Missing Font, Georgia')
     await userEvent.click(await screen.findByRole('option', { name: /Missing Font, Georgia/ }))
@@ -205,7 +199,6 @@ describe('settings dialog', () => {
     const client = testClient()
     client.listSystemFonts.mockRejectedValue(new Error('unavailable'))
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     const input = await screen.findByLabelText('界面字体')
     expect(input.tagName).toBe('INPUT')
     await userEvent.type(input, 'Georgia{Enter}')
@@ -217,7 +210,6 @@ describe('settings dialog', () => {
   it('saves the mail body font separately from the interface font', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     await userEvent.click(await screen.findByRole('button', { name: '邮件字体' }))
     await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Georgia')
     await userEvent.click(await screen.findByRole('option', { name: 'Georgia' }))
@@ -317,7 +309,6 @@ describe('settings dialog', () => {
       new MailxClientError({ code: 'validation', message: '输入内容无效。', field: 'appearance.interfaceFont' }),
     )
     renderDialog(client, { section: 'appearance' })
-    await userEvent.click(await screen.findByRole('button', { name: /自定义字体/ }))
     await userEvent.click(await screen.findByRole('button', { name: '界面字体' }))
     await userEvent.type(await screen.findByPlaceholderText('搜索字体'), 'Bad;Font')
     await userEvent.click(await screen.findByRole('option', { name: /Bad;Font/ }))

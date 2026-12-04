@@ -83,8 +83,6 @@
   "mailDarkModeDescription": "Some messages look better on a white background.",
   "accent": "Accent color",
   "text": "Text",
-  "customFonts": "Custom fonts",
-  "customFontsDefault": "System default",
   "interfaceFont": "Interface font",
   "mailFont": "Message font",
   "resetMailFont": "Reset message font",

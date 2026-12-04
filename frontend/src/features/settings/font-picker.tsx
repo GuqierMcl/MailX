@@ -12,8 +12,6 @@ import { Spinner } from '@/components/ui/spinner'
 import type { SystemFont } from '@/generated/accounts'
 import { fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
 
-const FONT_PREVIEW = '敏捷的棕色狐狸跳过了懒狗 · The quick brown fox jumps over the lazy dog 0123456789'
-
 /** A stored value may be a list; the picker only ever writes one family. */
 function rawLabel(value: string) {
   const families = parseFontFamilies(value)
@@ -46,14 +44,13 @@ export function FontPicker({ id, label, value, defaults, fonts, loading, rejecte
   if (!loading && !fonts?.length) {
     return <FontTextInput id={id} label={label} value={value} defaults={defaults} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
   }
-  return <InstalledFontPicker id={id} label={label} value={value} defaults={defaults} fonts={fonts ?? []} loading={loading} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
+  return <InstalledFontPicker id={id} label={label} value={value} fonts={fonts ?? []} loading={loading} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
 }
 
-function InstalledFontPicker({ id, label, value, defaults, fonts, loading, rejected, resetLabel, onCommit }: {
+function InstalledFontPicker({ id, label, value, fonts, loading, rejected, resetLabel, onCommit }: {
   id: string
   label: string
   value: string
-  defaults: string[]
   fonts: SystemFont[]
   loading: boolean
   rejected: boolean
@@ -83,7 +80,7 @@ function InstalledFontPicker({ id, label, value, defaults, fonts, loading, rejec
             <Button id={id} type="button" variant="outline" aria-label={label} aria-invalid={rejected || undefined}
               className="min-w-0 flex-1 justify-between font-normal" />
           }>
-            <span className="truncate" title={triggerLabel}>{triggerLabel}</span>
+            <span className="truncate" title={triggerLabel} style={{ fontFamily: fontFamilyCss(value) }}>{triggerLabel}</span>
             <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           </PopoverTrigger>
           <PopoverContent align="start" className="w-(--anchor-width) max-w-[calc(100vw-2rem)] gap-0 p-0">
@@ -123,9 +120,6 @@ function InstalledFontPicker({ id, label, value, defaults, fonts, loading, rejec
       </div>
       <FieldDescription>{t('settings:fontHint')}</FieldDescription>
       {rejected && <FieldError>{t('settings:fontError')}</FieldError>}
-      <p className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-foreground" style={{ fontFamily: fontFamilyCss(value, defaults) }}>
-        {FONT_PREVIEW}
-      </p>
     </Field>
   )
 }
@@ -169,9 +163,6 @@ function FontTextInput({ id, label, value, initialDraft, defaults, rejected, res
       </div>
       <FieldDescription>{t('settings:fontHint')}</FieldDescription>
       {rejected && <FieldError>{t('settings:fontError')}</FieldError>}
-      <p className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-foreground" style={{ fontFamily: fontFamilyCss(draft, defaults) }}>
-        {FONT_PREVIEW}
-      </p>
     </Field>
   )
 }
