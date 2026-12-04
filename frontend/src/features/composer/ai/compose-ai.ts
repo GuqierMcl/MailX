@@ -14,16 +14,75 @@ export function withoutWrapperTags(text: string): string {
   return text.replace(WRAPPER, '').replace(WRAPPER_END, '').trim()
 }
 
+function fenceOpen(line: string): { char: string; len: number } | null {
+  const match = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+  if (!match) return null
+  const marker = match[1]
+  // Backtick info strings cannot contain backticks in CommonMark.
+  if (marker[0] === '`' && line.slice(match[0].length).includes('`')) return null
+  return { char: marker[0], len: marker.length }
+}
+
+function isFenceClose(line: string, fence: { char: string; len: number }): boolean {
+  const trimmed = line.trim()
+  return trimmed.length >= fence.len && Array.from(trimmed).every((ch) => ch === fence.char)
+}
+
+/** Splits Markdown on blank lines outside fenced code blocks so fences keep internal blank lines. */
+function splitOutsideFences(markdown: string): string[] {
+  const blocks: string[] = []
+  let current: string[] = []
+  let fence: { char: string; len: number } | null = null
+  for (const line of markdown.split('\n')) {
+    if (fence) {
+      current.push(line)
+      if (isFenceClose(line, fence)) fence = null
+      continue
+    }
+    const opened = fenceOpen(line)
+    if (opened) {
+      fence = opened
+      current.push(line)
+      continue
+    }
+    if (!line.trim()) {
+      if (current.length) {
+        blocks.push(current.join('\n'))
+        current = []
+      }
+      continue
+    }
+    current.push(line)
+  }
+  if (current.length) blocks.push(current.join('\n'))
+  return blocks
+}
+
 /**
  * One line break where the answer meant a new paragraph. Models often separate paragraphs with a
  * single newline; Markdown reads that as a soft break inside one paragraph, so a taken draft lost the
- * spacing the preview showed. Lists and quotes keep their own lines together.
+ * spacing the preview showed. Lists, quotes and fenced code blocks keep their own lines together.
  */
 export function normalizeParagraphs(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
   const out: string[] = []
-  let inList: boolean = false
+  let inList = false
+  let fence: { char: string; len: number } | null = null
   for (const line of lines) {
+    if (fence) {
+      out.push(line)
+      if (isFenceClose(line, fence)) fence = null
+      continue
+    }
+    const opened = fenceOpen(line)
+    if (opened) {
+      const previous = out[out.length - 1]
+      if (previous !== undefined && previous !== '') out.push('')
+      out.push(line)
+      fence = opened
+      inList = false
+      continue
+    }
     if (!line.trim()) { out.push(''); inList = false; continue }
     const listItem = /^\s*(?:[-*+]|\d+[.)])\s/.test(line)
     const indented = /^\s{2,}/.test(line)
@@ -33,8 +92,7 @@ export function normalizeParagraphs(markdown: string): string {
     out.push(line)
     inList = listItem || /^\s*>/.test(line) || continuation
   }
-  // Two or more blank lines are one blank line, as in the model's output.
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return out.join('\n').trim()
 }
 
 /** A range of the document: `[from, to)`. */
@@ -112,9 +170,7 @@ export function answerHtml(editor: Editor, text: string): string {
   // other, like lines the user typed back to back.
   // Split on the blank lines the model wrote first: normalizing then turns each block's single
   // newlines into paragraphs without inventing empties the model did not write.
-  return withoutWrapperTags(text)
-    .replace(/\r\n?/g, '\n')
-    .split(/\n[ \t]*\n/)
+  return splitOutsideFences(withoutWrapperTags(text).replace(/\r\n?/g, '\n'))
     .map((block) => normalizeParagraphs(block))
     .filter((block) => block !== '')
     .map((block) => markdownHtml(editor, block))
@@ -132,7 +188,9 @@ function htmlText(html: string): string {
   const lines: string[] = []
   const walk = (node: Node) => {
     for (const child of Array.from(node.childNodes)) {
-      if (child instanceof HTMLElement && ['P', 'LI', 'H1', 'H2', 'H3'].includes(child.tagName)) {
+      if (child instanceof HTMLElement && child.tagName === 'HR') {
+        lines.push('---')
+      } else if (child instanceof HTMLElement && ['P', 'LI', 'H1', 'H2', 'H3', 'PRE'].includes(child.tagName)) {
         const text = child.textContent ?? ''
         // A list item's own paragraph is read once.
         if (child.tagName !== 'LI' || !child.querySelector('p')) lines.push(text)

@@ -147,7 +147,14 @@
     "fontSize": "Font size",
     "fontSizeDefault": "Default",
     "fontSizeMixed": "Mixed sizes",
-    "fontSizeCurrent": "Font size: {{size}}"
+    "fontSizeCurrent": "Font size: {{size}}",
+    "inlineCode": "Inline code",
+    "codeBlock": "Code block",
+    "horizontalRule": "Divider",
+    "indent": "Increase indent",
+    "outdent": "Decrease indent",
+    "indentShortcut": "Increase indent (Tab)",
+    "outdentShortcut": "Decrease indent (Shift+Tab)"
   },
   "font": {
     "sans": "Sans Serif",

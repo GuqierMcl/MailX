@@ -30,6 +30,8 @@ describe('mock draft rich formatting', () => {
     }
     expect(mockDraftBody('<p><span data-font="comic" data-size="99">Drop</span><span data-font="serif" data-size="20">Keep</span></p>'))
       .toEqual({ bodyHtml: '<p>Drop<span data-font="serif" data-size="20">Keep</span></p>', bodyText: 'DropKeep' })
+    expect(mockDraftBody('<p>Run <code class="lang-sh" style="color:red">test</code></p><hr class="bad"><pre class="lang-js"><code>a\nb</code></pre>'))
+      .toEqual({ bodyHtml: '<p>Run <code>test</code></p><hr><pre><code>a\nb</code></pre>', bodyText: 'Run test\n---\na\nb' })
   })
 
   it('unwraps invalid color and highlight marks and strips mis-scoped or arbitrary attributes', () => {

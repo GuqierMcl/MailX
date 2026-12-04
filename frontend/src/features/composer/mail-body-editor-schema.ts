@@ -8,7 +8,7 @@ import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import { isMailTextAlign } from './mail-body-format'
-import { MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
 
@@ -288,9 +288,9 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
-        code: false,
+        code: {},
         codeBlock: false,
-        horizontalRule: false,
+        horizontalRule: {},
         hardBreak: false,
         link: false,
         // These add no useful behavior to our text-only schema and the drop
@@ -300,6 +300,8 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
         trailingNode: false,
       }),
       MailHardBreak,
+      MailCodeBlock,
+      MailListIndent,
       MailLink,
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),
