@@ -34,9 +34,12 @@
     radial-gradient(50% 45% at 62% 52%, var(--mx-glow-2), transparent 72%),
     radial-gradient(45% 40% at 14% 82%, var(--mx-glow-4), transparent 72%);
 
-  /* The welcome drawing. */
-  --mx-line: oklch(0.3 0.02 260 / 0.85);
-  --mx-paper: oklch(1 0 0 / 0.92);
+  /* Hero ambient fine-line backdrop: refined mineral blue, cyan-slate & deep indigo ink. */
+  --mx-hero-line-a: oklch(0.53 0.14 246);
+  --mx-hero-line-b: oklch(0.56 0.1 206);
+  --mx-hero-line-hi: oklch(0.56 0.18 260);
+  --mx-hero-line-ink: oklch(0.32 0.08 265);
+  --mx-hero-glow: oklch(0.76 0.11 228);
 }
 
 /* Dark values appear twice: for the theme in use (src/lib/theme.mjs), and for a
@@ -60,8 +63,11 @@
   --mx-glow-2: oklch(0.38 0.1 350 / 0.38);
   --mx-glow-3: oklch(0.4 0.12 295 / 0.45);
   --mx-glow-4: oklch(0.3 0.07 260 / 0.5);
-  --mx-line: oklch(0.92 0.01 270 / 0.85);
-  --mx-paper: oklch(0.24 0.015 270 / 0.95);
+  --mx-hero-line-a: oklch(0.84 0.08 238);
+  --mx-hero-line-b: oklch(0.8 0.09 286);
+  --mx-hero-line-hi: oklch(0.85 0.09 42);
+  --mx-hero-line-ink: oklch(0.91 0.03 255);
+  --mx-hero-glow: oklch(0.7 0.12 262);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -84,7 +90,10 @@
     --mx-glow-2: oklch(0.38 0.1 350 / 0.38);
     --mx-glow-3: oklch(0.4 0.12 295 / 0.45);
     --mx-glow-4: oklch(0.3 0.07 260 / 0.5);
-    --mx-line: oklch(0.92 0.01 270 / 0.85);
-    --mx-paper: oklch(0.24 0.015 270 / 0.95);
+    --mx-hero-line-a: oklch(0.84 0.08 238);
+    --mx-hero-line-b: oklch(0.8 0.09 286);
+    --mx-hero-line-hi: oklch(0.85 0.09 42);
+    --mx-hero-line-ink: oklch(0.91 0.03 255);
+    --mx-hero-glow: oklch(0.7 0.12 262);
   }
 }

@@ -1,7 +1,7 @@
 ---
+import HeroAmbient from './HeroAmbient.astro'
 import Icon, { type IconName } from './Icon.astro'
 import Screenshot from './Screenshot.astro'
-import Welcome from './Welcome.astro'
 import Site from '../layouts/Site.astro'
 import { STRINGS, localePath, type Locale } from '../i18n'
 import { screenshot } from '../lib/screenshots'
@@ -14,16 +14,18 @@ const showcaseSizes = '(max-width: 860px) calc(100vw - 2.5rem), 700px'
 ---
 
 <Site locale={locale} path="/" title={t.home.title}>
-  <section class="hero wrap">
-    <div data-reveal><Welcome /></div>
-    <h1 data-reveal style="--i:1">{t.home.headline}</h1>
-    <p class="tagline" data-reveal style="--i:2">{t.home.tagline}</p>
-    <div class="actions" data-reveal style="--i:3">
-      <a class="button primary" href={localePath(locale, '/download/')}>{t.home.download}</a>
-      <a class="button" href={localePath(locale, '/docs/')}>{t.home.docs}</a>
+  <section class="hero-stage">
+    <HeroAmbient />
+    <div class="hero wrap">
+      <h1 data-reveal>{t.home.headline}</h1>
+      <p class="tagline" data-reveal style="--i:1">{t.home.tagline}</p>
+      <div class="actions" data-reveal style="--i:2">
+        <a class="button primary" href={localePath(locale, '/download/')}>{t.home.download}</a>
+        <a class="button" href={localePath(locale, '/docs/')}>{t.home.docs}</a>
+      </div>
+      <p class="platforms muted" data-reveal style="--i:3">{t.home.platforms}</p>
+      <div class="shot" data-reveal="zoom" style="--i:4"><Screenshot {...screenshot(locale, 'inbox')} alt={t.home.screenshotAlt} sizes={heroSizes} eager /></div>
     </div>
-    <p class="platforms muted" data-reveal style="--i:4">{t.home.platforms}</p>
-    <div class="shot" data-reveal="zoom" style="--i:5"><Screenshot {...screenshot(locale, 'inbox')} alt={t.home.screenshotAlt} sizes={heroSizes} eager /></div>
   </section>
 
   <section class="providers wrap">
@@ -82,7 +84,8 @@ const showcaseSizes = '(max-width: 860px) calc(100vw - 2.5rem), 700px'
 </Site>
 
 <style>
-  .hero { text-align: center; padding-block: 3.5rem 2rem; }
+  .hero-stage { position: relative; overflow-x: clip; margin-top: -4.5rem; padding-top: 4.5rem; }
+  .hero { position: relative; z-index: 1; text-align: center; padding-block: clamp(4.25rem, 8vw, 6.25rem) 2rem; }
   .hero h1 { font-size: clamp(2.3rem, 5.4vw, 3.5rem); max-width: 22ch; margin-inline: auto; }
   .hero h1:lang(zh-CN) { max-width: none; }
   .tagline { margin: 1rem auto 0; max-width: 34em; font-size: clamp(1.08rem, 2.2vw, 1.3rem); color: var(--mx-muted); }
@@ -102,7 +105,7 @@ const showcaseSizes = '(max-width: 860px) calc(100vw - 2.5rem), 700px'
   }
   .shot :global(img) { width: 100%; border-radius: 18px; box-shadow: 0 0 0 1px var(--mx-glass-ring), 0 30px 80px -20px oklch(0.2 0.05 260 / 0.35); }
   @media (max-width: 640px) {
-    .hero { padding-top: 2.25rem; }
+    .hero { padding-top: 3.25rem; }
     .actions .button { flex: 1 1 100%; }
     .shot { margin-top: 2.5rem; }
   }
