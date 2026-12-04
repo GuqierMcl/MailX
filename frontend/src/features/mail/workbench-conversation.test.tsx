@@ -418,21 +418,21 @@ describe('conversation reader', () => {
     expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m1', 'm2', 'm3'])
 
+    const savedThreadOrders = () => client.updateSettings.mock.calls
+      .map(([patch]) => patch.appearance?.threadOrder)
+      .filter((order): order is 'oldestFirst' | 'newestFirst' => order !== undefined)
+
     await userEvent.click(screen.getByRole('button', { name: '排序：最新在下，点击切换到最新在上' }))
     await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m3', 'm2', 'm1']))
     expect(threadViewport().scrollTop).toBe(0)
-    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({
-      appearance: expect.objectContaining({ threadOrder: 'newestFirst' }),
-    }))
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst']))
 
     await userEvent.click(screen.getByRole('button', { name: '排序：最新在上，点击切换到最新在下' }))
     await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m1', 'm2', 'm3']))
     expect(threadViewport().scrollTop).toBe(1004)
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: expect.objectContaining({ threadOrder: 'oldestFirst' }),
-    }))
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst', 'oldestFirst']))
   })
 
   it('shows the sort order icon button even for a two-message thread while hiding expand/collapse all', async () => {
