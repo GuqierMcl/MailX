@@ -40,7 +40,7 @@ import { SettingsDialog, type SettingsTarget } from '@/features/settings/setting
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import { useDebouncedLayoutSave, useSettings } from '@/features/settings/settings-queries'
+import { useDebouncedLayoutSave, useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
@@ -189,6 +189,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
   const settingsQuery = useSettings(client)
+  const updateAppearance = useUpdateAppearance(client)
   // The startup view applies once, when the settings first arrive, and never over a
   // view the user already picked (any pick is a new object) or a message already opened.
   const [startupApplied, setStartupApplied] = useState(false)
@@ -1525,6 +1526,13 @@ export function Workbench({ client }: { client: MailxClient }) {
               client={client}
               downloadQueue={bodyDownloadQueue}
               threadOrder={threadOrder}
+              onThreadOrderChange={(nextOrder) => {
+                updateAppearance.mutate({ threadOrder: nextOrder }, {
+                  onError: (error) => {
+                    toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                  },
+                })
+              }}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               savedState={savedThreadStates.current.get(threadSession.sessionId)}
