@@ -22,6 +22,22 @@ export const motionScript = `(() => {
     }
   }, { rootMargin: '0px 0px -8% 0px' })
   // No threshold: a panel taller than the screen could never reach a share of itself.
-  const watch = () => document.querySelectorAll('[data-reveal]:not(.shown)').forEach((element) => observer.observe(element))
+  const watch = () => {
+    document.querySelectorAll('[data-reveal]:not(.shown)').forEach((element) => observer.observe(element))
+    const ambient = document.querySelector('[data-slot="hero-ambient"]')
+    if (!ambient) return
+    let visible = true
+    const syncAmbient = () => {
+      if (document.hidden || !visible) ambient.setAttribute('data-paused', 'true')
+      else ambient.removeAttribute('data-paused')
+    }
+    const ambientObserver = new IntersectionObserver((entries) => {
+      visible = entries[0]?.isIntersecting ?? true
+      syncAmbient()
+    }, { rootMargin: '80px 0px' })
+    ambientObserver.observe(ambient)
+    document.addEventListener('visibilitychange', syncAmbient)
+    syncAmbient()
+  }
   document.addEventListener('DOMContentLoaded', watch)
 })()`
