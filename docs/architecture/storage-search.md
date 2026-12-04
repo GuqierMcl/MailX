@@ -40,13 +40,13 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 
 以上为 `STRICT` 表；布尔字段使用 0 / 1 CHECK，`remote_state` 限定为三种值：
 
-- `present`：远端位置仍有效；只有所属账号的当前来源、可选文件夹及其游标的当前 UIDVALIDITY 才能查询到。
+- `present`：本地行仍存活。读路径的统一可见条件是：消息属于账号当前 `mailbox_source_id`、位于 `selectable = 1` 的文件夹，且没有被 `message_deletions` 中的待删除记录隐藏；不再要求 `folder_sync_cursors` 存在或 UIDVALIDITY 与游标一致，因此同步文件夹与无游标的本机文件夹共用同一套列表、会话、概览、正文、归档、联系人、发件身份建议与删除/撤销语义。代际切换由 `ensure_generation` 在**同一事务**内完成：先将旧代际 `remote_state` 置为 `stale` 并清除其搜索索引，再写入新 UIDVALIDITY 游标；任何失败都会整体回滚。
 - `deleted`：窗口内完整 UID SEARCH 成功后确认位置已不存在；保留本地行但不展示，不等同于只设置了服务端 `\Deleted` 标记。
 - `stale`：UIDVALIDITY 改变后失效的旧代际；保留本地行但不展示，不把旧 UID 套用到新邮件。
 
 本地邮件 id 为 UUID，重复写入同一 `(folder_id, uid_validity, uid)` 使用 upsert 且保留 id。收件人、抄送、回复地址保存为 `{ name: string | null, address: string }` 的 JSON 数组，flags 保存为字符串 JSON 数组。邮件时间为固定 UTC 毫秒格式 `YYYY-MM-DDTHH:MM:SS.sssZ`，字典序与时间序一致。账号与文件夹的查询索引都包含 `remote_state, received_at DESC, id DESC`。
 
-`original_message_id` 是[服务商兼容层](provider-compatibility.md)校验后的补充身份，`sent_identity_policy` 是该次处理使用的策略版本，空串表示旧头部待处理。已发送对账优先使用原生 `message_id_header`；补充身份还核对冻结发件地址，并不得覆盖同账号已有的原生关联。对账仅匹配当前来源、当前 UIDVALIDITY、可选已发送文件夹中远端仍存在且没有待删除记录的邮件，只释放 `accepted` 项的快照，事务内同步移除本机搜索索引。
+`original_message_id` 是[服务商兼容层](provider-compatibility.md)校验后的补充身份，`sent_identity_policy` 是该次处理使用的策略版本，空串表示旧头部待处理。已发送对账优先使用原生 `message_id_header`；补充身份还核对冻结发件地址，并不得覆盖同账号已有的原生关联。对账仅匹配当前来源、可选已发送文件夹中 `remote_state = 'present'` 且没有待删除记录的邮件；按冻结目标写入的副本仍核对目标 UIDVALIDITY。对账只释放 `accepted` 项的快照，事务内同步移除本机搜索索引。
 
 游标的 `window_start` 是首次同步或 UIDVALIDITY 切换时的 UTC 当日减 30 天，代际内保持不变。`window_capped` 表示完整搜索匹配超过每轮 1,000 封上限；`backfill_done` 表示当轮选中的 UID 头部均已抓取，且删除与 flags 对账成功，不能用 `highest_uid` 推断所有历史已完成。文件夹 STATUS 更新的 UIDNEXT / UIDVALIDITY 与已提交的邮件同步游标分开存储，避免目录刷新覆盖旧代际判断依据。
 

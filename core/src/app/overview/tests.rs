@@ -288,9 +288,15 @@ fn other_sources_and_generations_are_invisible() {
     assert_eq!(f.overview(Some(60)).new_mail.total, 2);
 
     // The work inbox moved to a new UIDVALIDITY: its old rows are hidden.
+    let work_folder = f.targets[&(0, "INBOX")].folder_id.clone();
     f.db.execute(
         "UPDATE folder_sync_cursors SET uid_validity = 11 WHERE folder_id = ?1",
-        [&f.targets[&(0, "INBOX")].folder_id],
+        [&work_folder],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET remote_state = 'stale' WHERE folder_id = ?1",
+        [&work_folder],
     )
     .unwrap();
     let overview = f.overview(Some(60));

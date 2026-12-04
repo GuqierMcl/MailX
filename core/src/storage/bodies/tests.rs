@@ -266,7 +266,7 @@ fn every_read_and_transition_rejects_a_changed_identity() {
         "UPDATE accounts SET mailbox_source_id = 'another-source'",
         "UPDATE folders SET selectable = 0",
         "UPDATE folders SET remote_name = 'Moved'",
-        "UPDATE folder_sync_cursors SET uid_validity = 11",
+        "UPDATE folder_sync_cursors SET uid_validity = 11; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET uid = 8",
@@ -275,7 +275,7 @@ fn every_read_and_transition_rejects_a_changed_identity() {
         let (_directory, mut store, identity) = fixture();
         let blob = store.blobs.put(b"synthetic MIME").unwrap();
         assert!(store.body_begin(&identity).unwrap());
-        store.db.execute(mutation, []).unwrap();
+        store.db.execute_batch(mutation).unwrap();
         assert!(
             !store.body_identity_current(&identity).unwrap(),
             "{mutation}"

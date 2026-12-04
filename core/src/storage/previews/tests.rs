@@ -148,7 +148,10 @@ fn stale_identity_is_skipped() {
     let target = store.preview_targets(&ids(&["m1"])).unwrap().remove(0);
     store
         .db
-        .execute("UPDATE folder_sync_cursors SET uid_validity = 11", [])
+        .execute_batch(
+            "UPDATE folder_sync_cursors SET uid_validity = 11;
+             UPDATE messages SET remote_state = 'stale'",
+        )
         .unwrap();
     assert!(store.preview_targets(&ids(&["m1"])).unwrap().is_empty());
     let written = store
