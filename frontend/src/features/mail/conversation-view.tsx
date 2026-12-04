@@ -1247,7 +1247,8 @@ function CardBodyContent({
   useTranslation()
   const { body, summary, bodyFailure } = email
   const report = reportFailureTo(client)
-  if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
+  const canRetry = summary.offlineState !== 'bodyUnavailable'
+  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) {
     return <div className="px-4"><BodySkeleton /></div>
   }
   if (!body) {

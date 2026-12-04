@@ -56,6 +56,9 @@ pub(crate) struct Storage {
     pub(crate) blobs: bodies::BlobStore,
     pub(crate) diagnostics: Option<crate::diagnostics::DiagnosticSink>,
     pub(crate) startup_diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
+    /// Message ids already reported as `LocalBodyUnavailable`, so a list that
+    /// refetches does not append the same diagnostic line on every refresh.
+    reported_local_body_anomalies: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Test-only overrides for accounts whose real column cannot express the
     /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
     /// outside `cfg(test)`.
@@ -117,6 +120,7 @@ impl Storage {
             blobs,
             diagnostics: None,
             startup_diagnostics: Vec::new(),
+            reported_local_body_anomalies: std::cell::RefCell::new(std::collections::HashSet::new()),
             #[cfg(test)]
             test_backends: std::collections::HashMap::new(),
             _lock: lock,
@@ -132,6 +136,17 @@ impl Storage {
     pub(crate) fn emit_diagnostic(&self, event: crate::diagnostics::DiagnosticEvent) {
         if let Some(sink) = &self.diagnostics {
             sink(event);
+        }
+    }
+
+    /// Reports a `local_only` row without a ready body, once per message id.
+    pub(crate) fn emit_local_body_unavailable(&self, message_id: &str) {
+        if self
+            .reported_local_body_anomalies
+            .borrow_mut()
+            .insert(message_id.to_owned())
+        {
+            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
         }
     }
 
@@ -563,12 +578,6 @@ impl Storage {
         policy: LocalFolderSourcePolicy,
         confirm_destroy: bool,
     ) -> Result<(), AppError> {
-        let local_folders: u32 = conn.query_row(
-            "SELECT COUNT(*) FROM folders
-             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'local'",
-            params![account_id, previous_source],
-            |row| row.get(0),
-        )?;
         let remote_authoritative: u32 = conn.query_row(
             "SELECT COUNT(*) FROM messages m
              JOIN folders f ON f.id = m.folder_id
@@ -578,16 +587,16 @@ impl Storage {
             params![account_id, previous_source],
             |row| row.get(0),
         )?;
-        let local_authoritative: u32 = conn.query_row(
+        // Everything in a local folder exists only on this device, whether or not
+        // it is marked `authoritative`; `Reject` discards those folders.
+        let local_messages: u32 = conn.query_row(
             "SELECT COUNT(*) FROM messages m
              JOIN folders f ON f.id = m.folder_id
              WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-               AND f.origin = 'local' AND m.body_retention = 'authoritative'
-               AND m.remote_state <> 'deleted'",
+               AND f.origin = 'local' AND m.remote_state <> 'deleted'",
             params![account_id, previous_source],
             |row| row.get(0),
         )?;
-        let total_authoritative = remote_authoritative.saturating_add(local_authoritative);
         match policy {
             LocalFolderSourcePolicy::MigrateLocalFolders => {
                 if remote_authoritative > 0 && !confirm_destroy {
@@ -596,17 +605,11 @@ impl Storage {
                     ));
                 }
             }
-            LocalFolderSourcePolicy::DestroyAll => {
-                if total_authoritative > 0 && !confirm_destroy {
-                    return Err(AppError::authoritative_destroy_confirmation_required(
-                        total_authoritative,
-                    ));
-                }
-            }
             LocalFolderSourcePolicy::Reject => {
-                if (total_authoritative > 0 || local_folders > 0) && !confirm_destroy {
+                let at_stake = remote_authoritative.saturating_add(local_messages);
+                if at_stake > 0 && !confirm_destroy {
                     return Err(AppError::authoritative_destroy_confirmation_required(
-                        total_authoritative,
+                        at_stake,
                     ));
                 }
             }
@@ -715,7 +718,7 @@ impl Storage {
                             params![account.id, previous_source],
                         )?;
                     }
-                    LocalFolderSourcePolicy::DestroyAll | LocalFolderSourcePolicy::Reject => {
+                    LocalFolderSourcePolicy::Reject => {
                         bodies::retire_folder_blobs_where(
                             &tx,
                             "f.account_id = ?1 AND f.mailbox_source_id = ?2",

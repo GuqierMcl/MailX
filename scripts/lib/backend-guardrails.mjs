@@ -43,6 +43,15 @@ const UNAMBIGUOUS_BACKEND_LITERAL_USAGE =
 const LOCAL_BACKEND_LITERAL_USAGE =
   /(?:==|!=)\s*"local"|"local"\s*(?:==|!=)|\b(?:match|matches!)\b[^;{]*(?:backend|protocol_kind)[^{;]*\{?[\s\S]{0,200}?"local"/g;
 
+/**
+ * A backend column compared against a string literal inside SQL text. The
+ * persistence adapter legitimately names the legacy column, but comparing it
+ * with a literal would scatter backend branching back into the storage layer,
+ * so this pattern applies to that file too.
+ */
+const BACKEND_SQL_LITERAL_COMPARISON =
+  /(?:mail_backend|protocol_kind)\s*=\s*'(?:imapSmtp|ews|pop3|local)'/g;
+
 const RUST_CMP_OP = "(?:==|!=|>=|<=|(?<![=<>-])>(?![=>])|(?<![<>])<(?![=<>-]))";
 
 const UID_VALIDITY_RUST_LHS = new RegExp(
@@ -403,11 +412,16 @@ export function checkBackendGuardrails(
     if (!CANONICAL_BACKEND_ENUM_PATHS.has(filePath)) {
       const backendOffsets = [];
       const regexes = CANONICAL_BACKEND_PERSISTENCE_PATHS.has(filePath)
-        ? [UNAMBIGUOUS_BACKEND_LITERAL_USAGE, LOCAL_BACKEND_LITERAL_USAGE]
+        ? [
+            UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
+            LOCAL_BACKEND_LITERAL_USAGE,
+            BACKEND_SQL_LITERAL_COMPARISON,
+          ]
         : [
             BARE_MAIL_BACKEND_IDENTIFIER,
             UNAMBIGUOUS_BACKEND_LITERAL_USAGE,
             LOCAL_BACKEND_LITERAL_USAGE,
+            BACKEND_SQL_LITERAL_COMPARISON,
           ];
       for (const regex of regexes) {
         for (const match of codeWithStrings.matchAll(regex)) {

@@ -835,7 +835,7 @@ fn authoritative_guards_and_migrate_local_folders_preserve_visibility_and_due_de
     );
     assert_eq!(remove_err.affected_count, Some(2));
 
-    // 2. Switching IMAP host (`mailbox_source_id` changes) with `Reject` or `DestroyAll`
+    // 2. Switching IMAP host (`mailbox_source_id` changes) with `Reject`
     //    without `confirm_authoritative_destroy` is blocked.
     let make_update = |revision: u32,
                        policy: LocalFolderSourcePolicy,
@@ -856,19 +856,18 @@ fn authoritative_guards_and_migrate_local_folders_preserve_visibility_and_due_de
         }))
         .unwrap()
     };
-    for policy in [
-        LocalFolderSourcePolicy::Reject,
-        LocalFolderSourcePolicy::DestroyAll,
-    ] {
-        let err = service
-            .update_connection(make_update(account.revision, policy, false))
-            .unwrap_err();
-        assert_eq!(
-            err.code,
-            ErrorCode::AuthoritativeDestroyConfirmationRequired
-        );
-        assert_eq!(err.affected_count, Some(2));
-    }
+    let err = service
+        .update_connection(make_update(
+            account.revision,
+            LocalFolderSourcePolicy::Reject,
+            false,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        ErrorCode::AuthoritativeDestroyConfirmationRequired
+    );
+    assert_eq!(err.affected_count, Some(2));
 
     // 3. If an `origin = 'remote'` folder ALSO has an unmigrated `authoritative` message,
     //    `MigrateLocalFolders` still demands `confirm_authoritative_destroy: true`!

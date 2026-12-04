@@ -325,13 +325,17 @@ pub struct CreateAccountRequest {
 
 /// How `origin = 'local'` folders of an account are handled when editing its
 /// connection changes `mailbox_source_id`.
+///
+/// `Reject` is the default: the change is refused unless the caller confirms
+/// that this device's only copies may be discarded. Once confirmed it drops the
+/// old source's folders and mail — including its remote cache, which no longer
+/// belongs to any server this account can reach.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LocalFolderSourcePolicy {
     #[default]
     Reject,
     MigrateLocalFolders,
-    DestroyAll,
 }
 
 /// Replaces the connection. Advances `revision` and restarts sync.

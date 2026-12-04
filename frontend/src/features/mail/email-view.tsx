@@ -347,8 +347,10 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
 function Body({ email, providerId, client, downloading, onDownload, translation, actionItems }: ContentProps) {
   useTranslation()
   const { body, summary, bodyFailure } = email
-  if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
+  // A body that can never arrive (`bodyUnavailable`) must not wait on a download:
+  // nothing would ever move it out of `missing`, so the skeleton would stay forever.
   const canRetry = summary.offlineState !== 'bodyUnavailable'
+  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
   if (!body) return (
     <ErrorNotice layout="centered" message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
       actionLabel={canRetry ? t('mail:retry') : undefined} onAction={canRetry ? onDownload : undefined}>

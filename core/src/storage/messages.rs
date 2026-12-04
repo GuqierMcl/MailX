@@ -649,15 +649,13 @@ impl Storage {
             .query_map(params_from_iter(values), list_summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(statement);
-        let mut local_anomaly = false;
         let mut items = Vec::with_capacity(mapped.len());
         for entry in mapped {
             let (item, anomaly) = entry?;
-            local_anomaly |= anomaly;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
             items.push(item);
-        }
-        if local_anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
         }
         let next_cursor = if items.len() > validated.limit as usize {
             items.truncate(validated.limit as usize);
@@ -858,7 +856,7 @@ impl Storage {
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let (own, own_anomaly) = own_checked?;
         if own_anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
+            self.emit_local_body_unavailable(&own.id);
         }
         let Some(conversation_id) = conversation_id else {
             return Ok(ConversationPage {
@@ -883,15 +881,13 @@ impl Storage {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut any_anomaly = false;
         let mut rows = Vec::with_capacity(raw_rows.len());
         for (checked, header, is_sent) in raw_rows {
             let (item, anomaly) = checked?;
-            any_anomaly |= anomaly;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
             rows.push((item, header, is_sent));
-        }
-        if any_anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
         }
         let messages = collapse_copies(rows, email_id);
         // A backend that never backfills has no remote history to miss:
@@ -974,15 +970,13 @@ impl Storage {
                 summary_with_anomaly,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut any_anomaly = false;
         let mut messages = Vec::with_capacity(raw_messages.len());
         for checked in raw_messages {
             let (item, anomaly) = checked?;
-            any_anomaly |= anomaly;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
             messages.push(item);
-        }
-        if any_anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
         }
         let possibly_incomplete = if !self
             .account_capabilities(&own.account_id)?
@@ -1023,7 +1017,7 @@ impl Storage {
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let (item, anomaly) = checked?;
         if anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
+            self.emit_local_body_unavailable(&item.id);
         }
         Ok(item)
     }
@@ -1052,7 +1046,7 @@ impl Storage {
             result.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let (mut summary, anomaly) = checked_summary?;
         if anomaly {
-            self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::LocalBodyUnavailable);
+            self.emit_local_body_unavailable(&summary.id);
         }
         let retention = BodyRetention::from_db_str(&retention_raw)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;

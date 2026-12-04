@@ -122,7 +122,7 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 
 export type CreateAccountRequest = { requestId: string, config: AccountConfigInput, };
 
-export type LocalFolderSourcePolicy = "reject" | "migrateLocalFolders" | "destroyAll";
+export type LocalFolderSourcePolicy = "reject" | "migrateLocalFolders";
 
 export type UpdateConnectionRequest = { accountId: string, expectedRevision: number, connection: ConnectionInput, confirmAuthoritativeDestroy?: boolean, localFolderSourcePolicy?: LocalFolderSourcePolicy, };
 

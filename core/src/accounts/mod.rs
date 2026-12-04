@@ -762,7 +762,9 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         (MailConnection::ImapSmtp { imap: a, .. }, MailConnection::ImapSmtp { imap: b, .. }) => {
             same_source(a, b)
         }
-        (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => a == b,
+        (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => {
+            a.url == b.url && a.username == b.username
+        }
         _ => false,
     }
 }
