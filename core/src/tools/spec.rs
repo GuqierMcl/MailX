@@ -398,6 +398,15 @@ impl Tools {
         self
     }
 
+    /// Removes host-filesystem export tools and clears any export directory for
+    /// multi-tenant hosted `mailx-server` runtimes.
+    pub fn without_local_filesystem(mut self) -> Self {
+        self.attachment_export_dir = None;
+        self.entries
+            .retain(|entry| entry.spec.id != "mail_save_attachment");
+        self
+    }
+
     /// Host setting read on each send. A settings failure must not bypass
     /// the user's configured undo window.
     pub fn with_undo_send_seconds(

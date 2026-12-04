@@ -115,6 +115,7 @@ pub use mail::action_items::{
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::{OutboundPolicy, outbound_policy, set_outbound_policy};
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,

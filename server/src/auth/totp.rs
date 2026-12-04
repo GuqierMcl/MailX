@@ -19,10 +19,17 @@ pub fn generate_totp_secret_base32() -> Result<String, String> {
 pub fn generate_recovery_codes() -> Result<Vec<String>, String> {
     let mut out = Vec::with_capacity(8);
     for _ in 0..8 {
-        let mut buf = [0_u8; 5];
+        // 80 bits of CSPRNG entropy (10 bytes -> 16 Base32 characters).
+        let mut buf = [0_u8; 10];
         getrandom::fill(&mut buf).map_err(|e| format!("RNG error: {e}"))?;
         let encoded = base32_encode(&buf);
-        out.push(format!("{}-{}", &encoded[..4], &encoded[4..8]));
+        out.push(format!(
+            "{}-{}-{}-{}",
+            &encoded[..4],
+            &encoded[4..8],
+            &encoded[8..12],
+            &encoded[12..16]
+        ));
     }
     Ok(out)
 }
@@ -54,26 +61,41 @@ pub(crate) fn compute_totp_at(secret_base32: &str, unix_secs: u64) -> Result<Str
     hotp_sha1(&secret, counter)
 }
 
-pub fn verify_totp(secret_base32: &str, candidate: &str, now_unix_secs: u64) -> bool {
+/// Verifies a 6-digit TOTP code and returns the matched 30-second step counter if valid
+/// and strictly newer than `last_used_step` (RFC 6238 §5.2 replay protection).
+pub fn verify_totp_step(
+    secret_base32: &str,
+    candidate: &str,
+    now_unix_secs: u64,
+    last_used_step: Option<i64>,
+) -> Option<i64> {
     let normalized: String = candidate.chars().filter(|c| !c.is_whitespace()).collect();
     if normalized.len() != TOTP_DIGITS as usize || !normalized.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    let Ok(secret) = base32_decode(secret_base32) else {
-        return false;
-    };
+    let secret = base32_decode(secret_base32).ok()?;
     let step = now_unix_secs / TOTP_STEP_SECS;
     for offset in [-1_i64, 0, 1] {
         let Some(counter) = step.checked_add_signed(offset) else {
             continue;
         };
+        let Ok(counter_i64) = i64::try_from(counter) else {
+            continue;
+        };
+        if last_used_step.is_some_and(|prev| counter_i64 <= prev) {
+            continue;
+        }
         if let Ok(expected) = hotp_sha1(&secret, counter)
             && expected.as_bytes().ct_eq(normalized.as_bytes()).into()
         {
-            return true;
+            return Some(counter_i64);
         }
     }
-    false
+    None
+}
+
+pub fn verify_totp(secret_base32: &str, candidate: &str, now_unix_secs: u64) -> bool {
+    verify_totp_step(secret_base32, candidate, now_unix_secs, None).is_some()
 }
 
 fn hotp_sha1(secret: &[u8], counter: u64) -> Result<String, String> {
@@ -146,10 +168,16 @@ mod tests {
         assert_eq!(secret, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
         // At T = 59 (counter = 1), 8-digit RFC vector ends with 287082 -> 6-digit is "287082"
         assert_eq!(compute_totp_at(&secret, 59).unwrap(), "287082");
-        assert!(verify_totp(&secret, "287082", 59));
-        // +/- 1 step window allowed
+        assert_eq!(verify_totp_step(&secret, "287082", 59, None), Some(1));
+        // Replay at the same or earlier step is rejected
+        assert_eq!(verify_totp_step(&secret, "287082", 59, Some(1)), None);
+        // +/- 1 step window allowed when not replayed
         assert!(verify_totp(&secret, "287082", 89));
         // 2 steps away rejected
         assert!(!verify_totp(&secret, "287082", 125));
+
+        let codes = generate_recovery_codes().unwrap();
+        assert_eq!(codes.len(), 8);
+        assert_eq!(normalize_recovery_code(&codes[0]).len(), 16);
     }
 }

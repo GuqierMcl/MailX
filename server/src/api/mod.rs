@@ -32,8 +32,9 @@ use uuid::Uuid;
 
 use crate::auth::{
     AuthError, AuthSessionResponse, CreateMcpTokenRequest, LocalLoginRequest, LocalSetupRequest,
-    LocalSetupResult, SESSION_COOKIE_NAME, ValidatedSession, build_clear_session_cookie,
-    build_session_set_cookie, extract_cookie, verify_csrf_and_origin,
+    LocalSetupResult, OIDC_TX_COOKIE_NAME, SESSION_COOKIE_NAME, ValidatedSession,
+    build_clear_oidc_tx_cookie, build_clear_session_cookie, build_oidc_tx_set_cookie,
+    build_session_set_cookie, extract_cookie, random_url_token, verify_csrf_and_origin,
 };
 use crate::mcp_http;
 use crate::state::AppState;
@@ -367,8 +368,8 @@ async fn auth_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     if let Some(raw_cookie) = extract_cookie(&headers, SESSION_COOKIE_NAME) {
         let _ = state.auth.revoke_session_cookie(&raw_cookie);
     }
-    // Also revoke any prepared body tokens if runtime is active.
-    if let Ok(rt) = state.tenants.get_or_open(&session.user.id).await {
+    // Revoke any prepared body tokens only if the tenant runtime is currently loaded in memory.
+    if let Some(rt) = state.tenants.get_if_open(&session.user.id) {
         rt.body_store.revoke_all();
     }
     let mut resp = api_ok(json!({ "loggedOut": true }));
@@ -408,11 +409,28 @@ async fn auth_oidc_login(
         )
             .into_response();
     };
+    let browser_token = match random_url_token(32) {
+        Ok(tok) => tok,
+        Err(msg) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": { "code": "internal", "message": msg } })),
+            )
+                .into_response();
+        }
+    };
     match oidc
-        .begin_login(&state.auth, query.return_to.as_deref())
+        .begin_login_bound(&state.auth, query.return_to.as_deref(), Some(&browser_token))
         .await
     {
-        Ok(redirect_url) => redirect_found(&redirect_url),
+        Ok(redirect_url) => {
+            let mut resp = redirect_found(&redirect_url);
+            let tx_cookie = build_oidc_tx_set_cookie(&browser_token, state.config.cookie_secure);
+            if let Ok(hv) = header::HeaderValue::from_str(&tx_cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, hv);
+            }
+            resp
+        }
         Err(msg) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({ "ok": false, "error": { "code": "oidc_unavailable", "message": msg } })),
@@ -433,6 +451,13 @@ struct OidcCallbackQuery {
     error_description: Option<String>,
 }
 
+fn attach_clear_oidc_tx_cookie(mut resp: Response, secure: bool) -> Response {
+    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_oidc_tx_cookie(secure)) {
+        resp.headers_mut().append(header::SET_COOKIE, hv);
+    }
+    resp
+}
+
 async fn auth_oidc_callback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -442,10 +467,12 @@ async fn auth_oidc_callback(
         return redirect_found("/?auth_error=oidc_disabled");
     };
 
+    let browser_token = extract_cookie(&headers, OIDC_TX_COOKIE_NAME);
+
     // Consume state even on upstream error so pending transaction cannot be replayed.
     if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
         if let Some(st) = query.state.as_deref() {
-            let _ = state.auth.consume_oidc_tx(st);
+            let _ = state.auth.consume_oidc_tx_bound(st, browser_token.as_deref());
         }
         let encoded_query = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
@@ -453,18 +480,24 @@ async fn auth_oidc_callback(
             form.finish()
         };
         let _ = &query.error_description;
-        return redirect_found(&format!("/?{encoded_query}"));
+        return attach_clear_oidc_tx_cookie(
+            redirect_found(&format!("/?{encoded_query}")),
+            state.config.cookie_secure,
+        );
     }
 
     let raw_code = query.code.as_deref().unwrap_or("");
     let raw_state = query.state.as_deref().unwrap_or("");
     let verified = match oidc
-        .complete_callback(&state.auth, raw_code, raw_state)
+        .complete_callback_bound(&state.auth, raw_code, raw_state, browser_token.as_deref())
         .await
     {
         Ok(v) => v,
         Err(_) => {
-            return redirect_found("/?auth_error=oidc_verification_failed");
+            return attach_clear_oidc_tx_cookie(
+                redirect_found("/?auth_error=oidc_verification_failed"),
+                state.config.cookie_secure,
+            );
         }
     };
 
@@ -478,23 +511,35 @@ async fn auth_oidc_callback(
     ) {
         Ok(s) => s,
         Err(AuthError::AccountDisabled) => {
-            return redirect_found("/?auth_error=account_disabled");
+            return attach_clear_oidc_tx_cookie(
+                redirect_found("/?auth_error=account_disabled"),
+                state.config.cookie_secure,
+            );
         }
         Err(_) => {
-            return redirect_found("/?auth_error=oidc_login_failed");
+            return attach_clear_oidc_tx_cookie(
+                redirect_found("/?auth_error=oidc_login_failed"),
+                state.config.cookie_secure,
+            );
         }
     };
 
     // Eagerly initialize the user's isolated runtime directory (`mailx.sqlite3`, etc.) on login.
     if state.tenants.get_or_open(&created.user.id).await.is_err() {
-        return redirect_found("/?auth_error=server_busy");
+        return attach_clear_oidc_tx_cookie(
+            redirect_found("/?auth_error=server_busy"),
+            state.config.cookie_secure,
+        );
     }
 
     let cookie_header =
         build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
-    let mut resp = redirect_found(&verified.return_to);
+    let mut resp = attach_clear_oidc_tx_cookie(
+        redirect_found(&verified.return_to),
+        state.config.cookie_secure,
+    );
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().insert(header::SET_COOKIE, hv);
+        resp.headers_mut().append(header::SET_COOKIE, hv);
     }
     resp
 }
@@ -550,18 +595,34 @@ async fn auth_local_setup(
     resp
 }
 
-fn extract_client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+fn extract_client_ip(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    config: &crate::config::ServerConfig,
+) -> String {
+    let Some(peer_addr) = peer else {
+        return "unknown".to_owned();
+    };
+    if config.is_trusted_proxy(peer_addr.ip())
+        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
     {
-        return first.to_owned();
+        let parsed_ips: Vec<std::net::IpAddr> = xff
+            .split(',')
+            .filter_map(|hop| hop.trim().parse::<std::net::IpAddr>().ok())
+            .collect();
+        if let Some(untrusted_hop) = parsed_ips
+            .iter()
+            .rev()
+            .copied()
+            .find(|ip| !config.is_trusted_proxy(*ip))
+        {
+            return untrusted_hop.to_string();
+        }
+        if let Some(first_hop) = parsed_ips.first().copied() {
+            return first_hop.to_string();
+        }
     }
-    peer.map(|addr| addr.ip().to_string())
-        .unwrap_or_else(|| "unknown".to_owned())
+    peer_addr.ip().to_string()
 }
 
 async fn auth_local_login(
@@ -578,7 +639,7 @@ async fn auth_local_login(
     {
         return auth_err_response(e);
     }
-    let client_ip = extract_client_ip(&headers, Some(peer));
+    let client_ip = extract_client_ip(&headers, Some(peer), &state.config);
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
 
     let created = match state.auth.login_local(

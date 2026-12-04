@@ -28,6 +28,8 @@ pub(crate) mod test_support;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -114,13 +116,71 @@ impl fmt::Display for NetError {
     }
 }
 
+/// Process-wide outbound address policy used by hosted multi-tenant `mailx-server`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboundPolicy {
+    /// Desktop / local default: permits private LAN and custom proxy mail endpoints.
+    AllowAll,
+    /// Multi-tenant server default: blocks loopback, RFC1918, link-local/cloud metadata,
+    /// reserved ranges, and user-supplied SOCKS/HTTP CONNECT proxies.
+    PublicInternetOnly,
+}
+
+static OUTBOUND_POLICY: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_outbound_policy(policy: OutboundPolicy) {
+    let raw = match policy {
+        OutboundPolicy::AllowAll => 0,
+        OutboundPolicy::PublicInternetOnly => 1,
+    };
+    OUTBOUND_POLICY.store(raw, Ordering::Release);
+}
+
+pub fn outbound_policy() -> OutboundPolicy {
+    match OUTBOUND_POLICY.load(Ordering::Acquire) {
+        1 => OutboundPolicy::PublicInternetOnly,
+        _ => OutboundPolicy::AllowAll,
+    }
+}
+
 /// Opens a plain stream to `host:port` along `route`.
 pub(crate) async fn connect(
     route: &NetRoute,
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
+    connect_with_policy(route, host, port, outbound_policy()).await
+}
+
+pub(crate) async fn connect_with_policy(
+    route: &NetRoute,
+    host: &str,
+    port: u16,
+    policy: OutboundPolicy,
+) -> Result<BoxedStream, NetError> {
     let attempt = async {
+        if policy == OutboundPolicy::PublicInternetOnly {
+            if route.proxy.is_some() {
+                return Err(NetError::Proxy(
+                    "custom outbound proxies are disabled by server policy".into(),
+                ));
+            }
+            let resolved = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|error| NetError::Connect(error.to_string()))?;
+            let checked: Vec<SocketAddr> = resolved
+                .filter(|addr| images::public_ip(addr.ip()))
+                .collect();
+            if checked.is_empty() {
+                return Err(NetError::Connect(
+                    "target address is blocked by outbound network policy".into(),
+                ));
+            }
+            return TcpStream::connect(&checked[..])
+                .await
+                .map(|stream| Box::new(stream) as BoxedStream)
+                .map_err(|error| NetError::Connect(error.to_string()));
+        }
         match &route.proxy {
             None => TcpStream::connect((host, port))
                 .await
@@ -572,6 +632,39 @@ mod tests {
 
     fn incompatible() -> Result<(), NetError> {
         Err(NetError::Tls(TLS_INCOMPATIBLE.into()))
+    }
+
+    #[tokio::test]
+    async fn public_internet_only_policy_blocks_private_targets_and_proxies() {
+        for blocked in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"] {
+            let err = connect_with_policy(
+                &NetRoute::default(),
+                blocked,
+                993,
+                OutboundPolicy::PublicInternetOnly,
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, NetError::Connect(_)), "{blocked}: {err:?}");
+        }
+        let proxied = NetRoute {
+            proxy: Some(ProxyRoute {
+                kind: ProxyKind::Socks5,
+                host: "8.8.8.8".into(),
+                port: 1080,
+                auth: None,
+            }),
+            image_proxy_dns: false,
+        };
+        let err = connect_with_policy(
+            &proxied,
+            "imap.example.com",
+            993,
+            OutboundPolicy::PublicInternetOnly,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
     }
 
     #[tokio::test]

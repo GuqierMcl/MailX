@@ -15,22 +15,31 @@ use argon2::password_hash::SaltString;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::Engine as _;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use chrono::Utc;
+use hkdf::Hkdf;
 use http::{HeaderMap, Method, header};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use url::Url;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::config::AuthMode;
 
 pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
+pub const OIDC_TX_COOKIE_NAME: &str = "mailx_oidc_tx";
 const SESSION_TTL_SECS: i64 = 12 * 3600;
 const OIDC_TX_TTL_SECS: i64 = 300;
 const RATE_LIMIT_BASE_SECS: i64 = 2;
 const RATE_LIMIT_MAX_SECS: i64 = 900;
-const RATE_LIMIT_THRESHOLD: i64 = 5;
+const RATE_LIMIT_PAIR_THRESHOLD: i64 = 5;
+const RATE_LIMIT_ACCOUNT_THRESHOLD: i64 = 10;
+const TOTP_ENC_PREFIX: &str = "enc:v1:";
+const TOTP_HKDF_INFO: &[u8] = b"mailx-auth-totp-v1";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +173,7 @@ impl AuthError {
 pub struct AuthStore {
     auth_dir: PathBuf,
     db_path: PathBuf,
+    totp_master_key: Option<Zeroizing<[u8; 32]>>,
     conn: Mutex<Connection>,
 }
 
@@ -172,6 +182,15 @@ impl AuthStore {
         data_dir: &Path,
         auth_mode: AuthMode,
         oidc_configured: bool,
+    ) -> Result<Self, String> {
+        Self::open_with_key(data_dir, auth_mode, oidc_configured, None)
+    }
+
+    pub fn open_with_key(
+        data_dir: &Path,
+        auth_mode: AuthMode,
+        oidc_configured: bool,
+        master_key: Option<&[u8; 32]>,
     ) -> Result<Self, String> {
         let auth_dir = data_dir.join("auth");
         fs::create_dir_all(&auth_dir).map_err(|e| {
@@ -200,6 +219,7 @@ impl AuthStore {
         let store = Self {
             auth_dir,
             db_path,
+            totp_master_key: master_key.map(|k| Zeroizing::new(*k)),
             conn: Mutex::new(conn),
         };
         store.reconcile_setup_token(auth_mode, oidc_configured)?;
@@ -328,10 +348,11 @@ impl AuthStore {
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
 
+            let stored_totp_secret = self.encrypt_totp_secret(&user_id, &totp_secret)?;
             tx.execute(
                 "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![user_id, normalized_email, password_hash, totp_secret, now],
+                params![user_id, normalized_email, password_hash, stored_totp_secret, now],
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
 
@@ -364,32 +385,36 @@ impl AuthStore {
         previous_cookie: Option<&str>,
     ) -> Result<CreatedSession, AuthError> {
         let normalized_email = normalize_email(email)?;
-        let rate_key = format!("{normalized_email}|{}", client_ip.trim());
+        let pair_key = format!("pair:{normalized_email}|{}", client_ip.trim());
+        let acct_key = format!("acct:{normalized_email}");
         let now = Utc::now().timestamp();
 
-        self.check_rate_limit(&rate_key, now)?;
+        self.check_rate_limit(&pair_key, now)?;
+        self.check_rate_limit(&acct_key, now)?;
 
-        let row: Option<(String, String, Option<String>, i64, String)> = {
+        let row: Option<(String, String, Option<String>, i64, Option<i64>, String)> = {
             let conn = self.lock_conn()?;
             conn.query_row(
-                "SELECT lc.user_id, lc.password_hash, lc.totp_secret, lc.totp_enabled, u.status
+                "SELECT lc.user_id, lc.password_hash, lc.totp_secret, lc.totp_enabled, lc.last_totp_step, u.status
                  FROM local_credentials lc
                  JOIN users u ON u.id = lc.user_id
                  WHERE lc.email = ?1",
                 params![normalized_email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?
         };
 
-        let Some((user_id, password_hash, totp_secret, totp_enabled, status)) = row else {
-            self.record_login_failure(&rate_key, now)?;
+        let Some((user_id, password_hash, stored_totp_secret, totp_enabled, last_totp_step, status)) = row else {
+            self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
+            self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
             return Err(AuthError::InvalidCredentials);
         };
 
         if !verify_password_argon2id(password, &password_hash) {
-            self.record_login_failure(&rate_key, now)?;
+            self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
+            self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
             return Err(AuthError::InvalidCredentials);
         }
 
@@ -402,16 +427,29 @@ impl AuthStore {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or(AuthError::TotpRequired)?;
-            let valid_totp = totp_secret
+            let decrypted_secret = match stored_totp_secret.as_deref() {
+                Some(raw) => Some(self.decrypt_totp_secret(&user_id, raw)?),
+                None => None,
+            };
+            let matched_step = decrypted_secret
                 .as_deref()
-                .is_some_and(|secret| totp::verify_totp(secret, code_raw, now.max(0) as u64));
+                .and_then(|secret| {
+                    totp::verify_totp_step(secret, code_raw, now.max(0) as u64, last_totp_step)
+                });
+            let valid_totp = if let Some(step_val) = matched_step {
+                self.claim_totp_step(&user_id, step_val, now)?
+            } else {
+                false
+            };
             if !valid_totp && !self.consume_recovery_code(&user_id, code_raw, now)? {
-                self.record_login_failure(&rate_key, now)?;
+                self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
+                self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
                 return Err(AuthError::InvalidTotp);
             }
         }
 
-        self.clear_rate_limit(&rate_key)?;
+        self.clear_rate_limit(&pair_key)?;
+        self.clear_rate_limit(&acct_key)?;
         if let Some(prev) = previous_cookie {
             let _ = self.revoke_session_cookie(prev);
         }
@@ -444,11 +482,11 @@ impl AuthStore {
         record_login_audit: bool,
     ) -> Result<String, AuthError> {
         let sub = subject.trim();
-        if sub.is_empty() || sub.len() > 256 {
+        if sub.is_empty() || sub.len() > 512 {
             return Err(AuthError::Validation("invalid OIDC subject".to_owned()));
         }
         let clean_email = if email.trim().is_empty() {
-            format!("oidc-{sub}@users.invalid")
+            format!("oidc-{}@users.invalid", sha256_hex(sub).chars().take(16).collect::<String>())
         } else {
             email.trim().to_ascii_lowercase()
         };
@@ -466,7 +504,7 @@ impl AuthStore {
                 .transaction()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-            let existing: Option<(String, String, String, String, String)> = tx
+            let mut existing: Option<(String, String, String, String, String)> = tx
                 .query_row(
                     "SELECT ai.user_id, u.status, u.email, u.display_name, u.role
                      FROM auth_identities ai
@@ -477,6 +515,32 @@ impl AuthStore {
                 )
                 .optional()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
+
+            if existing.is_none()
+                && let Some((_issuer_prefix, legacy_sub)) = sub.rsplit_once('|')
+                && !legacy_sub.is_empty()
+            {
+                let legacy: Option<(String, String, String, String, String)> = tx
+                    .query_row(
+                        "SELECT ai.user_id, u.status, u.email, u.display_name, u.role
+                         FROM auth_identities ai
+                         JOIN users u ON u.id = ai.user_id
+                         WHERE ai.provider = 'oidc' AND ai.subject = ?1",
+                        params![legacy_sub],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()
+                    .map_err(|e| AuthError::Internal(e.to_string()))?;
+                if legacy.is_some() {
+                    tx.execute(
+                        "UPDATE auth_identities SET subject = ?1, updated_at = ?2
+                         WHERE provider = 'oidc' AND subject = ?3",
+                        params![sub, now, legacy_sub],
+                    )
+                    .map_err(|e| AuthError::Internal(e.to_string()))?;
+                    existing = legacy;
+                }
+            }
 
             let mut provisioned = false;
             let resolved_user_id = match existing {
@@ -632,31 +696,40 @@ impl AuthStore {
         Ok(())
     }
 
-    pub fn save_oidc_tx(
+    pub fn save_oidc_tx_bound(
         &self,
         state: &str,
         nonce: &str,
         code_verifier: &str,
         return_to: &str,
+        browser_token: Option<&str>,
     ) -> Result<(), AuthError> {
         let now = Utc::now().timestamp();
         let expires_at = now + OIDC_TX_TTL_SECS;
         let state_hash = sha256_hex(state);
+        let browser_hash = browser_token
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sha256_hex);
         let conn = self.lock_conn()?;
         let _ = conn.execute(
             "DELETE FROM oidc_tx_states WHERE expires_at <= ?1 OR consumed_at IS NOT NULL",
             params![now - 60],
         );
         conn.execute(
-            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![state_hash, nonce, code_verifier, return_to, expires_at, now],
+            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, now],
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
         Ok(())
     }
 
-    pub fn consume_oidc_tx(&self, state: &str) -> Result<Option<OidcTxState>, AuthError> {
+    pub fn consume_oidc_tx_bound(
+        &self,
+        state: &str,
+        supplied_browser_token: Option<&str>,
+    ) -> Result<Option<OidcTxState>, AuthError> {
         let trimmed = state.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -667,17 +740,17 @@ impl AuthStore {
         let tx = conn
             .transaction()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let row: Option<(String, String, String)> = tx
+        let row: Option<(String, String, String, Option<String>)> = tx
             .query_row(
-                "SELECT nonce, code_verifier, return_to
+                "SELECT nonce, code_verifier, return_to, browser_hash
                  FROM oidc_tx_states
                  WHERE state_hash = ?1 AND consumed_at IS NULL AND expires_at > ?2",
                 params![state_hash, now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let Some((nonce, code_verifier, return_to)) = row else {
+        let Some((nonce, code_verifier, return_to, expected_browser_hash)) = row else {
             return Ok(None);
         };
         let updated = tx
@@ -691,6 +764,18 @@ impl AuthStore {
         }
         tx.commit()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if let Some(expected_hash) = expected_browser_hash {
+            let supplied = supplied_browser_token.map(str::trim).unwrap_or("");
+            if supplied.is_empty()
+                || !bool::from(
+                    sha256_hex(supplied)
+                        .as_bytes()
+                        .ct_eq(expected_hash.as_bytes()),
+                )
+            {
+                return Ok(None);
+            }
+        }
         Ok(Some(OidcTxState {
             nonce,
             code_verifier,
@@ -868,7 +953,16 @@ impl AuthStore {
         email: &str,
         issuer_label: &str,
     ) -> Result<(String, String, String, Vec<String>), String> {
-        let store = Self::open(data_dir, AuthMode::Local, false)?;
+        Self::reset_local_admin_cli_with_key(data_dir, email, issuer_label, None)
+    }
+
+    pub fn reset_local_admin_cli_with_key(
+        data_dir: &Path,
+        email: &str,
+        issuer_label: &str,
+        master_key: Option<&[u8; 32]>,
+    ) -> Result<(String, String, String, Vec<String>), String> {
+        let store = Self::open_with_key(data_dir, AuthMode::Local, false, master_key)?;
         let normalized_email = normalize_email(email).map_err(|e| e.message())?;
         let temp_password = random_url_token(18)?;
         let password_hash = hash_password_argon2id(&temp_password).map_err(|e| e.message())?;
@@ -891,11 +985,14 @@ impl AuthStore {
 
         let user_id = match existing_uid {
             Some(uid) => {
+                let stored_totp = store
+                    .encrypt_totp_secret(&uid, &totp_secret)
+                    .map_err(|e| e.message())?;
                 tx.execute(
                     "UPDATE local_credentials
-                     SET password_hash = ?1, totp_secret = ?2, totp_enabled = 1, updated_at = ?3
+                     SET password_hash = ?1, totp_secret = ?2, totp_enabled = 1, last_totp_step = NULL, updated_at = ?3
                      WHERE user_id = ?4",
-                    params![password_hash, totp_secret, now, uid],
+                    params![password_hash, stored_totp, now, uid],
                 )
                 .map_err(|e| e.to_string())?;
                 tx.execute(
@@ -907,6 +1004,9 @@ impl AuthStore {
             }
             None => {
                 let uid = Uuid::new_v4().hyphenated().to_string();
+                let stored_totp = store
+                    .encrypt_totp_secret(&uid, &totp_secret)
+                    .map_err(|e| e.message())?;
                 let name = normalize_display_name("", &normalized_email);
                 tx.execute(
                     "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
@@ -921,9 +1021,9 @@ impl AuthStore {
                 )
                 .map_err(|e| e.to_string())?;
                 tx.execute(
-                    "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                    params![uid, normalized_email, password_hash, totp_secret, now],
+                    "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, last_totp_step, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 1, NULL, ?5, ?5)",
+                    params![uid, normalized_email, password_hash, stored_totp, now],
                 )
                 .map_err(|e| e.to_string())?;
                 uid
@@ -985,6 +1085,81 @@ impl AuthStore {
         Ok(changed == 1)
     }
 
+    fn claim_totp_step(&self, user_id: &str, step_val: i64, now: i64) -> Result<bool, AuthError> {
+        let conn = self.lock_conn()?;
+        let changed = conn
+            .execute(
+                "UPDATE local_credentials
+                 SET last_totp_step = ?1, updated_at = ?2
+                 WHERE user_id = ?3 AND (last_totp_step IS NULL OR last_totp_step < ?1)",
+                params![step_val, now, user_id],
+            )
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        Ok(changed == 1)
+    }
+
+    fn derive_totp_cipher(&self, user_id: &str) -> Result<Option<XChaCha20Poly1305>, AuthError> {
+        let Some(master) = self.totp_master_key.as_ref() else {
+            return Ok(None);
+        };
+        let hk = Hkdf::<Sha256>::new(Some(user_id.as_bytes()), &**master);
+        let mut okm = Zeroizing::new([0_u8; 32]);
+        hk.expand(TOTP_HKDF_INFO, &mut *okm)
+            .map_err(|_| AuthError::Internal("HKDF expand failed".to_owned()))?;
+        Ok(Some(XChaCha20Poly1305::new(Key::from_slice(&*okm))))
+    }
+
+    fn encrypt_totp_secret(&self, user_id: &str, plaintext: &str) -> Result<String, AuthError> {
+        let Some(cipher) = self.derive_totp_cipher(user_id)? else {
+            return Ok(plaintext.to_owned());
+        };
+        let mut nonce_bytes = [0_u8; 24];
+        getrandom::fill(&mut nonce_bytes)
+            .map_err(|e| AuthError::Internal(format!("RNG error: {e}")))?;
+        let ct = cipher
+            .encrypt(
+                XNonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: plaintext.as_bytes(),
+                    aad: user_id.as_bytes(),
+                },
+            )
+            .map_err(|_| AuthError::Internal("TOTP secret encryption failed".to_owned()))?;
+        let mut combined = Vec::with_capacity(24 + ct.len());
+        combined.extend_from_slice(&nonce_bytes);
+        combined.extend_from_slice(&ct);
+        Ok(format!(
+            "{TOTP_ENC_PREFIX}{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(combined)
+        ))
+    }
+
+    fn decrypt_totp_secret(&self, user_id: &str, stored: &str) -> Result<String, AuthError> {
+        let Some(encoded) = stored.strip_prefix(TOTP_ENC_PREFIX) else {
+            return Ok(stored.to_owned());
+        };
+        let cipher = self.derive_totp_cipher(user_id)?.ok_or_else(|| {
+            AuthError::Internal("encrypted TOTP secret requires MAILX_MASTER_KEY".to_owned())
+        })?;
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| AuthError::Internal("corrupt TOTP secret encoding".to_owned()))?;
+        if raw.len() < 24 + 16 {
+            return Err(AuthError::Internal("truncated TOTP secret ciphertext".to_owned()));
+        }
+        let pt = cipher
+            .decrypt(
+                XNonce::from_slice(&raw[..24]),
+                Payload {
+                    msg: &raw[24..],
+                    aad: user_id.as_bytes(),
+                },
+            )
+            .map_err(|_| AuthError::Internal("TOTP secret decryption failed".to_owned()))?;
+        String::from_utf8(pt)
+            .map_err(|_| AuthError::Internal("invalid UTF-8 in TOTP secret".to_owned()))
+    }
+
     fn check_rate_limit(&self, rate_key: &str, now: i64) -> Result<(), AuthError> {
         let conn = self.lock_conn()?;
         let blocked_until: Option<i64> = conn
@@ -1005,8 +1180,17 @@ impl AuthStore {
         Ok(())
     }
 
-    fn record_login_failure(&self, rate_key: &str, now: i64) -> Result<(), AuthError> {
+    fn record_login_failure(
+        &self,
+        rate_key: &str,
+        threshold: i64,
+        now: i64,
+    ) -> Result<(), AuthError> {
         let conn = self.lock_conn()?;
+        let _ = conn.execute(
+            "DELETE FROM login_rate_limits WHERE updated_at <= ?1 AND blocked_until <= ?2",
+            params![now - 86_400, now],
+        );
         let current: Option<i64> = conn
             .query_row(
                 "SELECT failures FROM login_rate_limits WHERE rate_key = ?1",
@@ -1016,8 +1200,8 @@ impl AuthStore {
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         let next_failures = current.unwrap_or(0).saturating_add(1);
-        let blocked_until = if next_failures >= RATE_LIMIT_THRESHOLD {
-            let exp = u32::try_from((next_failures - RATE_LIMIT_THRESHOLD).min(10)).unwrap_or(0);
+        let blocked_until = if next_failures >= threshold {
+            let exp = u32::try_from((next_failures - threshold).min(10)).unwrap_or(0);
             let backoff =
                 (RATE_LIMIT_BASE_SECS.saturating_mul(1_i64 << exp)).min(RATE_LIMIT_MAX_SECS);
             now + backoff
@@ -1084,6 +1268,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             password_hash TEXT NOT NULL,
             totp_secret TEXT,
             totp_enabled INTEGER NOT NULL DEFAULT 1,
+            last_totp_step INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
@@ -1120,6 +1305,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             nonce TEXT NOT NULL,
             code_verifier TEXT NOT NULL,
             return_to TEXT NOT NULL DEFAULT '/',
+            browser_hash TEXT,
             expires_at INTEGER NOT NULL,
             consumed_at INTEGER,
             created_at INTEGER NOT NULL
@@ -1147,7 +1333,10 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         ",
     )
-    .map_err(|e| format!("initialize auth schema: {e}"))
+    .map_err(|e| format!("initialize auth schema: {e}"))?;
+    let _ = conn.execute("ALTER TABLE local_credentials ADD COLUMN last_totp_step INTEGER", []);
+    let _ = conn.execute("ALTER TABLE oidc_tx_states ADD COLUMN browser_hash TEXT", []);
+    Ok(())
 }
 
 fn load_user_by_id(
@@ -1321,6 +1510,28 @@ pub fn build_clear_session_cookie(secure: bool) -> String {
     build_session_set_cookie("", secure, 0)
 }
 
+pub fn build_oidc_tx_set_cookie(cookie_value: &str, secure: bool) -> String {
+    build_oidc_tx_cookie_internal(cookie_value, secure, OIDC_TX_TTL_SECS)
+}
+
+pub fn build_clear_oidc_tx_cookie(secure: bool) -> String {
+    build_oidc_tx_cookie_internal("", secure, 0)
+}
+
+fn build_oidc_tx_cookie_internal(cookie_value: &str, secure: bool, max_age_secs: i64) -> String {
+    let mut parts = vec![
+        format!("{OIDC_TX_COOKIE_NAME}={cookie_value}"),
+        "Path=/api/v1/auth/oidc/callback".to_owned(),
+        "HttpOnly".to_owned(),
+        "SameSite=Lax".to_owned(),
+        format!("Max-Age={}", max_age_secs.max(0)),
+    ];
+    if secure {
+        parts.push("Secure".to_owned());
+    }
+    parts.join("; ")
+}
+
 /// Validates Origin / Sec-Fetch-Site and constant-time `X-CSRF-Token` for state-changing requests.
 pub fn verify_csrf_and_origin(
     method: &Method,
@@ -1332,27 +1543,37 @@ pub fn verify_csrf_and_origin(
         return Ok(());
     }
 
-    // 1. Origin & Sec-Fetch-Site verification
-    if let Some(sec_site) = headers
-        .get("sec-fetch-site")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        && sec_site.eq_ignore_ascii_case("cross-site")
-    {
-        return Err(AuthError::CsrfInvalid);
-    }
-
-    if let Some(origin_raw) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let origin = origin_raw.trim().trim_end_matches('/');
-        if origin != public_origin {
+    // 1. Strict Origin, Sec-Fetch-Site & Referer verification
+    let has_sec_fetch_site = if let Some(raw_sec) = headers.get("sec-fetch-site") {
+        let sec_site = raw_sec.to_str().map_err(|_| AuthError::CsrfInvalid)?.trim();
+        if !sec_site.eq_ignore_ascii_case("same-origin")
+            && !sec_site.eq_ignore_ascii_case("none")
+        {
             return Err(AuthError::CsrfInvalid);
         }
-    } else if headers.get("sec-fetch-site").is_none() {
-        // Non-browser or stripped-origin state-changing request: check Referer if present;
-        // if Referer is from another origin, reject immediately.
-        if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok())
-            && !referer.starts_with(public_origin)
-        {
+        true
+    } else {
+        false
+    };
+
+    if let Some(raw_origin) = headers.get(header::ORIGIN) {
+        let origin_str = raw_origin
+            .to_str()
+            .map_err(|_| AuthError::CsrfInvalid)?
+            .trim();
+        let parsed = Url::parse(origin_str).map_err(|_| AuthError::CsrfInvalid)?;
+        if parsed.origin().ascii_serialization() != public_origin {
+            return Err(AuthError::CsrfInvalid);
+        }
+    } else if !has_sec_fetch_site
+        && let Some(raw_referer) = headers.get(header::REFERER)
+    {
+        let referer_str = raw_referer
+            .to_str()
+            .map_err(|_| AuthError::CsrfInvalid)?
+            .trim();
+        let parsed = Url::parse(referer_str).map_err(|_| AuthError::CsrfInvalid)?;
+        if parsed.origin().ascii_serialization() != public_origin {
             return Err(AuthError::CsrfInvalid);
         }
     }
@@ -1654,6 +1875,124 @@ mod tests {
                     None
                 )
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn encrypted_totp_replay_guard_oidc_cookie_binding_and_strict_csrf() {
+        let dir = tempfile::tempdir().unwrap();
+        let master_key = [0x42_u8; 32];
+        let store =
+            AuthStore::open_with_key(dir.path(), AuthMode::Local, false, Some(&master_key))
+                .unwrap();
+        let setup_token = fs::read_to_string(store.setup_token_path()).unwrap();
+        let (_session, secret, _uri, _recovery) = store
+            .setup_local_admin(
+                setup_token.trim(),
+                "sec@example.test",
+                "SecAdmin",
+                "CorrectHorseBattery1!",
+                "MailX",
+            )
+            .unwrap();
+
+        // Stored TOTP secret must be AEAD-encrypted at rest.
+        let raw_stored: String = {
+            let conn = store.lock_conn().unwrap();
+            conn.query_row(
+                "SELECT totp_secret FROM local_credentials WHERE email = 'sec@example.test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(raw_stored.starts_with(TOTP_ENC_PREFIX), "{raw_stored}");
+
+        // First login in current 30s TOTP step succeeds; immediate replay of the same code fails!
+        let now_secs = Utc::now().timestamp().max(0) as u64;
+        let code = totp::compute_totp_at(&secret, now_secs).unwrap();
+        assert!(
+            store
+                .login_local(
+                    "sec@example.test",
+                    "CorrectHorseBattery1!",
+                    Some(&code),
+                    "198.51.100.1",
+                    None
+                )
+                .is_ok()
+        );
+        assert_eq!(
+            store
+                .login_local(
+                    "sec@example.test",
+                    "CorrectHorseBattery1!",
+                    Some(&code),
+                    "198.51.100.1",
+                    None
+                )
+                .unwrap_err(),
+            AuthError::InvalidTotp
+        );
+
+        // OIDC state bound to browser cookie rejects missing/wrong cookie and burns state.
+        store
+            .save_oidc_tx_bound("st-1", "n-1", "v-1", "/", Some("browser-tok-a"))
+            .unwrap();
+        assert!(
+            store
+                .consume_oidc_tx_bound("st-1", Some("wrong-tok"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .consume_oidc_tx_bound("st-1", Some("browser-tok-a"))
+                .unwrap()
+                .is_none()
+        );
+
+        // Legacy unscoped OIDC subject transparently migrates to issuer-scoped subject,
+        // while a different issuer cannot hijack the migrated account.
+        let uid = store
+            .resolve_or_provision_oidc_user("legacy-sub-7", "u@example.test", "U", "user", false)
+            .unwrap();
+        let migrated_uid = store
+            .resolve_or_provision_oidc_user(
+                "https://idp-a.example|legacy-sub-7",
+                "u@example.test",
+                "U",
+                "user",
+                false,
+            )
+            .unwrap();
+        assert_eq!(uid, migrated_uid);
+        let other_idp_uid = store
+            .resolve_or_provision_oidc_user(
+                "https://idp-b.example|legacy-sub-7",
+                "u@example.test",
+                "U",
+                "user",
+                false,
+            )
+            .unwrap();
+        assert_ne!(uid, other_idp_uid);
+
+        // Strict Origin / Referer / Sec-Fetch-Site checks block subdomain suffix & same-site bypasses.
+        let mut bad_ref = HeaderMap::new();
+        bad_ref.insert(
+            header::REFERER,
+            "https://mail.example.test.attacker.tld/pwn".parse().unwrap(),
+        );
+        assert_eq!(
+            verify_csrf_and_origin(&Method::POST, &bad_ref, "https://mail.example.test", None),
+            Err(AuthError::CsrfInvalid)
+        );
+        let mut same_site = HeaderMap::new();
+        same_site.insert("sec-fetch-site", "same-site".parse().unwrap());
+        assert_eq!(
+            verify_csrf_and_origin(&Method::POST, &same_site, "https://mail.example.test", None),
+            Err(AuthError::CsrfInvalid)
         );
     }
 }

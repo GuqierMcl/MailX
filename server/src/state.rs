@@ -23,10 +23,11 @@ impl AppState {
             Some(oidc_cfg) => Some(Arc::new(OidcAuthProvider::new(oidc_cfg.clone())?)),
             None => None,
         };
-        let auth = Arc::new(AuthStore::open(
+        let auth = Arc::new(AuthStore::open_with_key(
             &config.data_dir,
             config.auth_mode,
             oidc.is_some(),
+            Some(&config.master_key),
         )?);
         let tenants = TenantManager::new(Arc::clone(&config))?;
         Ok(Arc::new(Self {

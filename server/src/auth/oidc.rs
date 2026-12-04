@@ -230,6 +230,10 @@ impl OidcAuthProvider {
         })
     }
 
+    pub fn scoped_subject(&self, raw_sub: &str) -> String {
+        format!("{}|{}", self.config.issuer, raw_sub.trim())
+    }
+
     pub async fn verify_bearer_access_token(
         &self,
         raw_token: &str,
@@ -445,10 +449,11 @@ impl OidcAuthProvider {
         ))
     }
 
-    pub async fn begin_login(
+    pub async fn begin_login_bound(
         &self,
         auth_store: &AuthStore,
         return_to: Option<&str>,
+        browser_token: Option<&str>,
     ) -> Result<String, String> {
         let discovery = self.get_discovery(false).await?;
         let state = random_url_token(32)?;
@@ -458,7 +463,7 @@ impl OidcAuthProvider {
         let safe_return = sanitize_return_to(return_to);
 
         auth_store
-            .save_oidc_tx(&state, &nonce, &code_verifier, &safe_return)
+            .save_oidc_tx_bound(&state, &nonce, &code_verifier, &safe_return, browser_token)
             .map_err(|e| e.message())?;
 
         let mut auth_url = Url::parse(&discovery.authorization_endpoint)
@@ -477,14 +482,15 @@ impl OidcAuthProvider {
         Ok(auth_url.to_string())
     }
 
-    pub async fn complete_callback(
+    pub async fn complete_callback_bound(
         &self,
         auth_store: &AuthStore,
         code: &str,
         state: &str,
+        browser_token: Option<&str>,
     ) -> Result<VerifiedOidcIdentity, String> {
         let tx = auth_store
-            .consume_oidc_tx(state)
+            .consume_oidc_tx_bound(state, browser_token)
             .map_err(|e| e.message())?
             .ok_or_else(|| "invalid or expired OIDC state".to_owned())?;
 
@@ -547,7 +553,7 @@ impl OidcAuthProvider {
         let _ = &token_resp.token_type;
 
         Ok(VerifiedOidcIdentity {
-            subject: claims.sub,
+            subject: self.scoped_subject(&claims.sub),
             email,
             display_name: name,
             role,
@@ -882,6 +888,14 @@ fn decode_b64url(input: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("base64url decode error: {e}"))
 }
 
+fn sanitize_oidc_role(raw: &str) -> String {
+    let normalized = raw.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "pro" | "plus" | "free" | "member" | "user" => normalized,
+        _ => "user".to_owned(),
+    }
+}
+
 fn extract_role_claim(
     extra: &serde_json::Map<String, serde_json::Value>,
     configured_claim: Option<&str>,
@@ -894,7 +908,7 @@ fn extract_role_claim(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            return Some(val.to_owned());
+            return Some(sanitize_oidc_role(val));
         }
     }
     None

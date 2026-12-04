@@ -57,6 +57,9 @@ struct McpSessionEntry {
     expires_at: Instant,
 }
 
+const MAX_MCP_SESSIONS: usize = 4096;
+const MAX_MCP_BATCH_SIZE: usize = 32;
+
 #[derive(Default)]
 pub struct McpSessionRegistry {
     sessions: Mutex<HashMap<String, McpSessionEntry>>,
@@ -68,6 +71,14 @@ impl McpSessionRegistry {
         if let Ok(mut guard) = self.sessions.lock() {
             let now = Instant::now();
             guard.retain(|_, s| s.expires_at > now);
+            if guard.len() >= MAX_MCP_SESSIONS
+                && let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, s)| s.expires_at)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
             guard.insert(
                 session_id.clone(),
                 McpSessionEntry {
@@ -297,8 +308,9 @@ async fn authenticate_mcp(
         }
     };
 
+    let scoped_subject = oidc.scoped_subject(&identity.subject);
     let user_id = match state.auth.resolve_or_provision_oidc_user(
-        &identity.subject,
+        &scoped_subject,
         &identity.email,
         &identity.display_name,
         &identity.role,
@@ -370,6 +382,13 @@ pub async fn handle_post(
     if let Some(batch) = parsed_json.as_array() {
         if batch.is_empty() {
             return (StatusCode::BAD_REQUEST, "empty JSON-RPC batch").into_response();
+        }
+        if batch.len() > MAX_MCP_BATCH_SIZE {
+            return (
+                StatusCode::BAD_REQUEST,
+                "JSON-RPC batch exceeds maximum size of 32",
+            )
+                .into_response();
         }
         let mut replies = Vec::new();
         for item in batch {
@@ -691,7 +710,7 @@ async fn process_single_rpc(
                     connection_id: conn_id.clone(),
                     client_name: client_from_session,
                 },
-                Grant::mcp_default(),
+                Grant::remote_mcp_default(),
                 format!("{conn_id}:{req_id}"),
             );
             let tools = Arc::clone(&runtime.tools);
@@ -757,7 +776,13 @@ async fn process_single_rpc(
 }
 
 fn build_catalog(tools: &Tools) -> Vec<Tool> {
-    tools.list(Audience::Mcp).iter().map(to_tool).collect()
+    let grant = Grant::remote_mcp_default();
+    tools
+        .list(Audience::Mcp)
+        .into_iter()
+        .filter(|d| d.required_actions.iter().all(|a| grant.allows(*a)))
+        .map(|d| to_tool(&d))
+        .collect()
 }
 
 fn to_tool(descriptor: &ToolDescriptor) -> Tool {

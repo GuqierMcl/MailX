@@ -116,7 +116,13 @@ fn run_reset_local_admin(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
 
-    match AuthStore::reset_local_admin_cli(&dir, &addr, "MailX") {
+    let master_key = ServerConfig::optional_master_key_from_env();
+    match AuthStore::reset_local_admin_cli_with_key(
+        &dir,
+        &addr,
+        "MailX",
+        master_key.as_ref().map(|k| &**k),
+    ) {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Local administrator reset completed for {addr}.");
             println!("All existing web sessions have been revoked.");
@@ -144,6 +150,12 @@ fn run_server() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    mailx_core::set_outbound_policy(if config.allow_private_outbound {
+        mailx_core::OutboundPolicy::AllowAll
+    } else {
+        mailx_core::OutboundPolicy::PublicInternetOnly
+    });
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

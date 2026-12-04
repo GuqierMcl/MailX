@@ -36,7 +36,7 @@ mod view;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -81,6 +81,7 @@ pub(crate) struct Inner {
     conversations: Arc<Conversations>,
     summaries: SummaryCache,
     confirmation_timeout_ms: AtomicU64,
+    pub(crate) allow_local_files: AtomicBool,
     events: Events,
     /// Saving a conversation and deleting one never overlap, so a save in
     /// flight cannot bring a deleted conversation back.
@@ -163,10 +164,17 @@ impl Assistant {
                 confirmation_timeout_ms: AtomicU64::new(
                     u64::try_from(agent::CONFIRMATION_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
                 ),
+                allow_local_files: AtomicBool::new(true),
                 events,
                 save_gate: tokio::sync::Mutex::new(()),
             }),
         }
+    }
+
+    /// Disables `files:read` tool grants for hosted multi-tenant `mailx-server` runtimes.
+    pub fn without_local_files(self) -> Self {
+        self.inner.allow_local_files.store(false, Ordering::Release);
+        self
     }
 
     /// Starts a run and returns its snapshot at that moment; later changes

@@ -5,10 +5,10 @@
 //! `AAD = user_id`). Corrupt or tampered vaults fail closed (`SecretStoreError::Failed`) and are never overwritten.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
@@ -36,9 +36,23 @@ pub fn read_trimmed_first_line(path: &Path) -> Result<String, String> {
     Ok(text.lines().next().unwrap_or("").trim().to_owned())
 }
 
+struct VaultLockGuard<'a> {
+    _mutex: MutexGuard<'a, ()>,
+    #[cfg(unix)]
+    _flock_file: File,
+}
+
+#[cfg(unix)]
+impl Drop for VaultLockGuard<'_> {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self._flock_file, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 pub struct EncryptedVaultStore {
     user_id: String,
     vault_path: PathBuf,
+    lock_path: PathBuf,
     derived_key: Zeroizing<[u8; 32]>,
     lock: Mutex<()>,
 }
@@ -60,9 +74,41 @@ impl EncryptedVaultStore {
         Ok(Self {
             user_id: user_id.to_owned(),
             vault_path: user_dir.join("vault.enc"),
+            lock_path: user_dir.join("vault.lock"),
             derived_key: okm,
             lock: Mutex::new(()),
         })
+    }
+
+    fn acquire_lock(&self) -> Result<VaultLockGuard<'_>, SecretStoreError> {
+        let mutex_guard = self.lock.lock().map_err(|_| SecretStoreError::Failed)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if let Some(parent) = self.lock_path.parent() {
+                fs::create_dir_all(parent).map_err(|_| SecretStoreError::Unavailable)?;
+            }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&self.lock_path)
+                .map_err(|_| SecretStoreError::Unavailable)?;
+            rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+                .map_err(|_| SecretStoreError::Unavailable)?;
+            Ok(VaultLockGuard {
+                _mutex: mutex_guard,
+                _flock_file: file,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(VaultLockGuard {
+                _mutex: mutex_guard,
+            })
+        }
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
@@ -170,13 +216,13 @@ impl EncryptedVaultStore {
 
 impl SecretStore for EncryptedVaultStore {
     fn get(&self, key: &str) -> Result<Option<SecretValue>, SecretStoreError> {
-        let _guard = self.lock.lock().map_err(|_| SecretStoreError::Failed)?;
+        let _guard = self.acquire_lock()?;
         let secrets = self.read_locked()?;
         Ok(secrets.get(key).cloned().map(SecretValue::new))
     }
 
     fn set(&self, key: &str, value: &SecretValue) -> Result<(), SecretStoreError> {
-        let _guard = self.lock.lock().map_err(|_| SecretStoreError::Failed)?;
+        let _guard = self.acquire_lock()?;
         // Read existing vault first so a corrupt vault.enc fails closed rather than being overwritten!
         let mut secrets = self.read_locked()?;
         secrets.insert(key.to_owned(), value.expose_secret().to_owned());
@@ -184,7 +230,7 @@ impl SecretStore for EncryptedVaultStore {
     }
 
     fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
-        let _guard = self.lock.lock().map_err(|_| SecretStoreError::Failed)?;
+        let _guard = self.acquire_lock()?;
         if !self.vault_path.exists() {
             return Ok(());
         }

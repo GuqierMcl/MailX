@@ -97,7 +97,6 @@ fn build_user_tools(
     core: MailxCore,
     settings: Arc<SettingsStore>,
     inline_draft: Arc<Mutex<Option<Uuid>>>,
-    user_dir: &Path,
     user_id: &str,
 ) -> Tools {
     let settings_for_default = Arc::clone(&settings);
@@ -135,7 +134,7 @@ fn build_user_tools(
             .map(|u| u.hyphenated().to_string());
         current.as_deref() == Some(draft_id)
     })
-    .with_attachment_export_dir(user_dir.join("mcp").join("exports"))
+    .without_local_filesystem()
     .with_audit(Arc::new(ServerToolAudit {
         user_id: user_id.to_owned(),
     }))
@@ -154,7 +153,7 @@ pub struct UserRuntime {
     pub staged_images: StagedImageCache,
     inline_draft: Arc<Mutex<Option<Uuid>>>,
     sse_tx: broadcast::Sender<SsePayload>,
-    sse_seq: AtomicU64,
+    sse_seq: Arc<AtomicU64>,
     active_sse_clients: Arc<AtomicUsize>,
     last_active: AtomicI64,
 }
@@ -225,11 +224,11 @@ impl UserRuntime {
                 self.core.clone(),
                 self.settings.clone(),
                 Arc::clone(&self.inline_draft),
-                &self.user_dir,
                 &self.user_id,
             ),
             self.events.clone(),
-        );
+        )
+        .without_local_files();
         *slot = Some(created.clone());
         Ok(created)
     }
@@ -302,6 +301,7 @@ pub struct TenantManager {
     users_root_canonical: PathBuf,
     runtimes: RwLock<HashMap<String, Arc<UserRuntime>>>,
     init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    capacity_lock: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
 }
 
@@ -331,6 +331,7 @@ impl TenantManager {
             users_root_canonical,
             runtimes: RwLock::new(HashMap::new()),
             init_locks: Mutex::new(HashMap::new()),
+            capacity_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
         });
 
@@ -340,6 +341,25 @@ impl TenantManager {
 
     pub fn config(&self) -> &Arc<ServerConfig> {
         &self.config
+    }
+
+    pub fn get_if_open(&self, user_id: &str) -> Option<Arc<UserRuntime>> {
+        let canonical_uid = validate_uuid_v4_user_id(user_id).ok()?;
+        self.runtimes
+            .read()
+            .ok()
+            .and_then(|map| map.get(&canonical_uid).cloned())
+    }
+
+    fn user_init_lock(&self, canonical_uid: &str) -> Result<Arc<tokio::sync::Mutex<()>>, TenantError> {
+        let mut locks = self
+            .init_locks
+            .lock()
+            .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?;
+        Ok(locks
+            .entry(canonical_uid.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone())
     }
 
     pub fn find_runtime_for_body_token(
@@ -372,16 +392,7 @@ impl TenantManager {
             return Ok(existing);
         }
 
-        let user_lock = {
-            let mut locks = self
-                .init_locks
-                .lock()
-                .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?;
-            locks
-                .entry(canonical_uid.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone()
-        };
+        let user_lock = self.user_init_lock(&canonical_uid)?;
         let _init_guard = user_lock.lock().await;
 
         if self.shutting_down.load(Ordering::Acquire) {
@@ -397,8 +408,10 @@ impl TenantManager {
             return Ok(existing);
         }
 
-        // Enforce MAILX_MAX_ACTIVE_USERS before opening a new tenant runtime.
-        self.evict_one_if_at_capacity().await?;
+        // Serialize capacity check + tenant admission so concurrent logins cannot exceed
+        // MAILX_MAX_ACTIVE_USERS or reopen an evicted tenant before graceful_stop completes.
+        let _cap_guard = self.capacity_lock.lock().await;
+        self.evict_one_if_at_capacity(&canonical_uid).await?;
 
         let user_dir = self.prepare_isolated_user_dir(&canonical_uid)?;
         let master_key = *self.config.master_key;
@@ -451,7 +464,6 @@ impl TenantManager {
                 core.clone(),
                 settings.clone(),
                 Arc::clone(&inline_draft_ref),
-                &user_dir,
                 &uid_for_open,
             ));
 
@@ -468,7 +480,7 @@ impl TenantManager {
                 staged_images: StagedImageCache::default(),
                 inline_draft: inline_draft_ref,
                 sse_tx,
-                sse_seq: AtomicU64::new(0),
+                sse_seq,
                 active_sse_clients: Arc::new(AtomicUsize::new(0)),
                 last_active: AtomicI64::new(Utc::now().timestamp()),
             }))
@@ -483,34 +495,57 @@ impl TenantManager {
         Ok(opened)
     }
 
-    async fn evict_one_if_at_capacity(&self) -> Result<(), TenantError> {
-        let victim = {
+    async fn evict_one_if_at_capacity(&self, opening_uid: &str) -> Result<(), TenantError> {
+        let candidates: Vec<(String, i64)> = {
             let Ok(map) = self.runtimes.read() else {
                 return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
             };
             if map.len() < self.config.max_active_users {
                 return Ok(());
             }
-            map.iter()
-                .filter(|(_, rt)| rt.active_sse_count() == 0 && rt.core.shutdown_idle())
-                .min_by_key(|(_, rt)| rt.last_active_unix())
-                .map(|(uid, _)| uid.clone())
+            let mut list: Vec<(String, i64)> = map
+                .iter()
+                .filter(|(uid, rt)| {
+                    uid.as_str() != opening_uid
+                        && rt.active_sse_count() == 0
+                        && rt.core.shutdown_idle()
+                })
+                .map(|(uid, rt)| (uid.clone(), rt.last_active_unix()))
+                .collect();
+            list.sort_by_key(|(_, ts)| *ts);
+            list
         };
 
-        let Some(victim_uid) = victim else {
-            return Err(TenantError::ServerBusy);
-        };
-
-        let removed = self
-            .runtimes
-            .write()
-            .ok()
-            .and_then(|mut map| map.remove(&victim_uid));
-        if let Some(rt) = removed {
-            rt.graceful_stop().await;
-            drop(rt);
+        for (victim_uid, _) in candidates {
+            let Ok(victim_lock) = self.user_init_lock(&victim_uid) else {
+                continue;
+            };
+            let Ok(_victim_init_guard) = victim_lock.try_lock_owned() else {
+                continue;
+            };
+            let removed = {
+                let Ok(mut map) = self.runtimes.write() else {
+                    return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
+                };
+                if map.len() < self.config.max_active_users {
+                    return Ok(());
+                }
+                let still_idle = map
+                    .get(&victim_uid)
+                    .is_some_and(|rt| rt.active_sse_count() == 0 && rt.core.shutdown_idle());
+                if still_idle {
+                    map.remove(&victim_uid)
+                } else {
+                    None
+                }
+            };
+            if let Some(rt) = removed {
+                rt.graceful_stop().await;
+                drop(rt);
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(TenantError::ServerBusy)
     }
 
     fn spawn_idle_evictor(manager: Arc<Self>) {
@@ -544,11 +579,22 @@ impl TenantManager {
                     .unwrap_or_default();
 
                 for uid in idle_uids {
-                    let removed = manager
-                        .runtimes
-                        .write()
-                        .ok()
-                        .and_then(|mut map| map.remove(&uid));
+                    let Ok(user_lock) = manager.user_init_lock(&uid) else {
+                        continue;
+                    };
+                    let _user_init_guard = user_lock.lock().await;
+                    let removed = manager.runtimes.write().ok().and_then(|mut map| {
+                        let still_evictable = map.get(&uid).is_some_and(|rt| {
+                            rt.last_active_unix() <= cutoff
+                                && rt.active_sse_count() == 0
+                                && rt.core.shutdown_idle()
+                        });
+                        if still_evictable {
+                            map.remove(&uid)
+                        } else {
+                            None
+                        }
+                    });
                     if let Some(rt) = removed {
                         rt.graceful_stop().await;
                         drop(rt);
@@ -669,15 +715,23 @@ mod tests {
         let uid_a = Uuid::new_v4().hyphenated().to_string();
         let uid_b = Uuid::new_v4().hyphenated().to_string();
 
+        assert!(mgr.get_if_open(&uid_a).is_none());
         let rt_a = mgr.get_or_open(&uid_a).await.unwrap();
         let rt_b = mgr.get_or_open(&uid_b).await.unwrap();
+        assert!(mgr.get_if_open(&uid_a).is_some());
 
         assert_ne!(rt_a.user_dir, rt_b.user_dir);
         assert!(rt_a.user_dir.join("mailx.sqlite3").is_file());
         assert!(rt_b.user_dir.join("mailx.sqlite3").is_file());
 
+        let (mut rx_a, _guard_a) = rt_a.subscribe_sse();
         let (mut rx_b, _guard_b) = rt_b.subscribe_sse();
         rt_a.emit_sse("mailx://drafts", serde_json::json!({"draftId": "secret-a"}));
+        rt_a.events.emit(&CoreEvent::Backfill(Vec::new()));
+        let first_ev = rx_a.try_recv().unwrap();
+        let second_ev = rx_a.try_recv().unwrap();
+        assert!(first_ev.id >= 1);
+        assert_eq!(second_ev.id, first_ev.id + 1);
         assert!(rx_b.try_recv().is_err());
 
         mgr.shutdown_all().await;

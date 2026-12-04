@@ -1,7 +1,7 @@
 //! Runtime configuration and fail-closed validation for `mailx-server`.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
 use base64::Engine as _;
@@ -9,6 +9,95 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::env_loader::collect_process_env;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpNet {
+    pub addr: IpAddr,
+    pub prefix_len: u8,
+}
+
+impl IpNet {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+            let addr: IpAddr = ip_part
+                .trim()
+                .parse()
+                .map_err(|e| format!("invalid trusted proxy IP '{trimmed}': {e}"))?;
+            let prefix_len: u8 = prefix_part
+                .trim()
+                .parse()
+                .map_err(|e| format!("invalid trusted proxy prefix '{trimmed}': {e}"))?;
+            let max_prefix = match addr {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            if prefix_len > max_prefix {
+                return Err(format!(
+                    "trusted proxy prefix /{prefix_len} exceeds /{max_prefix} in '{trimmed}'"
+                ));
+            }
+            Ok(Self { addr, prefix_len })
+        } else {
+            let addr: IpAddr = trimmed
+                .parse()
+                .map_err(|e| format!("invalid trusted proxy IP '{trimmed}': {e}"))?;
+            let prefix_len = match addr {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            Ok(Self { addr, prefix_len })
+        }
+    }
+
+    pub fn contains(&self, candidate: IpAddr) -> bool {
+        let candidate = match candidate {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+            other => other,
+        };
+        match (self.addr, candidate) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = u32::MAX << (32 - u32::from(self.prefix_len));
+                (u32::from(net) & mask) == (u32::from(ip) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = u128::MAX << (128 - u32::from(self.prefix_len));
+                (u128::from(net) & mask) == (u128::from(ip) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn default_trusted_proxies() -> Vec<IpNet> {
+    vec![
+        IpNet {
+            addr: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)),
+            prefix_len: 8,
+        },
+        IpNet {
+            addr: IpAddr::V6(Ipv6Addr::LOCALHOST),
+            prefix_len: 128,
+        },
+    ]
+}
+
+fn parse_trusted_proxies(raw: Option<&str>) -> Result<Vec<IpNet>, String> {
+    let Some(raw) = raw else {
+        return Ok(default_trusted_proxies());
+    };
+    let mut nets = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        nets.push(IpNet::parse(item)?);
+    }
+    Ok(nets)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMode {
@@ -74,6 +163,8 @@ pub struct ServerConfig {
     pub max_active_users: usize,
     pub idle_evict_secs: u64,
     pub remote_mcp_enabled: bool,
+    pub allow_private_outbound: bool,
+    pub trusted_proxies: Vec<IpNet>,
 }
 
 fn parse_key_32(raw: &str) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -148,6 +239,12 @@ impl ServerConfig {
         Self::from_lookup(|key| map.get(key).cloned())
     }
 
+    pub fn optional_master_key_from_env() -> Option<Zeroizing<[u8; 32]>> {
+        let map = collect_process_env().ok()?;
+        let raw = map.get("MAILX_MASTER_KEY")?;
+        parse_key_32(raw).ok()
+    }
+
     pub fn from_lookup<F>(get: F) -> Result<Self, String>
     where
         F: Fn(&str) -> Option<String>,
@@ -209,6 +306,14 @@ impl ServerConfig {
             None => true,
         };
 
+        let allow_private_outbound = match get_trimmed("MAILX_ALLOW_PRIVATE_OUTBOUND") {
+            Some(raw) => parse_bool(&raw, "MAILX_ALLOW_PRIVATE_OUTBOUND")?,
+            None => false,
+        };
+
+        let trusted_proxies =
+            parse_trusted_proxies(get_trimmed("MAILX_TRUSTED_PROXIES").as_deref())?;
+
         let oidc = parse_oidc_section(&get_trimmed, &public_origin)?;
         let auth_mode = parse_auth_mode(&get_trimmed, oidc.is_some())?;
 
@@ -226,11 +331,17 @@ impl ServerConfig {
             max_active_users,
             idle_evict_secs,
             remote_mcp_enabled,
+            allow_private_outbound,
+            trusted_proxies,
         })
     }
 
     pub fn users_dir(&self) -> PathBuf {
         self.data_dir.join("users")
+    }
+
+    pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
+        self.trusted_proxies.iter().any(|net| net.contains(ip))
     }
 }
 
@@ -336,6 +447,9 @@ mod tests {
             .unwrap();
         assert_eq!(cfg.master_key[0], 0xab);
         assert_eq!(cfg.auth_mode, AuthMode::Local);
+        assert!(!cfg.allow_private_outbound);
+        assert!(cfg.is_trusted_proxy("127.0.0.1".parse().unwrap()));
+        assert!(!cfg.is_trusted_proxy("203.0.113.5".parse().unwrap()));
 
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9_u8; 32]);
         let cfg2 =
@@ -347,6 +461,20 @@ mod tests {
             ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "short".to_owned()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn trusted_proxies_parse_cidrs_and_ipv4_mapped_ipv6() {
+        let cfg = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_TRUSTED_PROXIES" => Some("172.18.0.0/16, 10.1.2.3, ::1/128".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert!(cfg.is_trusted_proxy("172.18.4.9".parse().unwrap()));
+        assert!(cfg.is_trusted_proxy("::ffff:172.18.0.2".parse().unwrap()));
+        assert!(cfg.is_trusted_proxy("10.1.2.3".parse().unwrap()));
+        assert!(!cfg.is_trusted_proxy("172.19.0.2".parse().unwrap()));
     }
 
     #[test]
