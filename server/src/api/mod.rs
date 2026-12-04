@@ -37,6 +37,7 @@ use crate::auth::{
     build_session_set_cookie, extract_cookie, random_url_token, verify_csrf_and_origin,
 };
 use crate::mcp_http;
+use crate::mcp_oauth_http;
 use crate::state::AppState;
 use crate::tenant_manager::{TenantError, UserRuntime};
 
@@ -65,6 +66,37 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/auth/mcp-tokens/{token_id}",
             delete(auth_revoke_mcp_token),
+        )
+        .route(
+            "/api/v1/auth/mcp-oauth/clients",
+            get(mcp_oauth_http::handle_list_user_clients)
+                .post(mcp_oauth_http::handle_create_user_client),
+        )
+        .route(
+            "/api/v1/auth/mcp-oauth/clients/{client_id}",
+            delete(mcp_oauth_http::handle_revoke_user_client),
+        )
+        // Built-in MCP OAuth 2.1 Authorization Server & RFC 7591 DCR
+        .route(
+            "/api/v1/mcp/oauth/register",
+            post(mcp_oauth_http::handle_dcr_register)
+                .options(mcp_oauth_http::handle_cors_preflight),
+        )
+        .route(
+            "/api/v1/mcp/oauth/authorize-context",
+            get(mcp_oauth_http::handle_authorize_context),
+        )
+        .route(
+            "/api/v1/mcp/oauth/authorize-decision",
+            post(mcp_oauth_http::handle_authorize_decision),
+        )
+        .route(
+            "/api/v1/mcp/oauth/token",
+            post(mcp_oauth_http::handle_token).options(mcp_oauth_http::handle_cors_preflight),
+        )
+        .route(
+            "/api/v1/mcp/oauth/revoke",
+            post(mcp_oauth_http::handle_revoke).options(mcp_oauth_http::handle_cors_preflight),
         )
         // SSE real-time events
         .route("/api/v1/events", get(sse_events))
@@ -141,15 +173,33 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/mcp",
             post(mcp_http::handle_post)
                 .get(mcp_http::handle_get)
-                .delete(mcp_http::handle_delete),
+                .delete(mcp_http::handle_delete)
+                .options(mcp_oauth_http::handle_cors_preflight),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(mcp_oauth_http::handle_oauth_authorization_server)
+                .options(mcp_oauth_http::handle_cors_preflight),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server/mcp",
+            get(mcp_oauth_http::handle_oauth_authorization_server)
+                .options(mcp_oauth_http::handle_cors_preflight),
         )
         .route(
             "/.well-known/oauth-protected-resource",
-            get(mcp_http::handle_oauth_protected_resource),
+            get(mcp_http::handle_oauth_protected_resource)
+                .options(mcp_oauth_http::handle_cors_preflight),
         )
         .route(
             "/.well-known/oauth-protected-resource/mcp",
-            get(mcp_http::handle_oauth_protected_resource),
+            get(mcp_http::handle_oauth_protected_resource)
+                .options(mcp_oauth_http::handle_cors_preflight),
+        )
+        .route(
+            "/.well-known/{*rest}",
+            get(mcp_oauth_http::handle_well_known_not_found)
+                .options(mcp_oauth_http::handle_cors_preflight),
         )
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
@@ -163,7 +213,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     }
 }
 
-fn api_ok<T: Serialize>(data: T) -> Response {
+pub(crate) fn api_ok<T: Serialize>(data: T) -> Response {
     let wrapped = ApiResult::from_result(Ok(data), Uuid::new_v4().hyphenated().to_string());
     let mut resp = Json(wrapped).into_response();
     resp.headers_mut().insert(
@@ -173,7 +223,7 @@ fn api_ok<T: Serialize>(data: T) -> Response {
     resp
 }
 
-pub fn api_err(status: StatusCode, error: AppError) -> Response {
+pub(crate) fn api_err(status: StatusCode, error: AppError) -> Response {
     let wrapped =
         ApiResult::<Value>::from_result(Err(error), Uuid::new_v4().hyphenated().to_string());
     let mut resp = (status, Json(wrapped)).into_response();
@@ -184,7 +234,7 @@ pub fn api_err(status: StatusCode, error: AppError) -> Response {
     resp
 }
 
-fn auth_err_response(err: AuthError) -> Response {
+pub(crate) fn auth_err_response(err: AuthError) -> Response {
     let status = match err {
         AuthError::Unauthenticated | AuthError::InvalidCredentials | AuthError::InvalidTotp => {
             StatusCode::UNAUTHORIZED
@@ -237,7 +287,7 @@ fn tenant_err_response(err: TenantError) -> Response {
     }
 }
 
-async fn require_authenticated_runtime(
+pub(crate) async fn require_authenticated_runtime(
     state: &AppState,
     method: &Method,
     headers: &HeaderMap,
@@ -267,7 +317,7 @@ async fn require_authenticated_runtime(
     Ok((session, runtime))
 }
 
-fn require_authenticated_session_only(
+pub(crate) fn require_authenticated_session_only(
     state: &AppState,
     method: &Method,
     headers: &HeaderMap,
@@ -595,7 +645,7 @@ async fn auth_local_setup(
     resp
 }
 
-fn extract_client_ip(
+pub(crate) fn extract_client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     config: &crate::config::ServerConfig,

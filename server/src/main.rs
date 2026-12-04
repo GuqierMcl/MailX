@@ -7,6 +7,7 @@ mod body_server;
 mod config;
 mod env_loader;
 mod mcp_http;
+mod mcp_oauth_http;
 mod secret_store;
 mod state;
 mod tenant_manager;

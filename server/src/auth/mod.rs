@@ -3,6 +3,7 @@
 //! identity bindings, browser session management, CSRF/Origin validation, and
 //! per-user Remote MCP token management.
 
+pub mod mcp_oauth;
 pub mod oidc;
 pub mod totp;
 
@@ -1231,7 +1232,7 @@ impl AuthStore {
         Ok(())
     }
 
-    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, AuthError> {
+    pub(super) fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, AuthError> {
         self.conn
             .lock()
             .map_err(|_| AuthError::Internal("auth sqlite mutex poisoned".to_owned()))
@@ -1324,6 +1325,67 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
 
+        CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+            client_id TEXT PRIMARY KEY,
+            client_secret_hash TEXT,
+            client_secret_prefix TEXT,
+            name TEXT NOT NULL,
+            redirect_uris_json TEXT NOT NULL,
+            grant_types_json TEXT NOT NULL,
+            token_endpoint_auth_method TEXT NOT NULL,
+            registration_source TEXT NOT NULL,
+            owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+            created_at INTEGER NOT NULL,
+            last_used_at INTEGER,
+            revoked_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_clients_owner ON mcp_oauth_clients(owner_user_id);
+
+        CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
+            code_hash TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            redirect_uri TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            code_challenge TEXT,
+            code_challenge_method TEXT,
+            resource TEXT,
+            expires_at INTEGER NOT NULL,
+            consumed_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_codes_exp ON mcp_oauth_codes(expires_at);
+
+        CREATE TABLE IF NOT EXISTS mcp_oauth_access_tokens (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            family_id TEXT NOT NULL,
+            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            last_used_at INTEGER,
+            revoked_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_user ON mcp_oauth_access_tokens(user_id);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_family ON mcp_oauth_access_tokens(family_id);
+
+        CREATE TABLE IF NOT EXISTS mcp_oauth_refresh_tokens (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            family_id TEXT NOT NULL,
+            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            consumed_at INTEGER,
+            revoked_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_user ON mcp_oauth_refresh_tokens(user_id);
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_family ON mcp_oauth_refresh_tokens(family_id);
+
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id TEXT,
@@ -1372,7 +1434,7 @@ fn load_user_by_id(
     })
 }
 
-fn record_audit_tx(
+pub(super) fn record_audit_tx(
     tx: &rusqlite::Transaction<'_>,
     user_id: Option<&str>,
     action: &str,

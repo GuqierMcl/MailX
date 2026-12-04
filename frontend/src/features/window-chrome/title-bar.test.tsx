@@ -203,12 +203,13 @@ describe('TitleBar', () => {
     expect(perform).toHaveBeenLastCalledWith('titleBarDoubleClick')
   })
 
-  it('leaves macOS traffic lights to the system and acts on a released double click', async () => {
+  it('leaves macOS traffic lights to the system, omits static centered window title, and acts on a released double click', async () => {
     const { host, perform, emit } = fakeHost({ platform: 'macos' })
     const header = await renderTitleBar(host)
 
     expect(header.querySelector('[data-window-button]')).toBeNull()
     expect(header.querySelector('[data-slot="title-bar-traffic-lights"]')).not.toBeNull()
+    expect(header.querySelector('[data-slot="title-bar-title"]')).toBeNull()
 
     fireEvent.mouseDown(header, { button: 0, detail: 2, clientX: 200, clientY: 10 })
     expect(perform).not.toHaveBeenCalled()

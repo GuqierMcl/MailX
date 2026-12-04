@@ -33,8 +33,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::auth::mcp_oauth::{
+    ADVERTISED_MCP_OAUTH_SCOPES, MCP_OAUTH_ACCESS_TOKEN_PREFIX, VerifyMcpOAuthTokenOutcome,
+};
 use crate::auth::oidc::BearerVerifyError;
 use crate::auth::{AuthError, SESSION_COOKIE_NAME, extract_cookie};
+use crate::config::McpOAuthMode;
 use crate::state::AppState;
 use crate::tenant_manager::UserRuntime;
 
@@ -150,16 +154,30 @@ fn unauthorized_mcp(state: &AppState, oauth_error: Option<&str>, msg: &str) -> R
     if let Some(err) = oauth_error {
         challenge.push_str(&format!(", error=\"{err}\""));
     }
-    if state.config.remote_mcp_enabled
-        && let Some(oidc_cfg) = state.config.oidc.as_ref()
-    {
-        challenge.push_str(&format!(
-            ", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
-            state.config.public_origin
-        ));
-        let scopes = oidc_cfg.mcp_oauth_scopes_list();
-        if !scopes.is_empty() {
-            challenge.push_str(&format!(", scope=\"{}\"", scopes.join(" ")));
+    if state.config.remote_mcp_enabled {
+        match state.config.mcp_oauth_mode {
+            McpOAuthMode::Builtin => {
+                challenge.push_str(&format!(
+                    ", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+                    state.config.public_origin
+                ));
+                challenge.push_str(&format!(
+                    ", scope=\"{}\"",
+                    ADVERTISED_MCP_OAUTH_SCOPES.join(" ")
+                ));
+            }
+            McpOAuthMode::ExternalOidc => {
+                if let Some(oidc_cfg) = state.config.oidc.as_ref() {
+                    challenge.push_str(&format!(
+                        ", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+                        state.config.public_origin
+                    ));
+                    let scopes = oidc_cfg.mcp_oauth_scopes_list();
+                    if !scopes.is_empty() {
+                        challenge.push_str(&format!(", scope=\"{}\"", scopes.join(" ")));
+                    }
+                }
+            }
         }
     }
 
@@ -179,19 +197,31 @@ fn unauthorized_mcp(state: &AppState, oauth_error: Option<&str>, msg: &str) -> R
 }
 
 pub async fn handle_oauth_protected_resource(State(state): State<Arc<AppState>>) -> Response {
-    let (Some(_oidc), Some(oidc_cfg)) = (state.oidc.as_ref(), state.config.oidc.as_ref()) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
     if !state.config.remote_mcp_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let body = json!({
-        "resource": format!("{}/mcp", state.config.public_origin),
-        "authorization_servers": [oidc_cfg.issuer],
-        "bearer_methods_supported": ["header"],
-        "scopes_supported": oidc_cfg.mcp_oauth_scopes_list(),
-        "resource_name": "MailX MCP"
-    });
+    let body = match state.config.mcp_oauth_mode {
+        McpOAuthMode::Builtin => json!({
+            "resource": format!("{}/mcp", state.config.public_origin),
+            "authorization_servers": [state.config.public_origin],
+            "bearer_methods_supported": ["header"],
+            "scopes_supported": ADVERTISED_MCP_OAUTH_SCOPES,
+            "resource_name": "MailX MCP"
+        }),
+        McpOAuthMode::ExternalOidc => {
+            let (Some(_oidc), Some(oidc_cfg)) = (state.oidc.as_ref(), state.config.oidc.as_ref())
+            else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            json!({
+                "resource": format!("{}/mcp", state.config.public_origin),
+                "authorization_servers": [oidc_cfg.issuer],
+                "bearer_methods_supported": ["header"],
+                "scopes_supported": oidc_cfg.mcp_oauth_scopes_list(),
+                "resource_name": "MailX MCP"
+            })
+        }
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
@@ -262,6 +292,43 @@ async fn authenticate_mcp(
                 Some("invalid_token"),
                 "Invalid, expired, or revoked MCP token",
             ));
+        };
+
+        let runtime = state
+            .tenants
+            .get_or_open(&user_id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        return Ok((token_id, runtime));
+    }
+
+    if raw_token.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX) {
+        let outcome = state
+            .auth
+            .verify_mcp_oauth_access_token(raw_token)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+        let (token_id, user_id) = match outcome {
+            VerifyMcpOAuthTokenOutcome::Valid { token_id, user_id } => (token_id, user_id),
+            VerifyMcpOAuthTokenOutcome::AccountDisabled => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "ok": false,
+                        "error": {
+                            "code": "account_disabled",
+                            "message": "This account has been disabled."
+                        }
+                    })),
+                )
+                    .into_response());
+            }
+            VerifyMcpOAuthTokenOutcome::Invalid => {
+                return Err(unauthorized_mcp(
+                    state,
+                    Some("invalid_token"),
+                    "Invalid, expired, or revoked OAuth access token",
+                ));
+            }
         };
 
         let runtime = state
@@ -995,6 +1062,7 @@ mod tests {
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
             "MAILX_REMOTE_MCP_ENABLED" => Some(remote_mcp_enabled.to_string()),
+            "MAILX_MCP_OAUTH_MODE" => Some("external_oidc".to_owned()),
             "MAILX_OIDC_ISSUER" => issuer.clone(),
             "MAILX_OIDC_CLIENT_ID" => issuer.as_ref().map(|_| "mailx-mcp".to_owned()),
             "MAILX_MCP_OAUTH_SCOPES" => {

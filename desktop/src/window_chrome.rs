@@ -307,11 +307,11 @@ pub(crate) fn style_builder<'a, R: tauri::Runtime, M: Manager<R>>(
         .traffic_light_position(TRAFFIC_LIGHT_POSITION)
         // No link preview popup on long press; the builder method is macOS-only.
         .allow_link_preview(false)
-        // The system menu material behind a transparent webview; the frontend
+        // The system sidebar material behind a transparent webview; the frontend
         // draws the canvas translucent and keeps the islands opaque.
         .transparent(true)
         .effects(WindowEffectsConfig {
-            effects: vec![Effect::Menu],
+            effects: vec![Effect::Sidebar],
             state: Some(EffectState::FollowsWindowActiveState),
             radius: None,
             color: None,

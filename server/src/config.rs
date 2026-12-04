@@ -124,6 +124,21 @@ impl AuthMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpOAuthMode {
+    Builtin,
+    ExternalOidc,
+}
+
+impl McpOAuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::ExternalOidc => "external_oidc",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct OidcConfig {
     pub issuer: String,
@@ -163,6 +178,9 @@ pub struct ServerConfig {
     pub max_active_users: usize,
     pub idle_evict_secs: u64,
     pub remote_mcp_enabled: bool,
+    pub mcp_oauth_mode: McpOAuthMode,
+    pub mcp_oauth_dcr_enabled: bool,
+    pub mcp_oauth_dcr_allowed_hosts: Vec<String>,
     pub allow_private_outbound: bool,
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -306,6 +324,35 @@ impl ServerConfig {
             None => true,
         };
 
+        let mcp_oauth_mode = match get_trimmed("MAILX_MCP_OAUTH_MODE") {
+            Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                "builtin" => McpOAuthMode::Builtin,
+                "external_oidc" => McpOAuthMode::ExternalOidc,
+                other => {
+                    return Err(format!(
+                        "invalid MAILX_MCP_OAUTH_MODE '{other}' (expected builtin|external_oidc)"
+                    ));
+                }
+            },
+            None => McpOAuthMode::Builtin,
+        };
+
+        let mcp_oauth_dcr_enabled = match get_trimmed("MAILX_MCP_OAUTH_DCR_ENABLED") {
+            Some(raw) => parse_bool(&raw, "MAILX_MCP_OAUTH_DCR_ENABLED")?,
+            None => true,
+        };
+
+        let mcp_oauth_dcr_allowed_hosts = get_trimmed("MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS")
+            .map(|raw| {
+                raw.split(',')
+                    .map(|part| part.trim().to_ascii_lowercase())
+                    .filter(|part| !part.is_empty())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+
         let allow_private_outbound = match get_trimmed("MAILX_ALLOW_PRIVATE_OUTBOUND") {
             Some(raw) => parse_bool(&raw, "MAILX_ALLOW_PRIVATE_OUTBOUND")?,
             None => false,
@@ -331,6 +378,9 @@ impl ServerConfig {
             max_active_users,
             idle_evict_secs,
             remote_mcp_enabled,
+            mcp_oauth_mode,
+            mcp_oauth_dcr_enabled,
+            mcp_oauth_dcr_allowed_hosts,
             allow_private_outbound,
             trusted_proxies,
         })
@@ -505,6 +555,45 @@ mod tests {
         assert_eq!(
             oidc.mcp_oauth_scopes_list(),
             vec!["mailx.read", "mailx.write"]
+        );
+    }
+
+    #[test]
+    fn mcp_oauth_builtin_defaults_and_overrides_validate_cleanly() {
+        let defaults =
+            ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "ab".repeat(32)))
+                .unwrap();
+        assert_eq!(defaults.mcp_oauth_mode, McpOAuthMode::Builtin);
+        assert!(defaults.mcp_oauth_dcr_enabled);
+        assert!(defaults.mcp_oauth_dcr_allowed_hosts.is_empty());
+
+        let custom = ServerConfig::from_lookup(|k| match k {
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_MCP_OAUTH_MODE" => Some("external_oidc".to_owned()),
+            "MAILX_MCP_OAUTH_DCR_ENABLED" => Some("false".to_owned()),
+            "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => {
+                Some(" Example.COM , oauth-redirect.googleusercontent.com , example.com ".to_owned())
+            }
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(custom.mcp_oauth_mode, McpOAuthMode::ExternalOidc);
+        assert!(!custom.mcp_oauth_dcr_enabled);
+        assert_eq!(
+            custom.mcp_oauth_dcr_allowed_hosts,
+            vec![
+                "example.com".to_owned(),
+                "oauth-redirect.googleusercontent.com".to_owned(),
+            ]
+        );
+
+        assert!(
+            ServerConfig::from_lookup(|k| match k {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_MCP_OAUTH_MODE" => Some("unknown".to_owned()),
+                _ => None,
+            })
+            .is_err()
         );
     }
 }
