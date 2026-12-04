@@ -40,6 +40,7 @@ import { createDesktopLifecycleClient, createPreviewLifecycleClient } from '@/fe
 import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
 import type { WebAuthUser } from '@/features/web-auth/auth-api'
+import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebAccountButton } from '@/features/web-auth/web-account-security'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 
@@ -88,17 +89,27 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <Toaster />
         <WebAuthGate>
-          {(user, onLoggedOut, session) => (
-            <AuthenticatedWorkbench
-              key={user.id}
-              webUser={user}
-              oidcProviderName={session.oidcProviderName}
-              onWebLoggedOut={() => {
-                queryClient.clear()
-                onLoggedOut()
-              }}
-            />
-          )}
+          {(user, onLoggedOut, session) =>
+            window.location.pathname === '/oauth/authorize' ? (
+              <McpOAuthConsentPage
+                user={user}
+                onLoggedOut={() => {
+                  queryClient.clear()
+                  onLoggedOut()
+                }}
+              />
+            ) : (
+              <AuthenticatedWorkbench
+                key={user.id}
+                webUser={user}
+                oidcProviderName={session.oidcProviderName}
+                onWebLoggedOut={() => {
+                  queryClient.clear()
+                  onLoggedOut()
+                }}
+              />
+            )
+          }
         </WebAuthGate>
       </QueryClientProvider>
     )

@@ -217,7 +217,13 @@ export function WebAuthGate({
           <Button
             className="w-full"
             onClick={() => {
-              window.location.assign('/api/v1/auth/oidc/login')
+              const currentPath =
+                window.location.pathname + window.location.search
+              const loginUrl =
+                currentPath && currentPath !== '/'
+                  ? `/api/v1/auth/oidc/login?return_to=${encodeURIComponent(currentPath)}`
+                  : '/api/v1/auth/oidc/login'
+              window.location.assign(loginUrl)
             }}
           >
             {t('webSignInOidc', { provider: oidcProviderName })}

@@ -232,3 +232,101 @@ export async function revokeMcpToken(tokenId: string): Promise<boolean> {
   )
   return res.revoked
 }
+
+export interface McpOAuthClientSummary {
+  clientId: string
+  name: string
+  redirectUris: string[]
+  tokenEndpointAuthMethod: string
+  registrationSource: string
+  clientSecretPrefix: string | null
+  createdAt: number
+  lastUsedAt: number | null
+  activeTokenCount: number
+}
+
+export interface CreatedMcpOAuthClient {
+  clientId: string
+  clientSecret: string
+  item: McpOAuthClientSummary
+}
+
+export interface McpOAuthClientsListResponse {
+  endpoint: string
+  authorizationServerUrl: string
+  enabled: boolean
+  oauthMode: string
+  dcrEnabled: boolean
+  clients: McpOAuthClientSummary[]
+}
+
+export interface McpOAuthAuthorizeContext {
+  clientId: string
+  clientName: string
+  registrationSource: string
+  redirectUri: string
+  redirectHost: string
+  scope: string
+  scopes: string[]
+  state: string | null
+  codeChallenge: string | null
+  codeChallengeMethod: string | null
+  resource: string | null
+  mcpEnabled: boolean
+  userEmail: string
+  userDisplayName: string
+}
+
+export interface McpOAuthAuthorizeDecisionInput {
+  approve: boolean
+  enableMcp?: boolean
+  clientId: string
+  redirectUri: string
+  responseType: string
+  scope?: string | null
+  state?: string | null
+  codeChallenge?: string | null
+  codeChallengeMethod?: string | null
+  resource?: string | null
+}
+
+export async function listMcpOAuthClients(): Promise<McpOAuthClientsListResponse> {
+  return authRequest<McpOAuthClientsListResponse>('/api/v1/auth/mcp-oauth/clients')
+}
+
+export async function createMcpOAuthClient(input: {
+  name: string
+  redirectUris: string[]
+}): Promise<CreatedMcpOAuthClient> {
+  return authRequest<CreatedMcpOAuthClient>('/api/v1/auth/mcp-oauth/clients', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export async function revokeMcpOAuthClient(clientId: string): Promise<boolean> {
+  const res = await authRequest<{ revoked: boolean }>(
+    `/api/v1/auth/mcp-oauth/clients/${encodeURIComponent(clientId)}`,
+    { method: 'DELETE' },
+  )
+  return res.revoked
+}
+
+export async function fetchMcpOAuthAuthorizeContext(
+  search: string,
+): Promise<McpOAuthAuthorizeContext> {
+  const normalizedQuery =
+    search === '' ? '' : search.startsWith('?') ? search : `?${search}`
+  return authRequest<McpOAuthAuthorizeContext>(
+    `/api/v1/mcp/oauth/authorize-context${normalizedQuery}`,
+  )
+}
+
+export async function submitMcpOAuthAuthorizeDecision(
+  input: McpOAuthAuthorizeDecisionInput,
+): Promise<{ redirectTo: string }> {
+  return authRequest<{ redirectTo: string }>('/api/v1/mcp/oauth/authorize-decision', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}

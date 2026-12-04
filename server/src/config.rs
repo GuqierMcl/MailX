@@ -571,9 +571,9 @@ mod tests {
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             "MAILX_MCP_OAUTH_MODE" => Some("external_oidc".to_owned()),
             "MAILX_MCP_OAUTH_DCR_ENABLED" => Some("false".to_owned()),
-            "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => {
-                Some(" Example.COM , oauth-redirect.googleusercontent.com , example.com ".to_owned())
-            }
+            "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => Some(
+                " Example.COM , oauth-redirect.googleusercontent.com , example.com ".to_owned(),
+            ),
             _ => None,
         })
         .unwrap();

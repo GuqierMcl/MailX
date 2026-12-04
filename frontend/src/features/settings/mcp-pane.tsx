@@ -11,7 +11,7 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
-import { WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
+import { WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
 import { webBackend } from '@/lib/dev-mock'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
@@ -90,7 +90,10 @@ export function McpPane({ client }: { client: MailxClient }) {
       {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
     {webBackend ? (
-      <WebRemoteMcpTokens />
+      <div className="flex flex-col gap-3">
+        <WebRemoteMcpOAuthClients />
+        <WebRemoteMcpTokens />
+      </div>
     ) : (
       <>
         <McpAgentSetup client={client} />

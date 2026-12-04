@@ -470,7 +470,11 @@ async fn auth_oidc_login(
         }
     };
     match oidc
-        .begin_login_bound(&state.auth, query.return_to.as_deref(), Some(&browser_token))
+        .begin_login_bound(
+            &state.auth,
+            query.return_to.as_deref(),
+            Some(&browser_token),
+        )
         .await
     {
         Ok(redirect_url) => {
@@ -522,7 +526,9 @@ async fn auth_oidc_callback(
     // Consume state even on upstream error so pending transaction cannot be replayed.
     if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
         if let Some(st) = query.state.as_deref() {
-            let _ = state.auth.consume_oidc_tx_bound(st, browser_token.as_deref());
+            let _ = state
+                .auth
+                .consume_oidc_tx_bound(st, browser_token.as_deref());
         }
         let encoded_query = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());

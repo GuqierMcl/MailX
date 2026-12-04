@@ -179,7 +179,10 @@ pub fn validate_oauth_redirect_uri(
     match parsed.scheme() {
         "https" => {}
         "http" => {
-            if !matches!(lower_host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+            if !matches!(
+                lower_host.as_str(),
+                "127.0.0.1" | "localhost" | "[::1]" | "::1"
+            ) {
                 return Err("http redirect_uri is restricted to loopback hosts".to_owned());
             }
         }
@@ -265,12 +268,15 @@ impl AuthStore {
         requested_auth_method: Option<&str>,
         allowed_hosts: &[String],
     ) -> Result<DcrClientRegistration, AuthError> {
-        let valid_uris =
-            validate_redirect_uri_list(redirect_uris, Some(allowed_hosts)).map_err(AuthError::Validation)?;
+        let valid_uris = validate_redirect_uri_list(redirect_uris, Some(allowed_hosts))
+            .map_err(AuthError::Validation)?;
         let clean_name =
             normalize_client_name(client_name, "MCP Client").map_err(AuthError::Validation)?;
 
-        let auth_method = match requested_auth_method.map(str::trim).filter(|s| !s.is_empty()) {
+        let auth_method = match requested_auth_method
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             None | Some("none") => "none".to_owned(),
             Some("client_secret_basic") => "client_secret_basic".to_owned(),
             Some("client_secret_post") => "client_secret_post".to_owned(),
@@ -392,7 +398,9 @@ impl AuthStore {
         redirect_uris: &[String],
     ) -> Result<CreatedMcpOAuthClient, AuthError> {
         let clean_name = name.trim();
-        if clean_name.is_empty() || clean_name.len() > 80 || clean_name.chars().any(char::is_control)
+        if clean_name.is_empty()
+            || clean_name.len() > 80
+            || clean_name.chars().any(char::is_control)
         {
             return Err(AuthError::Validation(
                 "client name must be 1..=80 characters".to_owned(),
@@ -741,7 +749,7 @@ impl AuthStore {
             .map_err(|e| OAuthTokenError::Internal(e.message()))?;
         let tx = conn
             .transaction()
-            .map_err(|e| OAuthTokenError::Internal(e.message()))?;
+            .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
 
         #[allow(clippy::type_complexity)]
         let code_row: Option<(
@@ -850,7 +858,7 @@ impl AuthStore {
             .map_err(|e| OAuthTokenError::Internal(e.message()))?;
         let tx = conn
             .transaction()
-            .map_err(|e| OAuthTokenError::Internal(e.message()))?;
+            .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
 
         #[allow(clippy::type_complexity)]
         let row: Option<(String, String, String, String, String, i64, Option<i64>, Option<i64>)> =
@@ -951,6 +959,15 @@ impl AuthStore {
         &self,
         raw_bearer: &str,
     ) -> Result<VerifyMcpOAuthTokenOutcome, AuthError> {
+        struct VerifiedTokenRow {
+            token_id: String,
+            user_id: String,
+            client_id: String,
+            token_revoked: Option<i64>,
+            client_revoked: Option<i64>,
+            user_status: String,
+        }
+
         let trimmed = raw_bearer.trim();
         if !trimmed.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX) {
             return Ok(VerifyMcpOAuthTokenOutcome::Invalid);
@@ -958,7 +975,7 @@ impl AuthStore {
         let token_hash = sha256_hex(trimmed);
         let now = Utc::now().timestamp();
         let conn = self.lock_conn()?;
-        let row: Option<(String, String, String, Option<i64>, Option<i64>, String)> = conn
+        let row: Option<VerifiedTokenRow> = conn
             .query_row(
                 "SELECT a.id, a.user_id, a.client_id, a.revoked_at, c.revoked_at, u.status
                  FROM mcp_oauth_access_tokens a
@@ -967,42 +984,48 @@ impl AuthStore {
                  WHERE a.token_hash = ?1 AND a.expires_at > ?2",
                 params![token_hash, now],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
+                    Ok(VerifiedTokenRow {
+                        token_id: r.get(0)?,
+                        user_id: r.get(1)?,
+                        client_id: r.get(2)?,
+                        token_revoked: r.get(3)?,
+                        client_revoked: r.get(4)?,
+                        user_status: r.get(5)?,
+                    })
                 },
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-        let Some((token_id, user_id, client_id, token_revoked, client_revoked, user_status)) = row
-        else {
+        let Some(row) = row else {
             return Ok(VerifyMcpOAuthTokenOutcome::Invalid);
         };
-        if token_revoked.is_some() || client_revoked.is_some() {
+        if row.token_revoked.is_some() || row.client_revoked.is_some() {
             return Ok(VerifyMcpOAuthTokenOutcome::Invalid);
         }
-        if user_status != "active" {
+        if row.user_status != "active" {
             return Ok(VerifyMcpOAuthTokenOutcome::AccountDisabled);
         }
 
         let _ = conn.execute(
             "UPDATE mcp_oauth_access_tokens SET last_used_at = ?1 WHERE id = ?2",
-            params![now, token_id],
+            params![now, row.token_id],
         );
         let _ = conn.execute(
             "UPDATE mcp_oauth_clients SET last_used_at = ?1 WHERE client_id = ?2",
-            params![now, client_id],
+            params![now, row.client_id],
         );
-        Ok(VerifyMcpOAuthTokenOutcome::Valid { token_id, user_id })
+        Ok(VerifyMcpOAuthTokenOutcome::Valid {
+            token_id: row.token_id,
+            user_id: row.user_id,
+        })
     }
 
-    pub fn revoke_mcp_oauth_token(&self, raw_token: &str, client_id: &str) -> Result<(), AuthError> {
+    pub fn revoke_mcp_oauth_token(
+        &self,
+        raw_token: &str,
+        client_id: &str,
+    ) -> Result<(), AuthError> {
         let trimmed = raw_token.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -1111,10 +1134,7 @@ fn ensure_client_and_user_active_tx(
     }
 }
 
-fn narrow_refresh_scope(
-    granted: &str,
-    requested: Option<&str>,
-) -> Result<String, OAuthTokenError> {
+fn narrow_refresh_scope(granted: &str, requested: Option<&str>) -> Result<String, OAuthTokenError> {
     let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(granted.to_owned());
     };
@@ -1225,9 +1245,7 @@ mod tests {
             validate_oauth_redirect_uri("https://claude.ai/api/mcp/auth_callback", None).unwrap(),
             "https://claude.ai/api/mcp/auth_callback"
         );
-        assert!(
-            validate_oauth_redirect_uri("http://127.0.0.1:4321/callback", None).is_ok()
-        );
+        assert!(validate_oauth_redirect_uri("http://127.0.0.1:4321/callback", None).is_ok());
         assert!(validate_oauth_redirect_uri("http://localhost:8080/cb", None).is_ok());
         assert!(validate_oauth_redirect_uri("http://evil.example/cb", None).is_err());
         assert!(validate_oauth_redirect_uri("https://evil.example/#frag", None).is_err());
@@ -1242,9 +1260,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(
-            validate_oauth_redirect_uri("https://other.example/cb", Some(&allowlist)).is_err()
-        );
+        assert!(validate_oauth_redirect_uri("https://other.example/cb", Some(&allowlist)).is_err());
     }
 
     #[test]
@@ -1290,15 +1306,18 @@ mod tests {
         );
 
         let issued = store
-            .consume_mcp_oauth_code(
-                &code,
-                &reg.client_id,
-                &reg.redirect_uris[0],
-                Some(verifier),
-            )
+            .consume_mcp_oauth_code(&code, &reg.client_id, &reg.redirect_uris[0], Some(verifier))
             .unwrap();
-        assert!(issued.access_token.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX));
-        assert!(issued.refresh_token.starts_with(MCP_OAUTH_REFRESH_TOKEN_PREFIX));
+        assert!(
+            issued
+                .access_token
+                .starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX)
+        );
+        assert!(
+            issued
+                .refresh_token
+                .starts_with(MCP_OAUTH_REFRESH_TOKEN_PREFIX)
+        );
 
         // Second exchange of same authorization code must fail.
         assert_eq!(
@@ -1320,7 +1339,11 @@ mod tests {
 
         // Scope-narrowed refresh rotation succeeds.
         let rotated = store
-            .exchange_mcp_oauth_refresh_token(&issued.refresh_token, &reg.client_id, Some("mcp:tools"))
+            .exchange_mcp_oauth_refresh_token(
+                &issued.refresh_token,
+                &reg.client_id,
+                Some("mcp:tools"),
+            )
             .unwrap();
         assert_eq!(rotated.scope, "mcp:tools");
         assert!(matches!(
@@ -1342,7 +1365,9 @@ mod tests {
             OAuthTokenError::InvalidGrant
         );
         assert_eq!(
-            store.verify_mcp_oauth_access_token(&rotated.access_token).unwrap(),
+            store
+                .verify_mcp_oauth_access_token(&rotated.access_token)
+                .unwrap(),
             VerifyMcpOAuthTokenOutcome::Invalid
         );
     }
@@ -1362,7 +1387,11 @@ mod tests {
             )
             .unwrap();
         assert!(created.client_id.starts_with(MCP_OAUTH_CLIENT_ID_PREFIX));
-        assert!(created.client_secret.starts_with(MCP_OAUTH_CLIENT_SECRET_PREFIX));
+        assert!(
+            created
+                .client_secret
+                .starts_with(MCP_OAUTH_CLIENT_SECRET_PREFIX)
+        );
 
         assert_eq!(
             store
@@ -1398,15 +1427,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(store.list_user_mcp_oauth_clients(&uid_a).unwrap().len(), 1);
-        assert!(store.list_user_mcp_oauth_clients(&uid_b).unwrap().is_empty());
+        assert!(
+            store
+                .list_user_mcp_oauth_clients(&uid_b)
+                .unwrap()
+                .is_empty()
+        );
 
         // Bob cannot revoke Alice's manual client.
-        assert!(!store.revoke_user_mcp_oauth_client(&uid_b, &created.client_id).unwrap());
+        assert!(
+            !store
+                .revoke_user_mcp_oauth_client(&uid_b, &created.client_id)
+                .unwrap()
+        );
 
         // Alice revoking her manual client invalidates access + refresh tokens immediately.
-        assert!(store.revoke_user_mcp_oauth_client(&uid_a, &created.client_id).unwrap());
+        assert!(
+            store
+                .revoke_user_mcp_oauth_client(&uid_a, &created.client_id)
+                .unwrap()
+        );
         assert_eq!(
-            store.verify_mcp_oauth_access_token(&issued.access_token).unwrap(),
+            store
+                .verify_mcp_oauth_access_token(&issued.access_token)
+                .unwrap(),
             VerifyMcpOAuthTokenOutcome::Invalid
         );
         assert_eq!(
@@ -1415,6 +1459,11 @@ mod tests {
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
         );
-        assert!(store.list_user_mcp_oauth_clients(&uid_a).unwrap().is_empty());
+        assert!(
+            store
+                .list_user_mcp_oauth_clients(&uid_a)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

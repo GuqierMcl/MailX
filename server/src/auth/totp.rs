@@ -94,6 +94,7 @@ pub fn verify_totp_step(
     None
 }
 
+#[cfg(test)]
 pub fn verify_totp(secret_base32: &str, candidate: &str, now_unix_secs: u64) -> bool {
     verify_totp_step(secret_base32, candidate, now_unix_secs, None).is_some()
 }

@@ -179,6 +179,7 @@ pub struct AuthStore {
 }
 
 impl AuthStore {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open(
         data_dir: &Path,
         auth_mode: AuthMode,
@@ -393,7 +394,15 @@ impl AuthStore {
         self.check_rate_limit(&pair_key, now)?;
         self.check_rate_limit(&acct_key, now)?;
 
-        let row: Option<(String, String, Option<String>, i64, Option<i64>, String)> = {
+        struct LocalLoginRow {
+            user_id: String,
+            password_hash: String,
+            stored_totp_secret: Option<String>,
+            totp_enabled: i64,
+            last_totp_step: Option<i64>,
+            status: String,
+        }
+        let row: Option<LocalLoginRow> = {
             let conn = self.lock_conn()?;
             conn.query_row(
                 "SELECT lc.user_id, lc.password_hash, lc.totp_secret, lc.totp_enabled, lc.last_totp_step, u.status
@@ -401,13 +410,30 @@ impl AuthStore {
                  JOIN users u ON u.id = lc.user_id
                  WHERE lc.email = ?1",
                 params![normalized_email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok(LocalLoginRow {
+                        user_id: r.get(0)?,
+                        password_hash: r.get(1)?,
+                        stored_totp_secret: r.get(2)?,
+                        totp_enabled: r.get(3)?,
+                        last_totp_step: r.get(4)?,
+                        status: r.get(5)?,
+                    })
+                },
             )
             .optional()
             .map_err(|e| AuthError::Internal(e.to_string()))?
         };
 
-        let Some((user_id, password_hash, stored_totp_secret, totp_enabled, last_totp_step, status)) = row else {
+        let Some(LocalLoginRow {
+            user_id,
+            password_hash,
+            stored_totp_secret,
+            totp_enabled,
+            last_totp_step,
+            status,
+        }) = row
+        else {
             self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
             self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
             return Err(AuthError::InvalidCredentials);
@@ -432,11 +458,9 @@ impl AuthStore {
                 Some(raw) => Some(self.decrypt_totp_secret(&user_id, raw)?),
                 None => None,
             };
-            let matched_step = decrypted_secret
-                .as_deref()
-                .and_then(|secret| {
-                    totp::verify_totp_step(secret, code_raw, now.max(0) as u64, last_totp_step)
-                });
+            let matched_step = decrypted_secret.as_deref().and_then(|secret| {
+                totp::verify_totp_step(secret, code_raw, now.max(0) as u64, last_totp_step)
+            });
             let valid_totp = if let Some(step_val) = matched_step {
                 self.claim_totp_step(&user_id, step_val, now)?
             } else {
@@ -487,7 +511,10 @@ impl AuthStore {
             return Err(AuthError::Validation("invalid OIDC subject".to_owned()));
         }
         let clean_email = if email.trim().is_empty() {
-            format!("oidc-{}@users.invalid", sha256_hex(sub).chars().take(16).collect::<String>())
+            format!(
+                "oidc-{}@users.invalid",
+                sha256_hex(sub).chars().take(16).collect::<String>()
+            )
         } else {
             email.trim().to_ascii_lowercase()
         };
@@ -949,6 +976,7 @@ impl AuthStore {
     /// CLI maintenance subcommand: `mailx-server reset-local-admin --data-dir /data --email ...`
     /// Resets the local administrator password + TOTP + recovery codes, revokes all active sessions,
     /// and prints the new temporary credentials to stdout.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset_local_admin_cli(
         data_dir: &Path,
         email: &str,
@@ -1146,7 +1174,9 @@ impl AuthStore {
             .decode(encoded)
             .map_err(|_| AuthError::Internal("corrupt TOTP secret encoding".to_owned()))?;
         if raw.len() < 24 + 16 {
-            return Err(AuthError::Internal("truncated TOTP secret ciphertext".to_owned()));
+            return Err(AuthError::Internal(
+                "truncated TOTP secret ciphertext".to_owned(),
+            ));
         }
         let pt = cipher
             .decrypt(
@@ -1396,8 +1426,14 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         ",
     )
     .map_err(|e| format!("initialize auth schema: {e}"))?;
-    let _ = conn.execute("ALTER TABLE local_credentials ADD COLUMN last_totp_step INTEGER", []);
-    let _ = conn.execute("ALTER TABLE oidc_tx_states ADD COLUMN browser_hash TEXT", []);
+    let _ = conn.execute(
+        "ALTER TABLE local_credentials ADD COLUMN last_totp_step INTEGER",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE oidc_tx_states ADD COLUMN browser_hash TEXT",
+        [],
+    );
     Ok(())
 }
 
@@ -1608,9 +1644,7 @@ pub fn verify_csrf_and_origin(
     // 1. Strict Origin, Sec-Fetch-Site & Referer verification
     let has_sec_fetch_site = if let Some(raw_sec) = headers.get("sec-fetch-site") {
         let sec_site = raw_sec.to_str().map_err(|_| AuthError::CsrfInvalid)?.trim();
-        if !sec_site.eq_ignore_ascii_case("same-origin")
-            && !sec_site.eq_ignore_ascii_case("none")
-        {
+        if !sec_site.eq_ignore_ascii_case("same-origin") && !sec_site.eq_ignore_ascii_case("none") {
             return Err(AuthError::CsrfInvalid);
         }
         true
@@ -1627,9 +1661,7 @@ pub fn verify_csrf_and_origin(
         if parsed.origin().ascii_serialization() != public_origin {
             return Err(AuthError::CsrfInvalid);
         }
-    } else if !has_sec_fetch_site
-        && let Some(raw_referer) = headers.get(header::REFERER)
-    {
+    } else if !has_sec_fetch_site && let Some(raw_referer) = headers.get(header::REFERER) {
         let referer_str = raw_referer
             .to_str()
             .map_err(|_| AuthError::CsrfInvalid)?
@@ -1944,9 +1976,8 @@ mod tests {
     fn encrypted_totp_replay_guard_oidc_cookie_binding_and_strict_csrf() {
         let dir = tempfile::tempdir().unwrap();
         let master_key = [0x42_u8; 32];
-        let store =
-            AuthStore::open_with_key(dir.path(), AuthMode::Local, false, Some(&master_key))
-                .unwrap();
+        let store = AuthStore::open_with_key(dir.path(), AuthMode::Local, false, Some(&master_key))
+            .unwrap();
         let setup_token = fs::read_to_string(store.setup_token_path()).unwrap();
         let (_session, secret, _uri, _recovery) = store
             .setup_local_admin(
@@ -2044,7 +2075,9 @@ mod tests {
         let mut bad_ref = HeaderMap::new();
         bad_ref.insert(
             header::REFERER,
-            "https://mail.example.test.attacker.tld/pwn".parse().unwrap(),
+            "https://mail.example.test.attacker.tld/pwn"
+                .parse()
+                .unwrap(),
         );
         assert_eq!(
             verify_csrf_and_origin(&Method::POST, &bad_ref, "https://mail.example.test", None),

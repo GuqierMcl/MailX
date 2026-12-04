@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
@@ -142,6 +142,7 @@ fn build_user_tools(
 
 pub struct UserRuntime {
     pub user_id: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub user_dir: PathBuf,
     pub core: MailxCore,
     pub settings: Arc<SettingsStore>,
@@ -351,7 +352,10 @@ impl TenantManager {
             .and_then(|map| map.get(&canonical_uid).cloned())
     }
 
-    fn user_init_lock(&self, canonical_uid: &str) -> Result<Arc<tokio::sync::Mutex<()>>, TenantError> {
+    fn user_init_lock(
+        &self,
+        canonical_uid: &str,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, TenantError> {
         let mut locks = self
             .init_locks
             .lock()
@@ -690,6 +694,7 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn path_traversal_and_non_uuid_user_ids_are_rejected() {

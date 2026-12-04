@@ -192,13 +192,17 @@ struct DcrRegisterRequest {
 pub async fn handle_dcr_register(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
+    connect_info: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     body: Bytes,
 ) -> Response {
     if !builtin_oauth_enabled(&state) || !state.config.mcp_oauth_dcr_enabled {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let ip = extract_client_ip(&headers, connect_info.map(|c| c.0), &state.config);
+    let ip = extract_client_ip(
+        &headers,
+        connect_info.map(|axum::extract::Extension(c)| c.0),
+        &state.config,
+    );
     if let Err(retry_after) = state.dcr_rate_limiter.check_and_record(&ip) {
         eprintln!("[mailx-mcp-oauth] register status=429 reason=rate_limited");
         let mut resp = oauth_token_err_response(
@@ -405,7 +409,9 @@ fn validate_authorize_request(
     if let Some(res) = resource.as_deref()
         && (res.len() > 512 || res.chars().any(char::is_control))
     {
-        return Err(AuthError::Validation("Invalid resource parameter".to_owned()));
+        return Err(AuthError::Validation(
+            "Invalid resource parameter".to_owned(),
+        ));
     }
 
     Ok(ValidatedAuthorize {
@@ -616,33 +622,42 @@ fn is_form_urlencoded_content_type(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| raw.split(';').next())
-        .is_some_and(|ct| ct.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+        .is_some_and(|ct| {
+            ct.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+}
+
+struct ParsedOAuthForm {
+    form: HashMap<String, String>,
+    client_id: String,
+    client_secret: Option<String>,
 }
 
 fn parse_oauth_form_and_client(
     headers: &HeaderMap,
     body: &Bytes,
-) -> Result<(HashMap<String, String>, String, Option<String>), Response> {
+) -> Result<ParsedOAuthForm, Box<Response>> {
     if extract_cookie(headers, SESSION_COOKIE_NAME).is_some() {
-        return Err(oauth_token_err_response(
+        return Err(Box::new(oauth_token_err_response(
             StatusCode::UNAUTHORIZED,
             "invalid_client",
             "Token endpoint does not accept browser session cookies",
-        ));
+        )));
     }
     if !is_form_urlencoded_content_type(headers) {
-        return Err(oauth_token_err_response(
+        return Err(Box::new(oauth_token_err_response(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "application/x-www-form-urlencoded Content-Type required",
-        ));
+        )));
     }
     if body.is_empty() || body.len() > MAX_OAUTH_FORM_BYTES {
-        return Err(oauth_token_err_response(
+        return Err(Box::new(oauth_token_err_response(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Invalid OAuth form body size",
-        ));
+        )));
     }
 
     let mut form = HashMap::new();
@@ -656,11 +671,11 @@ fn parse_oauth_form_and_client(
         .filter_map(|v| v.to_str().ok())
         .collect();
     if auth_headers.len() > 1 {
-        return Err(oauth_token_err_response(
+        return Err(Box::new(oauth_token_err_response(
             StatusCode::UNAUTHORIZED,
             "invalid_client",
             "Duplicate Authorization header",
-        ));
+        )));
     }
 
     let mut client_id = form
@@ -671,24 +686,28 @@ fn parse_oauth_form_and_client(
 
     if let Some(auth_val) = auth_headers.first() {
         let Some((basic_id, basic_secret)) = parse_basic_client_credentials(auth_val) else {
-            return Err(oauth_token_err_response(
+            return Err(Box::new(oauth_token_err_response(
                 StatusCode::UNAUTHORIZED,
                 "invalid_client",
                 "Invalid HTTP Basic client credentials",
-            ));
+            )));
         };
         if (!client_id.is_empty() && client_id != basic_id) || client_secret.is_some() {
-            return Err(oauth_token_err_response(
+            return Err(Box::new(oauth_token_err_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "Conflicting Basic and form client credentials",
-            ));
+            )));
         }
         client_id = basic_id;
         client_secret = Some(basic_secret).filter(|s| !s.is_empty());
     }
 
-    Ok((form, client_id, client_secret))
+    Ok(ParsedOAuthForm {
+        form,
+        client_id,
+        client_secret,
+    })
 }
 
 fn map_oauth_token_error(err: OAuthTokenError) -> Response {
@@ -732,14 +751,20 @@ pub async fn handle_token(
     if !builtin_oauth_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let (form, client_id, client_secret) = match parse_oauth_form_and_client(&headers, &body) {
+    let ParsedOAuthForm {
+        form,
+        client_id,
+        client_secret,
+    } = match parse_oauth_form_and_client(&headers, &body) {
         Ok(parsed) => parsed,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let grant_type = form.get("grant_type").map(String::as_str).unwrap_or("");
     if !matches!(grant_type, "authorization_code" | "refresh_token") {
-        eprintln!("[mailx-mcp-oauth] token grant={grant_type} status=400 reason=unsupported_grant_type");
+        eprintln!(
+            "[mailx-mcp-oauth] token grant={grant_type} status=400 reason=unsupported_grant_type"
+        );
         return oauth_token_err_response(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
@@ -764,10 +789,7 @@ pub async fn handle_token(
     let res = match grant_type {
         "authorization_code" => {
             let code = form.get("code").map(String::as_str).unwrap_or("").trim();
-            let redirect_uri = form
-                .get("redirect_uri")
-                .map(String::as_str)
-                .unwrap_or("");
+            let redirect_uri = form.get("redirect_uri").map(String::as_str).unwrap_or("");
             let code_verifier = form.get("code_verifier").map(String::as_str);
             if code.is_empty() || redirect_uri.is_empty() {
                 Err(OAuthTokenError::InvalidRequest(
@@ -841,9 +863,13 @@ pub async fn handle_revoke(
     if !builtin_oauth_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let (form, client_id, client_secret) = match parse_oauth_form_and_client(&headers, &body) {
+    let ParsedOAuthForm {
+        form,
+        client_id,
+        client_secret,
+    } = match parse_oauth_form_and_client(&headers, &body) {
         Ok(parsed) => parsed,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let client = match state
@@ -855,7 +881,9 @@ pub async fn handle_revoke(
     };
 
     if let Some(raw_token) = form.get("token")
-        && let Err(err) = state.auth.revoke_mcp_oauth_token(raw_token, &client.client_id)
+        && let Err(err) = state
+            .auth
+            .revoke_mcp_oauth_token(raw_token, &client.client_id)
     {
         return oauth_token_err_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -948,7 +976,6 @@ mod tests {
     use crate::auth::oidc::pkce_s256_challenge;
     use crate::auth::{CreatedSession, SESSION_COOKIE_NAME};
     use crate::config::ServerConfig;
-    use axum::Router;
     use axum::http::Request;
     use base64::Engine as _;
     use tempfile::TempDir;
@@ -973,14 +1000,11 @@ mod tests {
         sub: &str,
         email: &str,
     ) -> (String, CreatedSession) {
-        let uid = state
-            .auth
-            .resolve_or_provision_oidc_user(sub, email, email, "user", true)
-            .unwrap();
         let sess = state
             .auth
-            .create_session_for_user(&uid, "oidc", None)
+            .login_or_provision_oidc(sub, email, email, "user", None)
             .unwrap();
+        let uid = sess.user.id.clone();
         (uid, sess)
     }
 
@@ -1018,18 +1042,14 @@ mod tests {
         b.body(body).unwrap()
     }
 
-    fn form_req(
-        uri: &str,
-        basic: Option<(&str, &str)>,
-        pairs: &[(&str, &str)],
-    ) -> Request<Body> {
+    fn form_req(uri: &str, basic: Option<(&str, &str)>, pairs: &[(&str, &str)]) -> Request<Body> {
         let mut b = Request::builder()
             .method(Method::POST)
             .uri(uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if let Some((cid, sec)) = basic {
-            let encoded = base64::engine::general_purpose::STANDARD
-                .encode(format!("{cid}:{sec}").as_bytes());
+            let encoded =
+                base64::engine::general_purpose::STANDARD.encode(format!("{cid}:{sec}").as_bytes());
             b = b.header(header::AUTHORIZATION, format!("Basic {encoded}"));
         }
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -1039,7 +1059,7 @@ mod tests {
         b.body(Body::from(ser.finish())).unwrap()
     }
 
-    fn mcp_init(app: &Router, bearer: &str) -> Request<Body> {
+    fn mcp_init(bearer: &str) -> Request<Body> {
         Request::builder()
             .method(Method::POST)
             .uri("/mcp")
@@ -1096,7 +1116,10 @@ mod tests {
             .unwrap();
         assert_eq!(as_meta.status(), StatusCode::OK);
         assert_eq!(
-            as_meta.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            as_meta
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
             "*"
         );
         let meta_body = body_json(as_meta).await;
@@ -1138,7 +1161,10 @@ mod tests {
             .unwrap();
         assert_eq!(options.status(), StatusCode::NO_CONTENT);
         assert_eq!(
-            options.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+            options
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
             "*"
         );
     }
@@ -1228,11 +1254,7 @@ mod tests {
             .1
             .into_owned();
         assert_eq!(
-            parsed
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1,
+            parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1,
             "opaque-state-123"
         );
         assert!(state.tenants.get_or_open(&uid).await.unwrap().mcp_enabled());
@@ -1257,7 +1279,7 @@ mod tests {
         let access_1 = tok_body["access_token"].as_str().unwrap().to_owned();
         let refresh_1 = tok_body["refresh_token"].as_str().unwrap().to_owned();
 
-        let mcp_ok = app.clone().oneshot(mcp_init(&app, &access_1)).await.unwrap();
+        let mcp_ok = app.clone().oneshot(mcp_init(&access_1)).await.unwrap();
         assert_eq!(mcp_ok.status(), StatusCode::OK);
 
         // Refresh rotates tokens.
@@ -1294,7 +1316,7 @@ mod tests {
             .unwrap();
         assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 
-        let revoked_mcp = app.clone().oneshot(mcp_init(&app, &access_2)).await.unwrap();
+        let revoked_mcp = app.clone().oneshot(mcp_init(&access_2)).await.unwrap();
         assert_eq!(revoked_mcp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -1396,7 +1418,7 @@ mod tests {
 
         assert_eq!(
             app.clone()
-                .oneshot(mcp_init(&app, &access_token))
+                .oneshot(mcp_init(&access_token))
                 .await
                 .unwrap()
                 .status(),
@@ -1415,7 +1437,12 @@ mod tests {
             .unwrap();
         let list_body = body_json(list_resp).await;
         assert_eq!(list_body["data"]["clients"].as_array().unwrap().len(), 1);
-        assert!(list_body["data"]["clients"][0]["activeTokenCount"].as_u64().unwrap() >= 2);
+        assert!(
+            list_body["data"]["clients"][0]["activeTokenCount"]
+                .as_u64()
+                .unwrap()
+                >= 2
+        );
 
         let del_resp = app
             .clone()
@@ -1431,7 +1458,8 @@ mod tests {
         assert_eq!(body_json(del_resp).await["data"]["revoked"], true);
 
         assert_eq!(
-            app.oneshot(mcp_init(&app, &access_token))
+            app.clone()
+                .oneshot(mcp_init(&access_token))
                 .await
                 .unwrap()
                 .status(),
