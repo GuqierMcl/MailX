@@ -7,6 +7,7 @@ import {
   getActiveCsrfToken,
   getActiveWebBodyOrigin,
 } from './auth-api'
+import { WebAccountButton } from './web-account-security'
 import { WebAuthGate } from './web-auth-gate'
 
 describe('HttpMailxClient and WebAuthGate', () => {
@@ -159,5 +160,59 @@ describe('HttpMailxClient and WebAuthGate', () => {
     await waitFor(() => {
       expect(screen.getByTestId('authed-user')).toHaveTextContent('admin@example.com')
     })
+  })
+
+  it('displays configured oidcProviderName in WebAccountButton and falls back safely', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { rerender } = render(
+      <WebAccountButton
+        user={{
+          id: 'u-1',
+          email: 'alice@example.com',
+          displayName: 'Alice',
+          role: 'user',
+          provider: 'oidc',
+          totpEnabled: false,
+        }}
+        oidcProviderName="Acme SSO"
+        onLoggedOut={() => undefined}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: /Alice/ }))
+    expect(await screen.findByText('Acme SSO · user')).toBeInTheDocument()
+
+    rerender(
+      <WebAccountButton
+        user={{
+          id: 'u-2',
+          email: 'bob@example.com',
+          displayName: 'Bob',
+          role: 'user',
+          provider: 'oidc',
+          totpEnabled: false,
+        }}
+        onLoggedOut={() => undefined}
+      />,
+    )
+    expect(screen.getByText('OIDC · user')).toBeInTheDocument()
+
+    rerender(
+      <WebAccountButton
+        user={{
+          id: 'u-3',
+          email: 'admin@example.com',
+          displayName: 'Root',
+          role: 'admin',
+          provider: 'local',
+          totpEnabled: false,
+        }}
+        oidcProviderName="Acme SSO"
+        onLoggedOut={() => undefined}
+      />,
+    )
+    expect(screen.getByText('LOCAL · admin')).toBeInTheDocument()
   })
 })

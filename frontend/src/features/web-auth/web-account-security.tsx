@@ -206,9 +206,11 @@ export function WebRemoteMcpTokens() {
 
 export function WebAccountButton({
   user,
+  oidcProviderName,
   onLoggedOut,
 }: {
   user: WebAuthUser
+  oidcProviderName?: string | null
   onLoggedOut: () => void
 }) {
   const { t } = useTranslation('settings')
@@ -216,6 +218,9 @@ export function WebAccountButton({
   const [totpStatus, setTotpStatus] = useState<TotpStatusResponse | null>(null)
   const [newCodes, setNewCodes] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
+  const providerLabel = user.provider === 'oidc'
+    ? (oidcProviderName?.trim() || 'OIDC')
+    : user.provider.toUpperCase()
 
   useEffect(() => {
     if (!open || !user.totpEnabled) return
@@ -279,7 +284,7 @@ export function WebAccountButton({
               <div className="flex flex-col gap-0.5">
                 <span className="font-medium">{user.displayName}</span>
                 <span className="text-muted-foreground">
-                  {user.provider.toUpperCase()} · {user.role}
+                  {providerLabel} · {user.role}
                 </span>
               </div>
               <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleLogout()}>

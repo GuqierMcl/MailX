@@ -16,7 +16,7 @@ import {
 export function WebAuthGate({
   children,
 }: {
-  children: (user: WebAuthUser, onLoggedOut: () => void) => ReactNode
+  children: (user: WebAuthUser, onLoggedOut: () => void, session: AuthSessionResponse) => ReactNode
 }) {
   const { t } = useTranslation('settings')
   const [session, setSession] = useState<AuthSessionResponse | null>(null)
@@ -186,7 +186,7 @@ export function WebAuthGate({
       <>
         {children(session.user, () => {
           void refreshSession()
-        })}
+        }, session)}
       </>
     )
   }

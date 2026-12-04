@@ -88,10 +88,11 @@ function App() {
       <QueryClientProvider client={queryClient}>
         <Toaster />
         <WebAuthGate>
-          {(user, onLoggedOut) => (
+          {(user, onLoggedOut, session) => (
             <AuthenticatedWorkbench
               key={user.id}
               webUser={user}
+              oidcProviderName={session.oidcProviderName}
               onWebLoggedOut={() => {
                 queryClient.clear()
                 onLoggedOut()
@@ -128,9 +129,11 @@ function App() {
 
 function AuthenticatedWorkbench({
   webUser,
+  oidcProviderName,
   onWebLoggedOut,
 }: {
   webUser?: WebAuthUser
+  oidcProviderName?: string | null
   onWebLoggedOut?: () => void
 }) {
   return (
@@ -147,7 +150,12 @@ function AuthenticatedWorkbench({
               <TitleBar host={windowHost} />
               {/* Encloses the gate too: Settings → About reads the update state. */}
               <UpdaterProvider client={client}>
-                <UpdaterTitleBar client={client} webUser={webUser} onWebLoggedOut={onWebLoggedOut} />
+                <UpdaterTitleBar
+                  client={client}
+                  webUser={webUser}
+                  oidcProviderName={oidcProviderName}
+                  onWebLoggedOut={onWebLoggedOut}
+                />
                 {/* The island's shadow extends upward onto the title-bar canvas. */}
                 <div className="relative min-h-0 flex-1">
                   {/* Last resort: the title bar stays usable and the window can reload. */}
@@ -226,10 +234,12 @@ function WebComposerModalOverlay() {
 function UpdaterTitleBar({
   client,
   webUser,
+  oidcProviderName,
   onWebLoggedOut,
 }: {
   client: MailxClient
   webUser?: WebAuthUser
+  oidcProviderName?: string | null
   onWebLoggedOut?: () => void
 }) {
   const { snapshot, openDialog } = useUpdater()
@@ -239,7 +249,11 @@ function UpdaterTitleBar({
       {!webBackend && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
       <ThemeToggle client={client} />
       {webUser && onWebLoggedOut && (
-        <WebAccountButton user={webUser} onLoggedOut={onWebLoggedOut} />
+        <WebAccountButton
+          user={webUser}
+          oidcProviderName={oidcProviderName}
+          onLoggedOut={onWebLoggedOut}
+        />
       )}
     </>
   )
