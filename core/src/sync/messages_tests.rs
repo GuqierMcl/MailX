@@ -2448,6 +2448,43 @@ async fn stale_status_unseen_count_reconciles_to_zero_and_stays_zero_across_fast
             .unread_count,
         0
     );
+
+    // A full round that reconciles the same stale STATUS again must write the
+    // corrected count once and report no change: writing the STATUS number first
+    // would report a change on every round for a server that never corrects it.
+    let mut full_again = authenticate_commands();
+    full_again.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 200 FLAGS (\\Seen))\r\n{tag} OK flags\r\n".into(),
+        ),
+    ]);
+    let mut fresh = FolderMemory::new();
+    let (result, changed) = run_with(&fixture, full_again, true, &mut fresh).await;
+    result.unwrap();
+    assert!(!changed, "a repeated stale STATUS round changed nothing");
 }
 
 #[tokio::test]

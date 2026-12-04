@@ -79,14 +79,16 @@ struct MessagePlan {
 /// Starred messages outside the date window are fetched up to
 /// [`FLAGGED_WINDOW_LIMIT`], and unread messages outside the selection in
 /// user-facing folders are fetched up to [`UNSEEN_WINDOW_LIMIT`]. Existing
-/// starred or unread out-of-window cache rows refresh their flags so unstarring
-/// or reading an older message converges without treating it as deleted.
+/// starred cache rows always refresh their flags so unstarring an older message
+/// converges without treating it as deleted; cached out-of-window unread rows
+/// refresh too, but only the ones an authoritative `UID SEARCH UNSEEN` no
+/// longer reports (`None` when that search could not run, which sweeps them).
 fn plan_messages(
     cursor: &FolderSyncCursor,
     cached: &[CachedMessage],
     server_uids: &[u32],
     flagged_uids: &[u32],
-    unseen_uids: &[u32],
+    unseen_uids: Option<&[u32]>,
     pulls_unseen: bool,
 ) -> MessagePlan {
     let remote: HashSet<u32> = server_uids.iter().copied().collect();
@@ -108,6 +110,7 @@ fn plan_messages(
 
     let mut extra_unseen: Vec<u32> = if pulls_unseen {
         unseen_uids
+            .unwrap_or_default()
             .iter()
             .copied()
             .filter(|uid| !selected_ids.contains(uid))
@@ -138,6 +141,16 @@ fn plan_messages(
         .collect();
     let deleted_ids: HashSet<u32> = deleted.iter().copied().collect();
 
+    // An UNSEEN search that actually ran already names every remaining unread
+    // message, so only the cached ones it dropped can have changed. Without one
+    // (folder ineligible, or the server refused the search) the cache is the
+    // only hint and every unread row is re-checked, bounded like the fetch.
+    let still_unread: Option<HashSet<u32>> = unseen_uids.map(|uids| uids.iter().copied().collect());
+    let cached_unread: HashSet<u32> = cached
+        .iter()
+        .filter(|item| !item.is_read)
+        .map(|item| item.uid)
+        .collect();
     let mut cached_unseen_refresh: Vec<u32> = if pulls_unseen {
         cached
             .iter()
@@ -145,6 +158,9 @@ fn plan_messages(
                 !item.is_read
                     && !selected_ids.contains(&item.uid)
                     && !deleted_ids.contains(&item.uid)
+                    && still_unread
+                        .as_ref()
+                        .is_none_or(|unread| !unread.contains(&item.uid))
             })
             .map(|item| item.uid)
             .collect()
@@ -158,7 +174,14 @@ fn plan_messages(
     let mut refresh_flags: Vec<u32> = selected
         .into_iter()
         .chain(extra_flagged)
-        .chain(extra_unseen)
+        // Out-of-window unread mail the cache does not hold yet is fetched with
+        // headers above; one already cached as unread is confirmed by the search
+        // itself, so only a cached row the search contradicts needs flags.
+        .chain(
+            extra_unseen
+                .into_iter()
+                .filter(|uid| !cached_unread.contains(uid)),
+        )
         .filter(|uid| cached_ids.contains(uid) && !deleted_ids.contains(uid))
         .chain(
             cached
@@ -223,23 +246,33 @@ pub(super) async fn sync_folder(
     let started = Instant::now();
     let skip_candidate = previous.filter(|previous| can_skip(Some(previous), &status, started));
     let (id, source_id, folder) = (account_id.clone(), source.clone(), folder_id.to_owned());
-    let (counts_written, skipped) = with_store(shared, token, move |service| {
-        let skipped = if let Some(previous) = skip_candidate {
-            service
-                .sent_identity_refresh_uids(&id, &source_id, &folder, policy)?
-                .is_empty()
-                .then_some(previous)
-        } else {
-            None
+    // The fast path keeps the count it already reconciled and returns. A full
+    // round writes it once, after its own UNSEEN search has settled it: writing
+    // the STATUS number first would report a change twice on servers whose
+    // STATUS stays stale, bumping the folder revision on rounds that changed
+    // nothing.
+    let (skip_written, skipped) = with_store(shared, token, move |service| {
+        let Some(previous) = skip_candidate else {
+            return Ok((None, None));
         };
-        let unseen = skipped.map_or(status.unseen, |previous| previous.effective_unseen);
-        let rows =
-            service.update_folder_counts(&id, &source_id, &folder, unseen, status.messages)?;
-        Ok((rows, skipped))
+        if !service
+            .sent_identity_refresh_uids(&id, &source_id, &folder, policy)?
+            .is_empty()
+        {
+            return Ok((None, None));
+        }
+        let rows = service.update_folder_counts(
+            &id,
+            &source_id,
+            &folder,
+            previous.effective_unseen,
+            status.messages,
+        )?;
+        Ok((rows, Some(previous)))
     })
     .await?;
-    written(counts_written, changed)?;
     if let Some(previous) = skipped {
+        written(skip_written, changed)?;
         reconcile_cached_sent(shared, token, folder_id, changed).await?;
         memory.insert(folder_id.to_owned(), previous);
         return Ok(());
@@ -338,26 +371,24 @@ pub(super) async fn sync_folder(
         Some(uids) => u32::try_from(uids.len()).unwrap_or(status.unseen),
         None => status.unseen,
     };
-    if effective_unseen != status.unseen {
-        let (id, source_id, folder) = (
-            account_id.to_owned(),
-            source.to_owned(),
-            folder_id.to_owned(),
-        );
-        written(
-            with_store(shared, token, move |service| {
-                service.update_folder_counts(
-                    &id,
-                    &source_id,
-                    &folder,
-                    effective_unseen,
-                    status.messages,
-                )
-            })
-            .await?,
-            changed,
-        )?;
-    }
+    let (id, source_id, folder) = (
+        account_id.to_owned(),
+        source.to_owned(),
+        folder_id.to_owned(),
+    );
+    written(
+        with_store(shared, token, move |service| {
+            service.update_folder_counts(
+                &id,
+                &source_id,
+                &folder,
+                effective_unseen,
+                status.messages,
+            )
+        })
+        .await?,
+        changed,
+    )?;
     let guard = target.clone();
     let cached = with_store(shared, token, move |service| service.cached_uids(&guard)).await?;
     let plan = plan_messages(
@@ -365,7 +396,7 @@ pub(super) async fn sync_folder(
         &cached,
         &remote,
         &flagged,
-        unseen.as_deref().unwrap_or(&[]),
+        unseen.as_deref(),
         pulls_unseen,
     );
     // Commit known disappearances before any new identity can release a local
@@ -692,7 +723,7 @@ mod tests {
 
     #[test]
     fn initial_sync_uses_actual_uids_in_descending_order() {
-        let plan = plan_messages(&cursor(), &[], &[2, 98, 4, 98], &[], &[], true);
+        let plan = plan_messages(&cursor(), &[], &[2, 98, 4, 98], &[], None, true);
         assert_eq!(plan.fetch, [98, 4, 2]);
         assert!(plan.refresh_flags.is_empty());
         assert!(plan.deleted.is_empty());
@@ -704,7 +735,7 @@ mod tests {
         let mut cursor = cursor();
         cursor.highest_uid = 100;
         let cached = vec![cached(100, "2026-10-17T00:00:00.000Z", true, false)];
-        let plan = plan_messages(&cursor, &cached, &[99, 100, 101], &[], &[], true);
+        let plan = plan_messages(&cursor, &cached, &[99, 100, 101], &[], None, true);
         assert_eq!(plan.fetch, [101, 99]);
         assert_eq!(plan.refresh_flags, [100]);
     }
@@ -713,7 +744,7 @@ mod tests {
     fn capped_selection_never_implies_deletion_of_unselected_remote_mail() {
         let remote: Vec<_> = (1..=1001).collect();
         let cached = vec![cached(1, "2026-10-17T00:00:00.000Z", true, false)];
-        let plan = plan_messages(&cursor(), &cached, &remote, &[], &[], true);
+        let plan = plan_messages(&cursor(), &cached, &remote, &[], None, true);
         assert!(plan.capped);
         assert_eq!(plan.fetch.len(), WINDOW_LIMIT);
         assert_eq!(plan.fetch.first(), Some(&1001));
@@ -728,11 +759,11 @@ mod tests {
             cached(2, "2026-09-18T00:00:00.000Z", true, false),
             cached(3, "2026-10-17T00:00:00.000Z", true, false),
         ];
-        let plan = plan_messages(&cursor(), &cached, &[3], &[], &[], true);
+        let plan = plan_messages(&cursor(), &cached, &[3], &[], None, true);
         assert_eq!(plan.deleted, [2]);
         assert_eq!(plan.refresh_flags, [3]);
         assert_eq!(
-            plan_messages(&cursor(), &cached, &[], &[], &[], true).deleted,
+            plan_messages(&cursor(), &cached, &[], &[], None, true).deleted,
             [2, 3]
         );
     }
@@ -742,7 +773,7 @@ mod tests {
         // The store switches the generation and supplies no old present rows.
         let mut cursor = cursor();
         cursor.uid_validity = 43;
-        let plan = plan_messages(&cursor, &[], &[1, 2], &[], &[], true);
+        let plan = plan_messages(&cursor, &[], &[1, 2], &[], None, true);
         assert_eq!(plan.fetch, [2, 1]);
         assert!(plan.deleted.is_empty());
     }
@@ -756,7 +787,7 @@ mod tests {
         ];
         // UID 5 was unstarred remotely (no longer in flagged_uids), UID 10 is still
         // starred, UID 20 is a newly discovered historical star outside the date window.
-        let plan = plan_messages(&cursor(), &cached, &[100, 101], &[10, 20, 100], &[], true);
+        let plan = plan_messages(&cursor(), &cached, &[100, 101], &[10, 20, 100], None, true);
         assert_eq!(plan.fetch, [101, 20]);
         assert_eq!(plan.refresh_flags, [100, 10, 5]);
         assert!(
@@ -768,7 +799,7 @@ mod tests {
         // Historical stars beyond FLAGGED_WINDOW_LIMIT keep the newest ones without
         // marking the ordinary date window as capped.
         let many_flagged: Vec<u32> = (1..=(FLAGGED_WINDOW_LIMIT as u32 + 25)).collect();
-        let bounded = plan_messages(&cursor(), &[], &[10_000], &many_flagged, &[], true);
+        let bounded = plan_messages(&cursor(), &[], &[10_000], &many_flagged, None, true);
         assert_eq!(bounded.fetch.len(), 1 + FLAGGED_WINDOW_LIMIT);
         assert_eq!(bounded.fetch.first(), Some(&10_000));
         assert_eq!(bounded.fetch.last(), Some(&26));
@@ -790,13 +821,13 @@ mod tests {
         }
 
         let many_unseen: Vec<u32> = (1..=(UNSEEN_WINDOW_LIMIT as u32 + 30)).collect();
-        let eligible = plan_messages(&cursor(), &[], &[10_000], &[], &many_unseen, true);
+        let eligible = plan_messages(&cursor(), &[], &[10_000], &[], Some(&many_unseen), true);
         assert_eq!(eligible.fetch.len(), 1 + UNSEEN_WINDOW_LIMIT);
         assert_eq!(eligible.fetch.first(), Some(&10_000));
         assert_eq!(eligible.fetch.last(), Some(&31));
         assert!(!eligible.capped);
 
-        let skipped = plan_messages(&cursor(), &[], &[10_000], &[], &many_unseen, false);
+        let skipped = plan_messages(&cursor(), &[], &[10_000], &[], Some(&many_unseen), false);
         assert_eq!(skipped.fetch, [10_000]);
         assert!(!skipped.capped);
     }
@@ -815,7 +846,14 @@ mod tests {
         // Even when remote UNSEEN drops to empty (read or deleted remotely), cached
         // out-of-window unread messages stay in refresh_flags up to UNSEEN_WINDOW_LIMIT
         // and are never treated as deleted merely for being older than window_start.
-        let plan = plan_messages(&cursor(), &cached_rows, &[10_000], &[], &[9_001], true);
+        let plan = plan_messages(
+            &cursor(),
+            &cached_rows,
+            &[10_000],
+            &[],
+            Some(&[9_001]),
+            true,
+        );
         assert_eq!(plan.fetch, [10_000]);
         assert_eq!(plan.deleted, [9_500]);
         assert_eq!(plan.refresh_flags.len(), 1 + UNSEEN_WINDOW_LIMIT);
@@ -829,8 +867,26 @@ mod tests {
         assert!(!plan.refresh_flags.contains(&9_000));
         assert!(!plan.refresh_flags.contains(&9_500));
 
+        // A cached row the search still reports unread needs no flag fetch; one it
+        // dropped, and one the cache holds as read that is unread again, do.
+        let settled = vec![
+            cached(9_010, "2026-08-07T00:00:00.000Z", false, false),
+            cached(9_011, "2026-08-08T00:00:00.000Z", false, false),
+            cached(9_012, "2026-08-09T00:00:00.000Z", true, false),
+        ];
+        let narrowed = plan_messages(
+            &cursor(),
+            &settled,
+            &[10_000],
+            &[],
+            Some(&[9_010, 9_012]),
+            true,
+        );
+        assert_eq!(narrowed.refresh_flags, [9_012, 9_011]);
+        assert_eq!(narrowed.fetch, [10_000]);
+
         // Non-unread roles do not refresh cached out-of-window unread rows either.
-        let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], &[], false);
+        let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false);
         assert!(non_unread.refresh_flags.is_empty());
         assert_eq!(non_unread.deleted, [9_500]);
     }

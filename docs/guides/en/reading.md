@@ -17,9 +17,9 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 ## Unified inbox and account folders
 
 - The top of the sidebar brings together **Inbox**, **Starred**, **Drafts** and **Sent** from all your accounts, with Archive, Junk and Trash under **More**.
-- Each mailbox is listed below; expand one to browse all of its folders on the server.
+- Each mailbox is listed below; expand one to browse all of its folders on the server. An account’s unread count adds up its inbox and other ordinary folders; unread mail in Junk, Trash, Drafts and Sent is not counted, and those folders show no number either — Junk shows a dot instead when something in it is unread.
 - Want more room to read? Click the sidebar toggle in the title bar or press `Cmd/Ctrl + B` to collapse it into a narrow column of icons.
-- Each folder's first sync brings in the most recent **30 days** of mail (up to 1,000 messages). Messages you open are saved on your computer so you can read them offline later.
+- Each folder's first sync brings in the most recent **30 days** of mail (up to 1,000 messages). Unread mail older than that is brought in too (the newest 500), so an old unread message still appears in the unread view. Messages you open are saved on your computer so you can read them offline later.
 
 In the unified inbox or an account’s inbox, swipe left on a message with two fingers to archive it, or right to toggle its read status. The row shows the action as you swipe. A little sideways drift while you scroll vertically leaves the row in place, and the gesture needs a clear horizontal movement. Slide back below the threshold to cancel. You can hold the highlighted action in place and lift your fingers to apply it. Lift-to-apply works on macOS, Windows Precision Touchpads and Linux drivers that report the end of smooth scrolling. If your device reports only scroll movement, swipe to reveal the action, then click it. On Linux, a missing end signal cancels the first preview after a pause. Swipe again to reveal the button. Under **Settings → Mail → Enhancements**, you can assign either direction to read/unread, archive, delete, star, AI summary or AI translation, or turn it off. AI actions open the message in the reader. For AI translation, select **AI model** in Translation settings.
 
