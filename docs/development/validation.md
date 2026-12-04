@@ -514,9 +514,9 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 <a id="mcp-send-attachments"></a>
 <a id="28-mcp-整理工具扩展2026-11-03"></a>
 
-契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
+契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开，客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
 
-- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
+- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
 - 平台、客户端与服务商组合：逐个记录客户端名称与版本、工具与账号，Linux 单独确认。
 - 工具行为：批量操作时当前邮件视图与未读数、界面与 Agent 交错操作后的撤销、打开既有草稿与关闭窗口、服务商策略停止状态下的工具响应。
 - 服务器移动：以同账号的真实归档文件夹为目标。核对排队时 `pendingChanges` 为 true，写回后在独立客户端核对原文件夹与目标文件夹。再覆盖原位置已变更、服务器拒绝和连接断开，核对结果后再重试。

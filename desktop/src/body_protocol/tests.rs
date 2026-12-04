@@ -498,7 +498,7 @@ async fn link_get_only_requests_confirmation_and_confirmation_is_consumed_once()
 async fn edits_and_changed_link_mapping_revoke_pending_confirmations() {
     for mutation in [
         "UPDATE accounts SET revision = revision + 1",
-        "UPDATE folder_sync_cursors SET uid_validity = 18",
+        "UPDATE folder_sync_cursors SET uid_validity = 18; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE message_bodies SET links = '[\"https://example.invalid/different\"]'",
         "UPDATE message_bodies SET links = '[\"javascript:alert(1)\"]'",
@@ -510,7 +510,7 @@ async fn edits_and_changed_link_mapping_revoke_pending_confirmations() {
             .serve(&core, request(Method::GET, &link), APP_ORIGIN)
             .await;
         let event = event.and_then(ProtocolEvent::into_link).unwrap();
-        db.execute(mutation, []).unwrap();
+        db.execute_batch(mutation).unwrap();
         assert_eq!(
             protocol
                 .confirm_link(
@@ -896,7 +896,7 @@ async fn a_to_b_to_a_prepares_keep_exact_tokens_for_late_requests() {
 async fn numbered_links_recheck_identity_mapping_and_binding_before_confirmation() {
     for mutation in [
         "UPDATE accounts SET revision = revision + 1",
-        "UPDATE folder_sync_cursors SET uid_validity = 18",
+        "UPDATE folder_sync_cursors SET uid_validity = 18; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE message_bodies SET raw_sha256 = printf('%064d', 0)",
         "UPDATE message_bodies SET sanitizer_version = 0",
@@ -915,7 +915,7 @@ async fn numbered_links_recheck_identity_mapping_and_binding_before_confirmation
             .request_link(&core, ids[0].clone(), 0, token.clone())
             .await
             .unwrap();
-        db.execute(mutation, []).unwrap();
+        db.execute_batch(mutation).unwrap();
         assert!(
             protocol
                 .confirm_link(

@@ -330,34 +330,61 @@ impl Storage {
     }
 
     /// Whether the cache holds every inbox and Sent message from
-    /// `window_start_by` on. True when every account has a current inbox and
-    /// every selectable inbox and sent-role folder of the current mailbox
-    /// sources has a generation that started its window on or before
-    /// `window_start_by` (`YYYY-MM-DD`), has finished at least one uncapped
-    /// sync round and is not capped. Unlike the list's
-    /// `Coverage.headersComplete`, a round in progress does not clear it, so
-    /// the answer holds steady while folders sync.
+    /// `window_start_by` on. Only accounts that sync and backfill participate:
+    /// each needs a current inbox, and every selectable inbox and sent-role
+    /// folder of the current mailbox source needs a generation that started
+    /// its window on or before `window_start_by` (`YYYY-MM-DD`), finished at
+    /// least one uncapped sync round and is not capped. Local containers and
+    /// pull-only backends without those cursors cannot hold the answer false.
+    /// Unlike the list's `Coverage.headersComplete`, a round in progress does
+    /// not clear it, so the answer holds steady while folders sync.
     pub(crate) fn overview_history_complete(
         &self,
         window_start_by: &str,
     ) -> Result<bool, AppError> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS (SELECT 1 FROM accounts)
-               AND NOT EXISTS (
-                 SELECT 1 FROM accounts a WHERE NOT EXISTS (
-                   SELECT 1 FROM folders f WHERE f.account_id = a.id
-                     AND f.mailbox_source_id = a.mailbox_source_id
-                     AND f.selectable = 1 AND f.role = 'inbox'))
-               AND NOT EXISTS (
-                 SELECT 1 FROM folders f
-                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-                 LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-                 WHERE f.selectable = 1 AND f.role IN ('inbox', 'sent')
-                   AND (c.folder_id IS NULL OR c.history_complete = 0 OR c.window_capped = 1
-                        OR c.window_start > ?1))",
-            [window_start_by],
-            |row| row.get(0),
-        )?)
+        let account_ids = self.account_ids()?;
+        if account_ids.is_empty() {
+            return Ok(false);
+        }
+        for account_id in account_ids {
+            let capabilities = self.account_capabilities(&account_id)?;
+            // Backends that never sync or backfill (local containers, and POP3
+            // for history) have no remote inbox or cursor to wait for. They
+            // must not hold the global answer at false.
+            if !capabilities.supports_sync || !capabilities.supports_backfill {
+                continue;
+            }
+            let source: String = self.db.query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [&account_id],
+                |row| row.get(0),
+            )?;
+            let has_inbox: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM folders f
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
+                   AND f.selectable = 1 AND f.role = 'inbox')",
+                params![account_id, source],
+                |row| row.get(0),
+            )?;
+            if !has_inbox {
+                return Ok(false);
+            }
+            let incomplete: bool = self.db.query_row(
+                "SELECT EXISTS(
+                   SELECT 1 FROM folders f
+                   LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
+                   WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
+                     AND f.selectable = 1 AND f.role IN ('inbox', 'sent')
+                     AND (c.folder_id IS NULL OR c.history_complete = 0 OR c.window_capped = 1
+                          OR c.window_start > ?3))",
+                params![account_id, source, window_start_by],
+                |row| row.get(0),
+            )?;
+            if incomplete {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Inbox mail received in `[from, to)` per sender, locally archived mail

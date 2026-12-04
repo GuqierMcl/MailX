@@ -143,11 +143,11 @@ async fn only_current_unread_recent_inbox_candidates_are_fetched() {
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE folders SET role = 'sent'",
         "UPDATE accounts SET mailbox_source_id = 'different-source'",
-        "UPDATE folder_sync_cursors SET uid_validity = 8",
+        "UPDATE folder_sync_cursors SET uid_validity = 8; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET size = 1048577",
     ] {
         let mut f = fixture(false);
-        f.db.execute(update, []).unwrap();
+        f.db.execute_batch(update).unwrap();
         assert!(
             f.core
                 .notification_verification_code(f.id.clone())
@@ -499,12 +499,12 @@ async fn stale_identity_unknown_capability_and_deleted_mail_never_invoke_clipboa
     for update in [
         "UPDATE accounts SET revision = revision + 1",
         "UPDATE accounts SET mailbox_source_id = 'changed-source'",
-        "UPDATE folder_sync_cursors SET uid_validity = 8",
+        "UPDATE folder_sync_cursors SET uid_validity = 8; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
     ] {
         let f = fixture(true);
         let status = recognize(&f).await;
-        f.db.execute(update, []).unwrap();
+        f.db.execute_batch(update).unwrap();
         assert!(
             f.core
                 .copy_verification_code(

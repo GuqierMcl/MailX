@@ -270,7 +270,6 @@ pub(super) fn reconcile_sent_copies(
                JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                  AND f.mailbox_source_id = m.mailbox_source_id
-               JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
                WHERE m.account_id = o.account_id AND (?3 IS NULL OR m.folder_id = ?3)
                  AND f.selectable = 1 AND f.role NOT IN ('junk','trash')
                  AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id

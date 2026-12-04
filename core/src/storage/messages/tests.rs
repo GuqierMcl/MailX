@@ -337,13 +337,13 @@ fn ready_body_cache_does_not_bypass_current_message_visibility() {
     for change in [
         "UPDATE accounts SET mailbox_source_id = 'new-source'",
         "UPDATE folders SET selectable = 0",
-        "UPDATE folder_sync_cursors SET uid_validity = 11",
+        "UPDATE folder_sync_cursors SET uid_validity = 11; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE messages SET remote_state = 'stale'",
     ] {
         let mut f = setup();
         let id = cache_body_for_query(&mut f);
-        f.db.execute(change, []).unwrap();
+        f.db.execute_batch(change).unwrap();
         assert_eq!(
             f.service.get_email(&id).unwrap_err().code,
             ErrorCode::NotFound,

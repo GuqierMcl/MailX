@@ -36,7 +36,6 @@ fn inbox_key(
          JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
               AND f.mailbox_source_id = m.mailbox_source_id
-         JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
          WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
            AND f.role = 'inbox'
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -124,7 +123,6 @@ fn collect_effects(
     let predicate = "FROM messages m
         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-        JOIN folder_sync_cursors c ON c.folder_id = m.folder_id AND c.uid_validity = m.uid_validity
         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
           AND CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END = ?3
           AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'

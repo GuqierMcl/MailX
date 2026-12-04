@@ -114,6 +114,27 @@ impl AccountService {
         self.storage.account_address(id)
     }
 
+    pub(crate) fn account_capabilities(
+        &self,
+        id: &str,
+    ) -> Result<backend::BackendCapabilities, AppError> {
+        self.storage.account_capabilities(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_backend(&mut self, id: &str, backend: backend::MailBackend) {
+        self.storage.set_test_backend(id, backend);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_capabilities(
+        &mut self,
+        id: &str,
+        capabilities: backend::BackendCapabilities,
+    ) {
+        self.storage.set_test_capabilities(id, capabilities);
+    }
+
     pub fn get(&self, id: &str) -> Result<Account, AppError> {
         validate_uuid(id, "accountId")?;
         let snapshot = self.storage.load(id)?;

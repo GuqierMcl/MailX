@@ -25,14 +25,16 @@ pub(crate) enum McpAgentId {
     Codex,
     Cursor,
     OpenCode,
+    Hermes,
     Trae,
     DeepseekHarness,
 }
-const AGENTS: [McpAgentId; 6] = [
+const AGENTS: [McpAgentId; 7] = [
     McpAgentId::ClaudeCode,
     McpAgentId::Codex,
     McpAgentId::Cursor,
     McpAgentId::OpenCode,
+    McpAgentId::Hermes,
     McpAgentId::Trae,
     McpAgentId::DeepseekHarness,
 ];
@@ -63,6 +65,71 @@ struct Locations {
     home: PathBuf,
     codex: PathBuf,
     opencode: PathBuf,
+    hermes: Result<PathBuf, ()>,
+}
+
+fn resolve_hermes_path(
+    home: &std::path::Path,
+    windows: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, ()> {
+    for key in [
+        "HERMES_PROFILE",
+        "HERMES_CONFIG",
+        "HERMES_CONFIG_PATH",
+        "HERMES_DATA_DIR_SUFFIX",
+    ] {
+        if env(key).is_some_and(|v| !v.is_empty()) {
+            return Err(());
+        }
+    }
+    if env("HERMES_IGNORE_USER_CONFIG").is_some_and(|v| v == "1") {
+        return Err(());
+    }
+    if let Some(backend) = env("HERMES_CONFIG_BACKEND").filter(|v| !v.is_empty())
+        && backend != "file"
+    {
+        return Err(());
+    }
+    if let Some(custom) = env("HERMES_HOME") {
+        let text = custom.to_string_lossy();
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            if trimmed != text || trimmed.contains('$') || trimmed.contains('%') {
+                return Err(());
+            }
+            let dir = PathBuf::from(custom);
+            if !dir.is_absolute() {
+                return Err(());
+            }
+            return Ok(dir.join("config.yaml"));
+        }
+    }
+    let dir = if windows {
+        match env("LOCALAPPDATA") {
+            Some(local_appdata) if !local_appdata.to_string_lossy().trim().is_empty() => {
+                let text = local_appdata.to_string_lossy();
+                if text.trim() != text {
+                    return Err(());
+                }
+                let base = PathBuf::from(local_appdata);
+                if !base.is_absolute() {
+                    return Err(());
+                }
+                base.join("hermes")
+            }
+            _ => home.join("AppData").join("Local").join("hermes"),
+        }
+    } else {
+        home.join(".hermes")
+    };
+    if let Some(active) = config_edit::read(&dir.join("active_profile"))? {
+        let active = active.trim();
+        if !active.is_empty() && active != "default" {
+            return Err(());
+        }
+    }
+    Ok(dir.join("config.yaml"))
 }
 impl Locations {
     fn current() -> Result<Self, ()> {
@@ -78,10 +145,12 @@ impl Locations {
         if !codex.is_absolute() || !config.is_absolute() {
             return Err(());
         }
+        let hermes = resolve_hermes_path(&home, cfg!(windows), |key| std::env::var_os(key));
         Ok(Self {
             home,
             codex,
             opencode: config.join("opencode"),
+            hermes,
         })
     }
     fn path(&self, id: McpAgentId) -> Result<Option<PathBuf>, ()> {
@@ -104,9 +173,14 @@ impl Locations {
                 }
                 Some(if json.exists() { json } else { jsonc })
             }
+            McpAgentId::Hermes => Some(self.hermes.clone()?),
             _ => None,
         })
     }
+}
+
+fn hermes_interpolates(config: &McpClientConfig) -> bool {
+    config.command.contains("${") || config.args.iter().any(|arg| arg.contains("${"))
 }
 
 fn entry(config: &McpClientConfig, id: McpAgentId) -> Value {
@@ -143,10 +217,10 @@ fn json_path(id: McpAgentId, text: &str) -> Result<Vec<&'static str>, ()> {
 }
 
 fn current_entry(id: McpAgentId, text: &str) -> Result<Option<Value>, ()> {
-    if id == McpAgentId::Codex {
-        config_edit::toml_entry(text)
-    } else {
-        config_edit::json_entry(text, &json_path(id, text)?)
+    match id {
+        McpAgentId::Codex => config_edit::toml_entry(text),
+        McpAgentId::Hermes => config_edit::yaml_entry(text),
+        _ => config_edit::json_entry(text, &json_path(id, text)?),
     }
 }
 
@@ -184,6 +258,9 @@ fn snippet(id: McpAgentId, config: &McpClientConfig, text: Option<&str>) -> Stri
     let value = entry(config, id);
     if id == McpAgentId::Codex {
         return config_edit::edit_toml("", Some(&value)).unwrap_or_default();
+    }
+    if id == McpAgentId::Hermes {
+        return config_edit::edit_yaml("", Some(&value)).unwrap_or_default();
     }
     if id == McpAgentId::DeepseekHarness {
         // A dedicated overlay, documented by the official MCP client example.
@@ -231,6 +308,11 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
             "config",
             "https://opencode.ai/docs/mcp-servers/",
         ),
+        McpAgentId::Hermes => (
+            "Hermes",
+            "config",
+            "https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp",
+        ),
         McpAgentId::Trae => (
             "Trae",
             "deeplink",
@@ -249,6 +331,8 @@ fn describe(id: McpAgentId, config: &McpClientConfig, locations: Option<&Locatio
         .and_then(|p| p.as_ref().map_or(Ok(None), |p| config_edit::read(p)));
     let configuration = if method == "manual" {
         "manual"
+    } else if id == McpAgentId::Hermes && hermes_interpolates(config) {
+        "unavailable"
     } else if method == "deeplink" && id == McpAgentId::Trae {
         "missing"
     } else {
@@ -309,11 +393,18 @@ fn modify(
     remove: bool,
 ) -> Result<&'static str, ()> {
     let _guard = CONFIG_WRITE.lock().map_err(|_| ())?;
+    if id == McpAgentId::Hermes && hermes_interpolates(config) {
+        return Ok("unavailable");
+    }
     let Some(path) = locations.path(id)? else {
         return Ok("unavailable");
     };
     let before = config_edit::read(&path)?;
-    let empty = if id == McpAgentId::Codex { "" } else { "{}\n" };
+    let empty = if matches!(id, McpAgentId::Codex | McpAgentId::Hermes) {
+        ""
+    } else {
+        "{}\n"
+    };
     let text = before.as_deref().unwrap_or(empty);
     let current = current_entry(id, text)?;
     let mut expected = entry(config, id);
@@ -351,10 +442,10 @@ fn modify(
         }
     }
     let new_entry = (!remove).then_some(&expected);
-    let after = if id == McpAgentId::Codex {
-        config_edit::edit_toml(text, new_entry)?
-    } else {
-        config_edit::edit_json(text, &json_path(id, text)?, new_entry)?
+    let after = match id {
+        McpAgentId::Codex => config_edit::edit_toml(text, new_entry)?,
+        McpAgentId::Hermes => config_edit::edit_yaml(text, new_entry)?,
+        _ => config_edit::edit_json(text, &json_path(id, text)?, new_entry)?,
     };
     config_edit::write(&path, before.as_deref(), &after)?;
     Ok(if remove { "removed" } else { "configured" })
@@ -527,6 +618,7 @@ mod tests {
             home: home.into(),
             codex: home.join(".codex"),
             opencode: home.join(".config/opencode"),
+            hermes: Ok(home.join(".hermes/config.yaml")),
         }
     }
     #[test]
@@ -701,5 +793,132 @@ mod tests {
             snippet(McpAgentId::DeepseekHarness, &config(), None)
                 .contains("@deepseek-ai/dsh-mcp-client")
         );
+    }
+    #[test]
+    fn hermes_preserves_siblings_repairs_conflicts_and_checks_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = locations(dir.path());
+        let path = locations.path(McpAgentId::Hermes).unwrap().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = "# keep me\nmodel: anthropic/claude-sonnet-4\nmcp_servers:\n  # keep comment\n  other:\n    command: npx\n    args: [\"-y\", \"other\"]\n";
+        std::fs::write(&path, initial).unwrap();
+        assert_eq!(
+            modify(McpAgentId::Hermes, &config(), &locations, false, false),
+            Ok("configured")
+        );
+        let added = std::fs::read_to_string(&path).unwrap();
+        assert!(added.contains("# keep me"));
+        assert!(added.contains("# keep comment"));
+        assert_eq!(
+            describe(McpAgentId::Hermes, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+        assert_eq!(
+            modify(McpAgentId::Hermes, &config(), &locations, false, false),
+            Ok("unchanged")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), added);
+        assert_eq!(
+            modify(McpAgentId::Hermes, &config(), &locations, false, true),
+            Ok("removed")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+
+        std::fs::write(
+            &path,
+            "mcp_servers:\n  mailx:\n    url: \"https://old.example/mcp\"\n    ssl_verify: false\n    enabled: false\n    timeout: 180\n    tools:\n      exclude: [mailx_outbox_send]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            describe(McpAgentId::Hermes, &config(), Some(&locations)).configuration,
+            "conflict"
+        );
+        assert_eq!(
+            modify(McpAgentId::Hermes, &config(), &locations, false, false),
+            Ok("conflict")
+        );
+        assert_eq!(
+            modify(McpAgentId::Hermes, &config(), &locations, true, false),
+            Ok("configured")
+        );
+        let repaired = std::fs::read_to_string(&path).unwrap();
+        assert!(!repaired.contains("url:"));
+        assert!(!repaired.contains("ssl_verify"));
+        assert!(repaired.contains("enabled: true"));
+        assert!(repaired.contains("timeout: 180"));
+        assert!(repaired.contains("mailx_outbox_send"));
+        assert_eq!(
+            describe(McpAgentId::Hermes, &config(), Some(&locations)).configuration,
+            "configured"
+        );
+
+        let mut interpolated = config();
+        interpolated.args[1] = "/data/${HOME}/mcp.json".into();
+        let unavailable = describe(McpAgentId::Hermes, &interpolated, Some(&locations));
+        assert_eq!(unavailable.configuration, "unavailable");
+        assert!(!unavailable.available);
+        assert_eq!(
+            modify(McpAgentId::Hermes, &interpolated, &locations, true, false),
+            Ok("unavailable")
+        );
+    }
+    #[test]
+    fn hermes_path_respects_platform_defaults_overrides_and_active_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert_eq!(
+            resolve_hermes_path(home, false, |_| None),
+            Ok(home.join(".hermes/config.yaml"))
+        );
+        assert_eq!(
+            resolve_hermes_path(home, true, |_| None),
+            Ok(home.join("AppData/Local/hermes/config.yaml"))
+        );
+        let local_app = home.join("CustomLocal");
+        assert_eq!(
+            resolve_hermes_path(home, true, |key| {
+                (key == "LOCALAPPDATA").then(|| local_app.as_os_str().to_owned())
+            }),
+            Ok(local_app.join("hermes/config.yaml"))
+        );
+        let custom_home = home.join("custom-hermes");
+        assert_eq!(
+            resolve_hermes_path(home, false, |key| {
+                (key == "HERMES_HOME").then(|| custom_home.as_os_str().to_owned())
+            }),
+            Ok(custom_home.join("config.yaml"))
+        );
+        assert!(
+            resolve_hermes_path(home, false, |key| {
+                (key == "HERMES_HOME").then(|| "relative/hermes".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_hermes_path(home, false, |key| {
+                (key == "HERMES_PROFILE").then(|| "work".into())
+            })
+            .is_err()
+        );
+        assert!(
+            resolve_hermes_path(home, false, |key| {
+                (key == "HERMES_CONFIG_BACKEND").then(|| "remote".into())
+            })
+            .is_err()
+        );
+        assert_eq!(
+            resolve_hermes_path(home, false, |key| {
+                (key == "HERMES_CONFIG_BACKEND").then(|| "file".into())
+            }),
+            Ok(home.join(".hermes/config.yaml"))
+        );
+        std::fs::create_dir_all(home.join(".hermes")).unwrap();
+        std::fs::write(home.join(".hermes/active_profile"), "default\n").unwrap();
+        assert_eq!(
+            resolve_hermes_path(home, false, |_| None),
+            Ok(home.join(".hermes/config.yaml"))
+        );
+        std::fs::write(home.join(".hermes/active_profile"), "work\n").unwrap();
+        assert!(resolve_hermes_path(home, false, |_| None).is_err());
     }
 }

@@ -98,14 +98,14 @@ async fn old_bindings_fail_after_every_visibility_or_account_identity_change() {
         "UPDATE accounts SET revision = revision + 1",
         "UPDATE accounts SET mailbox_source_id = 'changed-source'",
         "UPDATE folders SET selectable = 0",
-        "UPDATE folder_sync_cursors SET uid_validity = 18",
+        "UPDATE folder_sync_cursors SET uid_validity = 18; UPDATE messages SET remote_state = 'stale'",
         "UPDATE messages SET remote_state = 'deleted'",
         "UPDATE messages SET remote_state = 'stale'",
     ] {
         let (raw, _image) = synthetic_mail([10, 20, 30], "bound", "logo");
         let (_directory, core, ids, db) = fixture(&[&raw]);
         let document = core.body_document(ids[0].clone()).await.unwrap();
-        db.execute(mutation, []).unwrap();
+        db.execute_batch(mutation).unwrap();
         assert_missing(core.body_document_bound(document.binding.clone()).await);
         assert_missing(
             core.body_links(ids[0].clone(), Some(document.binding.clone()))

@@ -11,7 +11,6 @@ export const TEMPORARY_MAIL_BACKEND_ALLOWLIST = new Set([
   "core/src/accounts/alias_smtp.rs",
   "core/src/storage/alias_smtp.rs",
   "core/src/storage/mod.rs",
-  "core/src/storage/moves.rs",
   "core/src/storage/outbox.rs",
 ]);
 

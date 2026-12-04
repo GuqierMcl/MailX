@@ -346,35 +346,55 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     let service_for_read = service.clone();
     let prepared = tokio::task::spawn_blocking(move || {
         let mut service = crate::accounts::lock_service(&service_for_read);
-        let changes: Vec<PendingChange> = service
-            .pending_flag_changes(&id, BATCH)?
-            .into_iter()
-            .filter(|change| change.attempts < crate::storage::MAX_FLAG_ATTEMPTS)
-            .collect();
-        let (moves, moves_given_back) = service.claim_due_moves(&id, Utc::now())?;
-        let (deletions, given_back) = service.claim_due_deletions(&id, Utc::now())?;
-        let plan = (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()).then(|| {
-            match service.ews_plan(&id)? {
-                Some(plan) => Ok(WritePlan::Ews(plan)),
-                None => service.sync_plan(&id).map(WritePlan::Imap),
-            }
+        // Local-only backends never build an IMAP/EWS plan; consume their due
+        // deletion queue here, before any server claim can abandon a
+        // cursorless row.
+        let now = Utc::now();
+        let capabilities = service.account_capabilities(&id)?;
+        let local = service.execute_local_deletions(&id, now)?;
+        let changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
+            service
+                .pending_flag_changes(&id, BATCH)?
+                .into_iter()
+                .filter(|change| change.attempts < crate::storage::MAX_FLAG_ATTEMPTS)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (moves, moves_given_back) = if capabilities.supports_sync {
+            service.claim_due_moves(&id, now)?
+        } else {
+            (Vec::new(), 0)
+        };
+        let (deletions, given_back) = if capabilities.supports_server_delete {
+            service.claim_due_deletions(&id, now)?
+        } else {
+            (Vec::new(), 0)
+        };
+        let plan = (capabilities.supports_sync
+            && (!changes.is_empty() || !deletions.is_empty() || !moves.is_empty()))
+        .then(|| match service.ews_plan(&id)? {
+            Some(plan) => Ok(WritePlan::Ews(plan)),
+            None => service.sync_plan(&id).map(WritePlan::Imap),
         });
         Ok::<_, AppError>((
             changes,
             (moves, moves_given_back),
             deletions,
             given_back,
+            local,
             plan,
         ))
     })
     .await;
-    let (changes, (moves, moves_given_back), deletions, given_back, plan) = match prepared {
+    let (changes, (moves, moves_given_back), deletions, given_back, local, plan) = match prepared {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(error)) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked,
         _ => return RoundEnd::Retry(WriteBackReport::default()),
     };
     let mut report = WriteBackReport {
-        deletions_given_back: given_back as usize,
+        deleted: (local.deleted + local.moved_to_trash) as usize,
+        deletions_given_back: given_back as usize + local.abandoned as usize,
         moves_given_back: moves_given_back as usize,
         ..WriteBackReport::default()
     };
@@ -433,7 +453,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
             report.sent = flags.sent;
             report.local_only_stars = flags.local_only_stars;
             report.waiting = flags.waiting + deleted.waiting + moved.waiting;
-            report.deleted = deleted.deleted;
+            report.deleted += deleted.deleted;
             report.deletions_given_back += deleted.deletions_given_back;
             report.moved = moved.moved;
             report.moves_given_back += moved.given_back;
