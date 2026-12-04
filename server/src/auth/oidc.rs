@@ -3,8 +3,10 @@
 //! Supports Discovery (`/.well-known/openid-configuration`), dynamic JWKS caching & refresh
 //! on key rotation, Authorization Code + mandatory PKCE `S256`, `RS256` & `EdDSA` ID token
 //! verification via `ring`, strict `iss`/`aud`/`exp`/`iat`/`nonce` checks, optional
-//! `userinfo_endpoint` claim enrichment, and `MAILX_OIDC_ALLOWED_SUBS`.
+//! `userinfo_endpoint` claim enrichment, OAuth Bearer Access Token verification via
+//! UserInfo or JWKS, and `MAILX_OIDC_ALLOWED_SUBS`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +35,9 @@ const DISCOVERY_TTL: Duration = Duration::from_secs(600);
 const JWKS_TTL: Duration = Duration::from_secs(300);
 const CLOCK_SKEW_SECS: i64 = 60;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const BEARER_CACHE_TTL: Duration = Duration::from_secs(60);
+const BEARER_CACHE_MAX_ENTRIES: usize = 1024;
+const MAX_BEARER_TOKEN_BYTES: usize = 8192;
 
 type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
@@ -135,6 +140,23 @@ struct UserInfoClaims {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+struct BearerJwtClaims {
+    iss: String,
+    sub: String,
+    aud: JwtAudience,
+    exp: i64,
+    iat: i64,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Clone, Debug)]
 pub struct VerifiedOidcIdentity {
     pub subject: String,
@@ -142,6 +164,25 @@ pub struct VerifiedOidcIdentity {
     pub display_name: String,
     pub role: String,
     pub return_to: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct VerifiedBearerIdentity {
+    pub subject: String,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BearerVerifyError {
+    Unauthorized(String),
+    UpstreamUnavailable(String),
+}
+
+struct CachedBearerIdentity {
+    identity: VerifiedBearerIdentity,
+    expires_at: Instant,
 }
 
 struct CachedDiscovery {
@@ -159,6 +200,7 @@ pub struct OidcAuthProvider {
     http: HttpClient,
     discovery: RwLock<Option<CachedDiscovery>>,
     jwks: RwLock<Option<CachedJwks>>,
+    bearer_cache: RwLock<HashMap<String, CachedBearerIdentity>>,
 }
 
 impl OidcAuthProvider {
@@ -184,7 +226,223 @@ impl OidcAuthProvider {
             http,
             discovery: RwLock::new(None),
             jwks: RwLock::new(None),
+            bearer_cache: RwLock::new(HashMap::new()),
         })
+    }
+
+    pub async fn verify_bearer_access_token(
+        &self,
+        raw_token: &str,
+        expected_resource: &str,
+    ) -> Result<VerifiedBearerIdentity, BearerVerifyError> {
+        let token = raw_token.trim();
+        if token.is_empty()
+            || token.len() > MAX_BEARER_TOKEN_BYTES
+            || token.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(BearerVerifyError::Unauthorized(
+                "Invalid OAuth access token".to_owned(),
+            ));
+        }
+
+        let cache_key = crate::auth::sha256_hex(token);
+        let now = Instant::now();
+        if let Some(identity) = self
+            .bearer_cache
+            .read()
+            .await
+            .get(&cache_key)
+            .filter(|entry| entry.expires_at > now)
+            .map(|entry| entry.identity.clone())
+        {
+            return Ok(identity);
+        }
+
+        let discovery = self
+            .get_discovery(false)
+            .await
+            .map_err(BearerVerifyError::UpstreamUnavailable)?;
+
+        let (identity, cache_ttl) = if let Some(userinfo_url) = discovery.userinfo_endpoint {
+            let (status, bytes) = self
+                .fetch_userinfo_status(&userinfo_url, token)
+                .await
+                .map_err(BearerVerifyError::UpstreamUnavailable)?;
+            match status {
+                StatusCode::OK => {
+                    let uinfo: UserInfoClaims = serde_json::from_slice(&bytes).map_err(|e| {
+                        BearerVerifyError::UpstreamUnavailable(format!("parse OIDC userinfo: {e}"))
+                    })?;
+                    let subject = uinfo.sub.trim();
+                    if subject.is_empty() {
+                        return Err(BearerVerifyError::Unauthorized(
+                            "OIDC userinfo subject is empty".to_owned(),
+                        ));
+                    }
+                    if !self.config.allowed_subs.is_empty()
+                        && !self.config.allowed_subs.contains(subject)
+                    {
+                        return Err(BearerVerifyError::Unauthorized(
+                            "subject is not in MAILX_OIDC_ALLOWED_SUBS".to_owned(),
+                        ));
+                    }
+                    let display_name = uinfo.name.or(uinfo.preferred_username).unwrap_or_default();
+                    let role = extract_role_claim(&uinfo.extra, self.config.role_claim.as_deref())
+                        .unwrap_or_else(|| "user".to_owned());
+                    (
+                        VerifiedBearerIdentity {
+                            subject: subject.to_owned(),
+                            email: uinfo.email.unwrap_or_default(),
+                            display_name,
+                            role,
+                        },
+                        BEARER_CACHE_TTL,
+                    )
+                }
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    return Err(BearerVerifyError::Unauthorized(
+                        "OIDC userinfo rejected the access token".to_owned(),
+                    ));
+                }
+                other => {
+                    return Err(BearerVerifyError::UpstreamUnavailable(format!(
+                        "OIDC userinfo returned HTTP {}",
+                        other.as_u16()
+                    )));
+                }
+            }
+        } else {
+            self.verify_bearer_jwt(token, expected_resource, &discovery)
+                .await?
+        };
+
+        self.cache_bearer_identity(cache_key, identity.clone(), cache_ttl);
+        Ok(identity)
+    }
+
+    fn cache_bearer_identity(
+        &self,
+        cache_key: String,
+        identity: VerifiedBearerIdentity,
+        cache_ttl: Duration,
+    ) {
+        if cache_ttl.is_zero() {
+            return;
+        }
+        let Ok(mut cache) = self.bearer_cache.try_write() else {
+            return;
+        };
+        let now = Instant::now();
+        cache.retain(|_, entry| entry.expires_at > now);
+        if cache.len() >= BEARER_CACHE_MAX_ENTRIES
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            cache_key,
+            CachedBearerIdentity {
+                identity,
+                expires_at: now + cache_ttl.min(BEARER_CACHE_TTL),
+            },
+        );
+    }
+
+    async fn verify_bearer_jwt(
+        &self,
+        raw_jwt: &str,
+        expected_resource: &str,
+        discovery: &DiscoveryDoc,
+    ) -> Result<(VerifiedBearerIdentity, Duration), BearerVerifyError> {
+        let parts: Vec<&str> = raw_jwt.split('.').collect();
+        if parts.len() != 3 {
+            return Err(BearerVerifyError::Unauthorized(
+                "malformed JWT access token".to_owned(),
+            ));
+        }
+        let header_bytes = decode_b64url(parts[0]).map_err(BearerVerifyError::Unauthorized)?;
+        let payload_bytes = decode_b64url(parts[1]).map_err(BearerVerifyError::Unauthorized)?;
+        let sig_bytes = decode_b64url(parts[2]).map_err(BearerVerifyError::Unauthorized)?;
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        let header: JwtHeader = serde_json::from_slice(&header_bytes)
+            .map_err(|e| BearerVerifyError::Unauthorized(format!("parse JWT header: {e}")))?;
+        if !matches!(header.alg.as_str(), "RS256" | "EdDSA") {
+            return Err(BearerVerifyError::Unauthorized(format!(
+                "unsupported access token alg '{}'",
+                header.alg
+            )));
+        }
+
+        let keys = self
+            .get_jwks(&discovery.jwks_uri, false)
+            .await
+            .map_err(BearerVerifyError::UpstreamUnavailable)?;
+        if verify_jwt_with_keys(&header, signing_input.as_bytes(), &sig_bytes, &keys).is_err() {
+            let refreshed = self
+                .get_jwks(&discovery.jwks_uri, true)
+                .await
+                .map_err(BearerVerifyError::UpstreamUnavailable)?;
+            verify_jwt_with_keys(&header, signing_input.as_bytes(), &sig_bytes, &refreshed)
+                .map_err(BearerVerifyError::Unauthorized)?;
+        }
+
+        let claims: BearerJwtClaims = serde_json::from_slice(&payload_bytes).map_err(|e| {
+            BearerVerifyError::Unauthorized(format!("parse JWT access token claims: {e}"))
+        })?;
+        if claims.iss.trim().trim_end_matches('/') != self.config.issuer {
+            return Err(BearerVerifyError::Unauthorized(
+                "access token issuer mismatch".to_owned(),
+            ));
+        }
+        let now = Utc::now().timestamp();
+        if claims.exp.saturating_add(CLOCK_SKEW_SECS) <= now {
+            return Err(BearerVerifyError::Unauthorized(
+                "access token has expired".to_owned(),
+            ));
+        }
+        if claims.iat.saturating_sub(CLOCK_SKEW_SECS) > now {
+            return Err(BearerVerifyError::Unauthorized(
+                "access token iat is in the future".to_owned(),
+            ));
+        }
+        let subject = claims.sub.trim();
+        if subject.is_empty() {
+            return Err(BearerVerifyError::Unauthorized(
+                "access token sub is empty".to_owned(),
+            ));
+        }
+        if !self.config.allowed_subs.is_empty() && !self.config.allowed_subs.contains(subject) {
+            return Err(BearerVerifyError::Unauthorized(
+                "subject is not in MAILX_OIDC_ALLOWED_SUBS".to_owned(),
+            ));
+        }
+        let expected_origin = expected_resource.trim_end_matches("/mcp");
+        if !claims.aud.contains(expected_resource)
+            && !claims.aud.contains(expected_origin)
+            && !claims.aud.contains(&self.config.client_id)
+        {
+            return Err(BearerVerifyError::Unauthorized(
+                "access token audience mismatch".to_owned(),
+            ));
+        }
+        let remaining = (claims.exp - now).max(0) as u64;
+        let identity = VerifiedBearerIdentity {
+            subject: subject.to_owned(),
+            email: claims.email.unwrap_or_default(),
+            display_name: claims
+                .name
+                .or(claims.preferred_username)
+                .unwrap_or_default(),
+            role: extract_role_claim(&claims.extra, self.config.role_claim.as_deref())
+                .unwrap_or_else(|| "user".to_owned()),
+        };
+        Ok((
+            identity,
+            Duration::from_secs(remaining).min(BEARER_CACHE_TTL),
+        ))
     }
 
     pub async fn begin_login(
@@ -397,6 +655,16 @@ impl OidcAuthProvider {
         serde_json::from_slice(&bytes).map_err(|e| format!("parse OIDC userinfo: {e}"))
     }
 
+    async fn fetch_userinfo_status(
+        &self,
+        userinfo_endpoint: &str,
+        access_token: &str,
+    ) -> Result<(StatusCode, Bytes), String> {
+        self.ensure_url_scheme_allowed(userinfo_endpoint)?;
+        self.http_get_status(userinfo_endpoint, Some(access_token))
+            .await
+    }
+
     async fn verify_id_token(
         &self,
         raw_jwt: &str,
@@ -464,6 +732,18 @@ impl OidcAuthProvider {
     }
 
     async fn http_get(&self, url: &str, bearer: Option<&str>) -> Result<Bytes, String> {
+        let (status, bytes) = self.http_get_status(url, bearer).await?;
+        if status != StatusCode::OK {
+            return Err(format!("GET {url} returned HTTP {}", status.as_u16()));
+        }
+        Ok(bytes)
+    }
+
+    async fn http_get_status(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+    ) -> Result<(StatusCode, Bytes), String> {
         let mut builder = Request::builder()
             .method(Method::GET)
             .uri(url)
@@ -474,11 +754,7 @@ impl OidcAuthProvider {
         let req = builder
             .body(Full::new(Bytes::new()))
             .map_err(|e| format!("build GET request: {e}"))?;
-        let (status, bytes) = self.send_request(req).await?;
-        if status != StatusCode::OK {
-            return Err(format!("GET {url} returned HTTP {}", status.as_u16()));
-        }
-        Ok(bytes)
+        self.send_request(req).await
     }
 
     async fn send_request(&self, req: Request<Full<Bytes>>) -> Result<(StatusCode, Bytes), String> {

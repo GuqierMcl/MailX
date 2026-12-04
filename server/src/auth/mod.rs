@@ -426,6 +426,23 @@ impl AuthStore {
         role: &str,
         previous_cookie: Option<&str>,
     ) -> Result<CreatedSession, AuthError> {
+        let user_id =
+            self.resolve_or_provision_oidc_user(subject, email, display_name, role, true)?;
+
+        if let Some(prev) = previous_cookie {
+            let _ = self.revoke_session_cookie(prev);
+        }
+        self.issue_session(&user_id, "oidc")
+    }
+
+    pub fn resolve_or_provision_oidc_user(
+        &self,
+        subject: &str,
+        email: &str,
+        display_name: &str,
+        role: &str,
+        record_login_audit: bool,
+    ) -> Result<String, AuthError> {
         let sub = subject.trim();
         if sub.is_empty() || sub.len() > 256 {
             return Err(AuthError::Validation("invalid OIDC subject".to_owned()));
@@ -449,36 +466,52 @@ impl AuthStore {
                 .transaction()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-            let existing: Option<(String, String)> = tx
+            let existing: Option<(String, String, String, String, String)> = tx
                 .query_row(
-                    "SELECT ai.user_id, u.status
+                    "SELECT ai.user_id, u.status, u.email, u.display_name, u.role
                      FROM auth_identities ai
                      JOIN users u ON u.id = ai.user_id
                      WHERE ai.provider = 'oidc' AND ai.subject = ?1",
                     params![sub],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
 
+            let mut provisioned = false;
             let resolved_user_id = match existing {
-                Some((uid, status)) => {
+                Some((uid, status, stored_email, stored_name, stored_role)) => {
                     if status != "active" {
                         return Err(AuthError::AccountDisabled);
                     }
-                    tx.execute(
-                        "UPDATE users SET email = ?1, display_name = ?2, role = ?3, updated_at = ?4 WHERE id = ?5",
-                        params![clean_email, clean_name, clean_role, now, uid],
-                    )
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    tx.execute(
-                        "UPDATE auth_identities SET email = ?1, updated_at = ?2 WHERE provider = 'oidc' AND subject = ?3",
-                        params![clean_email, now, sub],
-                    )
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
+                    if stored_email != clean_email
+                        || stored_name != clean_name
+                        || stored_role != clean_role
+                    {
+                        tx.execute(
+                            "UPDATE users SET email = ?1, display_name = ?2, role = ?3, updated_at = ?4 WHERE id = ?5",
+                            params![clean_email, clean_name, clean_role, now, uid],
+                        )
+                        .map_err(|e| AuthError::Internal(e.to_string()))?;
+                    }
+                    let identity_email: String = tx
+                        .query_row(
+                            "SELECT email FROM auth_identities WHERE provider = 'oidc' AND subject = ?1",
+                            params![sub],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| AuthError::Internal(e.to_string()))?;
+                    if identity_email != clean_email {
+                        tx.execute(
+                            "UPDATE auth_identities SET email = ?1, updated_at = ?2 WHERE provider = 'oidc' AND subject = ?3",
+                            params![clean_email, now, sub],
+                        )
+                        .map_err(|e| AuthError::Internal(e.to_string()))?;
+                    }
                     uid
                 }
                 None => {
+                    provisioned = true;
                     let uid = Uuid::new_v4().hyphenated().to_string();
                     tx.execute(
                         "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
@@ -496,16 +529,20 @@ impl AuthStore {
                 }
             };
 
-            record_audit_tx(&tx, Some(&resolved_user_id), "oidc_login", "{}")?;
+            if record_login_audit || provisioned {
+                let action = if record_login_audit {
+                    "oidc_login"
+                } else {
+                    "oidc_mcp_provision"
+                };
+                record_audit_tx(&tx, Some(&resolved_user_id), action, "{}")?;
+            }
             tx.commit()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
             resolved_user_id
         };
 
-        if let Some(prev) = previous_cookie {
-            let _ = self.revoke_session_cookie(prev);
-        }
-        self.issue_session(&user_id, "oidc")
+        Ok(user_id)
     }
 
     pub fn issue_session(
@@ -1370,6 +1407,138 @@ pub struct CreateMcpTokenRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn audit_actions(store: &AuthStore, user_id: &str) -> Vec<String> {
+        let conn = store.lock_conn().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT action FROM audit_log
+                 WHERE user_id = ?1
+                 ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map(params![user_id], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn oidc_resolution_updates_only_changed_fields_and_audits_provision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let user_id = store
+            .resolve_or_provision_oidc_user(
+                "subject-one",
+                "one@example.test",
+                "User One",
+                "member",
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            audit_actions(&store, &user_id),
+            vec!["oidc_mcp_provision".to_owned()]
+        );
+
+        let stored_timestamp: i64 = {
+            let conn = store.lock_conn().unwrap();
+            conn.query_row(
+                "SELECT updated_at FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(
+            store
+                .resolve_or_provision_oidc_user(
+                    "subject-one",
+                    "one@example.test",
+                    "User One",
+                    "member",
+                    false,
+                )
+                .unwrap(),
+            user_id
+        );
+        let unchanged_timestamp: i64 = {
+            let conn = store.lock_conn().unwrap();
+            conn.query_row(
+                "SELECT updated_at FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored_timestamp, unchanged_timestamp);
+        assert_eq!(
+            audit_actions(&store, &user_id),
+            vec!["oidc_mcp_provision".to_owned()]
+        );
+
+        store
+            .resolve_or_provision_oidc_user(
+                "subject-one",
+                "renamed@example.test",
+                "Renamed",
+                "admin",
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            audit_actions(&store, &user_id),
+            vec!["oidc_mcp_provision".to_owned(), "oidc_login".to_owned()]
+        );
+        let (email, name, role, status): (String, String, String, String) = {
+            let conn = store.lock_conn().unwrap();
+            conn.query_row(
+                "SELECT email, display_name, role, status FROM users WHERE id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(email, "renamed@example.test");
+        assert_eq!(name, "Renamed");
+        assert_eq!(role, "admin");
+        assert_eq!(status, "active");
+        let identity_email: String = {
+            let conn = store.lock_conn().unwrap();
+            conn.query_row(
+                "SELECT email FROM auth_identities
+                 WHERE provider = 'oidc' AND subject = 'subject-one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(identity_email, "renamed@example.test");
+
+        disable_user_in_store(&store, &user_id);
+        assert_eq!(
+            store
+                .resolve_or_provision_oidc_user(
+                    "subject-one",
+                    "renamed@example.test",
+                    "Renamed",
+                    "admin",
+                    false,
+                )
+                .unwrap_err(),
+            AuthError::AccountDisabled
+        );
+    }
+
+    fn disable_user_in_store(store: &AuthStore, user_id: &str) {
+        let conn = store.lock_conn().unwrap();
+        conn.execute(
+            "UPDATE users SET status = 'disabled' WHERE id = ?1",
+            params![user_id],
+        )
+        .unwrap();
+    }
 
     #[test]
     fn local_setup_login_totp_recovery_and_cli_reset_round_trip() {

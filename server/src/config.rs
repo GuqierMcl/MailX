@@ -42,10 +42,21 @@ pub struct OidcConfig {
     pub client_secret: Option<Zeroizing<String>>,
     pub redirect_uri: String,
     pub scopes: String,
+    pub mcp_oauth_scopes: String,
     pub provider_name: String,
     pub role_claim: Option<String>,
     pub allowed_subs: BTreeSet<String>,
     pub allow_insecure_http: bool,
+}
+
+impl OidcConfig {
+    pub fn mcp_oauth_scopes_list(&self) -> Vec<String> {
+        self.mcp_oauth_scopes
+            .split_whitespace()
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -283,6 +294,7 @@ where
         .unwrap_or_else(|| format!("{public_origin}/api/v1/auth/oidc/callback"));
     let scopes =
         get_trimmed("MAILX_OIDC_SCOPES").unwrap_or_else(|| "openid profile email".to_owned());
+    let mcp_oauth_scopes = get_trimmed("MAILX_MCP_OAUTH_SCOPES").unwrap_or_else(|| scopes.clone());
     let provider_name =
         get_trimmed("MAILX_OIDC_PROVIDER_NAME").unwrap_or_else(|| "OIDC".to_owned());
     let role_claim = get_trimmed("MAILX_OIDC_ROLE_CLAIM");
@@ -305,6 +317,7 @@ where
         client_secret,
         redirect_uri,
         scopes,
+        mcp_oauth_scopes,
         provider_name,
         role_claim,
         allowed_subs,
@@ -333,6 +346,37 @@ mod tests {
         assert!(
             ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "short".to_owned()))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn mcp_oauth_scopes_default_to_oidc_scopes_and_allow_override() {
+        let issuer = "http://127.0.0.1:9090";
+        let base_cfg = |extra: &'static str| {
+            ServerConfig::from_lookup(move |key| match key {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_OIDC_ISSUER" => Some(issuer.to_owned()),
+                "MAILX_OIDC_CLIENT_ID" => Some("mailx-web".to_owned()),
+                "MAILX_MCP_OAUTH_SCOPES" => (!extra.is_empty()).then(|| extra.to_owned()),
+                _ => None,
+            })
+            .unwrap()
+        };
+
+        let defaults = base_cfg("");
+        let oidc = defaults.oidc.as_ref().unwrap();
+        assert_eq!(oidc.mcp_oauth_scopes, oidc.scopes);
+        assert_eq!(
+            oidc.mcp_oauth_scopes_list(),
+            vec!["openid", "profile", "email"]
+        );
+
+        let overridden = base_cfg("mailx.read  mailx.write");
+        let oidc = overridden.oidc.as_ref().unwrap();
+        assert_eq!(oidc.mcp_oauth_scopes, "mailx.read  mailx.write");
+        assert_eq!(
+            oidc.mcp_oauth_scopes_list(),
+            vec!["mailx.read", "mailx.write"]
         );
     }
 }

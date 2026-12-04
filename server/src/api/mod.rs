@@ -142,6 +142,14 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .get(mcp_http::handle_get)
                 .delete(mcp_http::handle_delete),
         )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(mcp_http::handle_oauth_protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(mcp_http::handle_oauth_protected_resource),
+        )
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
 

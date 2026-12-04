@@ -3,8 +3,10 @@
 //! Security & protocol contract:
 //! - Controlled by `MAILX_REMOTE_MCP_ENABLED` (default `true`).
 //! - Strictly rejects browser Session Cookies (`mailx_web_session` or missing Bearer -> `401`).
-//! - Authenticates `Authorization: Bearer <mcp_token>` against `mcp_tokens` (unrevoked, unexpired)
-//!   and resolves the exact `user_id` + isolated `UserRuntime`.
+//! - Publishes RFC 9728 Protected Resource Metadata for OAuth clients.
+//! - Authenticates static `mxmcp_` tokens against `mcp_tokens` and OIDC OAuth
+//!   Bearer Access Tokens against the configured identity provider.
+//! - Resolves the exact `user_id` + isolated `UserRuntime`.
 //! - Re-verifies `settings.mcp.enabled` on every tool list / tool call request.
 //! - Implements MCP Streamable HTTP (`POST /mcp`, `GET /mcp`, `DELETE /mcp`) directly atop
 //!   `rmcp::model` types and `mailx_core::tools::Tools`.
@@ -31,7 +33,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::auth::{SESSION_COOKIE_NAME, extract_cookie};
+use crate::auth::oidc::BearerVerifyError;
+use crate::auth::{AuthError, SESSION_COOKIE_NAME, extract_cookie};
 use crate::state::AppState;
 use crate::tenant_manager::UserRuntime;
 
@@ -131,10 +134,27 @@ struct JsonRpcErrorObj {
     message: String,
 }
 
-fn unauthorized_mcp(msg: &str) -> Response {
+fn unauthorized_mcp(state: &AppState, oauth_error: Option<&str>, msg: &str) -> Response {
+    let mut challenge = "Bearer realm=\"mailx-mcp\"".to_owned();
+    if let Some(err) = oauth_error {
+        challenge.push_str(&format!(", error=\"{err}\""));
+    }
+    if state.config.remote_mcp_enabled
+        && let Some(oidc_cfg) = state.config.oidc.as_ref()
+    {
+        challenge.push_str(&format!(
+            ", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+            state.config.public_origin
+        ));
+        let scopes = oidc_cfg.mcp_oauth_scopes_list();
+        if !scopes.is_empty() {
+            challenge.push_str(&format!(", scope=\"{}\"", scopes.join(" ")));
+        }
+    }
+
     Response::builder()
         .status(StatusCode::UNAUTHORIZED)
-        .header(header::WWW_AUTHENTICATE, "Bearer realm=\"mailx-mcp\"")
+        .header(header::WWW_AUTHENTICATE, challenge)
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(
@@ -145,6 +165,31 @@ fn unauthorized_mcp(msg: &str) -> Response {
             .unwrap_or_default(),
         ))
         .unwrap_or_else(|_| StatusCode::UNAUTHORIZED.into_response())
+}
+
+pub async fn handle_oauth_protected_resource(State(state): State<Arc<AppState>>) -> Response {
+    let (Some(_oidc), Some(oidc_cfg)) = (state.oidc.as_ref(), state.config.oidc.as_ref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !state.config.remote_mcp_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let body = json!({
+        "resource": format!("{}/mcp", state.config.public_origin),
+        "authorization_servers": [oidc_cfg.issuer],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": oidc_cfg.mcp_oauth_scopes_list(),
+        "resource_name": "MailX MCP"
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "public, max-age=300")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(Body::from(
+            serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec()),
+        ))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn authenticate_mcp(
@@ -162,6 +207,8 @@ async fn authenticate_mcp(
     // Explicitly forbid browser Session Cookie authentication on /mcp.
     if extract_cookie(headers, SESSION_COOKIE_NAME).is_some() {
         return Err(unauthorized_mcp(
+            state,
+            None,
             "Browser session cookies are rejected on /mcp; use Authorization: Bearer <mcp_token>",
         ));
     }
@@ -171,29 +218,111 @@ async fn authenticate_mcp(
         .and_then(|v| v.to_str().ok())
     else {
         return Err(unauthorized_mcp(
+            state,
+            None,
             "Missing Authorization: Bearer <mcp_token>",
         ));
     };
 
-    let Some(raw_token) = auth_header
-        .strip_prefix("Bearer ")
-        .or_else(|| auth_header.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
+    let Some((scheme, raw_token)) = auth_header.split_once(' ') else {
         return Err(unauthorized_mcp(
+            state,
+            None,
             "Invalid Authorization scheme; expected Bearer",
         ));
     };
+    if !scheme.eq_ignore_ascii_case("bearer") || raw_token.trim().is_empty() {
+        return Err(unauthorized_mcp(
+            state,
+            None,
+            "Invalid Authorization scheme; expected Bearer",
+        ));
+    }
 
-    let verified = state
-        .auth
-        .verify_mcp_token(raw_token)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
-    let Some((token_id, user_id)) = verified else {
-        return Err(unauthorized_mcp("Invalid, expired, or revoked MCP token"));
+    let raw_token = raw_token.trim();
+    if raw_token.starts_with("mxmcp_") {
+        let verified = state
+            .auth
+            .verify_mcp_token(raw_token)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+        let Some((token_id, user_id)) = verified else {
+            return Err(unauthorized_mcp(
+                state,
+                Some("invalid_token"),
+                "Invalid, expired, or revoked MCP token",
+            ));
+        };
+
+        let runtime = state
+            .tenants
+            .get_or_open(&user_id)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        return Ok((token_id, runtime));
+    }
+
+    let Some(oidc) = state.oidc.as_ref() else {
+        return Err(unauthorized_mcp(
+            state,
+            Some("invalid_token"),
+            "Invalid, expired, or revoked MCP token",
+        ));
     };
 
+    let expected_resource = format!("{}/mcp", state.config.public_origin);
+    let identity = match oidc
+        .verify_bearer_access_token(raw_token, &expected_resource)
+        .await
+    {
+        Ok(identity) => identity,
+        Err(BearerVerifyError::Unauthorized(_)) => {
+            return Err(unauthorized_mcp(
+                state,
+                Some("invalid_token"),
+                "Invalid or expired OAuth access token",
+            ));
+        }
+        Err(BearerVerifyError::UpstreamUnavailable(_)) => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "ok": false,
+                    "error": {
+                        "code": "upstreamUnavailable",
+                        "message": "OAuth identity provider is temporarily unavailable"
+                    }
+                })),
+            )
+                .into_response());
+        }
+    };
+
+    let user_id = match state.auth.resolve_or_provision_oidc_user(
+        &identity.subject,
+        &identity.email,
+        &identity.display_name,
+        &identity.role,
+        false,
+    ) {
+        Ok(uid) => uid,
+        Err(AuthError::AccountDisabled) => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "ok": false,
+                    "error": {
+                        "code": "account_disabled",
+                        "message": "This account has been disabled."
+                    }
+                })),
+            )
+                .into_response());
+        }
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+    };
+
+    let token_hash = crate::auth::sha256_hex(raw_token);
+    let token_id = format!("oauth:{}", &token_hash[..12]);
     let runtime = state
         .tenants
         .get_or_open(&user_id)
@@ -686,4 +815,622 @@ fn sanitize_client_label(raw: &str, max_chars: usize) -> String {
         .chars()
         .take(max_chars)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Router;
+    use axum::extract::State as AxumState;
+    use axum::routing::get;
+    use base64::Engine as _;
+    use chrono::Utc;
+    use http::{Method, Request};
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::Value;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::api;
+    use crate::config::ServerConfig;
+
+    const PUBLIC_ORIGIN: &str = "http://127.0.0.1:39080";
+
+    struct MockOidcState {
+        issuer: String,
+        userinfo_enabled: bool,
+        userinfo_hits: Arc<AtomicUsize>,
+        signing_public_x: String,
+    }
+
+    struct MockOidc {
+        issuer: String,
+        userinfo_hits: Arc<AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockOidc {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl MockOidc {
+        async fn start(userinfo_enabled: bool, signing_public_x: String) -> Self {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let issuer = format!("http://{}", listener.local_addr().unwrap());
+            let userinfo_hits = Arc::new(AtomicUsize::new(0));
+            let state = Arc::new(MockOidcState {
+                issuer: issuer.clone(),
+                userinfo_enabled,
+                userinfo_hits: Arc::clone(&userinfo_hits),
+                signing_public_x,
+            });
+            let app = Router::new()
+                .route("/.well-known/openid-configuration", get(mock_discovery))
+                .route("/oauth2/userinfo", get(mock_userinfo))
+                .route("/jwks", get(mock_jwks))
+                .with_state(Arc::clone(&state));
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            Self {
+                issuer,
+                userinfo_hits,
+                task,
+            }
+        }
+    }
+
+    async fn mock_discovery(AxumState(state): AxumState<Arc<MockOidcState>>) -> Json<Value> {
+        let mut doc = Map::new();
+        doc.insert("issuer".to_owned(), json!(state.issuer));
+        doc.insert(
+            "authorization_endpoint".to_owned(),
+            json!(format!("{}/authorize", state.issuer)),
+        );
+        doc.insert(
+            "token_endpoint".to_owned(),
+            json!(format!("{}/token", state.issuer)),
+        );
+        doc.insert(
+            "jwks_uri".to_owned(),
+            json!(format!("{}/jwks", state.issuer)),
+        );
+        if state.userinfo_enabled {
+            doc.insert(
+                "userinfo_endpoint".to_owned(),
+                json!(format!("{}/oauth2/userinfo", state.issuer)),
+            );
+        }
+        Json(Value::Object(doc))
+    }
+
+    async fn mock_userinfo(
+        AxumState(state): AxumState<Arc<MockOidcState>>,
+        headers: HeaderMap,
+    ) -> Response {
+        state.userinfo_hits.fetch_add(1, Ordering::SeqCst);
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        let body = match token {
+            Some("oauth-a") => json!({
+                "sub": "subject-a",
+                "email": "a@example.test",
+                "name": "User A",
+                "role": "member"
+            }),
+            Some("oauth-b") => json!({
+                "sub": "subject-b",
+                "email": "b@example.test",
+                "preferred_username": "User B"
+            }),
+            Some("oauth-disabled") => json!({
+                "sub": "subject-disabled",
+                "email": "disabled@example.test",
+                "name": "Disabled User"
+            }),
+            _ => {
+                return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
+            }
+        };
+        Json(body).into_response()
+    }
+
+    async fn mock_jwks(AxumState(state): AxumState<Arc<MockOidcState>>) -> Json<Value> {
+        Json(json!({
+            "keys": [{
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": state.signing_public_x,
+                "alg": "EdDSA",
+                "use": "sig",
+                "kid": "test-key"
+            }]
+        }))
+    }
+
+    fn test_state(
+        data_dir: &Path,
+        oidc_issuer: Option<&str>,
+        remote_mcp_enabled: bool,
+    ) -> Arc<AppState> {
+        let data_dir = data_dir.to_string_lossy().into_owned();
+        let issuer = oidc_issuer.map(str::to_owned);
+        let cfg = ServerConfig::from_lookup(move |key| match key {
+            "MAILX_DATA_DIR" => Some(data_dir.clone()),
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
+            "MAILX_REMOTE_MCP_ENABLED" => Some(remote_mcp_enabled.to_string()),
+            "MAILX_OIDC_ISSUER" => issuer.clone(),
+            "MAILX_OIDC_CLIENT_ID" => issuer.as_ref().map(|_| "mailx-mcp".to_owned()),
+            "MAILX_MCP_OAUTH_SCOPES" => {
+                issuer.as_ref().map(|_| "mailx.read mailx.write".to_owned())
+            }
+            _ => None,
+        })
+        .unwrap();
+        AppState::new(cfg).unwrap()
+    }
+
+    fn request(
+        method: Method,
+        uri: &str,
+        bearer: Option<&str>,
+        cookie: Option<&str>,
+        session_id: Option<&str>,
+        body: Option<Value>,
+    ) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(token) = bearer {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        if let Some(session_id) = session_id {
+            builder = builder.header(MCP_SESSION_HEADER, session_id);
+        }
+        let has_body = body.is_some();
+        let body = body
+            .map(|value| Body::from(serde_json::to_vec(&value).unwrap()))
+            .unwrap_or_else(Body::empty);
+        if has_body {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        builder.body(body).unwrap()
+    }
+
+    fn initialize_body() -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": DEFAULT_PROTOCOL_VERSION,
+                "clientInfo": { "name": "oauth-test" }
+            }
+        })
+    }
+
+    fn tools_list_body(id: u64) -> Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/list"
+        })
+    }
+
+    async fn response_body(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn initialize(app: &Router, token: &str) -> (StatusCode, HeaderMap, Value) {
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some(token),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let body = response_body(response).await;
+        (status, headers, body)
+    }
+
+    async fn provision_and_enable(state: &Arc<AppState>, sub: &str, email: &str) -> String {
+        let user_id = state
+            .auth
+            .resolve_or_provision_oidc_user(sub, email, "", "user", false)
+            .unwrap();
+        let runtime = state.tenants.get_or_open(&user_id).await.unwrap();
+        runtime.settings.set_mcp_enabled(true).unwrap();
+        user_id
+    }
+
+    fn disable_user(state: &AppState, user_id: &str) {
+        let conn = rusqlite::Connection::open(
+            state
+                .config
+                .data_dir
+                .join("auth")
+                .join("mailx-auth.sqlite3"),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE users SET status = 'disabled' WHERE id = ?1",
+            rusqlite::params![user_id],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn protected_resource_metadata_and_bearer_challenges_follow_rfc9728() {
+        let idp = MockOidc::start(true, "unused".to_owned()).await;
+        let dir = TempDir::new().unwrap();
+        let state = test_state(dir.path(), Some(&idp.issuer), true);
+        let app = api::router(Arc::clone(&state));
+
+        for uri in [
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/mcp",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(Method::GET, uri, None, None, None, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "public, max-age=300"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "*"
+            );
+            let body = response_body(response).await;
+            assert_eq!(body["resource"], format!("{PUBLIC_ORIGIN}/mcp"));
+            assert_eq!(body["authorization_servers"], json!([idp.issuer.clone()]));
+            assert_eq!(body["bearer_methods_supported"], json!(["header"]));
+            assert_eq!(
+                body["scopes_supported"],
+                json!(["mailx.read", "mailx.write"])
+            );
+            assert_eq!(body["resource_name"], "MailX MCP");
+        }
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                None,
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let challenge = response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(challenge.contains("resource_metadata="));
+        assert!(challenge.contains("scope=\"mailx.read mailx.write\""));
+        let _ = response_body(response).await;
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("invalid-oauth"),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let challenge = response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(challenge.contains("error=\"invalid_token\""));
+        assert!(challenge.contains("resource_metadata="));
+        let _ = response_body(response).await;
+
+        let no_oidc_dir = TempDir::new().unwrap();
+        let no_oidc = api::router(test_state(no_oidc_dir.path(), None, true));
+        let response = no_oidc
+            .oneshot(request(
+                Method::GET,
+                "/.well-known/oauth-protected-resource/mcp",
+                None,
+                None,
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        let no_remote_dir = TempDir::new().unwrap();
+        let no_remote = api::router(test_state(no_remote_dir.path(), Some(&idp.issuer), false));
+        let response = no_remote
+            .oneshot(request(
+                Method::GET,
+                "/.well-known/oauth-protected-resource",
+                None,
+                None,
+                None,
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oauth_users_are_cached_isolated_and_coexist_with_static_tokens() {
+        let idp = MockOidc::start(true, "unused".to_owned()).await;
+        let dir = TempDir::new().unwrap();
+        let state = test_state(dir.path(), Some(&idp.issuer), true);
+        let user_a = provision_and_enable(&state, "subject-a", "a@example.test").await;
+        let user_b = provision_and_enable(&state, "subject-b", "b@example.test").await;
+        let user_disabled =
+            provision_and_enable(&state, "subject-disabled", "disabled@example.test").await;
+        assert_ne!(user_a, user_b);
+        assert_ne!(
+            state.tenants.get_or_open(&user_a).await.unwrap().user_dir,
+            state.tenants.get_or_open(&user_b).await.unwrap().user_dir
+        );
+
+        let app = api::router(Arc::clone(&state));
+        let before = idp.userinfo_hits.load(Ordering::SeqCst);
+        let (status, headers_a, body) = initialize(&app, "oauth-a").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("result").is_some(), "{body}");
+        let session_a = headers_a
+            .get(MCP_SESSION_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let (status, _, body) = initialize(&app, "oauth-a").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("result").is_some(), "{body}");
+        assert_eq!(
+            idp.userinfo_hits.load(Ordering::SeqCst) - before,
+            1,
+            "the second request must use the short-lived bearer cache"
+        );
+
+        let (status, headers_b, body) = initialize(&app, "oauth-b").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("result").is_some(), "{body}");
+        let session_b = headers_b
+            .get(MCP_SESSION_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let crossed = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-a"),
+                None,
+                Some(&session_b),
+                Some(tools_list_body(2)),
+            ))
+            .await
+            .unwrap();
+        let crossed_body = response_body(crossed).await;
+        assert_eq!(
+            crossed_body["error"]["message"],
+            "Unknown or expired Mcp-Session-Id"
+        );
+
+        let normal = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-a"),
+                None,
+                Some(&session_a),
+                Some(tools_list_body(3)),
+            ))
+            .await
+            .unwrap();
+        let normal_body = response_body(normal).await;
+        assert!(normal_body.get("result").is_some(), "{normal_body}");
+
+        let runtime_a = state.tenants.get_or_open(&user_a).await.unwrap();
+        runtime_a.settings.set_mcp_enabled(false).unwrap();
+        let disabled_mcp = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-a"),
+                None,
+                Some(&session_a),
+                Some(tools_list_body(4)),
+            ))
+            .await
+            .unwrap();
+        let disabled_body = response_body(disabled_mcp).await;
+        assert_eq!(disabled_body["error"]["code"], -32003);
+        runtime_a.settings.set_mcp_enabled(true).unwrap();
+
+        let browser_cookie = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-a"),
+                Some("mailx_web_session=forbidden"),
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(browser_cookie.status(), StatusCode::UNAUTHORIZED);
+        let _ = response_body(browser_cookie).await;
+
+        let static_token = state
+            .auth
+            .create_mcp_token(&user_a, "oauth coexistence", None)
+            .unwrap();
+        let (status, _, body) = initialize(&app, &static_token.token).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("result").is_some(), "{body}");
+
+        let invalid_static = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("mxmcp_invalid"),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid_static.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            invalid_static
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("error=\"invalid_token\"")
+        );
+        let _ = response_body(invalid_static).await;
+
+        disable_user(&state, &user_disabled);
+        let disabled_user = app
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some("oauth-disabled"),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(disabled_user.status(), StatusCode::FORBIDDEN);
+        let _ = response_body(disabled_user).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bearer_jwt_uses_jwks_when_userinfo_is_not_advertised() {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_x =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key_pair.public_key().as_ref());
+        let idp = MockOidc::start(false, public_x).await;
+        let dir = TempDir::new().unwrap();
+        let state = test_state(dir.path(), Some(&idp.issuer), true);
+        provision_and_enable(&state, "jwt-subject", "jwt@example.test").await;
+        let app = api::router(Arc::clone(&state));
+
+        let now = Utc::now().timestamp();
+        let header = json!({"alg": "EdDSA", "kid": "test-key", "typ": "at+jwt"});
+        let claims = json!({
+            "iss": idp.issuer,
+            "sub": "jwt-subject",
+            "aud": format!("{PUBLIC_ORIGIN}/mcp"),
+            "exp": now + 300,
+            "iat": now,
+            "email": "jwt@example.test",
+            "name": "JWT User",
+            "role": "member"
+        });
+        let header_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&header).unwrap());
+        let claims_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).unwrap());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let signature = key_pair.sign(signing_input.as_bytes());
+        let jwt = format!(
+            "{signing_input}.{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.as_ref())
+        );
+
+        let (status, _, body) = initialize(&app, &jwt).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("result").is_some(), "{body}");
+        assert_eq!(idp.userinfo_hits.load(Ordering::SeqCst), 0);
+
+        let wrong_audience = json!({
+            "iss": idp.issuer,
+            "sub": "jwt-subject",
+            "aud": "https://wrong.example/mcp",
+            "exp": now + 300,
+            "iat": now
+        });
+        let claims_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&wrong_audience).unwrap());
+        let signing_input = format!("{header_b64}.{claims_b64}");
+        let signature = key_pair.sign(signing_input.as_bytes());
+        let wrong_jwt = format!(
+            "{signing_input}.{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signature.as_ref())
+        );
+        let response = app
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some(&wrong_jwt),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let _ = response_body(response).await;
+    }
 }
