@@ -4,7 +4,7 @@ use mailx_core::{
     CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
     DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
     EwsSettingsDiscovery, Folder, MailOverview, MailOverviewQuery, RemoveAccountRequest,
-    SettingsPatch, SettingsSnapshot, UpdateConnectionRequest, UpdateProfileRequest,
+    SettingsPatch, SettingsSnapshot, SystemFont, UpdateConnectionRequest, UpdateProfileRequest,
     VerifyAccountConnection, VerifyDraftConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -1594,6 +1594,22 @@ pub(crate) async fn settings_get(
         Ok(_) => state.settings(|store| store.get()).await,
         Err(error) => Err(error),
     }))
+}
+
+/// Lists the font families installed on this machine for the appearance
+/// picker. Reading the font database is local and cannot be influenced by the
+/// caller; failure only hides the picker, which then falls back to a text field.
+#[tauri::command]
+pub(crate) async fn settings_list_system_fonts(
+    window: WebviewWindow,
+) -> Result<ApiResult<Vec<SystemFont>>, ()> {
+    let fonts = match authorize(&window, "settings_list_system_fonts") {
+        Ok(_) => tauri::async_runtime::spawn_blocking(crate::fonts::system_fonts)
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal)),
+        Err(error) => Err(error),
+    };
+    Ok(respond(fonts))
 }
 
 #[tauri::command]

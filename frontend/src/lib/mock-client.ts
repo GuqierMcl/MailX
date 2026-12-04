@@ -2023,6 +2023,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
     // The consent is the assistant's own (granted by `assistantGrantConsent`), never part of a settings write.
     getSettings: async () => { readStoredSettings(); return structuredClone({ ...settings, settings: { ...settings.settings, assistant: { ...settings.settings.assistant, consented: assistant.consent() } } }) },
+    listSystemFonts: async () => [
+      { family: 'Georgia', label: 'Georgia' },
+      { family: 'Menlo', label: 'Menlo' },
+      { family: 'Noto Serif SC', label: 'Noto Serif SC' },
+      { family: 'PingFang SC', label: '苹方-简' },
+    ],
     async onSettingsChanged(listener) {
       const own = (event: Event) => listener({ revision: (event as CustomEvent<number>).detail })
       const storage = (event: StorageEvent) => {

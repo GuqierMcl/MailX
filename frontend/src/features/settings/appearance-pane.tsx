@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
@@ -10,18 +11,17 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
 import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
-import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS, fontFamilyCss, parseFontFamilies } from '@/lib/appearance'
+import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
-import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
+import { FontPicker } from './font-picker'
 
 function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   const [open, setOpen] = useState(false)
@@ -44,11 +44,12 @@ function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   </div>
 }
 
-const FONT_PREVIEW = '敏捷的棕色狐狸跳过了懒狗 · The quick brown fox jumps over the lazy dog 0123456789'
-
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
-  const [fontsOpen, setFontsOpen] = useState(false)
+  // Keep the value a rejected write tried to apply, so it can be corrected in
+  // the text field instead of being lost with the rolled-back setting.
+  const [interfaceFontAttempt, setInterfaceFontAttempt] = useState('')
+  const [mailFontAttempt, setMailFontAttempt] = useState('')
   const LIST_DENSITY_OPTIONS: { value: ListDensity; label: string }[] = [
     { value: 'compact', label: t('settings:listDensityCompact') },
     { value: 'default', label: t('settings:listDensityDefault') },
@@ -90,6 +91,15 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   const settings = useSettings(client)
   const update = useUpdateAppearance(client)
   const updateLayout = useUpdateLayout(client)
+  // The picker falls back to a text field, so a failed listing is not an error
+  // worth showing: it just means this build cannot read the font catalogue.
+  const systemFonts = useQuery({
+    queryKey: ['system-fonts'],
+    queryFn: () => client.listSystemFonts(),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+  })
 
   if (settings.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5 text-muted-foreground" /></div></Delayed>
@@ -97,12 +107,14 @@ export function AppearancePane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const { appearance, layout } = settings.data.settings
-  const change = (patch: Partial<AppearanceSettings>) => update.mutate(patch)
+  const change = (patch: Partial<AppearanceSettings>) => {
+    if (patch.interfaceFont !== undefined) setInterfaceFontAttempt(patch.interfaceFont)
+    if (patch.mailFont !== undefined) setMailFontAttempt(patch.mailFont)
+    update.mutate(patch)
+  }
   const appearanceFailure = update.error ? clientFailure(update.error) : null
   const fontRejected = appearanceFailure?.field === 'appearance.interfaceFont'
   const mailFontRejected = appearanceFailure?.field === 'appearance.mailFont'
-  const customFontParts = [appearance.interfaceFont, appearance.mailFont].filter(Boolean)
-  const customFontsSummary = customFontParts.length > 0 ? customFontParts.join(' · ') : t('settings:customFontsDefault')
 
   return (
     <SettingsPage>
@@ -211,33 +223,31 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <SettingsSaveError update={update} fields={['fontSize']} message={t('settings:saveFailed')} />
-      </SettingsGroup>
-
-      <SettingsDisclosure
-        title={t('settings:customFonts')}
-        summary={customFontsSummary}
-        open={fontsOpen || fontRejected || mailFontRejected}
-        onOpenChange={setFontsOpen}
-      >
-        <FontField
+        <FontPicker
           id="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
           value={appearance.interfaceFont}
           defaults={DEFAULT_INTERFACE_FONTS}
+          fonts={systemFonts.data}
+          loading={systemFonts.isPending}
           rejected={fontRejected}
+          rejectedValue={fontRejected ? interfaceFontAttempt : undefined}
           onCommit={(interfaceFont) => change({ interfaceFont })}
         />
-        <FontField
+        <FontPicker
           id="appearance.mailFont"
           label={t('settings:mailFont')}
           value={appearance.mailFont}
           defaults={DEFAULT_MAIL_FONTS}
+          fonts={systemFonts.data}
+          loading={systemFonts.isPending}
           rejected={mailFontRejected}
+          rejectedValue={mailFontRejected ? mailFontAttempt : undefined}
           resetLabel={t('settings:resetMailFont')}
           onCommit={(mailFont) => change({ mailFont })}
         />
         {!fontRejected && !mailFontRejected && <SettingsSaveError update={update} fields={['interfaceFont', 'mailFont']} message={t('settings:saveFailed')} />}
-      </SettingsDisclosure>
+      </SettingsGroup>
     </SettingsPage>
   )
 }
@@ -559,49 +569,5 @@ function AccentChoice({ value: saved, onChange }: { value: string; onChange: (ac
       <span className="h-5 w-px bg-border" aria-hidden />
       <CustomColorSwatch value={value} checked={custom} label={t('settings:customAccent')} className={swatch} onChange={setPicking} />
     </div>
-  )
-}
-
-function FontField({ id, label, value, defaults, rejected, resetLabel, onCommit }: {
-  id: string
-  label: string
-  value: string
-  defaults: string[]
-  rejected: boolean
-  resetLabel?: string
-  onCommit: (font: string) => void
-}) {
-  useTranslation()
-  // Only this field edits the font, so the draft is local; a rejected list
-  // stays in the input for correction while the applied font rolls back.
-  const [draft, setDraft] = useState(value)
-  const commit = () => {
-    const normalized = parseFontFamilies(draft).join(', ')
-    setDraft(normalized)
-    if (normalized !== value) onCommit(normalized)
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') commit()
-    if (event.key === 'Escape' && draft !== value) {
-      // Discard the edit instead of letting the dialog close.
-      event.stopPropagation()
-      setDraft(value)
-    }
-  }
-  return (
-    <Field data-invalid={rejected || undefined}>
-      <FieldLabel htmlFor={id} className="text-sm leading-snug font-medium">{label}</FieldLabel>
-      <div className="flex gap-2">
-        <Input id={id} value={draft} placeholder={t('settings:defaultFont', { fonts: defaults.slice(0, 2).join(', ') })}
-          spellCheck={false} autoComplete="off" aria-invalid={rejected || undefined}
-          onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={onKeyDown} />
-        <Button variant="outline" aria-label={resetLabel} disabled={!value && !draft} onClick={() => { setDraft(''); if (value) onCommit('') }}>{t('settings:reset')}</Button>
-      </div>
-      <FieldDescription>{t('settings:fontHint')}</FieldDescription>
-      {rejected && <FieldError>{t('settings:fontError')}</FieldError>}
-      <p className="rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-foreground" style={{ fontFamily: fontFamilyCss(draft, defaults) }}>
-        {FONT_PREVIEW}
-      </p>
-    </Field>
   )
 }
