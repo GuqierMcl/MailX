@@ -40,6 +40,7 @@
     "types:check": "bun scripts/generate-types.mjs --check",
     "otp:probe": "cargo run -p mailx-core --locked --example verification_code_probe --",
     "i18n:check": "bun scripts/check-i18n.mjs",
+    "guardrails:check": "bun scripts/check-backend-guardrails.mjs",
     "icons:generate": "bun scripts/generate-icons.mjs",
     "icons:check": "bun scripts/generate-icons.mjs --check",
     "mcp:sidecar": "bun scripts/mcp-sidecar.mjs",
@@ -48,7 +49,7 @@
     "rust:clippy": "bun scripts/mcp-sidecar.mjs --placeholder && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "rust:test": "bun scripts/mcp-sidecar.mjs --placeholder && cargo test --workspace --locked",
     "rust:test:ci": "bun scripts/mcp-sidecar.mjs --placeholder && cargo nextest run --workspace --locked --profile ci",
-    "check": "bun run version:check && bun run version:test && bun run i18n:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
+    "check": "bun run version:check && bun run version:test && bun run i18n:check && bun run guardrails:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2"
