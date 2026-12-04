@@ -1,7 +1,7 @@
 import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign } from '@/features/composer/mail-body-format'
 
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
-const ALLOWED = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
+const ALLOWED = new Set(['P', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
 const DROP_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'SVG', 'MATH', 'NOSCRIPT', 'HEAD', 'TITLE'])
 
 /**
@@ -9,7 +9,7 @@ const DROP_CONTENT = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'T
  * approximated for the browser preview. A source signature keeps layout tags, table
  * attributes and controlled inline styles; a visual one stays inside the composer whitelist.
  */
-const SIGNATURE_TAGS = new Set([...ALLOWED, 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION', 'COLGROUP', 'COL', 'HR', 'SMALL', 'FONT', 'CENTER', 'BIG', 'SUB', 'SUP', 'PRE'])
+const SIGNATURE_TAGS = new Set([...ALLOWED, 'DIV', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH', 'CAPTION', 'COLGROUP', 'COL', 'SMALL', 'FONT', 'CENTER', 'BIG', 'SUB', 'SUP'])
 const SIGNATURE_STYLE_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'SPAN', 'TABLE', 'TD', 'TH', 'TR'])
 const SIGNATURE_STYLE_PROPERTIES = new Set([
   'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
@@ -203,6 +203,8 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     const inside = Array.from(node.childNodes).map(text).join('')
     if (!(node instanceof HTMLElement)) return inside
     if (node.tagName === 'BR') return '\n'
+    if (node.tagName === 'HR') return '---\n'
+    if (node.tagName === 'PRE') return inside ? `${inside.replace(/\n$/, '')}\n` : ''
     if (node.tagName === 'SPAN' && node.hasAttribute('data-mailx-var') && !node.hasAttribute('data-mailx-value')) return node.getAttribute('data-fallback') ?? ''
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')

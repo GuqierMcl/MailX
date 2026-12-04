@@ -50,7 +50,7 @@ describe('mail editor schema and clipboard', () => {
     expect(html).toContain('<ol start="3"><li><p>third</p></li></ol>')
     expect(html).toContain('<a href="https://example.com">safe</a>')
     expect(html).not.toMatch(/style=|onclick=|class=|target=|rel=|title=|javascript:|img|secret|SVG|iframe/)
-    expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'doc', 'hardBreak', 'heading', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'templateVariable', 'text'].sort())
+    expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'codeBlock', 'doc', 'hardBreak', 'heading', 'horizontalRule', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'templateVariable', 'text'].sort())
   })
 
   it('explicitly pastes as plain text with separate paragraphs and no Markdown formatting', () => {
@@ -495,6 +495,69 @@ describe('MailBodyEditor', () => {
     act(() => typeText((body as HTMLElement & { editor: Editor }).editor, ' plain'))
     expect(body.querySelector('p')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
     expect(body.querySelector('p')?.lastChild?.textContent).toBe(' plain')
+  })
+
+  it('supports inline code, attribute-free code blocks, dividers, and list indent/outdent', async () => {
+    const { onChange, editorRef } = renderEditor('<p>run test</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Inline code via toolbar, and Mod+Alt+C must stay untouched for the composer Cc shortcut.
+    act(() => editorRef.current?.setSelection({ from: 1, to: 9 }))
+    expect(key(editor, 'c', { ctrlKey: true, altKey: true }).defaultPrevented).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: '行内代码' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><code>run test</code></p>')
+    expect(screen.getByRole('button', { name: '行内代码' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Code block toggle produces clean <pre><code> without language classes.
+    await userEvent.click(screen.getByRole('button', { name: '代码块' }))
+    expect(onChange).toHaveBeenLastCalledWith('<pre><code>run test</code></pre>')
+    expect(body.querySelector('pre code')?.attributes.length).toBe(0)
+    await userEvent.click(screen.getByRole('button', { name: '代码块' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>run test</p>')
+
+    // Horizontal rule insertion.
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(body.querySelector('hr')).not.toBeNull()
+
+    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
+    act(() => {
+      editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
+      editor.commands.setTextSelection(editor.state.doc.content.size - 2)
+    })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
+
+    act(() => editor.commands.setTextSelection(10))
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    await userEvent.click(screen.getByRole('button', { name: '增加缩进' }))
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    await userEvent.click(screen.getByRole('button', { name: '减少缩进' }))
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    // Code block keyboard ergonomics: ArrowUp inserts paragraph above a leading code block,
+    // ArrowDown exits after the last code block, and Mod+E toggles inline code.
+    act(() => {
+      editor.commands.setContent('<pre><code>abc</code></pre>')
+      editor.commands.setTextSelection(1)
+    })
+    expect(key(editor, 'ArrowUp').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p></p><pre><code>abc</code></pre>')
+    act(() => editor.commands.setTextSelection(editor.state.doc.content.size - 1))
+    expect(key(editor, 'ArrowDown').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p></p><pre><code>abc</code></pre><p></p>')
+    act(() => {
+      editor.commands.setContent('<p>inline</p>')
+      editor.commands.setTextSelection({ from: 1, to: 7 })
+    })
+    expect(key(editor, 'e', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p><code>inline</code></p>')
   })
 
 })
