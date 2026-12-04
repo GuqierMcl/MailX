@@ -39,14 +39,15 @@ pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
 pub(crate) use images::remote_raster_format;
 pub use images::{
     InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster, validate as validate_image,
+    validate_upload,
 };
 
-pub const SANITIZER_VERSION: u32 = 6;
+pub const SANITIZER_VERSION: u32 = 7;
 pub const MAX_MESSAGE_BYTES: usize = 100 * 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_MIME_DEPTH: usize = 30;
 pub const MAX_INLINE_IMAGE_BYTES: usize = 50 * 1024 * 1024;
-pub const MAX_DATA_IMAGE_URL_BYTES: usize = 1024 * 1024;
+pub const MAX_DATA_IMAGE_URL_BYTES: usize = 4 * 1024 * 1024;
 
 /// Deliberately no Debug/Serialize: message contents are not diagnostics or IPC.
 #[derive(Clone, PartialEq, Eq)]
@@ -122,18 +123,32 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
         }
         sanitized.html
     });
+    let mut references = Vec::new();
     let parts = entities
         .into_iter()
         .filter(|entity| !entity.is_body && !matches!(entity.part.body, PartType::Multipart(_)))
-        .map(|entity| RenderedPart {
-            part_index: entity.index,
-            content_id: entity.part.content_id().map(normalize_cid),
-            filename: entity.part.attachment_name().map(str::to_owned),
-            mime_type: mime_type(entity.part),
-            size: part_bytes(entity.part).len() as u64,
-            is_inline: is_inline(entity.part),
+        .map(|entity| {
+            references.push(html::PartReference {
+                part_index: entity.index,
+                content_id: entity.part.content_id().map(normalize_cid),
+                filename: entity.part.attachment_name().map(str::to_owned),
+                content_location: entity.part.content_location().map(str::to_owned),
+            });
+            RenderedPart {
+                part_index: entity.index,
+                content_id: entity.part.content_id().map(normalize_cid),
+                filename: entity.part.attachment_name().map(str::to_owned),
+                mime_type: mime_type(entity.part),
+                size: part_bytes(entity.part).len() as u64,
+                is_inline: is_inline(entity.part),
+            }
         })
         .collect();
+    // Some senders reference a related part by its file name or Content-Location
+    // instead of a `cid:` URL. Those references can only be resolved here, where
+    // the MIME tree is available; the result is an ordinary part slot.
+    let sanitized_html =
+        sanitized_html.map(|html| html::resolve_part_references(&html, &references));
     Ok(Rendered {
         plain_text,
         sanitized_html,
@@ -180,9 +195,11 @@ pub fn preview(text: Option<&str>) -> String {
     out
 }
 
-/// Re-read one inline entity from its owning raw MIME. A duplicate Content-ID
-/// always resolves to the first inline entity in pre-order; another index with
-/// that CID is refused rather than letting callers select a different payload.
+/// Re-read one inline entity from its owning raw MIME. The reference may point
+/// at a part a sender labelled as an attachment, and Content-IDs are compared
+/// case-insensitively: providers disagree on both. A duplicate Content-ID always
+/// resolves to the first such entity in pre-order; another index with that CID is
+/// refused rather than letting callers select a different payload.
 pub fn inline_image(
     raw: &[u8],
     part_index: usize,
@@ -195,10 +212,28 @@ pub fn inline_image(
         .into_iter()
         .find(|entity| {
             !entity.is_body
-                && is_inline(entity.part)
-                && entity.part.content_id().map(normalize_cid).as_deref() == Some(cid.as_str())
+                && !matches!(entity.part.body, PartType::Multipart(_))
+                && entity
+                    .part
+                    .content_id()
+                    .map(normalize_cid)
+                    .is_some_and(|value| value.eq_ignore_ascii_case(&cid))
         })
         .filter(|entity| entity.index == part_index)
+        .ok_or(RenderError::InvalidImage)?;
+    images::validate(part_bytes(entity.part), &mime_type(entity.part))
+}
+
+/// Re-read one referenced part by its stable index. Used when a message points
+/// at a related part by file name or Content-Location, so no Content-ID exists to
+/// name it. The bytes still have to validate as an image; anything else is refused.
+pub fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineImage, RenderError> {
+    let message = parse(raw)?;
+    let entities = entities(&message)?;
+    let entity = entities
+        .into_iter()
+        .filter(|entity| !entity.is_body && !matches!(entity.part.body, PartType::Multipart(_)))
+        .find(|entity| entity.index == part_index)
         .ok_or(RenderError::InvalidImage)?;
     images::validate(part_bytes(entity.part), &mime_type(entity.part))
 }

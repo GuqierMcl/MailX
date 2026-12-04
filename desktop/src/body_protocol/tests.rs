@@ -152,6 +152,17 @@ fn both_platform_forms_round_trip_encoded_cids_and_canonical_links() {
             );
         }
         assert_eq!(
+            parse_route(&resource_url(origin, "partindex", &id, "7", &token)),
+            Some((
+                Route::PartIndex {
+                    id: id.clone(),
+                    index: 7,
+                    token: token.clone()
+                },
+                BODY_ORIGIN.into()
+            ))
+        );
+        assert_eq!(
             parse_route(&resource_url(origin, "link", &id, "0", &token)),
             Some((
                 Route::Link {

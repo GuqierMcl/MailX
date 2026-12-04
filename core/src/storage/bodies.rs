@@ -685,6 +685,8 @@ impl Storage {
         Ok(part.map(|part| (raw, part)))
     }
 
+    /// Any part with a matching Content-ID can be referenced, including one a
+    /// sender labelled as an attachment, and the comparison ignores ASCII case.
     pub(crate) fn body_part(
         &self,
         identity: &BodyIdentity,
@@ -695,7 +697,11 @@ impl Storage {
             return Ok(rendered
                 .parts
                 .into_iter()
-                .find(|part| part.is_inline && part.content_id.as_deref() == Some(content_id))
+                .find(|part| {
+                    part.content_id
+                        .as_deref()
+                        .is_some_and(|cid| cid.eq_ignore_ascii_case(content_id))
+                })
                 .map(|part| (raw, part)));
         }
         let Some(raw) = self.body_raw(identity)? else {
@@ -705,7 +711,7 @@ impl Storage {
             .db
             .query_row(
                 "SELECT part_index, content_id, filename, mime_type, size, is_inline
-             FROM message_parts WHERE message_id = ?1 AND content_id = ?2 AND is_inline = 1
+             FROM message_parts WHERE message_id = ?1 AND content_id COLLATE NOCASE = ?2
              ORDER BY part_index LIMIT 1",
                 params![identity.message_id, content_id],
                 |row| {

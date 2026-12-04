@@ -367,6 +367,9 @@ fn resource_reads_scope_cids_and_links_to_ready_current_messages() {
     let (saved_blob, part) = store.body_part(&identity, "synthetic").unwrap().unwrap();
     assert_eq!(saved_blob, blob);
     assert_eq!(part.part_index, 1);
+    // Content-IDs are compared without ASCII case, as providers disagree on it.
+    let (_, case_folded) = store.body_part(&identity, "SyNtHeTiC").unwrap().unwrap();
+    assert_eq!(case_folded.part_index, 1);
     assert!(store.body_part(&identity, "unknown").unwrap().is_none());
     assert_eq!(
         store.body_link(&identity, 0).unwrap().as_deref(),

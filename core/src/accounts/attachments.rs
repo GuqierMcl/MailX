@@ -4,7 +4,7 @@ use crate::{
     AddAttachmentRequest, AppError, AttachmentOrigin, AttachmentPolicy, Draft, ErrorCode,
     InlineImage, RemoveAttachmentRequest,
     drafts::attachments::{sanitize_file_name, sniff_media_type},
-    mail::render::validate_image,
+    mail::render::validate_upload,
     smtp::message::new_content_id,
     storage::attachments::NewAttachment,
 };
@@ -28,7 +28,7 @@ fn sniff_image_type(bytes: &[u8]) -> Result<&'static str, AppError> {
 /// Whether `add_inline_images` would take these bytes: a supported type whose
 /// pixels pass the inline checks.
 pub(crate) fn inline_image_supported(bytes: &[u8]) -> bool {
-    sniff_image_type(bytes).is_ok_and(|media_type| validate_image(bytes, media_type).is_ok())
+    sniff_image_type(bytes).is_ok_and(|media_type| validate_upload(bytes, media_type).is_ok())
 }
 
 impl AccountService {
@@ -84,7 +84,7 @@ impl AccountService {
         }
         let (media_type, content_id) = if inline {
             let media_type = sniff_image_type(bytes)?;
-            validate_image(bytes, media_type)
+            validate_upload(bytes, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
             let (sender, _) = self.storage.account_sender(&draft.account_id)?;
             (media_type.to_owned(), Some(new_content_id(&sender)?))
@@ -140,7 +140,7 @@ impl AccountService {
             let file_name =
                 sanitize_file_name(name).ok_or_else(|| AppError::validation("fileName"))?;
             let media_type = sniff_image_type(bytes)?;
-            validate_image(bytes, media_type)
+            validate_upload(bytes, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
             let blob = self.storage.blobs.put(bytes)?;
             prepared.push((
@@ -195,7 +195,7 @@ impl AccountService {
             .find(|file| file.summary.id == attachment_id && file.summary.inline)
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let bytes = self.storage.blobs.read(&file.blob)?;
-        let image = validate_image(&bytes, &file.summary.media_type)
+        let image = validate_upload(&bytes, &file.summary.media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         Ok((image.mime_type, image.bytes))
     }
