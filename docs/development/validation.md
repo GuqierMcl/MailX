@@ -172,7 +172,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 - 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
 - 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
 - FLAGS 响应不完整：用脚本化 IMAP 服务让 `UID FETCH` 返回 tagged OK 并漏回部分请求的 UID。分别模拟重新搜索确认消失、仍存在且较小批次重试成功、仍存在且重试后仍缺少 FLAGS。确认只移除完整搜索确认消失的邮件，成功重试后应用新状态，始终缺失时保留旧缓存、继续同步其他邮件并报告可重试的 `flagsIncomplete`。目录和账号的成功时间不因未完成的标志同步推进，后续轮次能继续重试。定向搜索被拒绝、中断或只返回 tagged OK 时保留漏回邮件的本地记录。
-- `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算。
+- `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算；内嵌图片的通用 / 别名声明按字节识别、标成附件仍被正文引用的段可读取、Content-ID 大小写不一致仍匹配、相对文件名与 `Content-Location` 引用按 MIME 段解析、`background="cid:"` 绑定到同一图片路由，以及伪装成通用类型的 HTML / SVG 仍被拒绝。
 - `core/src/imap/body/`：EXAMINE 与 BODY.PEEK，只接受完整匹配完成响应；超限 literal 在预分配前拒绝，累计 payload 与控制数据预算，截断 / 重复 / 错误 UID / 超时拒绝。
 - `core/src/storage/bodies/` 与 `core/src/sync/bodies/`：blob 原子保存与复用、事务失败、启动恢复与孤立文件清理、离线缓存读取与净化版本重建、同邮件单飞、每账号串行、来源 / revision / UIDVALIDITY / 删除保护。
 - `desktop/src/body_protocol/`：两种平台 URL、响应头、当前邮件资源范围、跨邮件拒绝、文档令牌、一次性链接请求、失效身份重检与远程图片策略。

@@ -340,6 +340,11 @@ enum Route {
         cid: String,
         token: String,
     },
+    PartIndex {
+        id: String,
+        index: usize,
+        token: String,
+    },
     Link {
         id: String,
         index: usize,
@@ -434,7 +439,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             dark,
             autosize,
         },
-        kind @ ("part" | "link" | "action") if segments.len() == 3 => {
+        kind @ ("part" | "partindex" | "link" | "action") if segments.len() == 3 => {
             if kind == "part" {
                 if segments[2].is_empty() {
                     return None;
@@ -449,18 +454,22 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
                 if index.to_string() != segments[2] {
                     return None;
                 }
-                if kind == "link" {
-                    Route::Link {
+                match kind {
+                    "partindex" => Route::PartIndex {
                         id: id.clone(),
                         index,
                         token,
-                    }
-                } else {
-                    Route::Action {
+                    },
+                    "link" => Route::Link {
                         id: id.clone(),
                         index,
                         token,
-                    }
+                    },
+                    _ => Route::Action {
+                        id: id.clone(),
+                        index,
+                        token,
+                    },
                 }
             }
         }
@@ -945,6 +954,9 @@ impl BodyProtocol {
                         ResourceBinding::Part { content_id } => {
                             resource_url(origin, "part", &id, content_id, &token)
                         }
+                        ResourceBinding::PartIndex { index } => {
+                            resource_url(origin, "partindex", &id, &index.to_string(), &token)
+                        }
                         ResourceBinding::Link { index } => {
                             resource_url(origin, "link", &id, &index.to_string(), &token)
                         }
@@ -979,7 +991,8 @@ impl BodyProtocol {
                     base_css = self.base_css.lock().map_err(|_| missing())?,
                     dark_css = if dark { DARK_CSS } else { "" },
                 );
-                let scope = format!("{origin}/part/{id}/ {origin}/remote/{id}/");
+                let scope =
+                    format!("{origin}/part/{id}/ {origin}/partindex/{id}/ {origin}/remote/{id}/");
                 document.delivered.store(true, Ordering::SeqCst);
                 Ok((
                     response(
@@ -1019,6 +1032,22 @@ impl BodyProtocol {
             Route::Part { id, cid, token } => {
                 let document = self.resolve(&id, &token)?;
                 let image = document.binding.part(core, cid).await?;
+                self.resolve(&id, &token)?;
+                Ok((
+                    response(
+                        StatusCode::OK,
+                        &image.mime_type,
+                        image.bytes,
+                        app_origin,
+                        None,
+                        None,
+                    ),
+                    None,
+                ))
+            }
+            Route::PartIndex { id, index, token } => {
+                let document = self.resolve(&id, &token)?;
+                let image = document.binding.part_index(core, index).await?;
                 self.resolve(&id, &token)?;
                 Ok((
                     response(

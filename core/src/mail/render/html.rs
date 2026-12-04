@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use html5ever::QualName;
 use scraper::{Html, Node, node::Text};
@@ -7,6 +7,11 @@ use url::Url;
 use super::{css, images};
 
 const CID_SLOT: &str = "data-mailx-cid";
+const PART_SLOT: &str = "data-mailx-part";
+const BG_CID_SLOT: &str = "data-mailx-bg-cid";
+const BG_PART_SLOT: &str = "data-mailx-bg-part";
+const REL_SLOT: &str = "data-mailx-rel";
+const BG_REL_SLOT: &str = "data-mailx-bg-rel";
 const LINK_SLOT: &str = "data-mailx-link";
 const ACTION_SLOT: &str = "data-mailx-action";
 const REMOTE_SLOT: &str = "data-mailx-remote";
@@ -19,12 +24,23 @@ pub(crate) struct Sanitized {
     pub remote_images_blocked: u32,
 }
 
+/// One non-body MIME part a relative reference can be matched against. Senders
+/// that do not use `cid:` usually name the part in `Content-Location` or in the
+/// part's file name instead.
+pub(crate) struct PartReference {
+    pub part_index: usize,
+    pub content_id: Option<String>,
+    pub filename: Option<String>,
+    pub content_location: Option<String>,
+}
+
 /// These values can only originate in renderer-created DOM attributes. The host
 /// resolves them to an owner- and document-token-scoped URL, never by replacing
 /// matching text strings in the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResourceBinding<'a> {
     Part { content_id: &'a str },
+    PartIndex { index: usize },
     Link { index: usize },
     Action { index: usize },
     Remote { index: usize },
@@ -153,7 +169,13 @@ fn bind(
             "img" => element
                 .attr(CID_SLOT)
                 .map(str::to_owned)
-                .map(|cid| (cid, SlotKind::Part)),
+                .map(|cid| (cid, SlotKind::Part))
+                .or_else(|| {
+                    element
+                        .attr(PART_SLOT)
+                        .map(str::to_owned)
+                        .map(|index| (index, SlotKind::PartIndex))
+                }),
             "a" => element
                 .attr(LINK_SLOT)
                 .map(str::to_owned)
@@ -166,6 +188,16 @@ fn bind(
                 }),
             _ => None,
         };
+        let background = element
+            .attr(BG_CID_SLOT)
+            .map(str::to_owned)
+            .map(|cid| (cid, SlotKind::Part))
+            .or_else(|| {
+                element
+                    .attr(BG_PART_SLOT)
+                    .map(str::to_owned)
+                    .map(|index| (index, SlotKind::PartIndex))
+            });
         element
             .attrs
             .retain(|(name, _)| !name.local.starts_with("data-mailx-"));
@@ -173,6 +205,19 @@ fn bind(
             element
                 .attrs
                 .retain(|(name, _)| name.local.as_ref() != "href");
+        }
+        if let Some((value, kind)) = background {
+            let resolved = match kind {
+                SlotKind::Part => resolve(ResourceBinding::Part { content_id: &value }),
+                SlotKind::PartIndex => value
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| resolve(ResourceBinding::PartIndex { index })),
+                SlotKind::Link | SlotKind::Action => None,
+            };
+            if let Some(url) = resolved.filter(|url| valid_resource_url(url, true)) {
+                set_attr(element, "background", &url);
+            }
         }
         let Some((value, kind)) = slot else { continue };
         if numbered_links && kind == SlotKind::Action {
@@ -192,6 +237,10 @@ fn bind(
         }
         let resolved = match kind {
             SlotKind::Part => resolve(ResourceBinding::Part { content_id: &value }),
+            SlotKind::PartIndex => value
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| resolve(ResourceBinding::PartIndex { index })),
             SlotKind::Link => value
                 .parse::<usize>()
                 .ok()
@@ -201,7 +250,7 @@ fn bind(
                 .ok()
                 .and_then(|index| resolve(ResourceBinding::Action { index })),
         };
-        let is_part = kind == SlotKind::Part;
+        let is_part = matches!(kind, SlotKind::Part | SlotKind::PartIndex);
         if let Some(url) = resolved.filter(|url| valid_resource_url(url, is_part)) {
             set_attr(element, if is_part { "src" } else { "href" }, &url);
         }
@@ -212,6 +261,7 @@ fn bind(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotKind {
     Part,
+    PartIndex,
     Link,
     Action,
 }
@@ -227,7 +277,9 @@ fn valid_resource_url(value: &str, part: bool) -> bool {
         && url.password().is_none()
         && url.port().is_none()
         && if part {
-            url.path().starts_with("/remote/") || url.path().starts_with("/part/")
+            url.path().starts_with("/remote/")
+                || url.path().starts_with("/part/")
+                || url.path().starts_with("/partindex/")
         } else {
             url.path().starts_with("/link/") || url.path().starts_with("/action/")
         }
@@ -250,6 +302,119 @@ fn canonical_link(value: &str) -> Option<String> {
 }
 
 pub const MAX_REMOTE_IMAGES: usize = 32;
+/// Bound on how many file-name/Content-Location references one body may resolve,
+/// so a crafted message cannot turn render into unbounded resolution work.
+const MAX_RELATIVE_IMAGES: usize = 128;
+
+/// A `cid:` reference normalized to the same form `render` stores in
+/// `RenderedPart::content_id`. Percent escapes are decoded because senders
+/// routinely encode the `@` in a Content-ID.
+fn cid_reference(value: &str) -> Option<String> {
+    let value = value.trim();
+    if !value
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cid:"))
+    {
+        return None;
+    }
+    let cid = images::percent_decode(&value[4..])
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|cid| super::normalize_cid(&cid))?;
+    (!cid.is_empty() && !cid.chars().any(char::is_control)).then_some(cid)
+}
+
+/// A reference that is neither absolute nor a `cid:`/`data:` URL. Senders that
+/// do not use `cid:` point at the related part by file name or Content-Location.
+/// Only the reference text is kept; whether it names a real part is decided
+/// against the parsed MIME tree, never by the HTML alone.
+fn relative_reference(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 1024
+        || value.starts_with('#')
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+        || Url::parse(value).is_ok()
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn reference_key(value: &str) -> Option<String> {
+    let decoded = images::percent_decode(value).and_then(|bytes| String::from_utf8(bytes).ok())?;
+    let path = decoded.trim().split(['?', '#']).next().unwrap_or_default();
+    let name = path.rsplit('/').next().unwrap_or_default().trim();
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+/// Resolve the relative references a sanitized document kept against the parts
+/// of the message it came from. A match becomes an ordinary CID slot when the
+/// part has one, otherwise a part-index slot. Unmatched references are removed,
+/// so a message can never name a part it does not carry. Matching is indexed
+/// once, and the number of resolved images is bounded like remote slots.
+pub(crate) fn resolve_part_references(html: &str, references: &[PartReference]) -> String {
+    let mut lookup: HashMap<String, &PartReference> = HashMap::new();
+    for reference in references {
+        for name in [
+            reference.filename.as_deref(),
+            reference.content_location.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(key) = reference_key(name) {
+                lookup.entry(key).or_insert(reference);
+            }
+        }
+    }
+    if lookup.is_empty() {
+        return html.to_owned();
+    }
+    let mut document = Html::parse_fragment(html);
+    let ids: Vec<_> = document
+        .tree
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect();
+    let mut resolved = 0usize;
+    for id in ids {
+        let mut node = document.tree.get_mut(id).unwrap();
+        let Node::Element(element) = node.value() else {
+            continue;
+        };
+        for (from, to_cid, to_part) in [
+            (REL_SLOT, CID_SLOT, PART_SLOT),
+            (BG_REL_SLOT, BG_CID_SLOT, BG_PART_SLOT),
+        ] {
+            let Some(value) = element.attr(from).map(str::to_owned) else {
+                continue;
+            };
+            element
+                .attrs
+                .retain(|(name, _)| name.local.as_ref() != from);
+            if resolved >= MAX_RELATIVE_IMAGES {
+                continue;
+            }
+            let Some(key) = reference_key(&value) else {
+                continue;
+            };
+            let Some(reference) = lookup.get(&key) else {
+                continue;
+            };
+            resolved += 1;
+            match reference
+                .content_id
+                .as_deref()
+                .filter(|cid| !cid.is_empty())
+            {
+                Some(cid) => set_attr(element, to_cid, cid),
+                None => set_attr(element, to_part, &reference.part_index.to_string()),
+            }
+        }
+    }
+    document.root_element().inner_html()
+}
 
 fn remote_url(value: &str) -> Option<String> {
     if value.len() > 8192 || value.chars().any(char::is_control) {
@@ -473,6 +638,12 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
                 "background" | "poster" => {
                     if is_remote(&value) {
                         blocked = blocked.saturating_add(1);
+                    } else if attr == "background" {
+                        if let Some(cid) = cid_reference(&value) {
+                            set_attr(element, BG_CID_SLOT, &cid);
+                        } else if let Some(relative) = relative_reference(&value) {
+                            set_attr(element, BG_REL_SLOT, &relative);
+                        }
                     }
                 }
                 "src" if tag == "img" => {
@@ -482,21 +653,14 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
                             set_attr(element, REMOTE_SLOT, &url);
                         }
                         blocked = blocked.saturating_add(1);
-                    } else if value
-                        .get(..4)
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cid:"))
-                    {
-                        if let Some(cid) = images::percent_decode(&value[4..])
-                            .and_then(|bytes| String::from_utf8(bytes).ok())
-                        {
-                            let cid = super::normalize_cid(&cid);
-                            if !cid.is_empty() && !cid.chars().any(char::is_control) {
-                                set_attr(element, CID_SLOT, &cid);
-                            }
-                        }
+                    } else if let Some(cid) = cid_reference(&value) {
+                        set_attr(element, CID_SLOT, &cid);
                     } else if let Some(data) = images::data_url(&value) {
                         set_attr(element, DATA_SLOT, &data_images.len().to_string());
                         data_images.push(data);
+                    } else if let Some(relative) = relative_reference(&value) {
+                        // Resolved against the MIME parts after sanitizing.
+                        set_attr(element, REL_SLOT, &relative);
                     }
                 }
                 "href" if tag == "a" => {
@@ -562,6 +726,11 @@ pub(crate) fn sanitize(value: &str) -> Sanitized {
             "dir",
             "id",
             "role",
+            REL_SLOT,
+            PART_SLOT,
+            BG_REL_SLOT,
+            BG_CID_SLOT,
+            BG_PART_SLOT,
         ])
         .add_generic_attribute_prefixes(&["aria-"])
         .add_tag_attributes("font", &["color", "size", "face"])

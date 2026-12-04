@@ -494,6 +494,10 @@ fn binding_handles_both_platforms_without_rewriting_attacker_text_or_slots() {
                 calls.push("part");
                 Some(format!("{origin}/part/owner/{content_id}?binding=opaque"))
             }
+            ResourceBinding::PartIndex { index } => {
+                calls.push("partindex");
+                Some(format!("{origin}/partindex/owner/{index}?binding=opaque"))
+            }
             ResourceBinding::Action { index } => {
                 calls.push("action");
                 Some(format!("{origin}/action/owner/{index}?binding=opaque"))
@@ -526,6 +530,7 @@ fn numbered_binding_keeps_order_and_cids_without_creating_navigable_anchors() {
             ResourceBinding::Part { content_id } => Some(format!(
                 "mailx-body://localhost/part/owner/{content_id}?token=opaque"
             )),
+            ResourceBinding::PartIndex { .. } => None,
             ResourceBinding::Link { .. } | ResourceBinding::Action { .. } => {
                 panic!("numbered links must never resolve navigable URLs")
             }
@@ -566,6 +571,7 @@ fn only_valid_passive_data_images_are_restored() {
         .iter()
         .map(|byte| format!("%{byte:02x}"))
         .collect::<String>();
+    // A percent-encoded data URL resolves to the same canonical static PNG form.
     assert_eq!(
         images::data_url(&format!("data:image/png,{percent}")),
         Some(data)
@@ -573,10 +579,15 @@ fn only_valid_passive_data_images_are_restored() {
 }
 
 #[test]
-fn images_require_real_decoding_size_limits_and_matching_mime() {
+fn images_are_sniffed_from_bytes_and_real_decoding_limits_still_apply() {
     let bytes = STANDARD.decode(PNG).unwrap();
     assert!(images::validate(&bytes, "image/png").is_ok());
-    assert!(images::validate(&bytes, "image/jpeg").is_err());
+    // A looser label must not change what the bytes are: the canonical type wins.
+    let aliased = images::validate(&bytes, "image/jpeg").unwrap();
+    assert_eq!(aliased.mime_type, "image/png");
+    // Composition keeps the stricter declared-type rule.
+    assert!(images::validate_upload(&bytes, "image/png").is_ok());
+    assert!(images::validate_upload(&bytes, "image/jpeg").is_err());
     assert!(images::validate(b"<svg><script>bad()</script></svg>", "image/png").is_err());
     assert!(images::validate(&bytes[..bytes.len() - 4], "image/png").is_err());
     let mut appended = bytes.clone();
@@ -593,6 +604,115 @@ fn images_require_real_decoding_size_limits_and_matching_mime() {
         .write_to(&mut cursor, image::ImageFormat::Jpeg)
         .unwrap();
     assert!(images::validate(cursor.get_ref(), "image/jpeg").is_ok());
+}
+
+#[test]
+fn generic_and_aliased_image_declarations_are_sniffed_from_bytes() {
+    let bytes = STANDARD.decode(PNG).unwrap();
+    for declared in [
+        "application/octet-stream",
+        "binary/octet-stream",
+        "image/jpg",
+        "image/x-png",
+        "",
+    ] {
+        let image = images::validate(&bytes, declared)
+            .unwrap_or_else(|_| panic!("declared {declared:?} must be accepted"));
+        assert_eq!(image.mime_type, "image/png");
+    }
+    // A label from another family still fails; the bytes are not trusted blindly.
+    assert!(
+        images::validate(
+            b"<svg><script>bad()</script></svg>",
+            "application/octet-stream"
+        )
+        .is_err()
+    );
+    assert!(images::validate(&bytes, "text/html").is_err());
+}
+
+#[test]
+fn attachment_labelled_parts_and_cid_case_differences_still_resolve() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:IMAGE%40Owner\">\r\n--m\r\nContent-Type: application/octet-stream\r\nContent-ID: <image@owner>\r\nContent-Disposition: attachment; filename=\"photo.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let part = result
+        .parts
+        .iter()
+        .find(|part| part.content_id.as_deref() == Some("image@owner"))
+        .expect("the image part is listed");
+    assert!(!part.is_inline, "the sender labelled it as an attachment");
+    let image = inline_image(&raw, part.part_index, "IMAGE@owner").unwrap();
+    assert_eq!(image.mime_type, "image/png");
+}
+
+#[test]
+fn relative_and_content_location_references_resolve_to_parts() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<img src=\"image001.png\"><img src=\"missing.png\">\r\n--m\r\nContent-Type: application/octet-stream\r\nContent-ID: <photo@owner>\r\nContent-Location: image001.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("data-mailx-cid=\"photo@owner\""), "{html}");
+    assert!(!html.contains("data-mailx-rel"), "{html}");
+    let bound = bind_resources(&html, |binding| match binding {
+        ResourceBinding::Part { content_id } => {
+            Some(format!("mailx-body://localhost/part/owner/{content_id}?t"))
+        }
+        _ => None,
+    });
+    assert!(bound.contains("src=\"mailx-body://localhost/part/owner/photo@owner?t\""));
+    assert!(!bound.contains("missing.png"), "{bound}");
+}
+
+#[test]
+fn relative_references_without_a_content_id_bind_by_part_index() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<img src=\"rel.png\">\r\n--m\r\nContent-Type: application/octet-stream\r\nContent-Location: rel.png\r\nContent-Disposition: inline; filename=\"rel.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("data-mailx-part=\""), "{html}");
+    let bound = bind_resources(&html, |binding| match binding {
+        ResourceBinding::PartIndex { index } => {
+            Some(format!("mailx-body://localhost/partindex/owner/{index}?t"))
+        }
+        _ => None,
+    });
+    assert!(
+        bound.contains("src=\"mailx-body://localhost/partindex/owner/"),
+        "{bound}"
+    );
+}
+
+#[test]
+fn background_cid_images_bind_through_the_same_part_route() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<table background=\"cid:bg\"><tr><td>x</td></tr></table>\r\n--m\r\nContent-Type: image/png\r\nContent-ID: <bg>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    let html = result.sanitized_html.unwrap();
+    assert!(html.contains("data-mailx-bg-cid=\"bg\""), "{html}");
+    let bound = bind_resources(&html, |binding| match binding {
+        ResourceBinding::Part { content_id } => {
+            Some(format!("mailx-body://localhost/part/owner/{content_id}?t"))
+        }
+        _ => None,
+    });
+    assert!(bound.contains("background=\"mailx-body://localhost/part/owner/bg?t\""));
 }
 
 #[test]
@@ -613,6 +733,25 @@ fn duplicate_cid_is_deterministic_and_never_bypasses_part_identity() {
 }
 
 #[test]
+fn duplicate_cids_differing_only_by_case_stay_deterministic() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/html\r\n\r\n<img src=cid:same>\r\n--m\r\nContent-Type: image/png\r\nContent-ID: <Same>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m\r\nContent-Type: image/png\r\nContent-ID: <same>\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result = render(&raw, "owner").unwrap();
+    assert_eq!(result.parts.len(), 2);
+    // The first part in pre-order wins for either spelling; the other index is refused.
+    assert!(inline_image(&raw, result.parts[0].part_index, "same").is_ok());
+    assert!(inline_image(&raw, result.parts[0].part_index, "SAME").is_ok());
+    assert_eq!(
+        inline_image(&raw, result.parts[1].part_index, "same").err(),
+        Some(RenderError::InvalidImage)
+    );
+}
+
+#[test]
 fn deeply_nested_attached_messages_are_rejected_without_recursive_drop() {
     let mut raw = "Content-Type: message/rfc822\r\n\r\n"
         .repeat(2_000)
@@ -622,14 +761,16 @@ fn deeply_nested_attached_messages_are_rejected_without_recursive_drop() {
 }
 
 #[test]
-fn animated_png_and_declared_decoding_bombs_are_rejected() {
+fn animated_png_becomes_a_static_png_and_declared_decoding_bombs_are_rejected() {
     let png = STANDARD.decode(PNG).unwrap();
     let mut animated = png[..33].to_vec();
-    // The container gate rejects acTL before any decoder sees it; its CRC does
-    // not matter because animation is unsupported regardless of validity.
+    // Animation frames are never served: the default frame is decoded and
+    // re-encoded, so the output can only be a static PNG.
     animated.extend_from_slice(b"\0\0\0\x08acTL\0\0\0\x01\0\0\0\0\0\0\0\0");
     animated.extend_from_slice(&png[33..]);
-    assert!(images::validate(&animated, "image/png").is_err());
+    let image = images::validate(&animated, "image/png").unwrap();
+    assert_eq!(image.mime_type, "image/png");
+    assert!(!image.bytes.windows(4).any(|part| part == b"acTL"));
 
     // A syntactically valid IHDR for an image within the dimension limit whose
     // decoded RGB buffer would require 192 MiB, beyond the 64 MiB budget.
@@ -880,8 +1021,9 @@ fn favicons_are_decoded_under_limits_and_always_leave_as_png() {
             ImageFormat::Png
         );
     }
-    // The declared type must match, and garbage is not an icon.
-    assert!(validate_image(ico.get_ref(), "image/png").is_err());
+    // The bytes decide the served type, so another image-family label still works.
+    let rendered = validate_image(ico.get_ref(), "image/png").unwrap();
+    assert_eq!(rendered.mime_type, "image/png");
     assert!(validate_image(b"\0\0\x01\0\x01\0 not really an icon", "image/x-icon").is_err());
     assert!(validate_image(b"", "image/x-icon").is_err());
 }
@@ -896,7 +1038,7 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 6);
+    assert_eq!(SANITIZER_VERSION, 7);
 }
 
 #[test]

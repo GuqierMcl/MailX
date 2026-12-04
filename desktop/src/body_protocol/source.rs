@@ -86,4 +86,16 @@ impl BodySource {
             Self::Draft(binding) => core.draft_body_part(binding.clone(), cid).await,
         }
     }
+
+    pub(super) async fn part_index(
+        &self,
+        core: &MailxCore,
+        index: usize,
+    ) -> Result<InlineImage, AppError> {
+        match self {
+            Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
+            // Drafts always name their images by Content-ID.
+            Self::Draft(_) => Err(missing()),
+        }
+    }
 }
