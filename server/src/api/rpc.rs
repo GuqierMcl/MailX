@@ -2,6 +2,7 @@
 //! with strict per-user `UserRuntime` scoping and `#[serde(deny_unknown_fields)]` validation.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use mailx_core::AppError;
 use mailx_core::secrets::SecretValue;
@@ -604,22 +605,59 @@ pub async fn dispatch(
         }
         "accounts_oauth_begin" => {
             let args: WriteArgs<BeginOAuthAccount> = parse_args(payload)?;
-            let started = runtime.core.begin_oauth_account(args.request).await?;
+            let started = runtime
+                .core
+                .begin_oauth_account_device(args.request)
+                .await?;
             to_json(json!({
                 "sessionId": started.session_id,
-                "authorizationUrl": started.authorization_url,
+                "authorizationUrl": started.verification_uri_complete.as_deref().unwrap_or(&started.verification_uri),
+                "deviceCode": {
+                    "userCode": started.user_code,
+                    "verificationUri": started.verification_uri,
+                    "verificationUriComplete": started.verification_uri_complete,
+                    "expiresInSecs": started.expires_in_secs,
+                },
             }))
         }
         "accounts_oauth_reauthorize" => {
             let args: WriteArgs<BeginOAuthReauthorization> = parse_args(payload)?;
             let started = runtime
                 .core
-                .begin_oauth_reauthorization(args.request)
+                .begin_oauth_reauthorization_device(args.request)
                 .await?;
             to_json(json!({
                 "sessionId": started.session_id,
-                "authorizationUrl": started.authorization_url,
+                "authorizationUrl": started.verification_uri_complete.as_deref().unwrap_or(&started.verification_uri),
+                "deviceCode": {
+                    "userCode": started.user_code,
+                    "verificationUri": started.verification_uri,
+                    "verificationUriComplete": started.verification_uri_complete,
+                    "expiresInSecs": started.expires_in_secs,
+                },
             }))
+        }
+        "accounts_oauth_poll" => {
+            let args: WriteArgs<OAuthSessionRequest> = parse_args(payload)?;
+            match runtime
+                .core
+                .poll_finish_oauth_account(args.request, Duration::from_secs(15))
+                .await?
+            {
+                Some(result) => to_json(json!({ "status": "complete", "result": result })),
+                None => to_json(json!({ "status": "pending" })),
+            }
+        }
+        "accounts_oauth_reauthorize_poll" => {
+            let args: WriteArgs<OAuthSessionRequest> = parse_args(payload)?;
+            match runtime
+                .core
+                .poll_finish_oauth_reauthorization(args.request, Duration::from_secs(15))
+                .await?
+            {
+                Some(result) => to_json(json!({ "status": "complete", "result": result })),
+                None => to_json(json!({ "status": "pending" })),
+            }
         }
         "accounts_oauth_finish" => {
             let args: WriteArgs<OAuthSessionRequest> = parse_args(payload)?;

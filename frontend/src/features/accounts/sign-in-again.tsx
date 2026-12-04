@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { Account } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { clientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { signInNeeded } from './sign-in-state'
 
 type SignInAgainProps = {
@@ -25,10 +25,23 @@ type SignInAgainProps = {
  * Waiting, success and failure are events, reported as toasts; what the
  * account needs stays in the page header.
  */
+function openVerificationUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      window.open(parsed.toString(), '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // Ignore malformed verification URLs cleanly.
+  }
+}
+
 export function SignInAgain({ client, account, disabled = false, required = false, onSignedIn }: SignInAgainProps) {
   useTranslation()
   const needed = signInNeeded(account, required)
   const [waiting, setWaiting] = useState(false)
+  const [deviceCode, setDeviceCode] = useState<OAuthDeviceCodePrompt | null>(null)
+  const [copiedCode, setCopiedCode] = useState(false)
   const session = useRef<{ id: string | null; canceled: boolean } | null>(null)
   const alive = useRef(true)
   const waitingToast = useRef<string | null>(null)
@@ -58,6 +71,8 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     if (waiting) return
     const mine = { id: null as string | null, canceled: false }
     session.current = mine
+    setCopiedCode(false)
+    setDeviceCode(null)
     setWaiting(true)
     const toastId = toast.info(t('accounts:signInWaitingTitle'), { description: t('accounts:signInWaitingDescription'), timeout: 0 })
     waitingToast.current = toastId
@@ -65,6 +80,9 @@ export function SignInAgain({ client, account, disabled = false, required = fals
       const handle = await client.reauthorizeOAuthAccount({ providerId, accountId: account.id, expectedRevision: account.revision })
       mine.id = handle.sessionId
       if (mine.canceled) await client.cancelOAuthAccount(handle.sessionId).catch(() => undefined)
+      if (!mine.canceled && alive.current && handle.deviceCode) {
+        setDeviceCode(handle.deviceCode)
+      }
       const renewed = await client.finishOAuthReauthorization(handle.sessionId)
       if (alive.current && !mine.canceled) {
         onSignedIn(renewed)
@@ -76,7 +94,10 @@ export function SignInAgain({ client, account, disabled = false, required = fals
       if (session.current === mine) session.current = null
       toast.close(toastId)
       if (waitingToast.current === toastId) waitingToast.current = null
-      if (alive.current) setWaiting(false)
+      if (alive.current) {
+        setDeviceCode(null)
+        setWaiting(false)
+      }
     }
   }
 
@@ -86,7 +107,39 @@ export function SignInAgain({ client, account, disabled = false, required = fals
     current.canceled = true
     if (current.id) void client.cancelOAuthAccount(current.id).catch(() => undefined)
     closeWaiting()
+    setDeviceCode(null)
     setWaiting(false)
+  }
+
+  async function copyCode(code: string) {
+    try {
+      await navigator.clipboard.writeText(code)
+      if (alive.current) {
+        setCopiedCode(true)
+        window.setTimeout(() => {
+          if (alive.current) setCopiedCode(false)
+        }, 2000)
+      }
+    } catch {
+      // Clipboard may be unavailable cleanly.
+    }
+  }
+
+  if (waiting && deviceCode) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <code className="select-all rounded border border-border/70 bg-muted/50 px-2 py-1 font-mono text-xs font-semibold tracking-wider">
+          {deviceCode.userCode}
+        </code>
+        <Button type="button" variant="outline" size="sm" onClick={() => void copyCode(deviceCode.userCode)}>
+          {copiedCode ? t('accounts:deviceCodeCopied') : t('accounts:deviceCodeCopy')}
+        </Button>
+        <Button type="button" size="sm" onClick={() => openVerificationUrl(deviceCode.verificationUriComplete ?? deviceCode.verificationUri)}>
+          {t('accounts:deviceCodeOpenPage')}
+        </Button>
+        <Button variant="outline" size="sm" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
+      </div>
+    )
   }
 
   return waiting

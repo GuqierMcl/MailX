@@ -62,7 +62,6 @@ import type {
   MailStateChanged,
   MessagesDeleted,
   MessagesMoved,
-  OAuthSessionHandle,
   OAuthSignInResult,
   OutboxChanged,
   OutboxItem,
@@ -138,6 +137,8 @@ import {
   type NativeAddOutcome,
   type NativeCalendarCapabilities,
   type NotificationOpen,
+  type OAuthDeviceCodePrompt,
+  type OAuthSessionStart,
 } from './mailx-client'
 
 export type WebComposerModalState = {
@@ -320,6 +321,7 @@ class SseHub {
 
 export function createHttpClient(): MailxClient {
   const sse = new SseHub()
+  const canceledOAuthSessions = new Set<string>()
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -473,26 +475,68 @@ export function createHttpClient(): MailxClient {
     },
     createAccount: (request: CreateAccountRequest) =>
       requestJson<Account>('/api/v1/accounts', { method: 'POST', body: JSON.stringify(request) }),
-    async beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionHandle> {
-      const started = await rpc<{ sessionId: string; authorizationUrl: string }>('accounts_oauth_begin', { request })
+    async beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionStart> {
+      const started = await rpc<{
+        sessionId: string
+        authorizationUrl: string
+        deviceCode?: OAuthDeviceCodePrompt
+      }>('accounts_oauth_begin', { request })
+      if (started.deviceCode) {
+        return { sessionId: started.sessionId, deviceCode: started.deviceCode }
+      }
       openSafeExternalTab(started.authorizationUrl)
       return { sessionId: started.sessionId }
     },
-    finishOAuthAccount: (sessionId) => rpc<OAuthSignInResult>('accounts_oauth_finish', { request: { sessionId } }),
+    finishOAuthAccount: async (sessionId) => {
+      try {
+        while (!canceledOAuthSessions.has(sessionId)) {
+          const polled = await rpc<{ status: 'pending' } | { status: 'complete'; result: OAuthSignInResult }>(
+            'accounts_oauth_poll',
+            { request: { sessionId } },
+          )
+          if (canceledOAuthSessions.has(sessionId)) break
+          if (polled.status === 'complete') return polled.result
+        }
+        throw new MailxClientError({ code: 'oauthSessionExpired', message: '', field: null })
+      } finally {
+        canceledOAuthSessions.delete(sessionId)
+      }
+    },
     confirmOAuthMailbox: (request: ConfirmOAuthMailbox) =>
       rpc<OAuthSignInResult>('accounts_oauth_confirm_mailbox', { request }),
     createOAuthAccount: (request: CreateOAuthAccount) => rpc<Account>('accounts_oauth_create', { request }),
-    cancelOAuthAccount: (sessionId) => rpc<void>('accounts_oauth_cancel', { request: { sessionId } }),
-    async reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionHandle> {
-      const started = await rpc<{ sessionId: string; authorizationUrl: string }>(
-        'accounts_oauth_reauthorize',
-        { request },
-      )
+    cancelOAuthAccount: (sessionId) => {
+      if (canceledOAuthSessions.size > 64) canceledOAuthSessions.clear()
+      canceledOAuthSessions.add(sessionId)
+      return rpc<void>('accounts_oauth_cancel', { request: { sessionId } })
+    },
+    async reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionStart> {
+      const started = await rpc<{
+        sessionId: string
+        authorizationUrl: string
+        deviceCode?: OAuthDeviceCodePrompt
+      }>('accounts_oauth_reauthorize', { request })
+      if (started.deviceCode) {
+        return { sessionId: started.sessionId, deviceCode: started.deviceCode }
+      }
       openSafeExternalTab(started.authorizationUrl)
       return { sessionId: started.sessionId }
     },
-    finishOAuthReauthorization: (sessionId) =>
-      rpc<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),
+    finishOAuthReauthorization: async (sessionId) => {
+      try {
+        while (!canceledOAuthSessions.has(sessionId)) {
+          const polled = await rpc<{ status: 'pending' } | { status: 'complete'; result: Account }>(
+            'accounts_oauth_reauthorize_poll',
+            { request: { sessionId } },
+          )
+          if (canceledOAuthSessions.has(sessionId)) break
+          if (polled.status === 'complete') return polled.result
+        }
+        throw new MailxClientError({ code: 'oauthSessionExpired', message: '', field: null })
+      } finally {
+        canceledOAuthSessions.delete(sessionId)
+      }
+    },
     updateConnection: (request: UpdateConnectionRequest) => rpc<Account>('accounts_update_connection', { request }),
     updateProfile: (request: UpdateProfileRequest) => rpc<Account>('accounts_update_profile', { request }),
     removeAccount: (request: RemoveAccountRequest) => rpc<AccountRemoval>('accounts_remove', { request }),

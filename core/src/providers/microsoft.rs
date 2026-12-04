@@ -106,6 +106,7 @@ fn registration(audience: Audience) -> ProviderRegistration {
         },
         authorization_endpoint: endpoint("authorize"),
         token_endpoint: endpoint("token"),
+        device_authorization_endpoint: Some(endpoint("devicecode")),
         // One token serves IMAP and SMTP; Microsoft takes no `resource`.
         scopes: SCOPES.iter().map(|scope| (*scope).to_owned()).collect(),
         resource: None,

@@ -5,8 +5,8 @@
 use crate::{
     accounts::types::{CreateAccountRequest, RouteInput},
     auth::{
-        IdentityVerifier, OAuthError, OAuthSession, ProviderRegistration, SignedIn,
-        VerifiedAuthorization, loopback::LoopbackCallback,
+        DeviceCodeSession, IdentityVerifier, OAuthError, OAuthSession, ProviderRegistration,
+        SignedIn, VerifiedAuthorization, loopback::LoopbackCallback,
     },
     net::NetRoute,
 };
@@ -30,6 +30,14 @@ pub(crate) const MAX_MAILBOX_ATTEMPTS: u8 = 5;
 pub(crate) struct OAuthAuthorizationStart {
     pub session_id: String,
     pub authorization_url: String,
+}
+pub(crate) struct OAuthDeviceStart {
+    pub session_id: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub user_code: String,
+    pub expires_in_secs: u64,
+    pub interval_secs: u64,
 }
 /// What the page learns after the browser returned or an address was tried.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +94,13 @@ struct Entry {
     /// counts against the limit.
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
+struct PendingEntrySpec {
+    kind: Kind,
+    verifier: Arc<dyn IdentityVerifier>,
+    route: Arc<NetRoute>,
+    deadline: Instant,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
 impl Entry {
     fn deadline(&self) -> Instant {
         self.deadline
@@ -132,16 +147,74 @@ impl SessionCoordinator {
         )
         .await
     }
+    /// A new account via RFC 8628 device authorization flow (remote Web host).
+    pub(crate) async fn begin_device(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<OAuthDeviceStart, OAuthError> {
+        self.begin_target_device(
+            registration,
+            verifier,
+            route,
+            Kind::Create { route: route_input },
+            None,
+        )
+        .await
+    }
+    /// An existing account via RFC 8628 device authorization flow (remote Web host).
+    pub(crate) async fn begin_reauthorization_device(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        request: CreateAccountRequest,
+        account_id: String,
+        expected_revision: u32,
+    ) -> Result<OAuthDeviceStart, OAuthError> {
+        let mailbox = self.prepare_reauthorization_mailbox(&registration, request)?;
+        self.begin_target_device(
+            registration,
+            verifier,
+            route,
+            Kind::Reauthorize {
+                account_id,
+                expected_revision,
+            },
+            Some(mailbox),
+        )
+        .await
+    }
     /// An existing account: its address is known and the only one accepted.
     pub(crate) async fn begin_reauthorization(
         &self,
         registration: ProviderRegistration,
         verifier: Arc<dyn IdentityVerifier>,
         route: NetRoute,
-        mut request: CreateAccountRequest,
+        request: CreateAccountRequest,
         account_id: String,
         expected_revision: u32,
     ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        let mailbox = self.prepare_reauthorization_mailbox(&registration, request)?;
+        self.begin_target(
+            registration,
+            verifier,
+            route,
+            Kind::Reauthorize {
+                account_id,
+                expected_revision,
+            },
+            Some(mailbox),
+        )
+        .await
+    }
+    fn prepare_reauthorization_mailbox(
+        &self,
+        registration: &ProviderRegistration,
+        mut request: CreateAccountRequest,
+    ) -> Result<String, OAuthError> {
         super::oauth::normalize_oauth_request(&mut request)
             .map_err(|_| OAuthError::InvalidRegistration)?;
         registration.validate_mail_target(
@@ -157,32 +230,12 @@ impl SessionCoordinator {
                 .smtp()
                 .map_err(|_| OAuthError::InvalidRegistration)?,
         )?;
-        let mailbox = request.config.email_address.clone();
-        self.begin_target(
-            registration,
-            verifier,
-            route,
-            Kind::Reauthorize {
-                account_id,
-                expected_revision,
-            },
-            Some(mailbox),
-        )
-        .await
+        Ok(request.config.email_address)
     }
-    async fn begin_target(
-        &self,
-        registration: ProviderRegistration,
-        verifier: Arc<dyn IdentityVerifier>,
-        route: NetRoute,
-        kind: Kind,
-        known_mailbox: Option<String>,
-    ) -> Result<OAuthAuthorizationStart, OAuthError> {
+    fn reserve_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, OAuthError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(OAuthError::ExpiredSession);
         }
-        // Reserve capacity before opening a listening socket. Expired sessions
-        // are aborted even if their host never polls or cancels them.
         {
             let mut pending = self.pending.lock().map_err(|_| OAuthError::Storage)?;
             pending.retain(|_, entry| {
@@ -197,11 +250,49 @@ impl SessionCoordinator {
                 return Err(OAuthError::ExpiredSession);
             }
         }
-        let permit = self
-            .capacity
+        self.capacity
             .clone()
             .try_acquire_owned()
-            .map_err(|_| OAuthError::ExpiredSession)?;
+            .map_err(|_| OAuthError::ExpiredSession)
+    }
+    fn register_entry(
+        &self,
+        session_id: String,
+        spec: PendingEntrySpec,
+        task: tokio::task::JoinHandle<Result<SignedIn, OAuthError>>,
+    ) -> Result<(), OAuthError> {
+        let abort = task.abort_handle();
+        let entry = Arc::new(Entry {
+            kind: spec.kind,
+            verifier: spec.verifier,
+            route: spec.route,
+            deadline: Mutex::new(spec.deadline),
+            state: Mutex::new(State::Waiting(Some(task))),
+            abort,
+            _permit: spec.permit,
+        });
+        let mut pending = self.pending.lock().map_err(|_| {
+            entry.abort.abort();
+            OAuthError::Storage
+        })?;
+        if pending.len() >= MAX_SESSIONS || self.closed.load(Ordering::SeqCst) {
+            entry.abort.abort();
+            return Err(OAuthError::ExpiredSession);
+        }
+        pending.insert(session_id.clone(), entry.clone());
+        drop(pending);
+        self.schedule_expiry(session_id, &entry);
+        Ok(())
+    }
+    async fn begin_target(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        kind: Kind,
+        known_mailbox: Option<String>,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        let permit = self.reserve_slot()?;
         let callback = LoopbackCallback::bind(&registration.redirect_path).await?;
         // A known address is also the sign-in hint; a new account has none yet.
         let (session, url) = OAuthSession::begin(
@@ -228,30 +319,63 @@ impl SessionCoordinator {
             .await
             .map_err(|_| OAuthError::ExpiredSession)?
         });
-        let abort = task.abort_handle();
-        let entry = Arc::new(Entry {
-            kind,
-            verifier,
-            route,
-            deadline: Mutex::new(Instant::now() + BROWSER_WAIT),
-            state: Mutex::new(State::Waiting(Some(task))),
-            abort,
-            _permit: permit,
-        });
-        let mut pending = self.pending.lock().map_err(|_| {
-            entry.abort.abort();
-            OAuthError::Storage
-        })?;
-        if pending.len() >= MAX_SESSIONS || self.closed.load(Ordering::SeqCst) {
-            entry.abort.abort();
-            return Err(OAuthError::ExpiredSession);
-        }
-        pending.insert(session_id.clone(), entry.clone());
-        drop(pending);
-        self.schedule_expiry(session_id.clone(), &entry);
+        self.register_entry(
+            session_id.clone(),
+            PendingEntrySpec {
+                kind,
+                verifier,
+                route,
+                deadline: Instant::now() + BROWSER_WAIT,
+                permit,
+            },
+            task,
+        )?;
         Ok(OAuthAuthorizationStart {
             session_id,
             authorization_url: url.to_string(),
+        })
+    }
+    async fn begin_target_device(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        kind: Kind,
+        known_mailbox: Option<String>,
+    ) -> Result<OAuthDeviceStart, OAuthError> {
+        let permit = self.reserve_slot()?;
+        let (device_session, prompt) = DeviceCodeSession::begin(registration, &route).await?;
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let route = Arc::new(route);
+        let task_route = route.clone();
+        let task_verifier = verifier.clone();
+        let task = tokio::spawn(async move {
+            device_session
+                .poll_complete(
+                    &task_route,
+                    task_verifier.as_ref(),
+                    known_mailbox.as_deref(),
+                )
+                .await
+        });
+        self.register_entry(
+            session_id.clone(),
+            PendingEntrySpec {
+                kind,
+                verifier,
+                route,
+                deadline: Instant::now() + Duration::from_secs(prompt.expires_in_secs),
+                permit,
+            },
+            task,
+        )?;
+        Ok(OAuthDeviceStart {
+            session_id,
+            verification_uri: prompt.verification_uri,
+            verification_uri_complete: prompt.verification_uri_complete,
+            user_code: prompt.user_code,
+            expires_in_secs: prompt.expires_in_secs,
+            interval_secs: prompt.interval_secs,
         })
     }
     /// Removes the session once its (possibly extended) deadline has passed,
@@ -318,9 +442,11 @@ impl SessionCoordinator {
         }
         Ok(entry)
     }
-    /// Waits for the browser result of a session. A failed sign-in removes the
-    /// session; a successful one stays for the caller to keep or consume.
-    async fn await_signed(&self, session_id: &str) -> Result<(Arc<Entry>, SignedIn), OAuthError> {
+    async fn await_signed_bounded(
+        &self,
+        session_id: &str,
+        max_wait: Option<Duration>,
+    ) -> Result<Option<(Arc<Entry>, SignedIn)>, OAuthError> {
         let entry = self.get(session_id)?;
         let mut task = {
             let mut state = entry.state.lock().map_err(|_| OAuthError::Storage)?;
@@ -330,8 +456,9 @@ impl SessionCoordinator {
             }
         };
         let budget = entry.deadline().saturating_duration_since(Instant::now());
-        let result = tokio::time::timeout(budget, &mut task).await;
-        // Cancel remains able to abort a task while finish is awaiting it.
+        let wait_for = max_wait.map_or(budget, |window| window.min(budget));
+        let result = tokio::time::timeout(wait_for, &mut task).await;
+        // Cancel remains able to abort a task while finish/poll is awaiting it.
         {
             let mut pending = self.pending.lock().map_err(|_| OAuthError::Storage)?;
             let still_owned = pending
@@ -342,14 +469,20 @@ impl SessionCoordinator {
                 || entry.deadline() <= Instant::now()
             {
                 task.abort();
+                pending.remove(session_id);
                 return Err(OAuthError::ExpiredSession);
+            }
+            if result.is_err() && max_wait.is_some() {
+                let mut state = entry.state.lock().map_err(|_| OAuthError::Storage)?;
+                *state = State::Waiting(Some(task));
+                return Ok(None);
             }
             if !matches!(result, Ok(Ok(Ok(_)))) {
                 pending.remove(session_id);
             }
         }
         match result {
-            Ok(Ok(Ok(signed))) => Ok((entry, signed)),
+            Ok(Ok(Ok(signed))) => Ok(Some((entry, signed))),
             Ok(Ok(Err(error))) => Err(error),
             Ok(Err(_)) => Err(OAuthError::ExpiredSession),
             Err(_) => {
@@ -358,11 +491,47 @@ impl SessionCoordinator {
             }
         }
     }
+    /// Waits for the browser result of a session. A failed sign-in removes the
+    /// session; a successful one stays for the caller to keep or consume.
+    async fn await_signed(&self, session_id: &str) -> Result<(Arc<Entry>, SignedIn), OAuthError> {
+        self.await_signed_bounded(session_id, None)
+            .await?
+            .ok_or(OAuthError::ExpiredSession)
+    }
     fn state_of(signed: &SignedIn) -> SignInState {
         match signed.mailbox() {
             Some(mailbox) => SignInState::Verified(mailbox.to_owned()),
             None => SignInState::NeedsMailbox(signed.identity().mailbox_hint.clone()),
         }
+    }
+    /// Waits up to `max_wait` for a new-account session; returns `Ok(None)` if
+    /// still waiting for the user without consuming or aborting the session.
+    pub(crate) async fn poll_finish(
+        &self,
+        session_id: &str,
+        max_wait: Duration,
+    ) -> Result<Option<SignInState>, OAuthError> {
+        let entry = self.get(session_id)?;
+        if !matches!(entry.kind, Kind::Create { .. }) {
+            return Err(OAuthError::ExpiredSession);
+        }
+        let Some((entry, signed)) = self
+            .await_signed_bounded(session_id, Some(max_wait))
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self::promote_ready(&entry, signed)?))
+    }
+    fn promote_ready(entry: &Arc<Entry>, signed: SignedIn) -> Result<SignInState, OAuthError> {
+        let state = Self::state_of(&signed);
+        entry.set_deadline(Instant::now() + READY_LIFETIME);
+        *entry.state.lock().map_err(|_| OAuthError::Storage)? = State::Ready(Box::new(Ready {
+            signed,
+            attempts: 0,
+            busy: false,
+        }));
+        Ok(state)
     }
     /// Waits for the browser of a new-account session. The grant is kept, with
     /// a longer lifetime, so the page can ask for an address and create the account.
@@ -372,14 +541,7 @@ impl SessionCoordinator {
             return Err(OAuthError::ExpiredSession);
         }
         let (entry, signed) = self.await_signed(session_id).await?;
-        let state = Self::state_of(&signed);
-        entry.set_deadline(Instant::now() + READY_LIFETIME);
-        *entry.state.lock().map_err(|_| OAuthError::Storage)? = State::Ready(Box::new(Ready {
-            signed,
-            attempts: 0,
-            busy: false,
-        }));
-        Ok(state)
+        Self::promote_ready(&entry, signed)
     }
     /// Tries a typed address with the token the session already holds: no
     /// second browser trip. Only the mail server's acceptance makes it proven.
@@ -471,17 +633,32 @@ impl SessionCoordinator {
             ready.busy = false;
         }
     }
-    /// Waits for the browser of a reauthorization session. The address is known
-    /// and has already been proven by the mail server.
-    pub(crate) async fn finish_reauthorization(
+    /// Waits up to `max_wait` for a reauthorization session without aborting it on timeout.
+    pub(crate) async fn poll_finish_reauthorization(
         &self,
         session_id: &str,
-    ) -> Result<CompletedReauthorization, OAuthError> {
+        max_wait: Duration,
+    ) -> Result<Option<CompletedReauthorization>, OAuthError> {
         let entry = self.get(session_id)?;
         if !matches!(entry.kind, Kind::Reauthorize { .. }) {
             return Err(OAuthError::ExpiredSession);
         }
-        let (entry, signed) = self.await_signed(session_id).await?;
+        let Some((entry, signed)) = self
+            .await_signed_bounded(session_id, Some(max_wait))
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.consume_reauthorization(session_id, &entry, signed)?,
+        ))
+    }
+    fn consume_reauthorization(
+        &self,
+        session_id: &str,
+        entry: &Arc<Entry>,
+        signed: SignedIn,
+    ) -> Result<CompletedReauthorization, OAuthError> {
         // Consumed exactly once, whatever happens next.
         let _ = self.cancel(session_id);
         let Kind::Reauthorize {
@@ -497,6 +674,19 @@ impl SessionCoordinator {
             account_id: account_id.clone(),
             expected_revision: *expected_revision,
         })
+    }
+    /// Waits for the browser of a reauthorization session. The address is known
+    /// and has already been proven by the mail server.
+    pub(crate) async fn finish_reauthorization(
+        &self,
+        session_id: &str,
+    ) -> Result<CompletedReauthorization, OAuthError> {
+        let entry = self.get(session_id)?;
+        if !matches!(entry.kind, Kind::Reauthorize { .. }) {
+            return Err(OAuthError::ExpiredSession);
+        }
+        let (entry, signed) = self.await_signed(session_id).await?;
+        self.consume_reauthorization(session_id, &entry, signed)
     }
 }
 #[cfg(test)]

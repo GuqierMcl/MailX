@@ -73,4 +73,25 @@ describe('sign in again', () => {
     const { container } = render(<SignInAgain client={testClient()} account={exampleAccount()} onSignedIn={vi.fn()} />)
     expect(container).toBeEmptyDOMElement()
   })
+
+  it('shows the device code controls during web reauthorization until finished', async () => {
+    const client = testClient()
+    let resolveFinish!: (account: Account) => void
+    client.reauthorizeOAuthAccount.mockResolvedValue({
+      sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      deviceCode: {
+        userCode: 'REAUTH-88',
+        verificationUri: 'https://www.microsoft.com/link',
+        expiresInSecs: 900,
+      },
+    })
+    client.finishOAuthReauthorization.mockImplementation(() => new Promise((resolve) => { resolveFinish = resolve }))
+    const onSignedIn = vi.fn()
+    render(<SignInAgain client={client} account={oauthAccount('needsReauthorization')} onSignedIn={onSignedIn} />)
+    await userEvent.click(screen.getByRole('button', { name: '重新登录' }))
+    expect(await screen.findByText('REAUTH-88')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '打开微软验证页' })).toBeInTheDocument()
+    resolveFinish(oauthAccount('connected'))
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledOnce())
+  })
 })

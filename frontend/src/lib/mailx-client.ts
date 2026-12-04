@@ -171,6 +171,17 @@ export type AttachmentSaveOutcome =
     }
   | { status: 'cancelled' }
 
+export type OAuthDeviceCodePrompt = {
+  userCode: string
+  verificationUri: string
+  verificationUriComplete?: string | null
+  expiresInSecs: number
+}
+
+export type OAuthSessionStart = OAuthSessionHandle & {
+  deviceCode?: OAuthDeviceCodePrompt
+}
+
 export interface MailxClient {
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
@@ -190,7 +201,7 @@ export interface MailxClient {
    * There is no address yet: it is learned from the sign-in. Only an opaque
    * session handle comes back; the host never returns URLs or tokens.
    */
-  beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionHandle>
+  beginOAuthAccount(request: BeginOAuthAccount): Promise<OAuthSessionStart>
   /**
    * Waits for the browser. `verified` says the provider's mail server opened a
    * mailbox with this sign-in; `needsMailbox` asks for the address (with the
@@ -209,7 +220,7 @@ export interface MailxClient {
   /** Abandons a pending or signed-in session and drops its tokens; unknown ones are ignored. */
   cancelOAuthAccount(sessionId: string): Promise<void>
   /** Starts signing an existing OAuth account in again; finish with `finishOAuthReauthorization`. */
-  reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionHandle>
+  reauthorizeOAuthAccount(request: BeginOAuthReauthorization): Promise<OAuthSessionStart>
   /** Waits for the browser of a sign-in again and returns the renewed account. */
   finishOAuthReauthorization(sessionId: string): Promise<Account>
   /** Replaces the connection; the account's sync restarts with it right away. */
