@@ -2217,6 +2217,323 @@ async fn starred_messages_outside_the_date_window_are_synced_and_unstarred_clean
 }
 
 #[tokio::test]
+async fn unread_messages_outside_the_date_window_sync_without_false_new_mail_and_converge_when_read()
+ {
+    let fixture = fixture();
+    let old_time = chrono::Utc::now() - chrono::Duration::days(90);
+    let recent_time = chrono::Utc::now() - chrono::Duration::hours(2);
+
+    // Round 1: UID 200 is inside the 30-day window and read; UID 50 is 90 days old and unread.
+    let mut first = authenticate_commands();
+    first.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 2 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH 50\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 50,200 (UID FLAGS INTERNALDATE".into(),
+            format!(
+                "{}{}{}",
+                header_with(200, "Recent", "\\Seen", recent_time),
+                header_with(50, "Old Unread", "", old_time),
+                "{tag} OK headers\r\n"
+            ),
+        ),
+    ]);
+    run(&fixture, first, true).await.unwrap();
+    assert!(arrivals(&fixture).is_empty());
+
+    {
+        let service = fixture.service.lock().unwrap();
+        let folders = service.mail_folders(&fixture.account_id).unwrap();
+        assert_eq!(folders[0].unread_count, 1);
+        let unread_page = service
+            .list_emails(&EmailListQuery {
+                unread: Some(true),
+                ..EmailListQuery::default()
+            })
+            .unwrap();
+        assert_eq!(unread_page.items.len(), 1);
+        assert_eq!(unread_page.items[0].subject, "Old Unread");
+        assert!(!unread_page.items[0].is_read);
+    }
+
+    // Round 2: UID 50 is marked \Seen remotely (STATUS UNSEEN drops to 0).
+    // cached_unseen_refresh still checks UID 50 and converges is_read = true without deleting it.
+    let mut second = authenticate_commands();
+    second.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 2 UNSEEN 0 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 50,200 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 200 FLAGS (\\Seen))\r\n* 2 FETCH (UID 50 FLAGS (\\Seen))\r\n{tag} OK\r\n"
+                .into(),
+        ),
+    ]);
+    run(&fixture, second, true).await.unwrap();
+    assert!(arrivals(&fixture).is_empty());
+
+    {
+        let service = fixture.service.lock().unwrap();
+        let folders = service.mail_folders(&fixture.account_id).unwrap();
+        assert_eq!(folders[0].unread_count, 0);
+        let unread_page = service
+            .list_emails(&EmailListQuery {
+                unread: Some(true),
+                ..EmailListQuery::default()
+            })
+            .unwrap();
+        assert!(unread_page.items.is_empty());
+        let all = service.list_emails(&EmailListQuery::default()).unwrap();
+        let old = all
+            .items
+            .iter()
+            .find(|mail| mail.subject == "Old Unread")
+            .expect("read older message remains visible instead of being marked deleted");
+        assert!(old.is_read);
+    }
+
+    // Round 3: An old unread message moved into INBOX with a new UID (> highest_uid)
+    // is fetched via UID SEARCH UNSEEN without triggering a false NewMail notification,
+    // while already-read UID 50 no longer needs flag refreshes.
+    let mut third = authenticate_commands();
+    third.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 3 UNSEEN 1 UIDNEXT 206 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 3 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 206] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH 205\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 205 (UID FLAGS INTERNALDATE".into(),
+            format!(
+                "{}{}",
+                header_with(205, "Moved Old Unread", "", old_time),
+                "{tag} OK headers\r\n"
+            ),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 200 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+        ),
+    ]);
+    run(&fixture, third, true).await.unwrap();
+    assert!(
+        arrivals(&fixture).is_empty(),
+        "historical unread mail must not emit NewMail notifications"
+    );
+}
+
+#[tokio::test]
+async fn stale_status_unseen_count_reconciles_to_zero_and_stays_zero_across_fast_path() {
+    let fixture = fixture();
+    let mut memory = FolderMemory::new();
+    let recent_time = chrono::Utc::now() - chrono::Duration::hours(1);
+
+    // Server reports a stale UNSEEN 1 in STATUS while UID SEARCH UNSEEN finds no unread mail.
+    let mut first = authenticate_commands();
+    first.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS INTERNALDATE".into(),
+            format!(
+                "{}{}",
+                header_with(200, "Already Read", "\\Seen", recent_time),
+                "{tag} OK headers\r\n"
+            ),
+        ),
+    ]);
+    let (result, changed) = run_with(&fixture, first, true, &mut memory).await;
+    result.unwrap();
+    assert!(changed);
+    assert_eq!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .mail_folders(&fixture.account_id)
+            .unwrap()[0]
+            .unread_count,
+        0
+    );
+
+    // Next round sees the exact same stale STATUS: fast-path skips EXAMINE/SEARCH
+    // and preserves the reconciled unread_count == 0 without bouncing back to 1.
+    let mut fast_path = authenticate_commands();
+    fast_path.push((
+        "STATUS ".into(),
+        "* STATUS INBOX (MESSAGES 1 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n".into(),
+    ));
+    let (result, changed) = run_with(&fixture, fast_path, true, &mut memory).await;
+    result.unwrap();
+    assert!(!changed);
+    assert_eq!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .mail_folders(&fixture.account_id)
+            .unwrap()[0]
+            .unread_count,
+        0
+    );
+
+    // A full round that reconciles the same stale STATUS again must write the
+    // corrected count once and report no change: writing the STATUS number first
+    // would report a change on every round for a server that never corrects it.
+    let mut full_again = authenticate_commands();
+    full_again.extend([
+        (
+            "STATUS ".into(),
+            "* STATUS INBOX (MESSAGES 1 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                .into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH 200\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH UNSEEN".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 200 (UID FLAGS)".into(),
+            "* 1 FETCH (UID 200 FLAGS (\\Seen))\r\n{tag} OK flags\r\n".into(),
+        ),
+    ]);
+    let mut fresh = FolderMemory::new();
+    let (result, changed) = run_with(&fixture, full_again, true, &mut fresh).await;
+    result.unwrap();
+    assert!(!changed, "a repeated stale STATUS round changed nothing");
+}
+
+#[tokio::test]
+async fn non_unread_folder_roles_do_not_search_historical_unseen_mail() {
+    let recent_time = chrono::Utc::now() - chrono::Duration::hours(1);
+    for role in [
+        FolderRole::Trash,
+        FolderRole::Junk,
+        FolderRole::Drafts,
+        FolderRole::Sent,
+    ] {
+        let fixture = fixture_with(config(json!({"kind":"direct"})), role);
+        let mut script = authenticate_commands();
+        script.extend([
+            (
+                "STATUS ".into(),
+                "* STATUS INBOX (MESSAGES 2 UNSEEN 1 UIDNEXT 201 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+                    .into(),
+            ),
+            (
+                "EXAMINE ".into(),
+                "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n* OK [UIDNEXT 201] next\r\n{tag} OK\r\n"
+                    .into(),
+            ),
+            (
+                "UID SEARCH SINCE ".into(),
+                "* SEARCH 200\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH FLAGGED".into(),
+                "* SEARCH\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID FETCH 200 (UID FLAGS INTERNALDATE".into(),
+                format!(
+                    "{}{}",
+                    header_with(200, "Recent", "\\Seen", recent_time),
+                    "{tag} OK headers\r\n"
+                ),
+            ),
+        ]);
+        run(&fixture, script, true).await.unwrap();
+        let service = fixture.service.lock().unwrap();
+        let folders = service.mail_folders(&fixture.account_id).unwrap();
+        assert_eq!(folders[0].unread_count, 1, "{role:?}");
+    }
+}
+
+#[tokio::test]
 async fn imap_backfill_fetches_older_messages_marks_history_end_and_preserves_on_shrink() {
     let fixture = fixture();
     let recent_uid = 200u32;

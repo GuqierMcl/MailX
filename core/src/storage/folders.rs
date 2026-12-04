@@ -23,7 +23,7 @@ fn role_text(role: FolderRole) -> &'static str {
     }
 }
 
-fn role_from_text(text: &str) -> FolderRole {
+pub(super) fn role_from_text(text: &str) -> FolderRole {
     match text {
         "inbox" => FolderRole::Inbox,
         "sent" => FolderRole::Sent,

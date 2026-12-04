@@ -339,7 +339,7 @@ fn store_snapshot(
         )?)? > 0;
     }
     let cached = service.cached_uids(target)?;
-    let cached_ids: HashSet<_> = cached.iter().map(|(uid, _, _)| *uid).collect();
+    let cached_ids: HashSet<_> = cached.iter().map(|item| item.uid).collect();
     let keys: Vec<_> = items
         .iter()
         .map(|item| (item.id.clone(), item.change_key.clone()))
@@ -352,12 +352,12 @@ fn store_snapshot(
     if !capped {
         let remote: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
         let mut deleted = Vec::new();
-        for (uid, received, _) in &cached {
-            if received.as_str() >= cursor.window_start.as_str()
-                && let Some(item) = service.ews_item(target, *uid)?
+        for cached_item in &cached {
+            if cached_item.received_at.as_str() >= cursor.window_start.as_str()
+                && let Some(item) = service.ews_item(target, cached_item.uid)?
                 && !remote.contains(item.item_id.as_str())
             {
-                deleted.push(*uid);
+                deleted.push(cached_item.uid);
             }
         }
         round.changed |= checked(service.mark_deleted(target, &deleted)?)? > 0;

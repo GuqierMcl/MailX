@@ -4,8 +4,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 use super::{AccountService, validate_email_id, validate_uuid};
 pub(crate) use crate::storage::messages::{
-    BackfillFolderJob, CodeSource, FolderSyncCursor, NewMailRows, SenderCount, SentRecipient,
-    SyncTarget, TopSender,
+    BackfillFolderJob, CachedMessage, CodeSource, FolderSyncCursor, NewMailRows, SenderCount,
+    SentRecipient, SyncTarget, TopSender,
 };
 use crate::{
     AppError,
@@ -256,6 +256,15 @@ impl AccountService {
         self.storage.sync_folders(account_id, source)
     }
 
+    pub(crate) fn folder_role(
+        &self,
+        account_id: &str,
+        source: &str,
+        folder_id: &str,
+    ) -> Result<Option<crate::mail::FolderRole>, AppError> {
+        self.storage.folder_role(account_id, source, folder_id)
+    }
+
     pub(crate) fn update_folder_counts(
         &mut self,
         account_id: &str,
@@ -276,10 +285,7 @@ impl AccountService {
         self.storage.ensure_generation(target, window_start)
     }
 
-    pub(crate) fn cached_uids(
-        &self,
-        target: &SyncTarget,
-    ) -> Result<Vec<(u32, String, bool)>, AppError> {
+    pub(crate) fn cached_uids(&self, target: &SyncTarget) -> Result<Vec<CachedMessage>, AppError> {
         self.storage.cached_uids(target)
     }
 
