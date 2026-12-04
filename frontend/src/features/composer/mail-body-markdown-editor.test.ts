@@ -56,11 +56,18 @@ describe('official Tiptap Markdown integration', () => {
     expect(editor.getHTML()).toBe(`<p>${html} </p>`)
   })
 
-  it.each(['[坏链接](javascript:alert(1))', '[坏链接](data:text/html,test)', '![图片](https://example.com/a.png)', '\\[文档](https://example.com)', '`[文档](https://example.com)`', '#### 标题'])('keeps unsupported or escaped typed syntax literal: %s', (source) => {
+  it.each(['[坏链接](javascript:alert(1))', '[坏链接](data:text/html,test)', '![图片](https://example.com/a.png)', '\\[文档](https://example.com)', '#### 标题'])('keeps unsupported or escaped typed syntax literal: %s', (source) => {
     const editor = engine()
     typeText(editor, source)
     expect(editor.getText()).toBe(source)
     expect(editor.getHTML()).not.toMatch(/<a |<img|<h[1-6]>/)
+  })
+
+  it('converts typed inline code without turning inner Markdown links into anchors', () => {
+    const editor = engine()
+    typeText(editor, '`[文档](https://example.com)` ')
+    expect(editor.getHTML()).toBe('<p><code>[文档](https://example.com)</code> </p>')
+    expect(editor.getHTML()).not.toContain('<a ')
   })
 
   it('immediately restores input syntax with Backspace or undo', () => {
@@ -114,11 +121,29 @@ describe('official Tiptap Markdown integration', () => {
     expect(editor.getHTML()).not.toMatch(/<img|<script|<span|<mark|data-color=|data-highlight=|style=/)
   })
 
-  it.each(['```\ncode\n```', '`code`'])('falls back to text when the official parser produces no supported content: %s', (text) => {
+  it('parses Markdown inline code, attribute-free fenced code blocks and dividers on paste', () => {
     const editor = engine('<p>选中内容</p>')
     editor.commands.selectAll()
-    paste(editor, text)
-    expect(editor.getText()).toBe(text.replaceAll('\n', '\n\n'))
+    paste(editor, '运行 `cargo test`\n\n---\n\n```rust\nfn main() {}\n```')
+    expect(editor.getHTML()).toBe('<p>运行 <code>cargo test</code></p><hr><pre><code>fn main() {}</code></pre>')
+    expect(editor.getHTML()).not.toMatch(/class=|style=/)
+  })
+
+  it('falls back to text when pasted Markdown only produces unsupported nodes', () => {
+    const editor = engine('<p>选中内容</p>')
+    editor.commands.selectAll()
+    paste(editor, '| A | B |\n| - | - |\n| 1 | 2 |')
+    expect(editor.getText()).toBe('| A | B |\n\n| - | - |\n\n| 1 | 2 |')
+  })
+
+  it('keeps 4-space and tab-indented plain text as paragraphs instead of code blocks on paste', () => {
+    const editor = engine()
+    paste(editor, '第一段\n\n    尊敬的客户，\n    请查收附件。\n\n\t缩进行')
+    expect(editor.getHTML()).not.toContain('<pre>')
+    expect(editor.getHTML()).toContain('<p>第一段</p>')
+    expect(editor.getHTML()).toContain('<p>    尊敬的客户，</p>')
+    expect(editor.getHTML()).toContain('<p>    请查收附件。</p>')
+    expect(editor.getHTML()).toContain('<p>\t缩进行</p>')
   })
 
   it('prioritizes clipboard HTML and applies the existing sanitizer', () => {

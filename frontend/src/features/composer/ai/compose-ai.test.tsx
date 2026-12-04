@@ -225,4 +225,19 @@ describe('writing help', () => {
     await waitFor(() => expect(body.textContent).toContain('Guqier'))
     expect([...body.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['你好！', '', '好久不见了。', '', '祝好', 'Guqier'])
   })
+
+  it('preserves fenced code blocks with internal blank lines and includes pre/hr in answerText', async () => {
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { answerHtml, answerText } = await import('./compose-ai')
+    const editor = new Editor({ ...mailEditorOptions(), content: '<p></p>' })
+    try {
+      const sample = '步骤：\n```sh\necho one\n\necho two\n```\n\n---\n\n完成'
+      const html = answerHtml(editor, sample)
+      expect(html).toBe('<p>步骤：</p><pre><code>echo one\n\necho two</code></pre><p></p><hr><p></p><p>完成</p>')
+      expect(answerText(editor, sample)).toBe('步骤：\necho one\n\necho two\n\n---\n\n完成')
+    } finally {
+      editor.destroy()
+    }
+  })
 })

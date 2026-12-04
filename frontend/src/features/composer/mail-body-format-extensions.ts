@@ -1,4 +1,5 @@
-import { Extension, Mark, type Command, type Editor } from '@tiptap/core'
+import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
+import { Selection } from '@tiptap/pm/state'
 import {
   isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
@@ -237,6 +238,123 @@ export const MailTextSize = Mark.create({
     return {
       setMailSize: (size) => ({ commands }) => isMailFontSize(size) && commands.setMark(this.name, { size }),
       unsetMailSize: () => ({ commands }) => commands.unsetMark(this.name),
+    }
+  },
+})
+
+/**
+ * Attribute-free `<pre><code>` block for email: never emits `class="language-..."`
+ * and deliberately omits `Mod-Alt-c` so the composer's Cc shortcut stays intact.
+ */
+export const MailCodeBlock = Node.create({
+  name: 'codeBlock',
+  content: 'text*',
+  marks: '',
+  group: 'block',
+  code: true,
+  defining: true,
+  markdownTokenName: 'code',
+  parseHTML() {
+    return [{ tag: 'pre', preserveWhitespace: 'full' }]
+  },
+  renderHTML() {
+    return ['pre', ['code', 0]]
+  },
+  parseMarkdown(token, helpers) {
+    const raw = token.raw ?? ''
+    if (raw.startsWith('```') || raw.startsWith('~~~')) {
+      return helpers.createNode('codeBlock', {}, token.text ? [helpers.createTextNode(token.text)] : [])
+    }
+    if (token.codeBlockStyle === 'indented') {
+      // Ordinary 4-space / tab-indented plain text (e.g. CJK paragraph indentation)
+      // stays regular paragraphs rather than turning into a code block on paste.
+      const source = raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+      return source.split('\n').map((line) => helpers.createNode('paragraph', {}, line ? [helpers.createTextNode(line)] : []))
+    }
+    return []
+  },
+  renderMarkdown(node, helpers) {
+    if (!node.content) return '```\n\n```'
+    return ['```', helpers.renderChildren(node.content), '```'].join('\n')
+  },
+  addCommands() {
+    return {
+      setCodeBlock: () => ({ commands }) => commands.setNode(this.name),
+      toggleCodeBlock: () => ({ commands }) => commands.toggleNode(this.name, 'paragraph'),
+    }
+  },
+  addInputRules() {
+    return [
+      textblockTypeInputRule({ find: /^```[a-z]*[\s\n]$/, type: this.type }),
+      textblockTypeInputRule({ find: /^~~~[a-z]*[\s\n]$/, type: this.type }),
+    ]
+  },
+  addKeyboardShortcuts() {
+    return {
+      Backspace: () => {
+        const { empty, $anchor } = this.editor.state.selection
+        if (!empty || $anchor.parent.type.name !== this.name) return false
+        if ($anchor.pos === 1 || !$anchor.parent.textContent.length) {
+          return this.editor.commands.clearNodes()
+        }
+        return false
+      },
+      Enter: () => {
+        const { state } = this.editor
+        const { selection } = state
+        const { $from, empty } = selection
+        if (!empty || $from.parent.type !== this.type) return false
+        const atEnd = $from.parentOffset === $from.parent.nodeSize - 2
+        if (!atEnd || !$from.parent.textContent.endsWith('\n\n')) return false
+        return this.editor.chain().command(({ tr }) => {
+          tr.delete($from.pos - 2, $from.pos)
+          return true
+        }).exitCode().run()
+      },
+      ArrowUp: () => {
+        const { state } = this.editor
+        const { selection } = state
+        const { $from, empty } = selection
+        if (!empty || $from.parent.type !== this.type || $from.parentOffset !== 0) return false
+        const before = $from.before()
+        if (before > 0) return false
+        return this.editor.commands.insertContentAt(0, { type: 'paragraph' })
+      },
+      ArrowDown: () => {
+        const { state } = this.editor
+        const { selection, doc } = state
+        const { $from, empty } = selection
+        if (!empty || $from.parent.type !== this.type) return false
+        if ($from.parentOffset !== $from.parent.nodeSize - 2) return false
+        const after = $from.after()
+        if (after === undefined) return false
+        if (doc.nodeAt(after)) {
+          return this.editor.commands.command(({ tr }) => {
+            tr.setSelection(Selection.near(doc.resolve(after)))
+            return true
+          })
+        }
+        return this.editor.commands.exitCode()
+      },
+    }
+  },
+})
+
+/** Tab / Shift+Tab list nesting while keeping focus movable outside lists. */
+export const MailListIndent = Extension.create({
+  name: 'mailListIndent',
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => {
+        if (!this.editor.isActive('listItem')) return false
+        this.editor.commands.sinkListItem('listItem')
+        return true
+      },
+      'Shift-Tab': () => {
+        if (!this.editor.isActive('listItem')) return false
+        this.editor.commands.liftListItem('listItem')
+        return true
+      },
     }
   },
 })

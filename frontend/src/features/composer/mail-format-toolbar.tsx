@@ -5,11 +5,11 @@ import { useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  ArrowDown01Icon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
-  Link01Icon, MoreHorizontalIcon, PaintBoardIcon, QuoteDownIcon, RedoIcon,
-  TextAlignCenterIcon, TextAlignLeftIcon, TextAlignRightIcon, TextBoldIcon,
-  TextClearIcon, TextColorIcon, TextItalicIcon, TextStrikethroughIcon,
-  TextUnderlineIcon, Tick02Icon, UndoIcon,
+  ArrowDown01Icon, CodeIcon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
+  Link01Icon, ListIndentDecreaseIcon, ListIndentIncreaseIcon, MinusSignIcon, MoreHorizontalIcon,
+  PaintBoardIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TextAlignCenterIcon, TextAlignLeftIcon,
+  TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextItalicIcon,
+  TextStrikethroughIcon, TextUnderlineIcon, Tick02Icon, UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
@@ -81,6 +81,12 @@ const quoteAction: FormatAction = {
   execute: (editor) => editor.commands.toggleBlockquote(),
 }
 
+const codeActions: FormatAction[] = [
+  { get label() { return t('composer:toolbar.inlineCode') }, shortcut: 'E', icon: CodeIcon, mark: 'code', execute: (editor) => editor.commands.toggleCode() },
+  { get label() { return t('composer:toolbar.codeBlock') }, icon: SourceCodeIcon, mark: 'codeBlock', execute: (editor) => editor.commands.toggleCodeBlock() },
+  { get label() { return t('composer:toolbar.horizontalRule') }, icon: MinusSignIcon, execute: (editor) => editor.commands.setHorizontalRule() },
+]
+
 const clearAction: FormatAction = {
   get label() { return t('composer:toolbar.clearFormatting') },
   icon: TextClearIcon,
@@ -139,7 +145,7 @@ export function MailFormatToolbar({
   const state = useEditorState({
     editor,
     selector: ({ editor: current }) => current && !current.isDestroyed ? {
-      active: [...markActions, ...listActions, quoteAction]
+      active: [...markActions, ...listActions, quoteAction, ...codeActions]
         .filter((action) => action.mark && current.isActive(action.mark))
         .map((action) => action.mark),
       link: current.isActive('link'),
@@ -149,6 +155,8 @@ export function MailFormatToolbar({
       highlight: selectionMarkState(current, 'mailHighlight', 'highlight'),
       font: selectionMarkState(current, 'mailFont', 'font'),
       size: selectionMarkState(current, 'mailSize', 'size'),
+      canIndent: current.can().sinkListItem('listItem'),
+      canOutdent: current.can().liftListItem('listItem'),
       undo: current.can().undo(),
       redo: current.can().redo(),
     } : null,
@@ -304,6 +312,35 @@ export function MailFormatToolbar({
         if (editor?.isEditable) { editor.view.focus(); action.execute(editor) }
       }}
     ><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
+  )
+
+  const indentButtons = (inMenu = false) => (
+    <>
+      <IconButton
+        label={t('composer:toolbar.indent')}
+        tip={t('composer:toolbar.indentShortcut')}
+        size="icon-sm"
+        disabled={readOnly || !state?.canIndent}
+        role={inMenu ? 'menuitem' : undefined}
+        className="mail-format-button"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => { dismissPopups(); if (editor?.isEditable) { editor.view.focus(); editor.commands.sinkListItem('listItem') } }}
+      >
+        <HugeiconsIcon icon={ListIndentIncreaseIcon} strokeWidth={1.8} aria-hidden="true" />
+      </IconButton>
+      <IconButton
+        label={t('composer:toolbar.outdent')}
+        tip={t('composer:toolbar.outdentShortcut')}
+        size="icon-sm"
+        disabled={readOnly || !state?.canOutdent}
+        role={inMenu ? 'menuitem' : undefined}
+        className="mail-format-button"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => { dismissPopups(); if (editor?.isEditable) { editor.view.focus(); editor.commands.liftListItem('listItem') } }}
+      >
+        <HugeiconsIcon icon={ListIndentDecreaseIcon} strokeWidth={1.8} aria-hidden="true" />
+      </IconButton>
+    </>
   )
 
   const historyButtons = (inMenu = false) => (
@@ -474,8 +511,13 @@ export function MailFormatToolbar({
           )}
         </div>
         <div className="mail-format-group mail-format-secondary">{alignButtons()}</div>
-        {showBlocks && <div className="mail-format-group mail-format-tertiary">{listActions.map((action) => actionButton(action))}</div>}
-        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}</div>}
+        {showBlocks && (
+          <div className="mail-format-group mail-format-tertiary">
+            {listActions.map((action) => actionButton(action))}
+            {indentButtons()}
+          </div>
+        )}
+        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}</div>}
         <div className="mail-format-group mail-format-tertiary">{actionButton(clearAction)}</div>
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
@@ -513,10 +555,11 @@ export function MailFormatToolbar({
           <div className="mail-format-group mail-menu-typography">{typographyButtons(true)}</div>
           <div className="mail-format-group mail-menu-colors">{colorButtons(true)}</div>
           <div className="mail-format-group">{alignButtons(true)}</div>
-          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}</div>}
+          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}{codeActions.map((action) => actionButton(action, true))}</div>}
           <div className="mail-format-group">{historyButtons(true)}</div>
           <div className="mail-format-group mail-menu-tertiary">
             {showBlocks && listActions.map((action) => actionButton(action, true))}
+            {showBlocks && indentButtons(true)}
             {actionButton(clearAction, true)}
           </div>
         </div>

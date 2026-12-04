@@ -29,6 +29,7 @@ const TAGS: &[&str] = &[
     "div",
     "p",
     "br",
+    "hr",
     "strong",
     "b",
     "em",
@@ -37,6 +38,8 @@ const TAGS: &[&str] = &[
     "s",
     "strike",
     "del",
+    "code",
+    "pre",
     "a",
     "ul",
     "ol",
@@ -984,6 +987,8 @@ fn has_block_children(element: ElementRef<'_>) -> bool {
                 | "ul"
                 | "ol"
                 | "table"
+                | "pre"
+                | "hr"
                 | "h1"
                 | "h2"
                 | "h3"
@@ -1013,6 +1018,7 @@ fn block_tag(tag: &str) -> bool {
             | "th"
             | "center"
             | "pre"
+            | "hr"
             | "h1"
             | "h2"
             | "h3"
@@ -1248,8 +1254,7 @@ fn serialize_nodes(
                 .then(|| element.value().attr("data-mailx-signature"))
                 .flatten()
                 .and_then(|value| signature_id_attr(value).map(Cow::into_owned));
-            if quoting && matches!(tag, "div" | "td" | "th" | "pre") && !has_block_children(element)
-            {
+            if quoting && matches!(tag, "div" | "td" | "th") && !has_block_children(element) {
                 open.push_str("<p>");
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
@@ -1372,11 +1377,23 @@ fn serialize_nodes(
                     }
                 }
                 if mode == Mode::Email {
+                    let inside_pre = tag == "code"
+                        && element
+                            .ancestors()
+                            .filter_map(ElementRef::wrap)
+                            .any(|ancestor| ancestor.value().name() == "pre");
                     let mut style = match tag {
                         "p" => "margin:0",
+                        "hr" => "border:none;border-top:1px solid #d1d5db;margin:12px 0",
                         "h1" => "margin:0;font-size:20px;font-weight:bold",
                         "h2" => "margin:0;font-size:18px;font-weight:bold",
                         "h3" => "margin:0;font-size:16px;font-weight:bold",
+                        "code" if !inside_pre => {
+                            "font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:0.9em;background-color:#f3f4f6;padding:1px 4px;border-radius:3px"
+                        }
+                        "pre" => {
+                            "margin:6px 0;padding:10px 12px;background-color:#f3f4f6;border-radius:6px;font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap"
+                        }
                         "blockquote" => {
                             "margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex"
                         }
@@ -1418,7 +1435,7 @@ fn serialize_nodes(
                     // clients, unlike the editor's visible empty paragraph.
                     open.push_str("<br>");
                 }
-                if !matches!(tag, "br" | "img") {
+                if !matches!(tag, "br" | "img" | "hr") {
                     close = format!("</{tag}>");
                 }
             }
@@ -1882,6 +1899,7 @@ fn plain_text(
         if exiting {
             match tag {
                 "p" | "h1" | "h2" | "h3" => writer.flush(true)?,
+                "pre" => writer.flush(false)?,
                 // Table text: cells on one line, one row per line.
                 "td" | "th" => writer.space(),
                 "tr" => writer.flush(false)?,
@@ -1924,7 +1942,13 @@ fn plain_text(
             continue;
         }
         match tag {
-            "p" | "h1" | "h2" | "h3" => writer.flush(false)?,
+            "p" | "h1" | "h2" | "h3" | "pre" => writer.flush(false)?,
+            "hr" => {
+                writer.flush(false)?;
+                writer.text("---")?;
+                writer.flush(true)?;
+                continue;
+            }
             "table" | "caption" => writer.flush(false)?,
             "br" => writer.flush(true)?,
             "img" if element.value().attr("src").and_then(cid_of).is_some() => {
@@ -2546,6 +2570,61 @@ mod tests {
             "",
         );
         assert_eq!(quoted, "<p>Quoted</p>");
+    }
+
+    #[test]
+    fn horizontal_rule_inline_code_and_code_blocks_round_trip_and_project_to_email() {
+        let raw = "<p>Run <code class='lang-sh' style='color:red'>cargo test</code> now</p><hr class='bad' style='height:9px'><pre class='lang-rust'><code class='lang-rust'>fn main() {\n    println!(\"hi\");\n}</code></pre><p>Done</p>";
+        let body = normalize(raw).unwrap();
+        assert_eq!(
+            body.html,
+            "<p>Run <code>cargo test</code> now</p><hr><pre><code>fn main() {\n    println!(&quot;hi&quot;);\n}</code></pre><p>Done</p>"
+        );
+        assert_eq!(
+            body.text,
+            "Run cargo test now\n---\nfn main() {\n    println!(\"hi\");\n}\nDone"
+        );
+        assert_eq!(normalize(&body.html).unwrap(), body);
+
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<hr style=\"border:none;border-top:1px solid #d1d5db;margin:12px 0\">")
+        );
+        assert!(!email.contains("</hr>"));
+        assert!(email.contains(
+            "<code style=\"font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:0.9em;background-color:#f3f4f6;padding:1px 4px;border-radius:3px\">cargo test</code>"
+        ));
+        assert!(email.contains(
+            "<pre style=\"margin:6px 0;padding:10px 12px;background-color:#f3f4f6;border-radius:6px;font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap\"><code>fn main() {"
+        ));
+        // Draft preview sanitization preserves hr, code and pre styles.
+        let preview = crate::mail::render::sanitize_document(&email);
+        assert!(preview.html.contains("<hr"), "{}", preview.html);
+        assert!(preview.html.contains("<pre"), "{}", preview.html);
+        assert!(preview.html.contains("<code>fn main()"), "{}", preview.html);
+
+        // Quoted mail preserves code, pre and hr structurally while dropping attributes/styles.
+        let quoted = quote_source(Some(raw), "");
+        assert_eq!(normalize(&quoted).unwrap(), body);
+        assert!(!quoted.contains("class=") && !quoted.contains("style="));
+
+        // Edge cases: empty <pre>, trailing newline in <pre>, and leading/trailing/consecutive <hr>.
+        assert_eq!(
+            normalize("<p>a</p><pre><code></code></pre><p>b</p>")
+                .unwrap()
+                .text,
+            "a\nb"
+        );
+        assert_eq!(
+            normalize("<pre><code>line1\nline2\n</code></pre><p>next</p>")
+                .unwrap()
+                .text,
+            "line1\nline2\nnext"
+        );
+        assert_eq!(
+            normalize("<hr><p>mid</p><hr><hr>").unwrap().text,
+            "---\nmid\n---\n---"
+        );
     }
 
     #[test]

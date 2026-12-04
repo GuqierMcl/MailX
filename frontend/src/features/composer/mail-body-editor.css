@@ -88,6 +88,32 @@
 .mail-body-content ul ul { list-style-type: circle; }
 .mail-body-content ol { list-style-type: decimal; }
 .mail-body-content blockquote { margin: 0 0 0 0.8ex; padding-left: 1ex; border-left: 1px solid var(--muted-foreground); }
+.mail-body-content hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); }
+.mail-body-content code {
+  font-family: 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
+  font-size: 0.9em;
+  background: var(--muted);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.mail-body-content pre {
+  margin: 6px 0;
+  padding: 10px 12px;
+  background: var(--muted);
+  border-radius: 6px;
+  font-family: 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.mail-body-content pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
 .mail-body-content a { color: var(--primary); text-decoration: underline; cursor: pointer; }
 .mail-body-content strong { font-weight: bold; }
 .mail-body-content em {
@@ -170,11 +196,11 @@
 .mail-menu-colors { display: none; }
 .mail-menu-tertiary { display: none; }
 
-@container (max-width: 880px) {
+@container (max-width: 1040px) {
   .mail-format-toolbar:not([data-preset="signature"]) .mail-format-secondary { display: none; }
   .mail-format-toolbar:not([data-preset="signature"]) .mail-format-more { display: flex; margin-left: auto; }
 }
-@container (max-width: 720px) {
+@container (max-width: 780px) {
   .mail-format-toolbar:not([data-preset="signature"]) .mail-format-tertiary { display: none; }
   .mail-format-menu:not([data-preset="signature"]) .mail-menu-tertiary { display: flex; }
 }

@@ -143,7 +143,14 @@
     "fontSize": "字号",
     "fontSizeDefault": "默认",
     "fontSizeMixed": "多种字号",
-    "fontSizeCurrent": "字号：{{size}}"
+    "fontSizeCurrent": "字号：{{size}}",
+    "inlineCode": "行内代码",
+    "codeBlock": "代码块",
+    "horizontalRule": "分隔线",
+    "indent": "增加缩进",
+    "outdent": "减少缩进",
+    "indentShortcut": "增加缩进（Tab）",
+    "outdentShortcut": "减少缩进（Shift+Tab）"
   },
   "font": {
     "sans": "无衬线",
