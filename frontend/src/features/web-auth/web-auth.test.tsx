@@ -146,7 +146,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
       </WebAuthGate>,
     )
 
-    expect(await screen.findByRole('button', { name: /OPL Cloud/i })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /OIDC/i })).toBeInTheDocument()
     await userEvent.type(screen.getByPlaceholderText(/Setup Token/i), 'setup-secret-token')
     await userEvent.type(screen.getByPlaceholderText(/邮箱|Email/i), 'admin@example.com')
     await userEvent.type(screen.getByPlaceholderText(/密码|Password/i), 'StrongPass!123')

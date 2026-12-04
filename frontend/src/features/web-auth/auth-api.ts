@@ -11,6 +11,7 @@ export interface AuthSessionResponse {
   authenticated: boolean
   authMode: string
   oidcEnabled: boolean
+  oidcProviderName?: string | null
   localEnabled: boolean
   setupRequired: boolean
   remoteMcpEnabled: boolean

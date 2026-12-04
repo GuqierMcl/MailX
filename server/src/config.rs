@@ -42,6 +42,8 @@ pub struct OidcConfig {
     pub client_secret: Option<Zeroizing<String>>,
     pub redirect_uri: String,
     pub scopes: String,
+    pub provider_name: String,
+    pub role_claim: Option<String>,
     pub allowed_subs: BTreeSet<String>,
     pub allow_insecure_http: bool,
 }
@@ -281,6 +283,9 @@ where
         .unwrap_or_else(|| format!("{public_origin}/api/v1/auth/oidc/callback"));
     let scopes =
         get_trimmed("MAILX_OIDC_SCOPES").unwrap_or_else(|| "openid profile email".to_owned());
+    let provider_name =
+        get_trimmed("MAILX_OIDC_PROVIDER_NAME").unwrap_or_else(|| "OIDC".to_owned());
+    let role_claim = get_trimmed("MAILX_OIDC_ROLE_CLAIM");
     let allowed_subs = get_trimmed("MAILX_OIDC_ALLOWED_SUBS")
         .map(|s| {
             s.split(',')
@@ -300,6 +305,8 @@ where
         client_secret,
         redirect_uri,
         scopes,
+        provider_name,
+        role_claim,
         allowed_subs,
         allow_insecure_http: allow_loopback,
     }))

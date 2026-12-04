@@ -94,6 +94,7 @@ import type {
   StagedSignatureImage,
   StagedTemplateAttachment,
   StartRun,
+  SystemFont,
   TemplatesState,
   TranslationCacheStats,
   TranslationKeyState,
@@ -668,6 +669,7 @@ export function createHttpClient(): MailxClient {
     addActionItemNative: async (): Promise<NativeAddOutcome> => 'unsupported',
     openCalendarPrivacySettings: async () => undefined,
     getSettings: () => requestJson<SettingsSnapshot>('/api/v1/settings'),
+    listSystemFonts: async (): Promise<SystemFont[]> => [],
     updateSettings: (settings: SettingsPatch) =>
       requestJson<SettingsSnapshot>('/api/v1/settings', { method: 'PATCH', body: JSON.stringify(settings) }),
     pickDownloadDirectory: async () => null,

@@ -73,6 +73,7 @@ pub struct AuthSessionResponse {
     pub authenticated: bool,
     pub auth_mode: String,
     pub oidc_enabled: bool,
+    pub oidc_provider_name: Option<String>,
     pub local_enabled: bool,
     pub setup_required: bool,
     pub remote_mcp_enabled: bool,

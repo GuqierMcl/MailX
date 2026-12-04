@@ -294,6 +294,7 @@ fn build_session_dto(
         authenticated: session.is_some(),
         auth_mode: state.config.auth_mode.as_str().to_owned(),
         oidc_enabled,
+        oidc_provider_name: state.config.oidc.as_ref().map(|c| c.provider_name.clone()),
         local_enabled,
         setup_required,
         remote_mcp_enabled: state.config.remote_mcp_enabled,

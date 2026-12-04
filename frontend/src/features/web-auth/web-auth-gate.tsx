@@ -192,6 +192,7 @@ export function WebAuthGate({
   }
 
   const oidcEnabled = session?.oidcEnabled ?? false
+  const oidcProviderName = session?.oidcProviderName?.trim() || 'OIDC'
   const localEnabled = session?.localEnabled ?? true
   const setupRequired = session?.setupRequired ?? false
 
@@ -219,7 +220,7 @@ export function WebAuthGate({
               window.location.assign('/api/v1/auth/oidc/login')
             }}
           >
-            {t('webSignInOidc')}
+            {t('webSignInOidc', { provider: oidcProviderName })}
           </Button>
         )}
 

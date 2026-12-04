@@ -118,8 +118,8 @@ struct IdTokenClaims {
     name: Option<String>,
     #[serde(default)]
     preferred_username: Option<String>,
-    #[serde(default)]
-    opl_role: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -131,8 +131,8 @@ struct UserInfoClaims {
     name: Option<String>,
     #[serde(default)]
     preferred_username: Option<String>,
-    #[serde(default)]
-    opl_role: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,7 +258,8 @@ impl OidcAuthProvider {
             .name
             .or(claims.preferred_username)
             .unwrap_or_default();
-        let mut role = claims.opl_role.unwrap_or_else(|| "user".to_owned());
+        let mut role = extract_role_claim(&claims.extra, self.config.role_claim.as_deref())
+            .unwrap_or_else(|| "user".to_owned());
 
         // Optional UserInfo enrichment when email or name is absent or UserInfo is advertised.
         if (email.is_empty() || name.is_empty())
@@ -281,7 +282,7 @@ impl OidcAuthProvider {
             {
                 name = n;
             }
-            if let Some(r) = uinfo.opl_role.filter(|s| !s.is_empty()) {
+            if let Some(r) = extract_role_claim(&uinfo.extra, self.config.role_claim.as_deref()) {
                 role = r;
             }
         }
@@ -603,6 +604,24 @@ fn decode_b64url(input: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(input.trim_end_matches('='))
         .map_err(|e| format!("base64url decode error: {e}"))
+}
+
+fn extract_role_claim(
+    extra: &serde_json::Map<String, serde_json::Value>,
+    configured_claim: Option<&str>,
+) -> Option<String> {
+    let candidates = configured_claim.into_iter().chain(std::iter::once("role"));
+    for key in candidates {
+        if let Some(val) = extra
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_owned());
+        }
+    }
+    None
 }
 
 pub fn pkce_s256_challenge(verifier: &str) -> String {
