@@ -3,6 +3,10 @@ use jsonc_parser::{
     ParseOptions,
     cst::{CstInputValue, CstObject, CstRootNode},
 };
+use nondestructive::yaml::{
+    self, Document as YamlDocument, Null as YamlNull, Separator, StringKind, Value as YamlValue,
+    ValueMut as YamlValueMut,
+};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions},
@@ -23,6 +27,10 @@ pub(super) const REMOTE_FIELDS: &[&str] = &[
     "bearerToken",
     "oauth",
     "auth",
+    "ssl_verify",
+    "client_cert",
+    "client_key",
+    "skip_preflight",
 ];
 pub(super) const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -227,6 +235,189 @@ pub(super) fn edit_toml(text: &str, entry: Option<&Value>) -> Result<String, ()>
     Ok(doc.to_string())
 }
 
+fn plain_yaml_node(value: YamlValue<'_>) -> Result<(), ()> {
+    if value.anchor().is_some() || value.tag().is_some() || value.alias().is_some() {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn reject_duplicate_yaml_keys(value: YamlValue<'_>) -> Result<(), ()> {
+    if let Some(mapping) = value.as_mapping() {
+        let mut names = std::collections::HashSet::new();
+        for (key, child) in mapping.entries() {
+            if key.as_value().is_some_and(|v| {
+                v.alias().is_some() || v.as_mapping().is_some() || v.as_sequence().is_some()
+            }) {
+                return Err(());
+            }
+            let name = std::str::from_utf8(key.as_bstr()).map_err(|_| ())?;
+            if !names.insert(name) {
+                return Err(());
+            }
+            reject_duplicate_yaml_keys(child)?;
+        }
+    } else if let Some(sequence) = value.as_sequence() {
+        for child in sequence.iter() {
+            reject_duplicate_yaml_keys(child)?;
+        }
+    }
+    Ok(())
+}
+
+fn yaml_root(text: &str) -> Result<YamlDocument, ()> {
+    let doc = if text.is_empty() {
+        YamlDocument::new()
+    } else {
+        yaml::from_slice(text.as_bytes()).map_err(|_| ())?
+    };
+    let root = doc.as_ref();
+    plain_yaml_node(root)?;
+    if !root.is_null() && root.as_mapping().is_none() {
+        return Err(());
+    }
+    reject_duplicate_yaml_keys(root)?;
+    Ok(doc)
+}
+
+pub(super) fn yaml_entry(text: &str) -> Result<Option<Value>, ()> {
+    let doc = yaml_root(text)?;
+    let Some(root) = doc.as_ref().as_mapping() else {
+        return Ok(None);
+    };
+    let Some(servers) = root.get("mcp_servers") else {
+        return Ok(None);
+    };
+    plain_yaml_node(servers)?;
+    if servers.is_null() {
+        return Ok(None);
+    }
+    let servers = servers.as_mapping().ok_or(())?;
+    let Some(entry) = servers.get("mailx") else {
+        return Ok(None);
+    };
+    plain_yaml_node(entry)?;
+    if entry.is_null() {
+        return Ok(Some(Value::Object(serde_json::Map::new())));
+    }
+    let entry = entry.as_mapping().ok_or(())?;
+    let mut out = serde_json::Map::new();
+    for key in ["command", "args", "enabled", "disabled"] {
+        if let Some(item) = entry.get(key) {
+            plain_yaml_node(item)?;
+            let v = if key == "args" {
+                Value::Array(
+                    item.as_sequence()
+                        .ok_or(())?
+                        .iter()
+                        .map(|v| {
+                            plain_yaml_node(v)?;
+                            v.as_str().map(|s| Value::String(s.into())).ok_or(())
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            } else if key == "enabled" || key == "disabled" {
+                Value::Bool(item.as_bool().ok_or(())?)
+            } else {
+                Value::String(item.as_str().ok_or(())?.into())
+            };
+            out.insert(key.into(), v);
+        }
+    }
+    for key in REMOTE_FIELDS.iter().copied().chain(["type", "transport"]) {
+        if let Some(item) = entry.get(key) {
+            plain_yaml_node(item)?;
+            out.insert(
+                key.into(),
+                item.as_str()
+                    .map_or(Value::Bool(true), |s| Value::String(s.into())),
+            );
+        }
+    }
+    Ok(Some(Value::Object(out)))
+}
+
+fn ensure_block_yaml_mapping(mut value: YamlValueMut<'_>) -> nondestructive::yaml::MappingMut<'_> {
+    if value.as_ref().as_mapping().is_some_and(|m| m.is_empty()) {
+        value.set_null(YamlNull::Empty);
+    }
+    value.make_mapping()
+}
+
+pub(super) fn edit_yaml(text: &str, entry: Option<&Value>) -> Result<String, ()> {
+    let mut doc = yaml_root(text)?;
+    if let Some(entry) = entry {
+        let mut root = ensure_block_yaml_mapping(doc.as_mut());
+        let servers_val = if let Some(existing) = root.as_ref().get("mcp_servers") {
+            plain_yaml_node(existing)?;
+            if !existing.is_null() && existing.as_mapping().is_none() {
+                return Err(());
+            }
+            root.get_into_mut("mcp_servers").ok_or(())?
+        } else {
+            root.insert("mcp_servers", Separator::Auto)
+        };
+        let mut servers = ensure_block_yaml_mapping(servers_val);
+        let target_val = if let Some(existing) = servers.as_ref().get("mailx") {
+            plain_yaml_node(existing)?;
+            if !existing.is_null() && existing.as_mapping().is_none() {
+                return Err(());
+            }
+            servers.get_into_mut("mailx").ok_or(())?
+        } else {
+            servers.insert("mailx", Separator::Auto)
+        };
+        let mut target = ensure_block_yaml_mapping(target_val);
+        for key in REMOTE_FIELDS.iter().copied().chain(["type", "transport"]) {
+            target.remove(key);
+        }
+        let command = entry["command"].as_str().ok_or(())?;
+        if let Some(mut existing) = target.get_mut("command") {
+            plain_yaml_node(existing.as_ref())?;
+            existing.set_string_with(command, StringKind::Double);
+        } else {
+            target.insert_string_with("command", command, StringKind::Double);
+        }
+        let args = entry["args"].as_array().ok_or(())?;
+        let args_val = if let Some(existing) = target.as_ref().get("args") {
+            plain_yaml_node(existing)?;
+            target.get_mut("args").ok_or(())?
+        } else {
+            target.insert("args", Separator::Auto)
+        };
+        let mut seq = args_val.make_sequence();
+        seq.clear();
+        for arg in args {
+            seq.push_string_with(arg.as_str().ok_or(())?, StringKind::Double);
+        }
+        if let Some(mut enabled) = target.get_mut("enabled") {
+            plain_yaml_node(enabled.as_ref())?;
+            enabled.set_bool(true);
+        }
+        if let Some(mut disabled) = target.get_mut("disabled") {
+            plain_yaml_node(disabled.as_ref())?;
+            disabled.set_bool(false);
+        }
+    } else if let Some(root) = doc.as_mut().into_mapping_mut()
+        && let Some(servers_ref) = root.as_ref().get("mcp_servers")
+    {
+        plain_yaml_node(servers_ref)?;
+        if !servers_ref.is_null() {
+            let mut servers = root
+                .get_into_mut("mcp_servers")
+                .and_then(|v| v.into_mapping_mut())
+                .ok_or(())?;
+            servers.remove("mailx");
+        }
+    }
+    let mut out = doc.to_string();
+    if (text.is_empty() || text.ends_with('\n')) && !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    yaml_root(&out)?;
+    Ok(out)
+}
+
 /// Publishes complete files without overwriting a competing save. An existing
 /// configuration is moved to a unique backup, then its actual contents are
 /// checked before the new file is linked into the now-vacant destination.
@@ -399,6 +590,63 @@ mod tests {
         let removed = edit_toml(&out, None).unwrap();
         assert!(removed.contains("[mcp_servers.other]"));
         assert!(toml_entry(&removed).unwrap().is_none());
+    }
+    #[test]
+    fn yaml_preserves_comments_anchors_outside_mcp_and_other_servers() {
+        let text = "# private user settings\ndefaults: &defaults\n  retries: 2\nprofile:\n  <<: *defaults\nmcp_servers:\n  # keep other\n  other:\n    command: other\n  mailx:\n    command: old\n    args: []\n    timeout: 120\n";
+        let out = edit_yaml(
+            text,
+            Some(&json!({"command":"C:\\Program Files\\MailX\\mailx-mcp.exe","args":["--discovery","/数据/data"]})),
+        )
+        .unwrap();
+        assert!(out.contains("# private user settings"));
+        assert!(out.contains("# keep other"));
+        assert!(out.contains("<<: *defaults"));
+        assert!(out.contains("timeout: 120"));
+        let parsed = yaml_entry(&out).unwrap().unwrap();
+        assert_eq!(parsed["command"], "C:\\Program Files\\MailX\\mailx-mcp.exe");
+        assert_eq!(parsed["args"][1], "/数据/data");
+        let removed = edit_yaml(&out, None).unwrap();
+        assert!(removed.contains("other:\n    command: other\n"));
+        assert!(yaml_entry(&removed).unwrap().is_none());
+
+        for seed in [
+            "",
+            "# only comment\n",
+            "mcp_servers:\n",
+            "mcp_servers: {}\n",
+        ] {
+            let created = edit_yaml(
+                seed,
+                Some(&json!({"command":"/opt/MailX/mailx-mcp","args":["--discovery","/tmp/mcp.json"]})),
+            )
+            .unwrap();
+            assert_eq!(
+                yaml_entry(&created).unwrap().unwrap()["command"],
+                "/opt/MailX/mailx-mcp"
+            );
+            let cleared = edit_yaml(&created, None).unwrap();
+            assert!(yaml_entry(&cleared).unwrap().is_none());
+        }
+    }
+    #[test]
+    fn invalid_duplicate_and_aliased_yaml_never_get_replaced() {
+        for text in [
+            "- item\n",
+            "scalar\n",
+            "{broken",
+            "---\na: 1\n---\nb: 2\n",
+            "mcp_servers: {}\nmcp_servers: {}\n",
+            "mcp_servers:\n  mailx: {}\n  'mailx': {}\n",
+            "mcp_servers: 2\n",
+            "base: &s {}\nmcp_servers: *s\n",
+        ] {
+            assert!(yaml_entry(text).is_err(), "{text:?}");
+            assert!(
+                edit_yaml(text, Some(&json!({"command":"x","args":[]}))).is_err(),
+                "{text:?}"
+            );
+        }
     }
     #[test]
     fn writes_backup_and_refuses_late_changes() {

@@ -31,7 +31,7 @@ export type McpClientConfig = {
 }
 
 /** Supported local client adapters, owned by the desktop host. */
-export type McpAgentId = 'claudeCode' | 'codex' | 'cursor' | 'openCode' | 'trae' | 'deepseekHarness'
+export type McpAgentId = 'claudeCode' | 'codex' | 'cursor' | 'openCode' | 'hermes' | 'trae' | 'deepseekHarness'
 
 export type McpAgent = {
   id: McpAgentId
