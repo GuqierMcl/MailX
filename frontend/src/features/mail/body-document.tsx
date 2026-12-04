@@ -2,7 +2,7 @@ import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { convertFileSrc } from '@tauri-apps/api/core'
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -14,6 +14,7 @@ import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus } from '@
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurity } from '@/features/settings/settings-queries'
+import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
 import { cn } from '@/lib/utils'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
@@ -30,6 +31,13 @@ import {
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
 
 function bodyDocumentUrl(emailId: string, documentToken: string, dark: boolean, autoSize: boolean) {
+  if (!isTauri()) {
+    const base = getActiveWebBodyOrigin() ?? window.location.origin
+    const url = new URL(`${base}/body/${encodeURIComponent(emailId)}/${encodeURIComponent(documentToken)}/document`)
+    if (dark) url.searchParams.set('scheme', 'dark')
+    if (autoSize) url.searchParams.set('autosize', '1')
+    return url.href
+  }
   const url = new URL(convertFileSrc('', 'mailx-body'))
   url.pathname = `/document/${encodeURIComponent(emailId)}`
   url.searchParams.set('token', documentToken)
@@ -472,7 +480,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       <iframe
         key={documentToken}
         title={title ?? t('mail:htmlBody')}
-        sandbox=""
+        sandbox={isTauri() ? '' : 'allow-same-origin'}
         referrerPolicy="no-referrer"
         src={bodyDocumentUrl(emailId, documentToken, dark, false)}
         className={cn(

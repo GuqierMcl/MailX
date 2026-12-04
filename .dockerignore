@@ -1,0 +1,8 @@
+target
+node_modules
+frontend/node_modules
+frontend/dist
+website/node_modules
+website/dist
+.git
+.DS_Store

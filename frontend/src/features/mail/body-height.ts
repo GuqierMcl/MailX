@@ -39,11 +39,19 @@ export function postBodyHeightProbe(target: Window | null | undefined) {
   }
 }
 
+import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { webBackend } from '@/lib/dev-mock'
+
 /**
  * Escape hatch to fall back to zero-script `sandbox=""` fixed-height cards
  * without code changes if a platform WebView issue is discovered.
+ * In Web mode (`body_server.rs`), `script-src 'none'` is enforced by CSP, so
+ * zero-script fixed/flex sizing is always used cleanly.
  */
 export function isBodyAutosizeEnabled(): boolean {
+  if (webBackend) {
+    return false
+  }
   if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_MAILX_DISABLE_BODY_AUTOSIZE === '1') {
     return false
   }
@@ -61,9 +69,12 @@ const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 let activeRegistrations = 0
 
 function onWindowMessage(event: MessageEvent) {
-  // Opaque sandbox (`sandbox="allow-scripts"` without `allow-same-origin`) always
-  // reports the literal string `"null"` as its origin.
-  if (event.origin !== 'null' || !event.source) return
+  // Opaque sandbox (`sandbox="allow-scripts"` without `allow-same-origin`) reports `"null"`,
+  // while isolated web body sandbox reports `getActiveWebBodyOrigin()`.
+  const expectedWebOrigin = getActiveWebBodyOrigin()
+  const originAllowed =
+    event.origin === 'null' || (Boolean(expectedWebOrigin) && event.origin === expectedWebOrigin)
+  if (!originAllowed || !event.source) return
   const entry = handlers.get(event.source)
   if (!entry) return
   const data = event.data as Record<string, unknown> | null

@@ -1103,3 +1103,11 @@ export function createDesktopClient(): MailxClient {
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
   }
 }
+
+export async function createAppClient(): Promise<MailxClient> {
+  if (isTauri()) {
+    return createDesktopClient()
+  }
+  const { createHttpClient } = await import('./http-client')
+  return createHttpClient()
+}

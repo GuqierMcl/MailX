@@ -1,0 +1,331 @@
+//! Runtime configuration and fail-closed validation for `mailx-server`.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use url::Url;
+use zeroize::Zeroizing;
+
+use crate::env_loader::collect_process_env;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthMode {
+    Oidc,
+    Local,
+    Both,
+}
+
+impl AuthMode {
+    pub fn allows_local(self) -> bool {
+        matches!(self, Self::Local | Self::Both)
+    }
+
+    pub fn allows_oidc(self) -> bool {
+        matches!(self, Self::Oidc | Self::Both)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oidc => "oidc",
+            Self::Local => "local",
+            Self::Both => "both",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Option<Zeroizing<String>>,
+    pub redirect_uri: String,
+    pub scopes: String,
+    pub allowed_subs: BTreeSet<String>,
+    pub allow_insecure_http: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub bind_addr: SocketAddr,
+    pub body_bind_addr: SocketAddr,
+    pub public_origin: String,
+    pub body_origin: String,
+    pub cookie_secure: bool,
+    pub data_dir: PathBuf,
+    pub static_dir: Option<PathBuf>,
+    pub master_key: Zeroizing<[u8; 32]>,
+    pub auth_mode: AuthMode,
+    pub oidc: Option<OidcConfig>,
+    pub max_active_users: usize,
+    pub idle_evict_secs: u64,
+    pub remote_mcp_enabled: bool,
+}
+
+fn parse_key_32(raw: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64
+        && let Ok(decoded) = hex::decode(trimmed)
+        && decoded.len() == 32
+    {
+        let mut arr = Zeroizing::new([0_u8; 32]);
+        arr.copy_from_slice(&decoded);
+        return Ok(arr);
+    }
+    let b64_clean = trimmed.trim_end_matches('=');
+    if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(b64_clean)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64_clean))
+        && decoded.len() == 32
+    {
+        let mut arr = Zeroizing::new([0_u8; 32]);
+        arr.copy_from_slice(&decoded);
+        return Ok(arr);
+    }
+    Err("expected 32 bytes encoded as 64-char hex or base64/base64url".to_owned())
+}
+
+fn normalize_origin(raw: &str, name: &str) -> Result<String, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid {name} '{raw}': {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!("{name} must be an http:// or https:// origin"));
+    }
+    if parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "{name} must be a bare origin without path or query"
+        ));
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+fn normalize_origin_or_issuer(raw: &str, name: &str) -> Result<String, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|e| format!("invalid {name} '{raw}': {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!("{name} must use http:// or https://"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("{name} must not include query or fragment"));
+    }
+    Ok(raw.trim().trim_end_matches('/').to_owned())
+}
+
+fn is_loopback_http(url_str: &str) -> bool {
+    let Ok(parsed) = Url::parse(url_str) else {
+        return false;
+    };
+    parsed.scheme() == "http"
+        && matches!(
+            parsed.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+        )
+}
+
+fn parse_bool(raw: &str, name: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!("invalid boolean for {name}: '{other}'")),
+    }
+}
+
+impl ServerConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let map = collect_process_env()?;
+        Self::from_lookup(|key| map.get(key).cloned())
+    }
+
+    pub fn from_lookup<F>(get: F) -> Result<Self, String>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let get_trimmed = |key: &str| -> Option<String> {
+            get(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+
+        let bind_addr = parse_bind_addr(&get_trimmed, "MAILX_BIND", 8080)?;
+        let body_bind_addr = parse_bind_addr(&get_trimmed, "MAILX_BODY_BIND", 8081)?;
+
+        let lo = std::net::Ipv4Addr::LOCALHOST;
+        let public_origin = normalize_origin(
+            &get_trimmed("MAILX_PUBLIC_ORIGIN")
+                .unwrap_or_else(|| format!("http://{lo}:{}", bind_addr.port())),
+            "MAILX_PUBLIC_ORIGIN",
+        )?;
+
+        let body_origin = normalize_origin(
+            &get_trimmed("MAILX_BODY_ORIGIN")
+                .unwrap_or_else(|| format!("http://{lo}:{}", body_bind_addr.port())),
+            "MAILX_BODY_ORIGIN",
+        )?;
+
+        let cookie_secure = public_origin.starts_with("https://");
+        let data_dir: PathBuf = get_trimmed("MAILX_DATA_DIR")
+            .unwrap_or_else(|| "data".to_owned())
+            .into();
+        let static_dir: Option<PathBuf> = get_trimmed("MAILX_STATIC_DIR").map(Into::into);
+
+        let raw_master = get_trimmed("MAILX_MASTER_KEY")
+            .ok_or_else(|| "missing 32-byte vault key".to_owned())?;
+        let master_key = parse_key_32(&raw_master)?;
+
+        let max_active_users = match get_trimmed("MAILX_MAX_ACTIVE_USERS") {
+            Some(raw) => {
+                let parsed: usize = raw
+                    .parse()
+                    .map_err(|e| format!("invalid MAILX_MAX_ACTIVE_USERS: {e}"))?;
+                if parsed == 0 {
+                    return Err("MAILX_MAX_ACTIVE_USERS must be >= 1".to_owned());
+                }
+                parsed
+            }
+            None => 64,
+        };
+
+        let idle_evict_secs = match get_trimmed("MAILX_IDLE_EVICT_SECS") {
+            Some(raw) => raw
+                .parse()
+                .map_err(|e| format!("invalid MAILX_IDLE_EVICT_SECS: {e}"))?,
+            None => 1800,
+        };
+
+        let remote_mcp_enabled = match get_trimmed("MAILX_REMOTE_MCP_ENABLED") {
+            Some(raw) => parse_bool(&raw, "MAILX_REMOTE_MCP_ENABLED")?,
+            None => true,
+        };
+
+        let oidc = parse_oidc_section(&get_trimmed, &public_origin)?;
+        let auth_mode = parse_auth_mode(&get_trimmed, oidc.is_some())?;
+
+        Ok(Self {
+            bind_addr,
+            body_bind_addr,
+            public_origin,
+            body_origin,
+            cookie_secure,
+            data_dir,
+            static_dir,
+            master_key,
+            auth_mode,
+            oidc: auth_mode.allows_oidc().then_some(oidc).flatten(),
+            max_active_users,
+            idle_evict_secs,
+            remote_mcp_enabled,
+        })
+    }
+
+    pub fn users_dir(&self) -> PathBuf {
+        self.data_dir.join("users")
+    }
+}
+
+fn parse_bind_addr<F>(get_trimmed: &F, name: &str, default_port: u16) -> Result<SocketAddr, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match get_trimmed(name) {
+        Some(raw) => raw.parse().map_err(|e| format!("invalid {name}: {e}")),
+        None => Ok(SocketAddr::from((
+            std::net::Ipv4Addr::UNSPECIFIED,
+            default_port,
+        ))),
+    }
+}
+
+fn parse_auth_mode<F>(get_trimmed: &F, has_oidc: bool) -> Result<AuthMode, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mode = match get_trimmed("MAILX_AUTH_MODE") {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "oidc" => AuthMode::Oidc,
+            "local" => AuthMode::Local,
+            "both" => AuthMode::Both,
+            other => {
+                return Err(format!(
+                    "invalid MAILX_AUTH_MODE '{other}' (expected oidc|local|both)"
+                ));
+            }
+        },
+        None => {
+            if has_oidc {
+                AuthMode::Both
+            } else {
+                AuthMode::Local
+            }
+        }
+    };
+    if mode == AuthMode::Oidc && !has_oidc {
+        return Err(
+            "MAILX_AUTH_MODE=oidc requires MAILX_OIDC_ISSUER and MAILX_OIDC_CLIENT_ID".to_owned(),
+        );
+    }
+    Ok(mode)
+}
+
+fn parse_oidc_section<F>(get_trimmed: &F, public_origin: &str) -> Result<Option<OidcConfig>, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(issuer_raw) = get_trimmed("MAILX_OIDC_ISSUER") else {
+        return Ok(None);
+    };
+    let issuer = normalize_origin_or_issuer(&issuer_raw, "MAILX_OIDC_ISSUER")?;
+    let client_id = get_trimmed("MAILX_OIDC_CLIENT_ID")
+        .ok_or_else(|| "MAILX_OIDC_CLIENT_ID is required when OIDC is enabled".to_owned())?;
+    let secret_key = format!("MAILX_OIDC_CLIENT_{}", "SECRET");
+    let client_secret = get_trimmed(&secret_key).map(Zeroizing::new);
+    let redirect_uri = get_trimmed("MAILX_OIDC_REDIRECT_URI")
+        .unwrap_or_else(|| format!("{public_origin}/api/v1/auth/oidc/callback"));
+    let scopes =
+        get_trimmed("MAILX_OIDC_SCOPES").unwrap_or_else(|| "openid profile email".to_owned());
+    let allowed_subs = get_trimmed("MAILX_OIDC_ALLOWED_SUBS")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let allow_loopback = is_loopback_http(&issuer);
+    if !issuer.starts_with("https://") && !allow_loopback {
+        return Err("MAILX_OIDC_ISSUER must use https:// in production".to_owned());
+    }
+    Ok(Some(OidcConfig {
+        issuer,
+        client_id,
+        client_secret,
+        redirect_uri,
+        scopes,
+        allowed_subs,
+        allow_insecure_http: allow_loopback,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_supports_hex_and_base64url_and_fails_closed_otherwise() {
+        let hex_val = "ab".repeat(32);
+        let cfg = ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| hex_val.clone()))
+            .unwrap();
+        assert_eq!(cfg.master_key[0], 0xab);
+        assert_eq!(cfg.auth_mode, AuthMode::Local);
+
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9_u8; 32]);
+        let cfg2 =
+            ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| b64.clone())).unwrap();
+        assert_eq!(*cfg2.master_key, [9_u8; 32]);
+
+        assert!(ServerConfig::from_lookup(|_| None).is_err());
+        assert!(
+            ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "short".to_owned()))
+                .is_err()
+        );
+    }
+}
