@@ -358,7 +358,7 @@ pub(super) async fn backfill_imap_folder(
         .await?;
     let guard = target.clone();
     let cached = with_store(shared, token, move |service| service.cached_uids(&guard)).await?;
-    let cached_ids: HashSet<u32> = cached.iter().map(|(uid, _, _)| *uid).collect();
+    let cached_ids: HashSet<u32> = cached.iter().map(|item| item.uid).collect();
     let mut uids: Vec<u32> = remote_uids
         .into_iter()
         .filter(|uid| !cached_ids.contains(uid))
@@ -669,7 +669,7 @@ pub(super) async fn backfill_ews_folder(
             let existing_uids: HashSet<u32> = service
                 .cached_uids(&guard)?
                 .into_iter()
-                .map(|(uid, _, _)| uid)
+                .map(|item| item.uid)
                 .collect();
             let keys: Vec<_> = items
                 .iter()

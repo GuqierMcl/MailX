@@ -6,8 +6,8 @@ import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
 
-async function renderSidebar() {
-  render(withTitleBar(<Workbench client={createMockClient()} />))
+async function renderSidebar(client = createMockClient()) {
+  render(withTitleBar(<Workbench client={client} />))
   await screen.findByRole('list', { name: '邮件列表' })
   return within(screen.getByRole('navigation', { name: '邮箱导航' }))
 }
@@ -172,5 +172,58 @@ describe('sidebar unread numbers follow read changes', () => {
 
     await userEvent.click(within(archive()).getByRole('button', { name: '归档' }))
     expect(screen.getByRole('heading', { name: '全部已归档' })).toBeInTheDocument()
+  })
+
+  it('excludes trash, drafts, sent and junk from folder badges and account totals, even when their counts are unknown', async () => {
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => {
+      if (folder.role === 'trash') return { ...folder, unreadCount: 9, countsKnown: false }
+      if (folder.role === 'drafts') return { ...folder, unreadCount: 5, countsKnown: false }
+      if (folder.role === 'sent') return { ...folder, unreadCount: 4, countsKnown: false }
+      if (folder.role === 'junk') return { ...folder, unreadCount: 7, countsKnown: false }
+      if (folder.role === 'inbox') return { ...folder, unreadCount: 2, countsKnown: true }
+      if (folder.role === 'archive') return { ...folder, unreadCount: 3, countsKnown: true }
+      if (folder.role === 'other') return { ...folder, unreadCount: folder.name === 'MailX' ? 1 : 0, countsKnown: true }
+      return folder
+    })
+
+    const nav = await renderSidebar(client)
+    const work = accountRow(nav, '工作邮箱')
+    expect(numberIn(work)).toBe(6)
+    expect(within(work).queryByText('—')).not.toBeInTheDocument()
+
+    await expandAccount('工作邮箱')
+    const folderRow = (name: string) => within(work).getByRole('button', { name }).closest('li')!
+    expect(numberIn(folderRow('收件箱'))).toBe(2)
+    expect(numberIn(folderRow('归档'))).toBe(3)
+    expect(numberIn(folderRow('MailX'))).toBe(1)
+
+    for (const name of ['草稿', '已发送', '已删除', '垃圾邮件']) {
+      expect(numberIn(folderRow(name))).toBeNull()
+      expect(within(folderRow(name)).queryByText('—')).not.toBeInTheDocument()
+    }
+    expect(within(folderRow('垃圾邮件')).queryByLabelText(/未读/)).not.toBeInTheDocument()
+  })
+
+  it('renders unknown dash on inbox, archive and custom folders and rolls it up to collapsed parents and accounts', async () => {
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => {
+      if (folder.name === 'MailX' || folder.role === 'archive') return { ...folder, unreadCount: 0, countsKnown: false }
+      return folder
+    })
+
+    const nav = await renderSidebar(client)
+    const work = accountRow(nav, '工作邮箱')
+    expect(within(work).getByText('—')).toBeInTheDocument()
+
+    await expandAccount('工作邮箱')
+    const folderRow = (name: string) => within(work).getByRole('button', { name }).closest('li')!
+    expect(within(folderRow('归档')).getByText('—')).toBeInTheDocument()
+    expect(within(folderRow('MailX')).getByText('—')).toBeInTheDocument()
+
+    await userEvent.click(nav.getByRole('button', { name: '收起项目' }))
+    expect(within(folderRow('项目')).getByText('—')).toBeInTheDocument()
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Folder } from '@/generated/accounts'
-import { buildFolderTree, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded } from './folder-tree'
 
 function folder(id: string, overrides: Partial<Folder> = {}): Folder {
   return {
@@ -96,11 +96,63 @@ describe('junk mail in unread totals', () => {
     expect(byId.inbox.junkUnread).toBe(false)
   })
 
-  it('has no dot for a junk folder with nothing unread or one that is only a container', () => {
+  it('has no dot for a junk folder with nothing unread, unknown counts, or one that is only a container', () => {
     const tree = buildFolderTree([
       folder('junk', { role: 'junk', unreadCount: 0 }),
+      folder('unknown-junk', { role: 'junk', countsKnown: false, unreadCount: 5 }),
+      folder('parent', { unreadCount: 0 }),
+      folder('child-unknown-junk', { parentId: 'parent', role: 'junk', countsKnown: false, unreadCount: 4 }),
       folder('box', { role: 'junk', selectable: false, unreadCount: 9 }),
     ])
-    expect(tree.every((node) => !node.junkUnread && node.unreadWithChildren === 0)).toBe(true)
+    expect(tree.every((node) => !node.junkUnread && node.unreadWithChildren === 0 && node.countsKnown)).toBe(true)
+  })
+})
+
+describe('uncounted system roles (trash, drafts, sent, junk)', () => {
+  it('excludes trash, drafts, sent, junk, and Noselect folders from countsUnread and countedUnread', () => {
+    for (const role of ['junk', 'trash', 'drafts', 'sent'] as const) {
+      const item = folder(role, { role, unreadCount: 8 })
+      expect(countsUnread(item)).toBe(false)
+      expect(countedUnread(item)).toBe(0)
+    }
+    for (const role of ['inbox', 'archive', 'other'] as const) {
+      const item = folder(role, { role, unreadCount: 6 })
+      expect(countsUnread(item)).toBe(true)
+      expect(countedUnread(item)).toBe(6)
+      expect(countsUnread({ ...item, selectable: false })).toBe(false)
+      expect(countedUnread({ ...item, selectable: false })).toBe(0)
+    }
+  })
+
+  it('contributes 0 to unreadWithChildren and account totals and never holds countsKnown false', () => {
+    const tree = buildFolderTree([
+      folder('inbox', { role: 'inbox', unreadCount: 2 }),
+      folder('archive', { role: 'archive', unreadCount: 3 }),
+      folder('drafts', { role: 'drafts', unreadCount: 5, countsKnown: false }),
+      folder('sent', { role: 'sent', unreadCount: 4, countsKnown: false }),
+      folder('trash', { role: 'trash', unreadCount: 9, countsKnown: false }),
+      folder('junk', { role: 'junk', unreadCount: 7, countsKnown: false }),
+      folder('projects', { role: 'other', unreadCount: 1 }),
+      folder('sub-trash', { parentId: 'projects', role: 'trash', unreadCount: 6, countsKnown: false }),
+      folder('sub-other', { parentId: 'projects', role: 'other', unreadCount: 4 }),
+    ])
+    const byId = Object.fromEntries(tree.map((node) => [node.folder.id, node]))
+    expect(tree.reduce((total, node) => total + node.unreadWithChildren, 0)).toBe(10)
+    expect(tree.every((node) => node.countsKnown)).toBe(true)
+    expect(byId.drafts.unreadWithChildren).toBe(0)
+    expect(byId.sent.unreadWithChildren).toBe(0)
+    expect(byId.trash.unreadWithChildren).toBe(0)
+    expect(byId.projects.unreadWithChildren).toBe(5)
+    expect(byId.projects.countsKnown).toBe(true)
+  })
+
+  it('still propagates unknown counts for inbox, archive, and custom folders', () => {
+    for (const role of ['inbox', 'archive', 'other'] as const) {
+      const [parent] = buildFolderTree([
+        folder('trash-parent', { role: 'trash', countsKnown: false, unreadCount: 3 }),
+        folder('child', { parentId: 'trash-parent', role, countsKnown: false, unreadCount: 0 }),
+      ])
+      expect(parent.countsKnown).toBe(false)
+    }
   })
 })

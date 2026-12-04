@@ -11,7 +11,7 @@ use crate::{
     mail::{
         ArchiveScope, AttachmentSummary, BodyState, ConversationPage, Coverage, EmailBody,
         EmailDetail, EmailListQuery, EmailPage, EmailRecipients, EmailSelection, EmailSummary,
-        LOCAL_SENT_PREFIX, MailAddress, PreviewState, SelectedEmail, SenderGroup,
+        FolderRole, LOCAL_SENT_PREFIX, MailAddress, PreviewState, SelectedEmail, SenderGroup,
     },
     sync::headers::MessageRecord,
 };
@@ -50,6 +50,15 @@ pub(crate) struct FolderSyncCursor {
     pub history_total: Option<u32>,
     pub history_state: String,
     pub history_failure_code: Option<String>,
+}
+
+/// Present cached row metadata used to plan header fetches and flag refreshes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CachedMessage {
+    pub uid: u32,
+    pub received_at: String,
+    pub is_read: bool,
+    pub is_flagged: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,6 +169,24 @@ impl Storage {
             .collect::<Result<_, _>>()?)
     }
 
+    pub(crate) fn folder_role(
+        &self,
+        account_id: &str,
+        source: &str,
+        folder_id: &str,
+    ) -> Result<Option<FolderRole>, AppError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT f.role FROM folders f JOIN accounts a ON a.id = f.account_id
+                 WHERE f.id = ?1 AND f.account_id = ?2 AND f.mailbox_source_id = ?3
+                 AND a.mailbox_source_id = ?3 AND f.selectable = 1",
+                params![folder_id, account_id, source],
+                |row| Ok(super::folders::role_from_text(&row.get::<_, String>(0)?)),
+            )
+            .optional()?)
+    }
+
     pub(crate) fn update_folder_counts(
         &mut self,
         account_id: &str,
@@ -241,20 +268,22 @@ impl Storage {
         Ok(cursor)
     }
 
-    pub(crate) fn cached_uids(
-        &self,
-        target: &SyncTarget,
-    ) -> Result<Vec<(u32, String, bool)>, AppError> {
+    pub(crate) fn cached_uids(&self, target: &SyncTarget) -> Result<Vec<CachedMessage>, AppError> {
         if !current_target(&self.db, target)? {
             return Ok(vec![]);
         }
         let mut statement = self.db.prepare(
-            "SELECT uid, received_at, is_flagged FROM messages
+            "SELECT uid, received_at, is_read, is_flagged FROM messages
              WHERE folder_id = ?1 AND uid_validity = ?2 AND remote_state = 'present' ORDER BY uid",
         )?;
         Ok(statement
             .query_map(params![target.folder_id, target.uid_validity], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok(CachedMessage {
+                    uid: row.get(0)?,
+                    received_at: row.get(1)?,
+                    is_read: row.get(2)?,
+                    is_flagged: row.get(3)?,
+                })
             })?
             .collect::<Result<_, _>>()?)
     }

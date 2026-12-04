@@ -30,7 +30,7 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { buildFolderTree, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -210,8 +210,8 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
                             label={folderLabel(folder)}
                             depth={depth}
                             disabled={!folder.selectable}
-                            count={folder.role === 'junk' ? 0 : folder.selectable ? folder.unreadCount : 0}
-                            dot={folder.role === 'junk' && folder.selectable && folder.unreadCount > 0}
+                            count={countedUnread(folder)}
+                            dot={folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0}
                             active={mailbox.kind === 'folder' && mailbox.folder.id === folder.id}
                             onClick={choose({ kind: 'folder', folder })}
                           />
