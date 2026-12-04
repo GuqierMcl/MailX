@@ -36,6 +36,7 @@ arboard = { version = "3.6", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 toml_edit = "0.25.17"
 jsonc-parser = { version = "0.34.0", features = ["cst", "serde", "serde_json"] }
+nondestructive = { version = "0.1.0", default-features = false, features = ["yaml"] }
 base64 = "0.22.1"
 
 [target.'cfg(unix)'.dependencies]

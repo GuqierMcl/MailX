@@ -3,7 +3,7 @@ title: 让其他 AI 工具访问邮件
 description: 让这台电脑上的其他 AI 工具（如 Claude Code、Cursor、Codex 等）通过本地连接读写邮件。
 ---
 
-除了内置的 AI 助手，MailX 还可以在本机开放一个本地连接（MCP），让你电脑上常用的其他 AI 工具（如 Claude Code、Codex、Cursor、Trae、OpenCode 等）直接查找邮件、整理收件箱、准备草稿或发信。
+除了内置的 AI 助手，MailX 还可以在本机开放一个本地连接（MCP），让你电脑上常用的其他 AI 工具（如 Claude Code、Codex、Cursor、OpenCode、Hermes、Trae 等）直接查找邮件、整理收件箱、准备草稿或发信。
 
 这项功能**默认关闭**，完全不会主动向外暴露。
 
@@ -20,7 +20,7 @@ description: 让这台电脑上的其他 AI 工具（如 Claude Code、Cursor、
 
 1. 打开 **设置 → MCP**，打开总开关并仔细阅读授权说明。
 2. 在 **连接智能体** 中找到你使用的工具：
-   - **Claude Code、Codex、OpenCode**：按提示自动写入个人配置，原有其他配置会保留。
+   - **Claude Code、Codex、OpenCode、Hermes**：按提示自动写入个人配置，原有其他配置会保留。
    - **Cursor、Trae**：点击后会调起对方应用的导入流程，在对应工具里确认即可。
    - **其他支持 MCP 的工具**：展开下方的手动配置，复制命令或配置片段粘贴到对应工具中。
 3. 按需要重载该工具，然后点 **检查连接** 确认配置无误。

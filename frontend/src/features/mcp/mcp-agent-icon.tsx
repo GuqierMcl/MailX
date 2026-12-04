@@ -4,6 +4,8 @@ import codexDark from '@/assets/agents/codex-dark.svg'
 import cursorLight from '@/assets/agents/cursor-light.svg'
 import cursorDark from '@/assets/agents/cursor-dark.svg'
 import openCode from '@/assets/agents/opencode.svg'
+import hermesLight from '@/assets/agents/hermes-light.png'
+import hermesDark from '@/assets/agents/hermes-dark.png'
 import trae from '@/assets/agents/trae.svg'
 import deepseek from '@/assets/agents/deepseek.svg'
 import type { McpAgentId } from './types'
@@ -12,6 +14,7 @@ const LOGOS = {
   claudeCode: { light: claudeCode, dark: claudeCode },
   codex: { light: codexLight, dark: codexDark },
   cursor: { light: cursorLight, dark: cursorDark },
+  hermes: { light: hermesLight, dark: hermesDark },
   trae: { light: trae, dark: trae },
   deepseekHarness: { light: deepseek, dark: deepseek },
 } as const

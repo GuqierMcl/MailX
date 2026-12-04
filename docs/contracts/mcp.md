@@ -52,6 +52,7 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 | Codex | 用户级 TOML 的 `[mcp_servers.mailx]`，保留其他配置与注释 | [Codex MCP](https://developers.openai.com/codex/mcp/) |
 | Cursor | 官方 `cursor://anysphere.cursor-deeplink/mcp/install`；单个服务配置以 UTF-8 JSON、Base64 和 URL 参数编码传递 | [Cursor 安装链接](https://cursor.com/docs/mcp/install-links) |
 | OpenCode | 用户级 JSON / JSONC；识别已有配置格式后添加本地服务，命令为参数数组 | [OpenCode MCP](https://opencode.ai/docs/mcp-servers/) |
+| Hermes | 用户级 YAML 的 `mcp_servers.mailx`（Unix 默认 `~/.hermes/config.yaml`，Windows 默认 `%LOCALAPPDATA%\hermes\config.yaml`，支持绝对路径 `HERMES_HOME`），保留其他配置与注释；命名 profile、远程配置后端或含 `${…}` 插值路径时退回手动复制 | [Hermes MCP](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) |
 | Trae | 官方 `trae://trae.ai-ide/mcp-import?type=stdio`；单个服务配置编码方式同上，仍需在客户端确认 | [Trae 安装链接](https://docs.trae.ai/ide/mcp-server-install-links) |
 | DeepSeek Harness | 提供 `@deepseek-ai/dsh-mcp-client` 的 Cordis YAML 配置与官方设置指引，不自动改写 Harness 的配置树 | [官方 MCP 管理器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-manager/README.md) |
 
@@ -63,12 +64,12 @@ bridge 读取发现文件后连接核心，先发送一行握手（bridge 协议
 
 | 命令 | 输入 | 结果 |
 | --- | --- | --- |
-| `mcp_agents` | `{}` | 六个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
+| `mcp_agents` | `{}` | 七个客户端的接入方式、配置状态、可用性、专属片段和官方说明链接；只读取本机配置 |
 | `mcp_agent_setup` | `id, replace?` | `configured / unchanged / handoff / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_agent_remove` | `id` | `removed / unchanged / conflict / unavailable` 与重新读取的客户端状态 |
 | `mcp_diagnose` | `{}` | `ok, code, toolCount?`；错误类别为 disabled、coreUnavailable、bridgeUnavailable、timeout 或 protocolError |
 
-`id` 为 `claudeCode / codex / cursor / openCode / trae / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
+`id` 为 `claudeCode / codex / cursor / openCode / hermes / trae / deepseekHarness`；片段以当前适配器的格式为准，不统一包装为 `mcpServers`。DeepSeek Harness 没有自动写入或移除入口。手动配置与接入状态都不改变 `Grant`。
 
 界面分别显示接入配置、服务器运行与实际会话。官方安装链接打开成功返回待客户端确认状态，不代表配置已保存或已连接。连接诊断通过真实 bridge 执行 `initialize` 与 `tools/list`，不读取邮件，不执行写入工具；超时或异常时清理子进程。诊断通过只证明 bridge 可用，不代表目标客户端已接受配置。会话名称仍为客户端自报信息，不能据此授予权限。接入和诊断不会自动开启总开关，也不会启动另一个邮件核心。
 
