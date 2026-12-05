@@ -171,7 +171,7 @@ pub(crate) async fn identities_verify_smtp(
         .and_then(|_| parse::<RequestArgs<VerifyIdentitySmtp>>(request.body()));
     Ok(respond(match parsed {
         Ok(args) => match state.core() {
-            Ok(core) => core.verify_identity_smtp(args.request).await,
+            Ok(core) => Box::pin(core.verify_identity_smtp(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
