@@ -826,3 +826,29 @@ describe('history sync range footer', () => {
     expect(screen.queryByText(/仅同步了/)).not.toBeInTheDocument()
   })
 })
+
+describe('offline ready marker', () => {
+  it('marks only messages whose complete original is on this device', () => {
+    const rows = renderList([
+      email('ready', { offlineState: 'offlineReady' }),
+      email('headers', { offlineState: 'headersOnly' }),
+      email('missing', { offlineState: 'bodyUnavailable' }),
+    ], null)
+    expect(within(rows[0]).getByRole('img', { name: '已完整保存在本机' })).toBeInTheDocument()
+    expect(within(rows[1]).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+    expect(within(rows[2]).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+  })
+
+  it('keeps the check on local-only rows next to the on-device marker', () => {
+    const [row] = renderList([email('local', { localOnly: true })], null)
+    expect(within(row).getByRole('img', { name: '已完整保存在本机' })).toBeInTheDocument()
+    expect(within(row).getByRole('img', { name: '仅在本机' })).toBeInTheDocument()
+  })
+
+  it('does not mark sender group rows', () => {
+    const [row] = renderList([
+      email('group', { senderGroup: { address: 'notifications@github.com', total: 3, unread: 1 } }),
+    ], null)
+    expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+  })
+})

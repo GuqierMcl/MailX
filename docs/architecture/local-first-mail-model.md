@@ -394,7 +394,7 @@ needs_server = capabilities.supports_server_delete
    - 与「仅在本机」的关系：`localOnly` 邮件同样显示这个勾，因为它回答“是否完整在本机”；电脑图标回答“服务器上有没有副本”，两者含义不同，可以同时出现。
    - 语义边界：勾只表示“整封已完整在本机”，不表示已读、已发送或同步成功；未读仍只由左侧蓝点表达，选中仍只由右上角选中勾表达。
    - 位置细节：附件图标与离线图标的顺序固定为 `[附件][离线]`；主题截断不影响图标；发件人分组行不显示（分组混合多封邮件，无法代表单封状态）；多选模式保留，纯信息性、不可点击，不进入 Tab 序列。
-   - 悬停：有 Tooltip，文案“正文和附件已完整保存在本机，可离线阅读和导出”（英文 “The message and its attachments are saved on this device — readable and exportable offline”）；`role="img"` 使用同一句作为读屏标签。
+   - 悬停：有 Tooltip，文案“正文和附件已完整保存在本机，可离线阅读和导出”（英文 “The message and its attachments are saved on this device — readable and exportable offline”）；`role="img"` 使用短句“已完整保存在本机”作为读屏标签。
    - 列表面板与阅读区共用同一判定。后续若引入附件懒加载或按需抓取，必须先把“完全离线”重新定义为正文与附件都已落盘，再显示该标记。
 
 ### Phase 4：接入 POP3（迁移 C）

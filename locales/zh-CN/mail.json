@@ -206,6 +206,8 @@
   "toRecipientsMany_other": "致：{{name}} 等 {{count}} 人",
   "localOnly": "仅在本机",
   "localOnlyTip": "仅在本机，服务器上暂未找到副本",
+  "offlineReady": "已完整保存在本机",
+  "offlineReadyTip": "正文和附件已完整保存在本机，可离线阅读和导出。",
   "removeLocalCopy": "从本机移除",
   "removeLocalCopyTitle": "从本机移除这封邮件？",
   "removeLocalCopyDescription": "只会移除本机上的这份已发送副本，不影响服务器，且无法撤销。",

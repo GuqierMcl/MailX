@@ -212,6 +212,8 @@
   "toRecipientsMany_other": "To: {{name}} and {{count}} others",
   "localOnly": "On this device only",
   "localOnlyTip": "Only on this device — no copy found on the server yet",
+  "offlineReady": "Saved on this device",
+  "offlineReadyTip": "The message and its attachments are saved on this device — readable and exportable offline.",
   "removeLocalCopy": "Remove from this device",
   "removeLocalCopyTitle": "Remove this message from this device?",
   "removeLocalCopyDescription": "This only removes the sent copy stored on this device. It does not affect the server and cannot be undone.",
