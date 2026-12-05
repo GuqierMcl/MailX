@@ -19,6 +19,13 @@ fn main() {
         for lib in ["hid", "comctl32", "user32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
+        // Match macOS and Linux (8 MB) so the main UI thread never runs on
+        // Windows's 1 MB default stack reserve.
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-bin=mailx-desktop=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg-bin=mailx-desktop=-Wl,--stack,8388608"),
+            _ => {}
+        }
     }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[

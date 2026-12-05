@@ -601,3 +601,65 @@ async fn saved_exchange_diagnostics_use_one_https_plan_and_report_its_proxy_fail
     );
     peer.await.unwrap();
 }
+
+#[test]
+fn diagnostic_and_protocol_futures_stay_small_on_the_stack() {
+    fn future_size<A, F: std::future::Future>(_: fn(A) -> F) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    // Sub-futures that feed into verification and verification-code reads.
+    let imap_probe =
+        future_size::<(&'static NetRoute, &'static imap::ImapLogin), _>(|(r, l)| verify_imap(r, l));
+    let smtp_probe =
+        future_size::<(&'static NetRoute, &'static smtp::SmtpLogin), _>(|(r, l)| verify_smtp(r, l));
+    let ews_probe = future_size::<
+        (
+            &'static NetRoute,
+            &'static crate::ews::Endpoint,
+            &'static str,
+            &'static SecretValue,
+        ),
+        _,
+    >(|(r, e, u, p)| verify_ews(r, e, u, p));
+    let open_body = future_size::<(&'static NetRoute, &'static imap::ImapLogin), _>(|(r, l)| {
+        imap::open_body_session(r, l)
+    });
+    let verify_account =
+        future_size::<(&'static MailxCore, VerifyAccountConnection), _>(|(c, r)| {
+            c.verify_account_connection(r)
+        });
+    let verify_draft = future_size::<(&'static MailxCore, VerifyDraftConnection), _>(|(c, r)| {
+        c.verify_draft_connection(r)
+    });
+    let verify_alias = future_size::<(&'static MailxCore, VerifyIdentitySmtp), _>(|(c, r)| {
+        c.verify_identity_smtp(r)
+    });
+    let verify_code = future_size::<(&'static MailxCore, String, bool), _>(|(c, id, allow)| {
+        c.verification_code_status(id, allow)
+    });
+    let discover_ews =
+        future_size::<(&'static MailxCore, crate::DiscoverEwsSettings), _>(|(c, r)| {
+            c.discover_ews_settings(r)
+        });
+
+    // Keep public IPC-facing and protocol probe futures small so Tauri's unboxed
+    // release spawn path cannot overflow Windows's 1 MB default thread stack.
+    const MAX_PUBLIC_FUTURE_BYTES: usize = 8 * 1024;
+    for (name, size) in [
+        ("open_body_session", open_body),
+        ("verify_imap", imap_probe),
+        ("verify_smtp", smtp_probe),
+        ("verify_ews", ews_probe),
+        ("verify_account_connection", verify_account),
+        ("verify_draft_connection", verify_draft),
+        ("verify_identity_smtp", verify_alias),
+        ("verification_code_status", verify_code),
+        ("discover_ews_settings", discover_ews),
+    ] {
+        assert!(
+            size <= MAX_PUBLIC_FUTURE_BYTES,
+            "{name} future is {size} bytes (limit {MAX_PUBLIC_FUTURE_BYTES})"
+        );
+    }
+}
