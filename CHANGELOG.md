@@ -15,6 +15,9 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### 🚀 Feature
 
+- Add local folders for offline mail storage, saving remote messages as local copies, importing `.eml` and `.mbox` files, exporting to `.mbox`, and a subtle marker for messages fully stored on this computer. / 新增本地文件夹用于离线存放邮件，支持将远程邮件另存为本机副本、导入 `.eml` 与 `.mbox` 文件、导出为 `.mbox`，并为已完整保存在本机的邮件显示离线可用标记。 ([#356](https://github.com/GuqierMcl/MailX/pull/356))
+- Add a setting to turn off automatically marking unread messages as read when you open them. / 新增「打开邮件时自动标为已读」开关，可按需关闭打开未读邮件后自动标为已读的行为。 ([#353](https://github.com/GuqierMcl/MailX/pull/353))
+- Add an optional Show dividers switch under Settings → Appearance → Message list to display subtle dividers between list rows. / 在「设置 → 外观 → 邮件列表」中新增可选的「显示分割线」开关，可在列表行之间显示柔和分割线。 ([#347](https://github.com/GuqierMcl/MailX/pull/347))
 - Rich-text composer adds font family and font size pickers, horizontal dividers, inline code, code blocks, and list indentation, with a unified formatting toolbar across the composer, signatures and templates. / 写信、签名与模板编辑器统一富文本工具栏，新增字体与字号选择、分割线、行内代码、代码块以及列表缩进。 ([#335](https://github.com/GuqierMcl/MailX/pull/335), [#337](https://github.com/GuqierMcl/MailX/pull/337))
 - Signatures now support switching between Visual and HTML source editing, preserving tables, inline layout styles and embedded images through drafts and sent mail. / 签名支持在可视化与 HTML 源码两种编辑模式之间切换，保存、草稿与发信全链路保留表格、常用内联布局样式与内嵌图片。 ([#311](https://github.com/GuqierMcl/MailX/pull/311))
 - Choose a default download folder under Settings → General to save attachments directly without a dialog each time, with automatic filename deduplication and quick reveal in the file manager. / 可在「设置 → 通用」中设置默认下载文件夹，关闭每次询问后直接保存附件并自动避开重名，同时支持快捷打开所在目录。 ([#312](https://github.com/GuqierMcl/MailX/pull/312))
@@ -27,12 +30,15 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ### ✨ Optimization
 
+- Speed up batch mark-read, star, archive, delete and move actions and large-mailbox refreshes, and fix the background write-back queue stalling after a large batch. / 优化批量已读、星标、归档、删除、移动与大邮箱刷新性能，并修复大批量操作后后台写回队列停滞的问题。 ([#348](https://github.com/GuqierMcl/MailX/pull/348))
 - Keep quick-action buttons ready on the next row that slides under your pointer after deleting, archiving or marking a message read (with a brief guard against accidental double-clicks), and shorten the two-step Send button guard from 400 ms to 200 ms. / 删除、归档或标为已读导致列表上移后，静止指针下的补位邮件行会自动接续显示快捷操作栏（带短时防误触保护），同时将两步发送按钮的防误触冷静期从 400 毫秒缩短至 200 毫秒。 ([#342](https://github.com/GuqierMcl/MailX/pull/342))
 - Keep the top search box centered on the window when switching between Now and mail folders without shifting sideways. / 在「此刻」与邮件文件夹之间切换时，顶部搜索框始终相对整个窗口居中，不再横向跳动。 ([#319](https://github.com/GuqierMcl/MailX/pull/319))
 - Toggling an option in Settings no longer briefly grays out neighboring controls while saving. / 在设置页修改开关时，同一页面内的其他选项不再短暂变灰闪烁。 ([#314](https://github.com/GuqierMcl/MailX/pull/314))
 
 ### 🩹 Fixed
 
+- Fix MailX showing a blank white window on first launch after an update on Windows by keeping the window hidden until the page loads and automatically rebuilding it if WebView startup stalls. / 修复 Windows 更新后首次启动偶发白屏的问题：页面加载完成前不再显示空白窗口，启动卡住时自动重建窗口。 ([#349](https://github.com/GuqierMcl/MailX/pull/349))
+- Fix copying a link from the email body context menu copying an internal `mailx-body` address instead of the real URL. / 修复在邮件正文右键复制链接时复制到内部 `mailx-body` 地址而非真实链接的问题。 ([#351](https://github.com/GuqierMcl/MailX/pull/351))
 - Fix MailX crashing on Windows when clicking Verify connection or Test login in account settings. / 修复 Windows 上点击「验证收发连接」或「测试登录」时程序因栈溢出直接崩溃的问题。 ([#341](https://github.com/GuqierMcl/MailX/pull/341))
 - Fix notification banners not appearing on macOS while MailX is in the foreground (including "Notify while using MailX" and the test notification button). / 修复 macOS 上 MailX 处于前台时不弹出系统通知横幅的问题（包括“使用 MailX 时也通知”与测试通知按钮）。 ([#340](https://github.com/GuqierMcl/MailX/pull/340))
 - Fix inline images showing as broken when a provider labels them with a generic type such as `application/octet-stream` (commonly seen in WeCom / Tencent Enterprise Mail). / 修复部分邮箱服务商（如腾讯企业邮）将正文内嵌图片标记为 `application/octet-stream` 时阅读区显示裂图的问题。 ([#330](https://github.com/GuqierMcl/MailX/pull/330))
