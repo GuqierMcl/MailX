@@ -799,6 +799,44 @@ impl MailxCore {
         Ok(())
     }
 
+    /// Copies complete messages into a local folder. A body that is not cached
+    /// is downloaded whole first, so the copy keeps the original MIME with all
+    /// its attachments and inline images. With `delete_original`, the originals
+    /// are deleted after the copies exist (five-second undo); mail already in
+    /// Trash is refused with `confirmationRequired` because that would be a
+    /// permanent deletion.
+    pub async fn save_emails_to_local(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        delete_original: bool,
+    ) -> Result<crate::mail::LocalFolderSave, AppError> {
+        if email_ids.is_empty() || email_ids.len() > 500 {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        if delete_original {
+            let roles = self.accounts()?.message_folder_roles(email_ids)?;
+            if roles.iter().any(|role| role == "trash") {
+                return Err(AppError::new(ErrorCode::ConfirmationRequired));
+            }
+        }
+        for id in email_ids {
+            self.bodies.fetch(id.clone()).await?;
+        }
+        let copied_ids = self
+            .accounts()?
+            .copy_messages_to_local(email_ids, target_folder_id)?;
+        let deletion = if delete_original {
+            Some(self.delete_emails(email_ids, false)?)
+        } else {
+            None
+        };
+        Ok(crate::mail::LocalFolderSave {
+            copied_ids,
+            deletion,
+        })
+    }
+
     /// Archives inbox emails on this device only; nothing is sent to the
     /// server. Every id must be a visible inbox message, or none is archived
     /// (`notFound`); 1 to 500 distinct ids (`validation`).

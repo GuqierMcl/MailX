@@ -76,6 +76,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     createLocalFolder: vi.fn<MailxClient['createLocalFolder']>().mockImplementation(async (name, parentId = null) => ({ id: 'local-folder', accountId: 'local', parentId, name: name.trim(), role: 'other', origin: 'local', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })),
     renameLocalFolder: vi.fn<MailxClient['renameLocalFolder']>().mockImplementation(async (folderId, name) => ({ id: folderId, accountId: 'local', parentId: null, name, role: 'other', origin: 'local', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })),
     deleteLocalFolder: vi.fn<MailxClient['deleteLocalFolder']>().mockImplementation(async (folderId) => ({ folderId, movedMessages: 0, trashFolderId: 'local-trash' })),
+    saveEmailsToLocal: vi.fn<MailxClient['saveEmailsToLocal']>().mockImplementation(async (emailIds) => ({ copiedIds: emailIds.map(() => 'local-copy'), deletion: null })),
     listSyncStates: vi.fn<MailxClient['listSyncStates']>().mockResolvedValue(rows.map((account) => exampleSyncState({ accountId: account.id, mailboxSourceId: account.mailboxSourceId }))),
     setFlag: vi.fn<MailxClient['setFlag']>().mockResolvedValue('queued'),
     onFlagWriteBack: vi.fn<MailxClient['onFlagWriteBack']>().mockReturnValue(() => undefined),

@@ -330,6 +330,28 @@ impl AccountService {
         self.storage.delete_local_folder(folder_id)
     }
 
+    /// Copies messages into a local folder; bodies must already be cached.
+    pub fn copy_messages_to_local(
+        &mut self,
+        message_ids: &[String],
+        target_folder_id: &str,
+    ) -> Result<Vec<String>, AppError> {
+        validate_uuid(target_folder_id, "targetFolderId")?;
+        for id in message_ids {
+            super::validate_email_id(id)?;
+        }
+        self.storage
+            .copy_messages_to_local(message_ids, target_folder_id)
+    }
+
+    /// Folder roles of the messages, for validating a combined save-and-delete.
+    pub fn message_folder_roles(&self, message_ids: &[String]) -> Result<Vec<String>, AppError> {
+        for id in message_ids {
+            super::validate_email_id(id)?;
+        }
+        self.storage.message_folder_roles(message_ids)
+    }
+
     /// The cached folders of every account, read from local data only.
     pub(crate) fn all_folders(&self) -> Result<Vec<Folder>, AppError> {
         let mut folders = Vec::new();

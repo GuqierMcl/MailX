@@ -339,7 +339,154 @@ impl Storage {
             trash_folder_id: trash,
         })
     }
+
+    /// Copies the complete original MIME of each message into a local folder,
+    /// returning the new message ids in input order. The copies are
+    /// `local_only` + `authoritative` and share the source's raw body blob;
+    /// the originals are untouched. The app layer fetches missing bodies first.
+    pub(crate) fn copy_messages_to_local(
+        &mut self,
+        message_ids: &[String],
+        target_folder_id: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
+        for id in message_ids {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() || ids.len() > MAX_SAVE_BATCH {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        let tx = self.db.transaction()?;
+        let target: Option<(String, String, bool)> = tx
+            .query_row(
+                "SELECT f.account_id, f.role, f.selectable
+                 FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
+                [target_folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((account_id, role, selectable)) = target else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if !selectable || role != "other" {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+
+        let timestamp = now();
+        let mut copied: Vec<String> = Vec::with_capacity(ids.len());
+        let mut copied_unread = 0u32;
+        for id in ids {
+            let source: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT m.account_id, m.body_state
+                     FROM messages m
+                     WHERE m.id = ?1 AND m.remote_state = 'present'
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((source_account, body_state)) = source else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            // Already in this container: copying would make a second copy of
+            // the same mail, which is what moving between local folders is for.
+            if source_account == account_id {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            if body_state != "ready" {
+                return Err(AppError::new(ErrorCode::BodyNotCached));
+            }
+            let new_id = Uuid::new_v4().to_string();
+            let uid = folder_seq::allocate_next(&tx, target_folder_id, PROXY_GENERATION)?;
+            tx.execute(
+                "INSERT INTO messages (
+                    id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                    message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+                    reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+                    has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
+                    in_reply_to, references_header, conversation_id, threading_version,
+                    body_state, body_failure, preview_state, preview, sync_link_state, body_retention)
+                 SELECT ?1, ?2, 'local', ?3, ?4, ?5,
+                    message_id_header, subject, from_name, from_address, to_addresses, cc_addresses,
+                    reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
+                    has_attachment, 'present', ?6, original_message_id, sent_identity_policy,
+                    in_reply_to, references_header, conversation_id, threading_version,
+                    body_state, body_failure, preview_state, preview, 'local_only', 'authoritative'
+                 FROM messages WHERE id = ?7",
+                params![
+                    new_id,
+                    account_id,
+                    target_folder_id,
+                    PROXY_GENERATION.get(),
+                    uid,
+                    timestamp,
+                    id,
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
+                    sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+                 SELECT ?1, raw_sha256, raw_size, plain_text, sanitized_html, sanitizer_version,
+                    links, remote_images_blocked, truncated, fetched_at
+                 FROM message_bodies WHERE message_id = ?2",
+                params![new_id, id],
+            )?;
+            tx.execute(
+                "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
+                 SELECT ?1, part_index, content_id, filename, mime_type, size, is_inline
+                 FROM message_parts WHERE message_id = ?2",
+                params![new_id, id],
+            )?;
+            super::search_index::refresh_message(&tx, &new_id)?;
+            let unread: bool = tx.query_row(
+                "SELECT is_read = 0 FROM messages WHERE id = ?1",
+                [&new_id],
+                |row| row.get(0),
+            )?;
+            copied_unread += u32::from(unread);
+            copied.push(new_id);
+        }
+        tx.execute(
+            "UPDATE folders
+             SET total_count = total_count + ?2, unread_count = unread_count + ?3, synced_at = ?4
+             WHERE id = ?1",
+            params![
+                target_folder_id,
+                i64::try_from(copied.len()).map_err(|_| AppError::new(ErrorCode::Internal))?,
+                copied_unread,
+                timestamp
+            ],
+        )?;
+        tx.commit()?;
+        Ok(copied)
+    }
+
+    /// The role of each message's folder, in input order. Used to refuse
+    /// "delete the original" for mail already in Trash, where deleting for
+    /// good needs its own confirmation.
+    pub(crate) fn message_folder_roles(
+        &self,
+        message_ids: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        let mut roles = Vec::with_capacity(message_ids.len());
+        for id in message_ids {
+            roles.push(self.db.query_row(
+                "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.id = ?1",
+                [id],
+                |row| row.get(0),
+            )?);
+        }
+        Ok(roles)
+    }
 }
+
+/// The most messages one save-to-local request may copy.
+pub(crate) const MAX_SAVE_BATCH: usize = 500;
 
 fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Folder, AppError> {
     conn.query_row(

@@ -21,6 +21,7 @@ function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
     onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
     // Move items have their own test below; the rest keep their layout.
     onMove: vi.fn(), canMove: () => false, onMoveToInbox: vi.fn(), canMoveToInbox: () => false,
+    onSaveToLocal: vi.fn(), canSaveToLocal: () => false,
   }
 }
 
@@ -45,6 +46,16 @@ describe('emailMenuActions', () => {
     expect(inTrash.onMoveToInbox).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
     // A local sent copy has no server message to move.
     expect(kinds(emailMenuActions(email('a', { localOnly: true }), callbacks)).flat()).not.toContain('move')
+  })
+
+  it('offers saving a copy to a local folder next to moving', () => {
+    const callbacks = { ...everything(), canSaveToLocal: () => true }
+    const groups = emailMenuActions(email('a'), callbacks)
+    expect(kinds(groups)[3]).toEqual(['archive', 'saveToLocal'])
+    groups[3].find((action) => action.kind === 'saveToLocal')!.run()
+    expect(callbacks.onSaveToLocal).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+    // Mail already in the local container moves between folders instead.
+    expect(kinds(emailMenuActions(email('a'), { ...callbacks, canSaveToLocal: () => false })).flat()).not.toContain('saveToLocal')
   })
 
   it('follows the read, star and archive state', () => {

@@ -95,6 +95,7 @@ import type {
   EmailPage,
   Folder,
   LocalFolderDeletion,
+  LocalFolderSave,
   SettingsSnapshot,
   SettingsPatch,
   SystemFont,
@@ -228,6 +229,12 @@ export interface MailxClient {
   renameLocalFolder(folderId: string, name: string): Promise<Folder>
   /** Deletes a local folder; its mail moves into the local Trash first. */
   deleteLocalFolder(folderId: string): Promise<LocalFolderDeletion>
+  /**
+   * Copies complete messages into a local folder, fetching bodies that are not
+   * cached yet. With `deleteOriginal`, the originals are deleted afterwards
+   * (five-second undo); `deletion` carries the batch to undo.
+   */
+  saveEmailsToLocal(emailIds: string[], targetFolderId: string, deleteOriginal: boolean): Promise<LocalFolderSave>
   listSyncStates(): Promise<AccountSyncState[]>
   /**
    * Changes read / starred in the local copy at once; writing it to the server
@@ -800,6 +807,7 @@ export function createDesktopClient(): MailxClient {
     createLocalFolder: (name, parentId = null) => call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId, name) => call<Folder>('folders_rename_local', { folderId, name }),
     deleteLocalFolder: (folderId) => call<LocalFolderDeletion>('folders_delete_local', { folderId }),
+    saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) => call<LocalFolderSave>('emails_save_to_local', { emailIds, targetFolderId, deleteOriginal }),
     listSyncStates: () => call<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => call('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack(listener) {

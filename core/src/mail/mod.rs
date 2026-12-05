@@ -52,6 +52,16 @@ pub struct Folder {
     pub archived_unread_count: u32,
 }
 
+/// What saving copies of messages into a local folder produced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFolderSave {
+    /// The new messages in the local folder, in input order.
+    pub copied_ids: Vec<String>,
+    /// The scheduled deletion of the originals, when the user asked for it.
+    pub deletion: Option<EmailDeletion>,
+}
+
 /// What deleting a local folder left behind: its mail is recoverable from the
 /// container's Trash until the user empties it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

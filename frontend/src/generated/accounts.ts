@@ -1009,6 +1009,16 @@ export type LocalFolderDeletion = { folderId: string,
  */
 movedMessages: number, trashFolderId: string, };
 
+export type LocalFolderSave = {
+/**
+ * The new messages in the local folder, in input order.
+ */
+copiedIds: Array<string>,
+/**
+ * The scheduled deletion of the originals, when the user asked for it.
+ */
+deletion: EmailDeletion | null, };
+
 export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
 
 export type EmailMove = { batchId: string,

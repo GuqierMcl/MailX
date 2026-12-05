@@ -1038,6 +1038,32 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return { folderId, movedMessages: moved.length, trashFolderId: trash.id }
     },
+    async saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal) {
+      const target = folders.find((folder) => folder.id === targetFolderId)
+      if (!target) throw notFound()
+      if (target.origin !== 'local' || !target.selectable || target.role !== 'other') {
+        throw new MailxClientError({ code: 'validation', message: '不能保存到这个文件夹。', field: null })
+      }
+      const picked = [...new Set(emailIds)]
+      const sources = picked.map((id) => emails.find((row) => row.summary.id === id && !row.summary.localOnly))
+      if (sources.some((row) => row === undefined)) throw notFound()
+      const copiedIds: string[] = []
+      for (const source of sources as EmailDetail[]) {
+        const copy = structuredClone(source)
+        copy.summary = {
+          ...copy.summary, id: crypto.randomUUID(), accountId: target.accountId, folderId: target.id,
+          localOnly: true, archived: false,
+        }
+        emails.push(copy)
+        copiedIds.push(copy.summary.id)
+        target.totalCount += 1
+        if (!copy.summary.isRead) target.unreadCount += 1
+      }
+      // The browser preview keeps the originals; the core schedules their deletion
+      // behind the undo window.
+      void deleteOriginal
+      return { copiedIds, deletion: null }
+    },
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,

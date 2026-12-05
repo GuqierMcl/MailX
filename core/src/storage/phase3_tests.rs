@@ -382,6 +382,178 @@ fn deleting_a_local_folder_moves_its_subtree_mail_into_trash() {
 }
 
 #[test]
+fn saving_to_a_local_folder_copies_the_whole_message_without_touching_the_original() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    let target = storage.create_local_folder("Saved", None).unwrap();
+
+    storage
+        .db
+        .execute_batch(
+            "INSERT INTO accounts (id, revision, display_name, email_address, mailbox_source_id,
+                 mail_backend, protocol_kind, created_at, updated_at)
+             VALUES ('acc-net', 1, 'Work', 'work@example.test', 'src-a', 'imapSmtp', 'imapSmtp',
+                 '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+             INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role,
+                 selectable, attributes, unread_count, total_count, synced_at, origin)
+             VALUES ('fld-inbox', 'acc-net', 'src-a', 'INBOX', 'Inbox', 'inbox', 1, '[]', 1, 1,
+                 '2026-11-01T00:00:00.000Z', 'remote');
+             INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 sync_link_state, body_retention, body_state)
+             VALUES ('msg-src', 'acc-net', 'src-a', 'fld-inbox', 1, 7, 'Quarterly report',
+                 'boss@example.test', '[]', '[]', '[]', '2026-11-01T09:00:00.000Z', 0, 0, '[]', 1,
+                 'present', '2026-11-01T09:00:00.000Z', 'linked', 'cache', 'ready');
+             INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+             VALUES ('msg-src', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 2048,
+                 'Quarterly report', '<p>Quarterly report</p>', 1, '[]', 0, 0,
+                 '2026-11-01T09:05:00.000Z');
+             INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
+             VALUES ('msg-src', 0, NULL, 'report.pdf', 'application/pdf', 2048, 0);",
+        )
+        .unwrap();
+
+    let copied = storage
+        .copy_messages_to_local(&["msg-src".to_owned()], &target.id)
+        .unwrap();
+    assert_eq!(copied.len(), 1);
+    let (account_id, source, folder, uid, uid_validity, link, retention, body_state): (
+        String,
+        String,
+        String,
+        u32,
+        u32,
+        String,
+        String,
+        String,
+    ) = storage
+        .db
+        .query_row(
+            "SELECT account_id, mailbox_source_id, folder_id, uid, uid_validity,
+                    sync_link_state, body_retention, body_state
+             FROM messages WHERE id = ?1",
+            [&copied[0]],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(account_id, target.account_id);
+    assert_eq!(source, "local");
+    assert_eq!(folder, target.id);
+    assert_eq!((uid, uid_validity), (1, 1));
+    assert_eq!(link, "local_only");
+    assert_eq!(retention, "authoritative");
+    assert_eq!(body_state, "ready");
+
+    let raw_sha256: String = storage
+        .db
+        .query_row(
+            "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+            [&copied[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        raw_sha256,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    let parts: u32 = storage
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM message_parts WHERE message_id = ?1",
+            [&copied[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(parts, 1);
+    let indexed: bool = storage
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM search_docs WHERE email_id = ?1)",
+            [&copied[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(indexed, "the copy is searchable right away");
+
+    let original_folder: String = storage
+        .db
+        .query_row(
+            "SELECT folder_id FROM messages WHERE id = 'msg-src'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(original_folder, "fld-inbox", "the original stays put");
+    let (unread, total): (u32, u32) = storage
+        .db
+        .query_row(
+            "SELECT unread_count, total_count FROM folders WHERE id = ?1",
+            [&target.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((unread, total), (1, 1));
+
+    // A second save mints a new uid and counts the copy again.
+    let again = storage
+        .copy_messages_to_local(&["msg-src".to_owned()], &target.id)
+        .unwrap();
+    let second_uid: u32 = storage
+        .db
+        .query_row(
+            "SELECT uid FROM messages WHERE id = ?1",
+            [&again[0]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(second_uid, 2);
+
+    // Nothing is printed from an unfetched body, and local mail moves rather
+    // than copying inside its own container.
+    storage
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'missing' WHERE id = 'msg-src'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        storage
+            .copy_messages_to_local(&["msg-src".to_owned()], &target.id)
+            .unwrap_err()
+            .code,
+        ErrorCode::BodyNotCached
+    );
+    storage
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'ready' WHERE id = 'msg-src'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        storage
+            .copy_messages_to_local(&[copied[0].clone()], &target.id)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+}
+
+#[test]
 fn deleting_a_local_folder_takes_back_pending_work_instead_of_losing_mail() {
     let directory = TempDir::new().unwrap();
     let mut storage = Storage::open(directory.path()).unwrap();

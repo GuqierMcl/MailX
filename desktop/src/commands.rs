@@ -3,9 +3,9 @@ use mailx_core::{
     ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
     CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
     DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, LocalFolderDeletion, MailOverview, MailOverviewQuery,
-    RemoveAccountRequest, SettingsPatch, SettingsSnapshot, SystemFont, UpdateConnectionRequest,
-    UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
+    EwsSettingsDiscovery, Folder, LocalFolderDeletion, LocalFolderSave, MailOverview,
+    MailOverviewQuery, RemoveAccountRequest, SettingsPatch, SettingsSnapshot, SystemFont,
+    UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
@@ -589,6 +589,39 @@ pub(crate) async fn folders_delete_local(
                 .run(move |core| core.delete_local_folder(&args.folder_id))
                 .await
         }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveToLocalArgs {
+    email_ids: Vec<String>,
+    target_folder_id: String,
+    #[serde(default)]
+    delete_original: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn emails_save_to_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<LocalFolderSave>, ()> {
+    let args = authorize(&window, "emails_save_to_local")
+        .and_then(|_| parse::<SaveToLocalArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => match state.core() {
+            Ok(core) => {
+                core.save_emails_to_local(
+                    &args.email_ids,
+                    &args.target_folder_id,
+                    args.delete_original,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     }))
 }

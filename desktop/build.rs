@@ -65,6 +65,7 @@ fn main() {
             "folders_rename_local",
             "folders_delete_local",
             "emails_list",
+            "emails_save_to_local",
             "emails_overview",
             "emails_get",
             "emails_get_conversation",

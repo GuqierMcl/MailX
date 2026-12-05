@@ -615,6 +615,15 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。
 - 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
 
+### 保存到本地文件夹
+
+`saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)` 对应 `emails_save_to_local`，`{ emailIds, targetFolderId, deleteOriginal }`，返回 `LocalFolderSave { copiedIds, deletion }`；只开放给主窗口。
+
+- **复制而非移动。** 每封邮件在目标本地文件夹产生一条新行（新 `messages.id`，`local_only` + `authoritative`），复用源邮件的 `raw_sha256` 正文与附件，原邮件保持不动；`copiedIds` 按输入顺序。
+- **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
+- **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
+- **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
+
 ### 归档（仅本机）
 
 `archiveEmails(emailIds)` 对应 `emails_archive`，`unarchiveEmails(emailIds)` 对应 `emails_unarchive`，参数均为 `{ emailIds }`，返回 `ArchiveOutcome { processedCount, changedCount, undoToken }`（无变化时 undoToken 为 null）；只开放给主窗口。归档**只改本机显示，不向服务器发任何命令**：邮件仍在服务器的 INBOX 里，其他设备和网页版照常显示。命名预留了以后按账号加“同时移到服务器归档文件夹”的策略，前端接口不需要变。

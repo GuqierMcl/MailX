@@ -383,6 +383,7 @@ fn main() {
             commands::folders_rename_local,
             commands::folders_delete_local,
             commands::emails_list,
+            commands::emails_save_to_local,
             commands::emails_overview,
             commands::emails_get,
             commands::emails_get_conversation,
