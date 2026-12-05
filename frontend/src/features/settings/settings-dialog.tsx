@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, Folder01Icon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -68,7 +68,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
         { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
         { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
         { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: InboxIcon },
-        { id: 'localFolders', name: t('settings:localFolders'), icon: Folder01Icon },
+        { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
         { id: 'security', name: t('settings:security'), icon: Shield01Icon },
         { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
       ],

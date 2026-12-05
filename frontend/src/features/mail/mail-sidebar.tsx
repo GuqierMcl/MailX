@@ -12,6 +12,7 @@ import {
   Delete02Icon,
   File01Icon,
   Folder01Icon,
+  FolderExportIcon,
   InboxIcon,
   MailUpload01Icon,
   MoreHorizontalIcon,
@@ -41,6 +42,12 @@ import {
   SidebarMenuSub,
 } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
 import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
@@ -54,10 +61,18 @@ import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 import { LocalFolderDialog } from './local-folder-dialog'
+import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
+
+/** What the right-click menu can do with a local folder. */
+type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
 export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
+  const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
+  const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
+  const [busyLocal, setBusyLocal] = useState(false)
+  const [busyFolder, setBusyFolder] = useState<string | null>(null)
   // The local container has no inbox and its own group at the foot of the list.
   const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
   const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
@@ -68,6 +83,28 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
     else next.add(id)
     setCollapsed(next)
     saveCollapsed(next)
+  }
+
+  // Rename and delete stay in the dialogs below; import and export run here so
+  // the sidebar can offer them without a detour through settings.
+  const runLocalFolderAction = (folder: Folder, action: LocalFolderAction) => {
+    if (action === 'rename') {
+      setRenamingLocal(folder)
+      return
+    }
+    if (action === 'delete') {
+      setRemovingLocal(folder)
+      return
+    }
+    if (!client || busyFolder) return
+    setBusyFolder(folder.id)
+    const refresh = onFoldersChanged ?? (() => {})
+    const work = action === 'import'
+      ? importIntoLocalFolder(client, folder, refresh)
+      : exportLocalFolder(client, folder)
+    void work
+      .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
+      .finally(() => setBusyFolder(null))
   }
 
   const scroller = useRef<HTMLDivElement>(null)
@@ -364,10 +401,9 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
               })}
               {localAccounts.map((account) => {
                 const own = folders.filter((folder) => folder.accountId === account.id)
-                const trashHasMail = own.some((folder) => folder.role === 'trash' && (folder.totalCount > 0 || folder.unreadCount > 0))
-                // The group appears with the first local folder and stays while Trash
-                // holds mail, so deleting the last folder cannot hide what it moved there.
-                if (!own.some((folder) => folder.role !== 'trash') && !trashHasMail) return null
+                // The group appears with the first local folder. Mail its last
+                // folder moved to Trash stays reachable from the unified Trash.
+                if (!own.some((folder) => folder.role !== 'trash')) return null
                 const tree = buildFolderTree(own)
                 const open = isOpen(`account:${account.id}`)
                 return (
@@ -400,6 +436,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                             collapsed={collapsed}
                             onToggle={toggle}
                             onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                            onLocalAction={runLocalFolderAction}
                           />
                         ))}
                       </SidebarMenuSub>
@@ -441,6 +478,47 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
           }}
         />
       )}
+      {client && renamingLocal && (
+        <LocalFolderDialog
+          open
+          title={t('mail:localFolderRenameTitle')}
+          initialName={folderLabel(renamingLocal)}
+          submitLabel={t('mail:localFolderRename')}
+          onClose={() => setRenamingLocal(null)}
+          onSubmit={async (name) => {
+            await client.renameLocalFolder(renamingLocal.id, name)
+            onFoldersChanged?.()
+          }}
+        />
+      )}
+      <AlertDialog open={removingLocal !== null} onOpenChange={(open) => !open && setRemovingLocal(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('mail:localFolderDeleteTitle', { name: removingLocal ? folderLabel(removingLocal) : '' })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('mail:localFolderDeleteHint')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busyLocal}>{t('mail:cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busyLocal}
+              onClick={() => {
+                if (!removingLocal || !client) return
+                setBusyLocal(true)
+                void client.deleteLocalFolder(removingLocal.id)
+                  .then(() => onFoldersChanged?.())
+                  .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
+                  .finally(() => {
+                    setBusyLocal(false)
+                    setRemovingLocal(null)
+                  })
+              }}
+            >
+              {t('mail:localFolderDelete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
@@ -626,9 +704,11 @@ type FolderItemProps = {
   collapsed: Set<string>
   onToggle: (id: string, open: boolean) => void
   onSelect: (folder: Folder) => void
+  /** Right-click actions, set for folders of the local container only. */
+  onLocalAction?: (folder: Folder, action: LocalFolderAction) => void
 }
 
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderItemProps) {
+function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
   const hasChildren = children.length > 0
@@ -648,17 +728,50 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderI
       <span>{folderLabel(folder)}</span>
     </>
   )
+  const button = (
+    <SidebarMenuButton
+      isActive={folder.id === selectedId}
+      onClick={() => onSelect(folder)}
+      className={cn(hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
+    >
+      {label}
+    </SidebarMenuButton>
+  )
+  const hasLocalMenu = folder.selectable && folder.origin === 'local' && Boolean(onLocalAction)
 
   return (
     <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem />}>
       {folder.selectable ? (
-        <SidebarMenuButton
-          isActive={folder.id === selectedId}
-          onClick={() => onSelect(folder)}
-          className={cn(hasChildren && unread > 0 && 'group-has-data-[sidebar=menu-action]/menu-item:pr-14')}
-        >
-          {label}
-        </SidebarMenuButton>
+        hasLocalMenu && onLocalAction ? (
+          <ContextMenu>
+            <ContextMenuTrigger render={button} />
+            <ContextMenuContent aria-label={t('mail:localFolderMenu')} className="min-w-44">
+              {folder.role !== 'trash' && (
+                <ContextMenuItem onClick={() => onLocalAction(folder, 'import')}>
+                  <HugeiconsIcon icon={MailUpload01Icon} />
+                  {t('mail:localFolderMenuImport')}
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem onClick={() => onLocalAction(folder, 'export')}>
+                <HugeiconsIcon icon={FolderExportIcon} />
+                {t('mail:exportFolder')}
+              </ContextMenuItem>
+              {folder.role !== 'trash' && (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onClick={() => onLocalAction(folder, 'rename')}>
+                    <HugeiconsIcon icon={PencilEdit02Icon} />
+                    {t('mail:localFolderMenuRename')}
+                  </ContextMenuItem>
+                  <ContextMenuItem variant="destructive" onClick={() => onLocalAction(folder, 'delete')}>
+                    <HugeiconsIcon icon={Delete02Icon} />
+                    {t('mail:localFolderMenuDelete')}
+                  </ContextMenuItem>
+                </>
+              )}
+            </ContextMenuContent>
+          </ContextMenu>
+        ) : button
       ) : (
         // IMAP \Noselect containers only group their children.
         <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
@@ -685,6 +798,7 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderI
                   collapsed={collapsed}
                   onToggle={onToggle}
                   onSelect={onSelect}
+                  onLocalAction={onLocalAction}
                 />
               ))}
             </SidebarMenuSub>
