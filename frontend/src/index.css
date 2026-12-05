@@ -63,6 +63,7 @@
   --settings-canvas: oklch(0.974 0 0);
   --settings-card: oklch(1 0 0);
   --settings-divider: oklch(0 0 0 / 6%);
+  --mail-list-divider: oklch(0 0 0 / 8%);
   /* AI identity (ai-chat-ui.md 4.6): cyan-blue, blue-violet, magenta. Not tied to the accent colour.
      Light is calmer so it does not go grey on white; dark can be brighter. Decoration and icons only, never text. */
   --ai-1: oklch(0.7 0.13 215);
@@ -258,6 +259,7 @@ html[data-translucent].dark .app-canvas {
   --settings-canvas: oklch(0.13 0 0);
   --settings-card: oklch(0.185 0 0);
   --settings-divider: oklch(1 0 0 / 7%);
+  --mail-list-divider: oklch(1 0 0 / 9%);
 }
 
 /* Grouped settings card rhythm: balanced row padding, subtle hairlines between
@@ -352,6 +354,26 @@ html[data-translucent].dark .app-canvas {
   background: var(--row-backing);
   mask-image: linear-gradient(to right, transparent, #000);
   pointer-events: none;
+}
+
+/* Optional hairline between adjacent list rows (appearance.listDividers).
+   Sits in the inter-row gap without changing row height, and steps aside
+   next to selected, picked, menu-open, hovered, focused or swiped rows. */
+.mail-list-divider {
+  background-color: var(--mail-list-divider);
+  transition: opacity 150ms ease-out;
+}
+.mail-list-divider[data-hidden],
+.mail-row:is(:hover, :focus-within, [data-swipe-side]) + .mail-list-divider,
+.mail-list-divider:has(+ .mail-row:is(:hover, :focus-within, [data-swipe-side])),
+.mail-compose-row:is(:hover, :focus-visible) > .mail-list-divider,
+.mail-compose-row:has(+ .mail-compose-row:is(:hover, :focus-visible)) > .mail-list-divider {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mail-list-divider {
+    transition: none;
+  }
 }
 
 /* Selection mode rows: an inset border (row size never changes), a faint wash

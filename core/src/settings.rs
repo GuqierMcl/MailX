@@ -176,6 +176,8 @@ pub struct AppearanceSettings {
     pub font_size: FontSize,
     pub attachment_display: AttachmentDisplay,
     pub list_density: ListDensity,
+    /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
+    pub list_dividers: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
     /// Which end of a conversation shows the newest message.
@@ -195,6 +197,7 @@ impl Default for AppearanceSettings {
             font_size: FontSize::default(),
             attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
+            list_dividers: false,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),
@@ -1825,6 +1828,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 .is_some_and(|value| serde_json::from_value::<ListDensity>(value.clone()).is_err())
             {
                 appearance.remove("listDensity");
+            }
+            if appearance
+                .get("listDividers")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                appearance.remove("listDividers");
             }
             if appearance
                 .get("groupByDate")

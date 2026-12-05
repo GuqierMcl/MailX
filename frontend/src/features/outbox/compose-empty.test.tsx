@@ -117,4 +117,31 @@ describe('compose lists follow list density', () => {
     )
     expect(screen.getByRole('img', { name: /工作邮箱/ })).toBeInTheDocument()
   })
+
+  it('renders optional dividers in DraftList and OutboxList and hides adjacent to selected row', () => {
+    const drafts = [draft, { ...draft, id: 'draft-2', subject: '第二封草稿' }, { ...draft, id: 'draft-3', subject: '第三封草稿' }]
+    const outboxItems = [outboxItem, { ...outboxItem, id: 'outbox-2', subject: '第二封待发' }, { ...outboxItem, id: 'outbox-3', subject: '第三封待发' }]
+    const dividers = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="mail-list-divider"]'))
+
+    const { rerender } = render(
+      <DraftList drafts={drafts} loading={false} error={null} accounts={null} selectedId={null} onSelect={() => undefined} />,
+    )
+    expect(dividers()).toHaveLength(0)
+
+    rerender(
+      <DraftList drafts={drafts} loading={false} error={null} accounts={null} selectedId="draft-1" listDensity="comfortable" listDividers onSelect={() => undefined} />,
+    )
+    expect(screen.getByRole('list', { name: '草稿列表' })).toHaveClass('gap-2')
+    expect(dividers()).toHaveLength(2)
+    expect(dividers()[0]).toHaveAttribute('data-hidden')
+    expect(dividers()[1]).not.toHaveAttribute('data-hidden')
+
+    rerender(
+      <OutboxList items={outboxItems} loading={false} error={null} accounts={null} selectedId="outbox-2" listDensity="compact" listDividers onSelect={() => undefined} />,
+    )
+    expect(screen.getByRole('list', { name: '发件箱列表' })).toHaveClass('gap-0.5')
+    expect(dividers()).toHaveLength(2)
+    expect(dividers()[0]).toHaveAttribute('data-hidden')
+    expect(dividers()[1]).toHaveAttribute('data-hidden')
+  })
 })

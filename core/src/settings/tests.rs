@@ -328,6 +328,7 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.font_size, FontSize::Default);
     // Settings saved before the option existed get the one-line default.
     assert_eq!(appearance.list_density, ListDensity::Default);
+    assert!(!appearance.list_dividers);
     assert_eq!(appearance.preview_lines, PreviewLines::One);
     assert_eq!(appearance.mailbox_label, MailboxLabel::Name);
 }
@@ -387,6 +388,58 @@ fn list_density_persists_and_a_document_without_it_loads_as_default() {
         repaired.settings.appearance.list_density,
         ListDensity::Default
     );
+}
+
+#[test]
+fn list_dividers_default_off_persist_and_recover_invalid_values() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(!store.get().unwrap().settings.appearance.list_dividers);
+
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                list_dividers: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"listDividers\": true"));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(restored.settings.appearance.list_dividers);
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert!(!legacy.settings.appearance.list_dividers);
+
+    for invalid in [r#""invalid""#, "null"] {
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            format!(r#"{{"version":1,"settings":{{"appearance":{{"theme":"dark","listDividers":{invalid}}}}}}}"#),
+        )
+        .unwrap();
+        let repaired = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!repaired.recovered);
+        assert_eq!(repaired.settings.appearance.theme, ThemeMode::Dark);
+        assert!(!repaired.settings.appearance.list_dividers);
+    }
 }
 
 #[test]
@@ -511,6 +564,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "fontSize": "default",
                     "attachmentDisplay": "full",
                     "listDensity": "default",
+                    "listDividers": false,
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "threadOrder": "oldestFirst",

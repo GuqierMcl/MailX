@@ -83,11 +83,11 @@ describe('applyAppearance', () => {
 
 describe('first-paint cache', () => {
   it('round-trips and tolerates corrupt or partial data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', groupByDate: false, weekStartsOn: 'sunday' as const }
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","fontSize":3}')
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","fontSize":3,"listDividers":"yes"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)

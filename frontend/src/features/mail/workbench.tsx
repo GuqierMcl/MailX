@@ -201,6 +201,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
+  const listDividers = settingsQuery.data?.settings.appearance.listDividers ?? false
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
@@ -1342,6 +1343,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
+                listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
               />
@@ -1353,6 +1355,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
+                listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
               />
@@ -1395,6 +1398,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               selectedId={highlighted}
               listDensity={listDensity}
+              listDividers={listDividers}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
               groupByDate={groupByDate}
