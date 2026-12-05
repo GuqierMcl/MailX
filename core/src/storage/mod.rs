@@ -31,6 +31,7 @@ mod folders;
 pub(crate) mod identities;
 mod identity_suggestions;
 pub(crate) mod image_cache;
+mod local;
 pub(crate) use flag_changes::{
     Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
@@ -50,6 +51,8 @@ pub(crate) mod translations;
 mod phase1_tests;
 #[cfg(test)]
 mod phase2_tests;
+#[cfg(test)]
+mod phase3_tests;
 
 pub(crate) struct Storage {
     pub db: Connection,
@@ -396,11 +399,25 @@ impl Storage {
                     smtp_id,
                 )
             }
-            MailBackend::Pop3 | MailBackend::Local => {
+            MailBackend::Local => (
+                MailConnection::Local {
+                    backend: LocalBackend::Local,
+                },
+                AccountAuthenticationSummary::Local,
+                String::new(),
+                String::new(),
+            ),
+            MailBackend::Pop3 => {
                 return Err(AppError::new(ErrorCode::StorageIncompatible));
             }
         };
-        let (route_revision, route, proxy_secret) = self.load_route(id)?;
+        // The local container has no proxy or server route of its own; keep it
+        // on the inherited global route instead of storing a fake network row.
+        let (route_revision, route, proxy_secret) = if backend == MailBackend::Local {
+            (1, RouteConfig::Inherit, None)
+        } else {
+            self.load_route(id)?
+        };
         let mut snapshot = Snapshot {
             account: Account {
                 id: id.into(),
@@ -761,6 +778,9 @@ impl Storage {
             }
             MailConnection::Ews { ews, .. } => {
                 tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
+            }
+            MailConnection::Local { .. } => {
+                // The local container has no server connection rows.
             }
         }
         tx.execute(

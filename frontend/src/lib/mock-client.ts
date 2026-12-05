@@ -812,6 +812,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const account = accounts.find((row) => row.id === accountId)
       if (!account) throw notFound()
       if (account.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
+      if (account.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
       if (account.authentication.kind === 'ewsNtlm') {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
         return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
@@ -2294,10 +2297,10 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     emailAddress: config.emailAddress,
     providerId: config.providerId,
     mailboxSourceId: `mock-${id}`,
-    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : { imap: config.imap, smtp: config.smtp }),
-    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : separate
+    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
+    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : 'imap' in config ? (separate
       ? { kind: 'password', mode: 'separate', imap: auth('imap'), smtp: auth('smtp') }
-      : { kind: 'password', mode: 'shared', imap: auth('shared'), smtp: auth('shared') },
+      : { kind: 'password', mode: 'shared', imap: auth('shared'), smtp: auth('shared') }) : { kind: 'local' },
     route,
     routeRevision: 1,
     defaultRouteRevision: null,

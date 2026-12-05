@@ -430,7 +430,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     }
     const usable = identity?.smtp ? aliasCredentialIssue(identity.smtp) === null : authentication.kind === 'ewsNtlm'
       ? authentication.credential.trust === 'trusted' && authentication.credential.passwordConfigured
-      : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
+      : authentication.kind === 'local'
+        ? false
+        : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
     if (!usable) {
       setError({ key: identity?.smtp ? 'composer:validation.aliasCredentials' : 'composer:validation.credentials' })
       return null

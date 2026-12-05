@@ -18,6 +18,7 @@ fn main() {
         ConnectionConfig,
         EwsConnectionConfig,
         EwsBackend,
+        LocalBackend,
         MailConnection,
         SecretUpdate,
         AuthenticationMode,
