@@ -584,7 +584,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window" },
-                "mcp": { "enabled": false },
+                "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
                     "model": null,
@@ -2158,6 +2158,50 @@ fn mcp_is_off_by_default_and_only_its_own_setter_changes_it() {
         .unwrap();
     assert!(reopened.settings.mcp.enabled);
     assert!(!store.set_mcp_enabled(false).unwrap().settings.mcp.enabled);
+}
+
+#[test]
+fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap();
+    assert!(!initial.settings.mcp.allow_trash);
+
+    let allowed = store.set_mcp_allow_trash(true).unwrap();
+    assert!(allowed.settings.mcp.allow_trash);
+    assert_eq!(allowed.revision, initial.revision + 1);
+
+    let mut sent = allowed.settings.clone();
+    sent.mcp.allow_trash = false;
+    let saved = store.update(sent).unwrap();
+    assert!(saved.settings.mcp.allow_trash);
+
+    let reopened = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(reopened.settings.mcp.allow_trash);
+    assert!(
+        !store
+            .set_mcp_allow_trash(false)
+            .unwrap()
+            .settings
+            .mcp
+            .allow_trash
+    );
+
+    // Legacy settings.json without allowTrash loads with false.
+    let legacy_dir = TempDir::new().unwrap();
+    fs::write(
+        legacy_dir.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mcp":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(legacy_dir.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(legacy.settings.mcp.enabled && !legacy.settings.mcp.allow_trash);
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

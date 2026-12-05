@@ -150,9 +150,14 @@ impl McpManager {
         }
 
         let wanted = state.mcp_enabled();
+        let allow_trash = state.mcp_allow_trash();
         let core = state.core().ok();
         match plan(wanted, core.is_some(), slot.handle.is_some()) {
-            Action::Keep => {}
+            Action::Keep => {
+                if let Some(handle) = slot.handle.as_ref() {
+                    handle.set_allow_trash(allow_trash);
+                }
+            }
             Action::Stop => self.stop_slot(app, &mut slot, true).await,
             Action::Start => {
                 let (Some(core), Ok(data_dir)) = (core, state.data_dir()) else {
@@ -210,6 +215,7 @@ impl McpManager {
                 let config = McpConfig {
                     data_dir,
                     tools: Arc::new(tools),
+                    allow_trash,
                 };
                 match McpServer::start(config).await {
                     Ok(handle) => {
@@ -248,6 +254,14 @@ impl McpManager {
         }
     }
 
+    /// Updates Trash permission on any running server handle.
+    pub(crate) async fn set_allow_trash_live(&self, allow_trash: bool) {
+        let slot = self.0.slot.lock().await;
+        if let Some(handle) = slot.handle.as_ref() {
+            handle.set_allow_trash(allow_trash);
+        }
+    }
+
     /// Stops the server and waits; called once on real exit.
     pub(crate) fn shutdown(&self, app: &tauri::AppHandle) {
         let manager = self.clone();
@@ -283,6 +297,12 @@ struct SetEnabledArgs {
     enabled: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetAllowTrashArgs {
+    allow_trash: bool,
+}
+
 #[tauri::command]
 pub(crate) async fn mcp_get_status(
     window: WebviewWindow,
@@ -306,6 +326,22 @@ pub(crate) async fn mcp_set_enabled(
         authorize(&window, "mcp_set_enabled").and_then(|_| parse::<SetEnabledArgs>(request.body()));
     Ok(respond(match args {
         Ok(args) => set_enabled(&app, &state, &manager, args.enabled).await,
+        Err(error) => Err(error),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_set_allow_trash(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    manager: State<'_, McpManager>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<McpStatus>, ()> {
+    let args = authorize(&window, "mcp_set_allow_trash")
+        .and_then(|_| parse::<SetAllowTrashArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => set_allow_trash(&app, &state, &manager, args.allow_trash).await,
         Err(error) => Err(error),
     }))
 }
@@ -336,6 +372,20 @@ async fn set_enabled(
         .await?;
     crate::commands::emit_settings_changed(app, &snapshot);
     manager.reconcile(app).await;
+    Ok(manager.status())
+}
+
+async fn set_allow_trash(
+    app: &tauri::AppHandle,
+    state: &DesktopState,
+    manager: &McpManager,
+    allow_trash: bool,
+) -> Result<McpStatus, AppError> {
+    let snapshot = state
+        .settings(move |store| store.set_mcp_allow_trash(allow_trash))
+        .await?;
+    crate::commands::emit_settings_changed(app, &snapshot);
+    manager.set_allow_trash_live(allow_trash).await;
     Ok(manager.status())
 }
 
@@ -373,5 +423,7 @@ mod tests {
     fn switch_is_off_by_default() {
         assert!(!mailx_core::McpSettings::default().enabled);
         assert!(!mailx_core::AppSettings::default().mcp.enabled);
+        assert!(!mailx_core::McpSettings::default().allow_trash);
+        assert!(!mailx_core::AppSettings::default().mcp.allow_trash);
     }
 }

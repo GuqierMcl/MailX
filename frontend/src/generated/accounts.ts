@@ -851,7 +851,12 @@ export type McpSettings = {
 /**
  * Off until the user turns it on.
  */
-enabled: boolean, };
+enabled: boolean,
+/**
+ * Lets connected MCP clients move mail to Trash (never permanent delete).
+ * Off until the user explicitly turns it on in Settings.
+ */
+allowTrash: boolean, };
 
 export type LanguagePreference = "system" | "zh-CN" | "en";
 

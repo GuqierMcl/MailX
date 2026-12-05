@@ -916,6 +916,9 @@ impl<'de> Deserialize<'de> for ComposeOpenMode {
 pub struct McpSettings {
     /// Off until the user turns it on.
     pub enabled: bool,
+    /// Lets connected MCP clients move mail to Trash (never permanent delete).
+    /// Off until the user explicitly turns it on in Settings.
+    pub allow_trash: bool,
 }
 
 impl ComposeSettings {
@@ -1709,6 +1712,22 @@ impl SettingsStore {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.mcp.enabled = enabled;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
+    /// Turns MCP Trash access on or off. Only the desktop host's dedicated
+    /// command changes it; `patch` and `update` keep the stored value.
+    pub fn set_mcp_allow_trash(&self, allow_trash: bool) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        settings.mcp.allow_trash = allow_trash;
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),

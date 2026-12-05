@@ -938,3 +938,69 @@ async fn status_lists_the_clients_that_are_connected_now() {
     second.cancel().await.unwrap();
     handle.stop().await;
 }
+
+#[tokio::test]
+async fn trash_tool_requires_explicit_allow_trash_and_updates_live() {
+    let fixture = Fixture::new().await;
+    let handle = McpServer::start(fixture.config()).await.unwrap();
+    let client = connect(&read_discovery(&fixture), "trash-client").await;
+
+    let initial_tools = client.peer().list_all_tools().await.unwrap();
+    assert!(!initial_tools.iter().any(|t| t.name == "mailx_mail_trash"));
+
+    let denied = call(
+        &client,
+        "mailx_mail_trash",
+        json!({"emailIds": ["00000000-0000-4000-8000-000000000099"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&denied.content)
+            .unwrap()
+            .contains("notPermitted")
+    );
+
+    handle.set_allow_trash(true);
+    let enabled_tools = client.peer().list_all_tools().await.unwrap();
+    assert_eq!(enabled_tools.len(), DEFAULT_TOOL_COUNT + 1);
+    let trash_tool = enabled_tools
+        .iter()
+        .find(|t| t.name == "mailx_mail_trash")
+        .unwrap();
+    assert_eq!(
+        trash_tool.annotations.as_ref().unwrap().destructive_hint,
+        Some(true)
+    );
+    let missing_allowed = call(
+        &client,
+        "mailx_mail_trash",
+        json!({"emailIds": ["00000000-0000-4000-8000-000000000099"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(missing_allowed.is_error, Some(true));
+    let missing_text = serde_json::to_string(&missing_allowed.content).unwrap();
+    assert!(missing_text.contains("notFound"), "{missing_text}");
+
+    handle.set_allow_trash(false);
+    let revoked_tools = client.peer().list_all_tools().await.unwrap();
+    assert!(!revoked_tools.iter().any(|t| t.name == "mailx_mail_trash"));
+    let denied_again = call(
+        &client,
+        "mailx_mail_trash",
+        json!({"emailIds": ["00000000-0000-4000-8000-000000000099"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied_again.is_error, Some(true));
+    assert!(
+        serde_json::to_string(&denied_again.content)
+            .unwrap()
+            .contains("notPermitted")
+    );
+
+    client.cancel().await.unwrap();
+    handle.stop().await;
+}
