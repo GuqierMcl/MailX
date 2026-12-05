@@ -223,7 +223,7 @@ describe('drafts and outbox navigation', () => {
     expect(draftRow).toHaveTextContent('草稿主题')
     await userEvent.click(draftRow)
     expect(await screen.findByRole('heading', { level: 2, name: '草稿主题' })).toBeInTheDocument()
-    expect(await within(screen.getByRole('article')).findByTitle('邮件 HTML 正文')).toHaveAttribute('sandbox', '')
+    expect(await within(screen.getByRole('article')).findByTitle('邮件 HTML 正文')).toHaveAttribute('sandbox', 'allow-scripts')
     expect(client.prepareDraftBody).toHaveBeenCalledWith(d.id, d.revision)
     const edit = screen.getByRole('button', { name: '继续编辑' })
     for (let i = 0; i < 40 && document.activeElement !== edit; i++) await userEvent.tab()

@@ -1445,6 +1445,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     bodyLinks: async (_emailId, documentToken) => ({ documentToken, links: [] }),
     requestLink: async () => { throw notFound() },
     openLink: async () => { throw notFound() },
+    copyLink: async () => undefined,
+    openContextLink: async () => undefined,
     onLinkRequest: () => () => undefined,
     getCalendarItems: async () => [],
     listDocumentActions: async (_emailId, documentToken) => ({ documentToken, items: [] }),
