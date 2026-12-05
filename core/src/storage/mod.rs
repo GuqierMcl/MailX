@@ -34,7 +34,7 @@ pub(crate) mod image_cache;
 pub(crate) mod import_export;
 mod local;
 pub(crate) use flag_changes::{
-    Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
+    BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
 pub(crate) mod messages;
 mod migrations;

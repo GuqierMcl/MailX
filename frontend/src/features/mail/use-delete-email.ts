@@ -19,6 +19,15 @@ export function deletesForGood(email: Pick<EmailSummary, 'accountId' | 'folderId
   return !folders.some((folder) => folder.accountId === email.accountId && folder.role === 'trash' && folder.selectable)
 }
 
+function permanentDeleteChecker(folders: Folder[]) {
+  const trashFolderIds = new Set(folders.filter((folder) => folder.role === 'trash').map((folder) => folder.id))
+  const accountsWithTrash = new Set(
+    folders.filter((folder) => folder.role === 'trash' && folder.selectable).map((folder) => folder.accountId),
+  )
+  return (email: Pick<EmailSummary, 'accountId' | 'folderId'>) =>
+    trashFolderIds.has(email.folderId) || !accountsWithTrash.has(email.accountId)
+}
+
 // The core's window is a few seconds; a skewed clock must neither close the
 // toast at once nor overflow the browser's 32-bit timer (which also fires at once).
 const MAX_UNDO_TOAST_MS = 60_000
@@ -93,7 +102,9 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
   const runBatch = useCallback(async (items: SelectedEmail[], confirmed: boolean, settle: BatchSettle) => {
     const local = items.filter((item) => item.localOnly).map((item) => item.id)
     const ids = items.filter((item) => !item.localOnly).map((item) => item.id).slice(0, SELECTION_LIMIT)
-    const left = items.map((item) => item.id).filter((id) => !ids.includes(id) && !local.includes(id))
+    const idSet = new Set(ids)
+    const localSet = new Set(local)
+    const left = items.map((item) => item.id).filter((id) => !idSet.has(id) && !localSet.has(id))
     if (ids.length === 0) {
       toast.error(t('mail:deleteLocalOnlyBatch'))
       settle({ done: [], failed: [...local, ...left] })
@@ -103,10 +114,12 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
       const deletion = await client.deleteEmails(ids, confirmed, true)
       const skipped = new Set(deletion.skippedIds)
       const done = ids.filter((id) => !skipped.has(id))
+      const doneSet = new Set(done)
       const failed = [...deletion.skippedIds, ...local, ...left]
       for (const id of done) latest.current.onHidden({ id })
       refresh()
-      const permanentCount = items.filter((item) => done.includes(item.id) && deletesForGood(item, latest.current.folders)).length
+      const isPermanent = permanentDeleteChecker(latest.current.folders)
+      const permanentCount = items.filter((item) => doneSet.has(item.id) && isPermanent(item)).length
       const title = failed.length > 0
         ? t('mail:batchDeletePartial', { count: done.length, failed: failed.length })
         : !deletion.permanent ? t('mail:batchMovedToTrash', { count: done.length })
@@ -129,7 +142,8 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
 
   /** Deletes the selected messages, asking once first if any of them would be deleted for good. */
   const requestBatch = useCallback((items: SelectedEmail[], settle: BatchSettle) => {
-    const permanent = items.filter((item) => !item.localOnly && deletesForGood(item, latest.current.folders)).length
+    const isPermanent = permanentDeleteChecker(latest.current.folders)
+    const permanent = items.filter((item) => !item.localOnly && isPermanent(item)).length
     if (permanent > 0) setConfirming({ kind: 'batch', items, permanent, settle })
     else void runBatch(items, false, settle)
   }, [runBatch])

@@ -14,7 +14,7 @@
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::Storage;
 use crate::error::{AppError, ErrorCode};
@@ -28,7 +28,7 @@ fn inbox_key(
     tx: &Transaction<'_>,
     message_id: &str,
 ) -> Result<Option<(String, String, String)>, AppError> {
-    tx.query_row(
+    let mut stmt = tx.prepare_cached(
         "SELECT m.account_id, m.mailbox_source_id,
                 CASE WHEN COALESCE(m.message_id_header, '') <> ''
                      THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
@@ -40,9 +40,10 @@ fn inbox_key(
            AND f.role = 'inbox'
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-        [message_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )
+    )?;
+    stmt.query_row([message_id], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
     .optional()
     .map_err(AppError::from)
 }
@@ -82,13 +83,14 @@ pub(crate) struct ArchiveChange {
 }
 
 fn stored(tx: &Transaction<'_>, key: &ArchiveKey) -> Result<Option<String>, AppError> {
-    Ok(tx
-        .query_row(
-            "SELECT archived_at FROM message_archives
+    let mut stmt = tx.prepare_cached(
+        "SELECT archived_at FROM message_archives
          WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-            params![key.account_id, key.source_id, key.key],
-            |r| r.get(0),
-        )
+    )?;
+    Ok(stmt
+        .query_row(params![key.account_id, key.source_id, key.key], |r| {
+            r.get(0)
+        })
         .optional()?)
 }
 
@@ -98,20 +100,60 @@ fn write_state(
     value: Option<&str>,
 ) -> Result<(), AppError> {
     if let Some(value) = value {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO message_archives (account_id, mailbox_source_id, archive_key, archived_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(account_id, mailbox_source_id, archive_key) DO UPDATE SET archived_at = excluded.archived_at",
-            params![key.account_id, key.source_id, key.key, value],
-        )?;
+        )?
+        .execute(params![key.account_id, key.source_id, key.key, value])?;
     } else {
-        tx.execute(
+        tx.prepare_cached(
             "DELETE FROM message_archives WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
-            params![key.account_id, key.source_id, key.key],
-        )?;
+        )?
+        .execute(params![key.account_id, key.source_id, key.key])?;
     }
     Ok(())
 }
+
+const ARCHIVE_EFFECTS_BY_HEADER_COUNT: &str = "SELECT COUNT(*)
+    FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+    JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.message_id_header = ?3
+      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
+
+const ARCHIVE_EFFECTS_BY_HEADER_IDS: &str = "SELECT m.id
+    FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+    JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+    WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2 AND m.message_id_header = ?3
+      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+    ORDER BY m.id LIMIT ?4";
+
+const ARCHIVE_EFFECTS_BY_ID_COUNT: &str = "SELECT COUNT(*)
+    FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+    JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+    WHERE m.id = ?3 AND COALESCE(m.message_id_header, '') = ''
+      AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
+
+const ARCHIVE_EFFECTS_BY_ID_IDS: &str = "SELECT m.id
+    FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+    JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+    WHERE m.id = ?3 AND COALESCE(m.message_id_header, '') = ''
+      AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+      AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+    ORDER BY m.id LIMIT ?4";
 
 /// All visible inbox copies sharing the key are affected. Count them, but
 /// limit the ids carried by UI invalidation events to 500 across the batch.
@@ -120,32 +162,40 @@ fn collect_effects(
     key: &ArchiveKey,
     effects: &mut ArchiveEffects,
 ) -> Result<(), AppError> {
-    let predicate = "FROM messages m
-        JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-        JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-        WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-          AND CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END = ?3
-          AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-          AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
-    let count: u32 = tx.query_row(
-        &format!("SELECT COUNT(*) {predicate}"),
-        params![key.account_id, key.source_id, key.key],
-        |r| r.get(0),
-    )?;
+    let (count_sql, ids_sql, lookup_value) = if let Some(header) = key.key.strip_prefix("m:") {
+        if header.is_empty() {
+            return Ok(());
+        }
+        (
+            ARCHIVE_EFFECTS_BY_HEADER_COUNT,
+            ARCHIVE_EFFECTS_BY_HEADER_IDS,
+            header,
+        )
+    } else if let Some(id) = key.key.strip_prefix("i:") {
+        (ARCHIVE_EFFECTS_BY_ID_COUNT, ARCHIVE_EFFECTS_BY_ID_IDS, id)
+    } else {
+        return Ok(());
+    };
+    let count: u32 = tx
+        .prepare_cached(count_sql)?
+        .query_row(params![key.account_id, key.source_id, lookup_value], |r| {
+            r.get(0)
+        })?;
     effects.changed_count = effects.changed_count.saturating_add(count);
     if !effects.account_ids.contains(&key.account_id) {
         effects.account_ids.push(key.account_id.clone());
     }
     let remaining = 500usize.saturating_sub(effects.email_ids.len()) as u32;
-    let mut query = tx.prepare(&format!("SELECT m.id {predicate} ORDER BY m.id LIMIT ?4"))?;
-    let ids = query.query_map(
-        params![key.account_id, key.source_id, key.key, remaining],
-        |r| r.get::<_, String>(0),
-    )?;
-    effects
-        .email_ids
-        .extend(ids.collect::<Result<Vec<_>, _>>()?);
+    if remaining > 0 {
+        let mut query = tx.prepare_cached(ids_sql)?;
+        let ids = query.query_map(
+            params![key.account_id, key.source_id, lookup_value, remaining],
+            |r| r.get::<_, String>(0),
+        )?;
+        effects
+            .email_ids
+            .extend(ids.collect::<Result<Vec<_>, _>>()?);
+    }
     Ok(())
 }
 
@@ -172,9 +222,10 @@ impl Storage {
         archive: bool,
         partial: bool,
     ) -> Result<ArchiveChange, AppError> {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
         for id in message_ids {
-            if !ids.contains(&id.as_str()) {
+            if seen.insert(id.as_str()) {
                 ids.push(id);
             }
         }
@@ -239,11 +290,8 @@ impl Storage {
         let mut effects = ArchiveEffects::default();
         for entry in entries {
             let current_source: Option<String> = tx
-                .query_row(
-                    "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
-                    [&entry.key.account_id],
-                    |r| r.get(0),
-                )
+                .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                .query_row([&entry.key.account_id], |r| r.get(0))
                 .optional()?;
             if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
                 return Err(AppError::new(ErrorCode::NotFound));

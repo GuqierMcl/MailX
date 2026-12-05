@@ -588,62 +588,223 @@ impl Storage {
         Ok(Some(changed))
     }
 
+    fn scoped_folders(&self, query: &EmailListQuery) -> Result<Vec<(String, String)>, AppError> {
+        let scope = ScopeFilter::new(query)?;
+        let sql = format!(
+            "SELECT f.id, f.role FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE {}",
+            scope.sql()
+        );
+        let mut stmt = self.db.prepare(&sql)?;
+        let folders = stmt
+            .query_map(params_from_iter(scope.values), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(folders)
+    }
+
+    fn aggregated_senders(&self, query: &EmailListQuery) -> Result<Vec<String>, AppError> {
+        if !grouping(query) {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT address FROM contact_aggregations ORDER BY address")?;
+        let addresses = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(addresses)
+    }
+
+    fn has_pending_moves(&self) -> Result<bool, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM message_moves)")?
+            .query_row([], |row| row.get(0))?)
+    }
+
     pub(crate) fn list_emails(
         &self,
         validated: &ValidatedEmailQuery,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
-        let (filter, local, terms) = list_filters(query, validated.cursor.as_ref())?;
-        let mut values = Vec::new();
+        let (content, local_content, terms) = content_filters(query)?;
+        let scoped_folders = self.scoped_folders(query)?;
+        if scoped_folders.is_empty() {
+            return Ok(EmailPage {
+                items: Vec::new(),
+                next_cursor: None,
+                coverage: self.email_coverage(query)?,
+            });
+        }
+        let aggregated = self.aggregated_senders(query)?;
+        let has_grouping = !aggregated.is_empty();
+        let has_moves = self.has_pending_moves()?;
+        let not_moving = if has_moves {
+            format!(" AND {NOT_MOVING}")
+        } else {
+            String::new()
+        };
+        let page_limit = i64::from(validated.limit) + 1;
+        let include_local = scoped_folders.iter().any(|(_, role)| role == "sent")
+            && query.unread != Some(true)
+            && query.starred != Some(true)
+            && !matches!(query.archive, Some(ArchiveScope::Only));
+
+        let mut values: Vec<Value> = Vec::new();
         let mut prefix = String::new();
-        let mut group_branch = String::new();
-        let mut group_values: Vec<Value> = Vec::new();
-        if grouping(query) {
+        let mut arms: Vec<String> = Vec::new();
+        if has_grouping {
             // One row per aggregated sender: the newest message that passes
             // every filter except the page cursor, with the counts of that
             // same set. The cursor then applies to the newest message, so a
             // group appears on exactly one page.
-            let (scope, _, _) = base_filters(query)?;
-            values.extend(scope.values.iter().cloned());
+            let scope = ScopeFilter::new(query)?;
+            let mut cte_clauses = scope.clauses;
+            let mut cte_values = scope.values;
+            cte_clauses.extend(content.clauses.iter().cloned());
+            cte_values.extend(content.values.iter().cloned());
+            let agg_clause = if aggregated.len() <= 64 {
+                cte_values.extend(aggregated.iter().cloned().map(Value::from));
+                format!(
+                    "lower(m.from_address) IN ({})",
+                    vec!["?"; aggregated.len()].join(",")
+                )
+            } else {
+                SENDER_GROUPED.to_owned()
+            };
+            values.extend(cte_values);
             prefix = format!(
                 "WITH g AS (SELECT id, addr, total, unread FROM (
                     SELECT m.id AS id, lower(m.from_address) AS addr,
                            COUNT(*) OVER (PARTITION BY lower(m.from_address)) AS total,
                            SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) OVER (PARTITION BY lower(m.from_address)) AS unread,
                            ROW_NUMBER() OVER (PARTITION BY lower(m.from_address) ORDER BY m.received_at DESC, m.id DESC) AS rn
-                    {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {} AND {SENDER_GROUPED}
+                    {VISIBLE_MESSAGES}{not_moving} AND {} AND {agg_clause}
                  ) WHERE rn = 1) ",
-                scope.sql()
-            );
-            group_branch = format!(
-                "UNION ALL
-                 SELECT {SUMMARY_COLUMNS}, (SELECT addr FROM g WHERE g.id = m.id), (SELECT total FROM g WHERE g.id = m.id), (SELECT unread FROM g WHERE g.id = m.id)
-                 {VISIBLE_MESSAGES} AND m.id IN (SELECT id FROM g){} "
-                , if let Some(cursor) = &validated.cursor {
-                    group_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
-                    " AND (m.received_at, m.id) < (?, ?)"
-                } else {
-                    ""
-                }
+                cte_clauses.join(" AND ")
             );
         }
-        let moving = moving_filter(query, validated.cursor.as_ref())?;
-        values.extend(filter.values.iter().cloned());
-        values.extend(local.values.iter().cloned());
-        values.extend(moving.values.iter().cloned());
-        values.extend(group_values);
-        values.push((i64::from(validated.limit) + 1).into());
-        let sql = format!(
-            "{prefix}SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {}
-             UNION ALL
-             SELECT {LOCAL_SUMMARY_COLUMNS}, NULL, NULL, NULL {LOCAL_COPIES} AND {}
-             UNION ALL
-             SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {MOVING_MESSAGES} AND {}
-             {group_branch}ORDER BY 7 DESC, 1 DESC LIMIT ?",
-            filter.sql(),
-            local.sql(),
-            moving.sql()
-        );
+
+        let mut msg_extra_clauses: Vec<String> = content.clauses.clone();
+        let mut msg_extra_values: Vec<Value> = content.values.clone();
+        if has_grouping {
+            msg_extra_clauses.push(format!("NOT {SENDER_GROUPED}"));
+        }
+        if let Some(cursor) = &validated.cursor {
+            msg_extra_clauses.push("(m.received_at, m.id) < (?, ?)".into());
+            msg_extra_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+        }
+
+        // Fan out per folder when scanning chronologically by `messages_by_folder`
+        // avoids a full-mailbox scan and temp B-tree sort across folders, while
+        // keeping total SQL variables well below SQLite's 32,766 limit.
+        const MAX_PER_FOLDER_ARMS: usize = 64;
+        const MAX_PER_FOLDER_PARAMS: usize = 16_000;
+        let per_folder = query.text.is_none()
+            && query.from_address.is_none()
+            && scoped_folders.len() <= MAX_PER_FOLDER_ARMS
+            && scoped_folders.len() * (msg_extra_values.len() + 2) <= MAX_PER_FOLDER_PARAMS;
+        let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
+        if per_folder {
+            let extra_sql = if msg_extra_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", msg_extra_clauses.join(" AND "))
+            };
+            for (folder_id, role) in &scoped_folders {
+                if only_archived && role != "inbox" {
+                    continue;
+                }
+                arms.push(format!(
+                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                ));
+                values.push(folder_id.clone().into());
+                values.extend(msg_extra_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+        } else {
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            arms.push(format!(
+                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {VISIBLE_MESSAGES}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                all_clauses.join(" AND ")
+            ));
+            values.extend(scope.values);
+            values.extend(msg_extra_values);
+            values.push(page_limit.into());
+        }
+
+        if include_local {
+            let scope = ScopeFilter::new(query)?;
+            let mut clauses = scope.clauses;
+            let mut local_values = scope.values;
+            clauses.extend(local_content.clauses);
+            local_values.extend(local_content.values);
+            if let Some(cursor) = &validated.cursor {
+                clauses.push("(o.accepted_at, 'local-sent:' || o.id) < (?, ?)".into());
+                local_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+            }
+            arms.push(format!(
+                "SELECT {LOCAL_SUMMARY_COLUMNS}, NULL, NULL, NULL {LOCAL_COPIES} AND {} ORDER BY o.accepted_at DESC, 'local-sent:' || o.id DESC LIMIT ?",
+                clauses.join(" AND ")
+            ));
+            values.extend(local_values);
+            values.push(page_limit.into());
+        }
+
+        if has_moves {
+            let scope = ScopeFilter::new(query)?;
+            let mut clauses = scope.clauses;
+            let mut moving_values = scope.values;
+            clauses.extend(content.clauses);
+            moving_values.extend(content.values);
+            if let Some(cursor) = &validated.cursor {
+                clauses.push("(m.received_at, m.id) < (?, ?)".into());
+                moving_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+            }
+            arms.push(format!(
+                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                clauses.join(" AND ")
+            ));
+            values.extend(moving_values);
+            values.push(page_limit.into());
+        }
+
+        if has_grouping {
+            let cursor_sql = if let Some(cursor) = &validated.cursor {
+                values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+                " AND (m.received_at, m.id) < (?, ?)"
+            } else {
+                ""
+            };
+            arms.push(format!(
+                "SELECT {SUMMARY_COLUMNS}, (SELECT addr FROM g WHERE g.id = m.id), (SELECT total FROM g WHERE g.id = m.id), (SELECT unread FROM g WHERE g.id = m.id) {VISIBLE_MESSAGES} AND m.id IN (SELECT id FROM g){cursor_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+            ));
+            values.push(page_limit.into());
+        }
+
+        if arms.is_empty() {
+            return Ok(EmailPage {
+                items: Vec::new(),
+                next_cursor: None,
+                coverage: self.email_coverage(query)?,
+            });
+        }
+        let sql = if arms.len() == 1 {
+            format!("{prefix}{}", arms[0])
+        } else {
+            let union = arms
+                .into_iter()
+                .map(|arm| format!("SELECT * FROM ({arm})"))
+                .collect::<Vec<_>>()
+                .join(" UNION ALL ");
+            values.push(page_limit.into());
+            format!("{prefix}{union} ORDER BY 7 DESC, 1 DESC LIMIT ?")
+        };
         let mut statement = self.db.prepare(&sql)?;
         let mapped = statement
             .query_map(params_from_iter(values), list_summary)?
@@ -694,23 +855,117 @@ impl Storage {
         query: &EmailListQuery,
         limit: u32,
     ) -> Result<EmailSelection, AppError> {
-        let (filter, local, _) = list_filters(query, None)?;
-        let moving = moving_filter(query, None)?;
-        let mut values = filter.values.clone();
-        values.extend(local.values.iter().cloned());
-        values.extend(moving.values.iter().cloned());
-        values.push((i64::from(limit) + 1).into());
-        let sql = format!(
-            "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES} AND {NOT_MOVING} AND {}
-             UNION ALL
-             SELECT {LOCAL_SELECTED_COLUMNS} {LOCAL_COPIES} AND {}
-             UNION ALL
-             SELECT {SELECTED_COLUMNS} {MOVING_MESSAGES} AND {}
-             ORDER BY 4 DESC, 1 DESC LIMIT ?",
-            filter.sql(),
-            local.sql(),
-            moving.sql()
-        );
+        let (content, local_content, _) = content_filters(query)?;
+        let scoped_folders = self.scoped_folders(query)?;
+        if scoped_folders.is_empty() {
+            return Ok(EmailSelection {
+                items: Vec::new(),
+                truncated: false,
+            });
+        }
+        let has_grouping = !self.aggregated_senders(query)?.is_empty();
+        let has_moves = self.has_pending_moves()?;
+        let not_moving = if has_moves {
+            format!(" AND {NOT_MOVING}")
+        } else {
+            String::new()
+        };
+        let page_limit = i64::from(limit) + 1;
+        let include_local = scoped_folders.iter().any(|(_, role)| role == "sent")
+            && query.unread != Some(true)
+            && query.starred != Some(true)
+            && !matches!(query.archive, Some(ArchiveScope::Only));
+
+        let mut msg_extra_clauses = content.clauses.clone();
+        let msg_extra_values = content.values.clone();
+        if has_grouping {
+            msg_extra_clauses.push(format!("NOT {SENDER_GROUPED}"));
+        }
+
+        let mut values: Vec<Value> = Vec::new();
+        let mut arms: Vec<String> = Vec::new();
+        const MAX_PER_FOLDER_ARMS: usize = 64;
+        const MAX_PER_FOLDER_PARAMS: usize = 16_000;
+        let per_folder = query.text.is_none()
+            && query.from_address.is_none()
+            && scoped_folders.len() <= MAX_PER_FOLDER_ARMS
+            && scoped_folders.len() * (msg_extra_values.len() + 2) <= MAX_PER_FOLDER_PARAMS;
+        let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
+        if per_folder {
+            let extra_sql = if msg_extra_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", msg_extra_clauses.join(" AND "))
+            };
+            for (folder_id, role) in &scoped_folders {
+                if only_archived && role != "inbox" {
+                    continue;
+                }
+                arms.push(format!(
+                    "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                ));
+                values.push(folder_id.clone().into());
+                values.extend(msg_extra_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+        } else {
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            arms.push(format!(
+                "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                all_clauses.join(" AND ")
+            ));
+            values.extend(scope.values);
+            values.extend(msg_extra_values);
+            values.push(page_limit.into());
+        }
+
+        if include_local {
+            let scope = ScopeFilter::new(query)?;
+            let mut clauses = scope.clauses;
+            let mut local_values = scope.values;
+            clauses.extend(local_content.clauses);
+            local_values.extend(local_content.values);
+            arms.push(format!(
+                "SELECT {LOCAL_SELECTED_COLUMNS} {LOCAL_COPIES} AND {} ORDER BY o.accepted_at DESC, 'local-sent:' || o.id DESC LIMIT ?",
+                clauses.join(" AND ")
+            ));
+            values.extend(local_values);
+            values.push(page_limit.into());
+        }
+
+        if has_moves {
+            let scope = ScopeFilter::new(query)?;
+            let mut clauses = scope.clauses;
+            let mut moving_values = scope.values;
+            clauses.extend(content.clauses);
+            moving_values.extend(content.values);
+            arms.push(format!(
+                "SELECT {SELECTED_COLUMNS} {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                clauses.join(" AND ")
+            ));
+            values.extend(moving_values);
+            values.push(page_limit.into());
+        }
+
+        if arms.is_empty() {
+            return Ok(EmailSelection {
+                items: Vec::new(),
+                truncated: false,
+            });
+        }
+        let sql = if arms.len() == 1 {
+            arms.remove(0)
+        } else {
+            let union = arms
+                .into_iter()
+                .map(|arm| format!("SELECT * FROM ({arm})"))
+                .collect::<Vec<_>>()
+                .join(" UNION ALL ");
+            values.push(page_limit.into());
+            format!("{union} ORDER BY 4 DESC, 1 DESC LIMIT ?")
+        };
         let mut statement = self.db.prepare(&sql)?;
         let mut items = statement
             .query_map(params_from_iter(values), |row| {
@@ -809,8 +1064,14 @@ impl Storage {
         let indexed_filter = ScopeFilter::new(query)?;
         let indexed_bodies: i64 = self.db.query_row(
             &format!(
-                "SELECT COUNT(*) {VISIBLE_MESSAGES} AND {}
-                 AND m.id IN (SELECT email_id FROM search_docs WHERE has_body = 1)",
+                "SELECT COUNT(*) FROM search_docs s
+                 JOIN messages m ON m.id = s.email_id
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                      AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE s.has_body = 1 AND m.remote_state = 'present' AND f.selectable = 1
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND {}",
                 indexed_filter.sql()
             ),
             params_from_iter(indexed_filter.values),
@@ -1442,59 +1703,9 @@ fn grouping(query: &EmailListQuery) -> bool {
 const SENDER_GROUPED: &str =
     "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower(m.from_address))";
 
-/// The row filters `list_emails` applies to server messages and to local Sent
-/// copies, shared with `select_emails` so both see exactly the same set. Rows
-/// of aggregated senders are left out of the server filter when the list
-/// groups them: they appear only as group rows.
-fn list_filters(
-    query: &EmailListQuery,
-    cursor: Option<&PageCursor>,
-) -> Result<
-    (
-        ScopeFilter,
-        ScopeFilter,
-        Option<super::search_index::SearchTerms>,
-    ),
-    AppError,
-> {
-    let (mut filter, mut local, terms) = base_filters(query)?;
-    if grouping(query) {
-        filter.clauses.push(format!("NOT {SENDER_GROUPED}"));
-    }
-    if let Some(cursor) = cursor {
-        filter.clauses.push("(m.received_at, m.id) < (?, ?)".into());
-        filter
-            .values
-            .extend([cursor.r.clone().into(), cursor.i.clone().into()]);
-        local
-            .clauses
-            .push("(o.accepted_at, 'local-sent:' || o.id) < (?, ?)".into());
-        local
-            .values
-            .extend([cursor.r.clone().into(), cursor.i.clone().into()]);
-    }
-    Ok((filter, local, terms))
-}
-
-/// The filters for messages on their way to another folder. They are never
-/// folded into sender groups: a moving message is listed on its own for the
-/// few seconds until it lands.
-fn moving_filter(
-    query: &EmailListQuery,
-    cursor: Option<&PageCursor>,
-) -> Result<ScopeFilter, AppError> {
-    let (mut filter, _, _) = base_filters(query)?;
-    if let Some(cursor) = cursor {
-        filter.clauses.push("(m.received_at, m.id) < (?, ?)".into());
-        filter
-            .values
-            .extend([cursor.r.clone().into(), cursor.i.clone().into()]);
-    }
-    Ok(filter)
-}
-
-/// Every content filter of a query except the page cursor and grouping.
-fn base_filters(
+/// Content filters of a query (excluding account/folder scope, cursor, and
+/// sender grouping), built separately for server messages and local Sent copies.
+fn content_filters(
     query: &EmailListQuery,
 ) -> Result<
     (
@@ -1504,10 +1715,8 @@ fn base_filters(
     ),
     AppError,
 > {
-    let mut filter = ScopeFilter::new(query)?;
-    // Local Sent copies (sending.md section 9.1) join the same page; the
-    // sent-role folder join keeps them out of every other scope.
-    let mut local = ScopeFilter::new(query)?;
+    let mut filter = ScopeFilter::empty();
+    let mut local = ScopeFilter::empty();
     if let Some(unread) = query.unread {
         if query.keep_ids.is_empty() {
             filter.add("m.is_read = ?", i64::from(!unread));
@@ -1592,6 +1801,13 @@ struct ScopeFilter {
 }
 
 impl ScopeFilter {
+    fn empty() -> Self {
+        Self {
+            clauses: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+
     fn new(query: &EmailListQuery) -> Result<Self, AppError> {
         let mut result = Self {
             clauses: vec!["f.selectable = 1".into()],

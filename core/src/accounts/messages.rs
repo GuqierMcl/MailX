@@ -531,6 +531,7 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
 }
 
 impl AccountService {
+    #[cfg(test)]
     pub(crate) fn set_message_flag(
         &mut self,
         message_id: &str,
@@ -543,6 +544,16 @@ impl AccountService {
             return Err(AppError::validation("emailId"));
         }
         self.storage.set_message_flag(message_id, flag, wanted)
+    }
+
+    pub(crate) fn set_messages_flags(
+        &mut self,
+        message_ids: &[String],
+        is_read: Option<bool>,
+        is_starred: Option<bool>,
+    ) -> Result<crate::storage::BatchFlagOutcome, AppError> {
+        self.storage
+            .set_messages_flags(message_ids, is_read, is_starred)
     }
 
     pub(crate) fn pending_flag_changes(
@@ -562,12 +573,26 @@ impl AccountService {
         self.storage.finish_change(message_id, flag, sent)
     }
 
+    pub(crate) fn finish_flag_changes(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<usize, AppError> {
+        self.storage.finish_changes(changes)
+    }
+
     pub(crate) fn retry_flag_change(
         &mut self,
         message_id: &str,
         flag: crate::storage::Flag,
     ) -> Result<(), AppError> {
         self.storage.retry_change(message_id, flag)
+    }
+
+    pub(crate) fn retry_flag_changes(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<(), AppError> {
+        self.storage.retry_changes(changes)
     }
 
     pub(crate) fn mark_folder_unflaggable(&mut self, folder_id: &str) -> Result<usize, AppError> {

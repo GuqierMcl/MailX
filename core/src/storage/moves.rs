@@ -8,6 +8,8 @@
 //! so every cache attached to it. A move that cannot be done shows the message
 //! in its source folder again. See `docs/architecture/mail-move.md`.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
@@ -84,22 +86,19 @@ fn shift_unread(
     to: &str,
 ) -> Result<(), AppError> {
     let unread: bool = tx
-        .query_row(
-            "SELECT is_read = 0 FROM messages WHERE id = ?1",
-            [message_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT is_read = 0 FROM messages WHERE id = ?1")?
+        .query_row([message_id], |row| row.get(0))
         .optional()?
         .unwrap_or(false);
     if !unread {
         return Ok(());
     }
+    let mut update = tx.prepare_cached(
+        "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
+         WHERE id = ?1 AND synced_at <> ''",
+    )?;
     for (folder, delta) in [(from, -1), (to, 1)] {
-        tx.execute(
-            "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
-             WHERE id = ?1 AND synced_at <> ''",
-            params![folder, delta],
-        )?;
+        update.execute(params![folder, delta])?;
     }
     Ok(())
 }
@@ -107,33 +106,30 @@ fn shift_unread(
 /// Removes a move row and shows the message in its source folder again.
 fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
     let row: Option<(String, String)> = tx
-        .query_row(
+        .prepare_cached(
             "SELECT folder_id, target_folder_id FROM message_moves WHERE message_id = ?1",
-            [message_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?
+        .query_row([message_id], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let Some((source, target)) = row else {
         return Ok(false);
     };
     shift_unread(tx, message_id, &target, &source)?;
-    tx.execute(
-        "DELETE FROM message_moves WHERE message_id = ?1",
-        [message_id],
-    )?;
+    tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
+        .execute([message_id])?;
     Ok(true)
 }
 
 /// Mail moved into an inbox must show there, not as archived on this device.
 pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
-    tx.execute(
+    tx.prepare_cached(
         "DELETE FROM message_archives WHERE (account_id, mailbox_source_id, archive_key) IN (
            SELECT m.account_id, m.mailbox_source_id,
                   CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header
                        ELSE 'i:' || m.id END
            FROM messages m WHERE m.id = ?1)",
-        [message_id],
-    )?;
+    )?
+    .execute([message_id])?;
     Ok(())
 }
 
@@ -157,9 +153,10 @@ impl Storage {
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledMove, AppError> {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
         for id in message_ids {
-            if !ids.contains(&id.as_str()) {
+            if seen.insert(id.as_str()) {
                 ids.push(id);
             }
         }
@@ -214,7 +211,7 @@ impl Storage {
         let mut scheduled = 0;
         for id in ids {
             let row: Option<(String, String, String, String, u32, u32, bool)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, m.uid_validity, m.uid,
                             EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
                      FROM messages m
@@ -224,19 +221,18 @@ impl Storage {
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                        ))
-                    },
-                )
+                )?
+                .query_row([id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })
                 .optional()?;
             let Some((
                 message_account,
@@ -274,24 +270,24 @@ impl Storage {
                 }
                 return Err(AppError::new(ErrorCode::Validation));
             }
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO message_moves (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
                     uid_validity, uid, target_folder_id, due_at, created_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    id,
-                    batch_id,
-                    account_id,
-                    source_id,
-                    folder_id,
-                    uid_validity,
-                    uid,
-                    target_folder_id,
-                    timestamp(due_at),
-                    timestamp(now),
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                batch_id,
+                account_id,
+                source_id,
+                folder_id,
+                uid_validity,
+                uid,
+                target_folder_id,
+                timestamp(due_at),
+                timestamp(now),
+            ])?;
             shift_unread(&tx, id, &folder_id, target_folder_id)?;
             if target_role == "inbox" {
                 clear_archive(&tx, id)?;
@@ -419,10 +415,8 @@ impl Storage {
                 abandoned += 1;
                 continue;
             };
-            tx.execute(
-                "UPDATE message_moves SET started = 1 WHERE message_id = ?1",
-                [&message_id],
-            )?;
+            tx.prepare_cached("UPDATE message_moves SET started = 1 WHERE message_id = ?1")?
+                .execute([&message_id])?;
             due.push(PendingMove {
                 message_id,
                 folder_remote_name,
@@ -463,11 +457,11 @@ impl Storage {
     ) -> Result<(), AppError> {
         let tx = self.db.transaction()?;
         for id in message_ids {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE message_moves SET target_uid_validity = ?2, target_uid_next = ?3
                  WHERE message_id = ?1 AND target_uid_validity IS NULL",
-                params![id, uid_validity, uid_next.filter(|next| *next > 0)],
-            )?;
+            )?
+            .execute(params![id, uid_validity, uid_next.filter(|next| *next > 0)])?;
         }
         tx.commit()?;
         Ok(())
@@ -489,14 +483,15 @@ impl Storage {
         let mut tombstones: Vec<&str> = lost.iter().map(String::as_str).collect();
         for landing in landed {
             let target: Option<(String, String, Option<u32>)> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT v.target_folder_id, t.role, c.uid_validity FROM message_moves v
                      JOIN folders t ON t.id = v.target_folder_id
                      LEFT JOIN folder_sync_cursors c ON c.folder_id = v.target_folder_id
                      WHERE v.message_id = ?1",
-                    [&landing.message_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
+                )?
+                .query_row([&landing.message_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .optional()?;
             let Some((target_folder, role, cursor_validity)) = target else {
                 continue;
@@ -507,47 +502,50 @@ impl Storage {
             }
             // The header sync may have stored the moved copy before this
             // write; this row carries the caches, so it takes that place.
-            tx.execute(
+            tx.prepare_cached(
                 "DELETE FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND id <> ?4",
-                params![
-                    target_folder,
-                    landing.uid_validity,
-                    landing.uid,
-                    landing.message_id
-                ],
-            )?;
-            tx.execute(
+            )?
+            .execute(params![
+                target_folder,
+                landing.uid_validity,
+                landing.uid,
+                landing.message_id
+            ])?;
+            tx.prepare_cached(
                 "UPDATE messages SET folder_id = ?2, uid_validity = ?3, uid = ?4,
                         remote_state = 'present', updated_at = ?5
                  WHERE id = ?1",
-                params![
-                    landing.message_id,
-                    target_folder,
-                    landing.uid_validity,
-                    landing.uid,
-                    stamp
-                ],
-            )?;
+            )?
+            .execute(params![
+                landing.message_id,
+                target_folder,
+                landing.uid_validity,
+                landing.uid,
+                stamp
+            ])?;
             if role == "inbox" {
                 clear_archive(&tx, &landing.message_id)?;
             }
-            tx.execute(
-                "DELETE FROM message_moves WHERE message_id = ?1",
-                [&landing.message_id],
-            )?;
+            tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
+                .execute([&landing.message_id])?;
             search_index::refresh_message(&tx, &landing.message_id)?;
         }
         for id in tombstones {
-            if tx.execute("DELETE FROM message_moves WHERE message_id = ?1", [id])? == 0 {
+            if tx
+                .prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
+                .execute([id])?
+                == 0
+            {
                 continue;
             }
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
                  WHERE id = ?1 AND remote_state = 'present'",
-                params![id, stamp],
-            )?;
+            )?
+            .execute(params![id, stamp])?;
             search_index::refresh_message(&tx, id)?;
-            tx.execute("DELETE FROM flag_changes WHERE message_id = ?1", [id])?;
+            tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
+                .execute([id])?;
         }
         tx.commit()?;
         Ok(())
@@ -560,12 +558,11 @@ impl Storage {
         let mut given_back = 0;
         for id in message_ids {
             let attempts: Option<u32> = tx
-                .query_row(
+                .prepare_cached(
                     "UPDATE message_moves SET attempts = attempts + 1
                      WHERE message_id = ?1 RETURNING attempts",
-                    [id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row([id], |row| row.get(0))
                 .optional()?;
             if attempts.is_some_and(|attempts| attempts >= MAX_MOVE_ATTEMPTS) && give_back(&tx, id)?
             {
