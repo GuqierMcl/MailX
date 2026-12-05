@@ -106,8 +106,13 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
       await refresh()
       const title = report.failed > 0
         ? t('mail:importPartial', { count: report.imported, failed: report.failed })
-        : report.imported > 0 ? t('mail:imported', { count: report.imported }) : t('mail:importNothing')
-      toast.success(title, report.imported > 0 ? {
+        : report.imported > 0
+          ? report.duplicates > 0
+            ? t('mail:importSkipped', { count: report.imported, duplicates: report.duplicates })
+            : t('mail:imported', { count: report.imported })
+          : report.duplicates > 0 ? t('mail:importAllDuplicates', { count: report.duplicates }) : t('mail:importNothing')
+      const notify = report.imported > 0 ? toast.success : toast.info
+      notify(title, report.imported > 0 ? {
         action: { label: t('mail:undo'), onClick: () => void undoImport(report.batchId) },
       } : undefined)
     } catch (cause) {

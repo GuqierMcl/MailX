@@ -1,9 +1,12 @@
 import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { toast } from '@/components/ui/toast'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { Account, Folder } from '@/generated/accounts'
 import { LocalFoldersPane } from './local-folders-pane'
+
+vi.mock('@/components/ui/toast', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), close: vi.fn() } }))
 
 const localAccount: Account = {
   id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
@@ -75,6 +78,14 @@ describe('local folders settings', () => {
     await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1'))
     await userEvent.click(screen.getByRole('button', { name: '导出「资料」' }))
     await waitFor(() => expect(client.exportLocalFolder).toHaveBeenCalledWith('local-1'))
+  })
+
+  it('says a skipped message is already in the local folders', async () => {
+    const { client } = setup([trash, archive])
+    client.importLocalMessages.mockResolvedValue({ batchId: 'batch', folderId: 'local-1', imported: 0, duplicates: 1, failed: 0 })
+    await userEvent.click(await screen.findByRole('button', { name: '导入到「资料」' }))
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith('1 封邮件已经在本地文件夹中', undefined))
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it('leaves the structural Trash alone', async () => {

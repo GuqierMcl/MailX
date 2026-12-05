@@ -548,7 +548,12 @@ impl MailxCore {
         name: &str,
         parent_id: Option<&str>,
     ) -> Result<Folder, AppError> {
-        self.accounts()?.create_local_folder(name, parent_id)
+        let folder = self.accounts()?.create_local_folder(name, parent_id)?;
+        // The first local folder also creates the container, after launch. Give
+        // it its write-back loop now so deletions made in this session run when
+        // their undo window closes instead of waiting for the next start.
+        self.sync.restart(&folder.account_id);
+        Ok(folder)
     }
 
     /// Renames a user-created local folder.
@@ -1587,6 +1592,20 @@ mod tests {
 
     fn create(core: &MailxCore, port: u16) -> Account {
         core.create_account(create_request(port)).unwrap()
+    }
+
+    #[test]
+    fn local_folder_creation_starts_the_container_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let folder = core.create_local_folder("资料", None).unwrap();
+        let states = core.sync.states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].account_id, folder.account_id);
+        // The container has no server to sync; its worker only drains the local
+        // deletion queue, so the account starts idle instead of "syncing".
+        assert_eq!(states[0].phase, SyncPhase::Idle);
     }
 
     #[test]
