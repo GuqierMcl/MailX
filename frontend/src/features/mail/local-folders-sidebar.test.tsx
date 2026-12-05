@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -57,9 +57,33 @@ describe('local folder group', () => {
     expect(within(row).getByRole('button', { name: '已删除' })).toBeInTheDocument()
   })
 
-  it('stays while Trash still holds mail from a deleted last folder', () => {
+  it('offers import, export, rename and delete on a local folder', async () => {
+    const { client } = sidebar([trash(), folder()])
+    await userEvent.click(screen.getByRole('button', { name: '本地文件夹' }))
+    fireEvent.contextMenu(await screen.findByRole('button', { name: '资料' }))
+    expect(await screen.findByRole('menuitem', { name: '导入 .eml / mbox…' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '导出为 mbox…' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '重命名…' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '删除文件夹…' })).toBeInTheDocument()
+    client.importLocalMessages.mockResolvedValue({ batchId: 'batch', folderId: 'local-1', imported: 1, duplicates: 0, failed: 0 })
+    await userEvent.click(screen.getByRole('menuitem', { name: '导入 .eml / mbox…' }))
+    await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1'))
+  })
+
+  it('leaves import, rename and delete off the Trash menu', async () => {
+    sidebar([trash(), folder()])
+    await userEvent.click(screen.getByRole('button', { name: '本地文件夹' }))
+    fireEvent.contextMenu(await screen.findByRole('button', { name: '已删除' }))
+    expect(await screen.findByRole('menuitem', { name: '导出为 mbox…' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '导入 .eml / mbox…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '重命名…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '删除文件夹…' })).not.toBeInTheDocument()
+  })
+
+  it('steps aside when only Trash is left', () => {
+    // Its mail stays reachable from the unified Trash view.
     sidebar([trash({ totalCount: 2, unreadCount: 1 })])
-    expect(screen.getByRole('button', { name: '本地文件夹' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '本地文件夹' })).not.toBeInTheDocument()
   })
 
   it('creates a folder from the group', async () => {

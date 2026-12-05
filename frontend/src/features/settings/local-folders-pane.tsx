@@ -6,7 +6,6 @@ import { Add01Icon, Delete02Icon, Edit02Icon, FolderExportIcon, MailUpload01Icon
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
-import { toast } from '@/components/ui/toast'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -19,6 +18,7 @@ import { folderLabel } from '@/features/mail/mailbox'
 import { LocalFolderDialog } from '@/features/mail/local-folder-dialog'
 import { ROLE_ICONS } from '@/features/mail/sidebar-shared'
 import { loadMailTree } from '@/features/mail/mail-tree'
+import { exportLocalFolder, importIntoLocalFolder } from '@/features/mail/local-folder-actions'
 import type { Folder } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -88,33 +88,11 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
     }
   }
 
-  const undoImport = async (batchId: string) => {
-    try {
-      await client.undoLocalImport(batchId)
-      await refresh()
-    } catch (cause) {
-      toast.error(t('mail:undoImportFailed'), { description: errorText(cause) })
-    }
-  }
-
   const importInto = async (folder: Folder) => {
     setProblem(null)
     setBusyFolder(folder.id)
     try {
-      const report = await client.importLocalMessages(folder.id)
-      if (!report) return
-      await refresh()
-      const title = report.failed > 0
-        ? t('mail:importPartial', { count: report.imported, failed: report.failed })
-        : report.imported > 0
-          ? report.duplicates > 0
-            ? t('mail:importSkipped', { count: report.imported, duplicates: report.duplicates })
-            : t('mail:imported', { count: report.imported })
-          : report.duplicates > 0 ? t('mail:importAllDuplicates', { count: report.duplicates }) : t('mail:importNothing')
-      const notify = report.imported > 0 ? toast.success : toast.info
-      notify(title, report.imported > 0 ? {
-        action: { label: t('mail:undo'), onClick: () => void undoImport(report.batchId) },
-      } : undefined)
+      await importIntoLocalFolder(client, folder, refresh)
     } catch (cause) {
       setProblem(cause)
     } finally {
@@ -126,7 +104,7 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
     setProblem(null)
     setBusyFolder(folder.id)
     try {
-      if (await client.exportLocalFolder(folder.id) === 'saved') toast.success(t('mail:exported'))
+      await exportLocalFolder(client, folder)
     } catch (cause) {
       setProblem(cause)
     } finally {
