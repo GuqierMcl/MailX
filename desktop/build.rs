@@ -78,6 +78,8 @@ fn main() {
             "emails_retry_images",
             "links_request",
             "links_open",
+            "links_copy",
+            "links_open_context",
             "links_open_external",
             "sync_states",
             "sync_refresh",

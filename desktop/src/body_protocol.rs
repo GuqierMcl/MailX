@@ -322,6 +322,20 @@ pub(crate) fn autosize_script_hash() -> &'static str {
     HASH.get_or_init(|| render::csp_sha256_hash(AUTOSIZE_SCRIPT))
 }
 
+/// Static host-only link context-menu interceptor placed in `<head>` before any
+/// untrusted HTML parses. Caches native prototype getters/methods up front to
+/// resist DOM clobbering, never reads or sends the document token or email ID,
+/// intercepts `contextmenu` only on bound `mailx-body` `/link/` and `/action/`
+/// anchors so right-clicking a link opens MailX's own menu (preventing WebView
+/// from copying the internal `mailx-body` URL and token), and notifies the
+/// parent to dismiss an open menu on non-secondary pointerdown, Escape, or scroll.
+pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var getRect=Element.prototype.getBoundingClientRect;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var URLCtor=win.URL;var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');if(!post||!addEvt||!prevent||!closest||!getAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function onContext(ev){try{var t=targetDesc.get.call(ev);if(!t){dismiss();return;}var el=nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t);var a=el?closest.call(el,'a[href]'):null;if(!a){dismiss();return;}var href=getAttr.call(a,'href');if(!href){dismiss();return;}var u=new URLCtor(href);var ok=(u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');if(!ok){dismiss();return;}var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action')||!/^(0|[1-9]\\d*)$/.test(parts[3])){dismiss();return;}var idx=Number(parts[3]);if(!Number.isSafeInteger(idx)||idx<0){dismiss();return;}prevent.call(ev);var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var r=getRect.call(a);if(!r.width&&!r.height&&el&&el!==a)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-link-menu',kind:parts[1],index:idx,x:x,y:y,selection:sel},'*');}catch(_){dismiss();}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2)dismiss();}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';if(k==='Escape')dismiss();}catch(_){}}addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);})();";
+
+pub(crate) fn link_menu_script_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| render::csp_sha256_hash(LINK_MENU_SCRIPT))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
     Document {
@@ -981,13 +995,28 @@ impl BodyProtocol {
                     .as_ref()
                     .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
                 let autosize_css = if autosize { AUTOSIZE_CSS } else { "" };
+                let link_menu_script = if self.numbered_links {
+                    String::new()
+                } else {
+                    format!("<script>{LINK_MENU_SCRIPT}</script>")
+                };
                 let autosize_script = if autosize {
                     format!("<script>{AUTOSIZE_SCRIPT}</script>")
                 } else {
                     String::new()
                 };
+                let script_src = match (!self.numbered_links, autosize) {
+                    (true, true) => Some(format!(
+                        "{} {}",
+                        link_menu_script_hash(),
+                        autosize_script_hash()
+                    )),
+                    (true, false) => Some(link_menu_script_hash().to_owned()),
+                    (false, true) => Some(autosize_script_hash().to_owned()),
+                    (false, false) => None,
+                };
                 let html = format!(
-                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}{autosize_css}</style>{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
+                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
                     base_css = self.base_css.lock().map_err(|_| missing())?,
                     dark_css = if dark { DARK_CSS } else { "" },
                 );
@@ -1001,7 +1030,7 @@ impl BodyProtocol {
                         html.into_bytes(),
                         app_origin,
                         Some(&scope),
-                        autosize.then(autosize_script_hash),
+                        script_src.as_deref(),
                     ),
                     None,
                 ))
@@ -1242,6 +1271,24 @@ impl BodyProtocol {
         let url = confirmation.document.binding.link(core, index).await?;
         self.resolve(&id, &token)?;
         if url != confirmation.url {
+            return Err(missing());
+        }
+        Ok(url)
+    }
+
+    /// Resolves a sanitized link bound to an active document token for trusted
+    /// main-window context-menu actions (copying or opening the real target URL).
+    pub(crate) async fn resolve_link(
+        &self,
+        core: &MailxCore,
+        id: &str,
+        index: usize,
+        token: &str,
+    ) -> Result<String, AppError> {
+        let document = self.resolve(id, token)?;
+        let url = document.binding.link(core, index).await?;
+        self.resolve(id, token)?;
+        if !render::is_allowed_link(&url) {
             return Err(missing());
         }
         Ok(url)

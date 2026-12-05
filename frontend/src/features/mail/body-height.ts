@@ -1,7 +1,7 @@
 /**
- * Global message bus and feedback-loop guard for auto-sized isolated body iframes.
+ * Global message bus and feedback-loop guard for isolated body iframes.
  *
- * One `window` listener dispatches validated `{ type: 'mailx:body-height' }`
+ * One `window` listener dispatches validated `{ type: 'mailx:body-*' }`
  * messages by `event.source` so large conversations do not attach per-card
  * global listeners, and never relies on a document capability token in postMessage.
  */
@@ -12,15 +12,26 @@ export const FALLBACK_AUTO_HEIGHT = 400
 export const AUTOSIZE_TIMEOUT_MS = 1500
 /** Feedback-loop constant-step drift must occur within this window to trip (avoids locking on slow multi-image loads). */
 export const DRIFT_WINDOW_MS = 2000
+const MAX_MENU_SELECTION_CHARS = 1_000_000
 
 export type BodyHeightPayload = {
   height: number
   clamped: boolean
 }
 
+export type BodyLinkMenuPayload = {
+  kind: 'link' | 'action'
+  index: number
+  x: number
+  y: number
+  selection: string
+}
+
 export type BodyFrameHandlers = {
-  onHeight: (payload: BodyHeightPayload) => void
+  onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
+  onLinkMenu?: (payload: BodyLinkMenuPayload) => void
+  onDismissMenu?: () => void
 }
 
 export function postBodyHeightAck(target: Window | null | undefined, overflow: 'hidden' | 'auto') {
@@ -40,8 +51,8 @@ export function postBodyHeightProbe(target: Window | null | undefined) {
 }
 
 /**
- * Escape hatch to fall back to zero-script `sandbox=""` fixed-height cards
- * without code changes if a platform WebView issue is discovered.
+ * Escape hatch to fall back to fixed-height scrolling cards (without the
+ * autosize script or measurement loop) if a platform WebView layout issue is discovered.
  */
 export function isBodyAutosizeEnabled(): boolean {
   if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_MAILX_DISABLE_BODY_AUTOSIZE === '1') {
@@ -58,7 +69,7 @@ export function isBodyAutosizeEnabled(): boolean {
 }
 
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
-let activeRegistrations = 0
+const registeredEntries = new Set<BodyFrameHandlers>()
 
 function onWindowMessage(event: MessageEvent) {
   // Opaque sandbox (`sandbox="allow-scripts"` without `allow-same-origin`) always
@@ -72,12 +83,32 @@ function onWindowMessage(event: MessageEvent) {
     entry.onFocus?.()
     return
   }
+  if (data.type === 'mailx:body-dismiss-menu') {
+    for (const candidate of registeredEntries) {
+      candidate.onDismissMenu?.()
+    }
+    return
+  }
+  if (data.type === 'mailx:body-link-menu') {
+    const kind = data.kind
+    const index = data.index
+    const x = data.x
+    const y = data.y
+    if ((kind !== 'link' && kind !== 'action') || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return
+    if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) return
+    const selection = typeof data.selection === 'string' ? data.selection.slice(0, MAX_MENU_SELECTION_CHARS) : ''
+    for (const candidate of registeredEntries) {
+      if (candidate !== entry) candidate.onDismissMenu?.()
+    }
+    entry.onLinkMenu?.({ kind, index, x, y, selection })
+    return
+  }
   if (data.type !== 'mailx:body-height') return
   const raw = data.height
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return
   const clamped = data.clamped === true || raw > MAX_AUTO_HEIGHT
   const height = Math.min(MAX_AUTO_HEIGHT, Math.max(MIN_AUTO_HEIGHT, Math.ceil(raw)))
-  entry.onHeight({ height, clamped })
+  entry.onHeight?.({ height, clamped })
 }
 
 export function registerBodyHeightListener(
@@ -85,20 +116,22 @@ export function registerBodyHeightListener(
   handler: ((payload: BodyHeightPayload) => void) | BodyFrameHandlers,
 ): () => void {
   const entry: BodyFrameHandlers = typeof handler === 'function' ? { onHeight: handler } : handler
-  if (activeRegistrations === 0) {
+  if (registeredEntries.size === 0) {
     window.addEventListener('message', onWindowMessage)
   }
-  activeRegistrations += 1
+  const previous = handlers.get(source)
+  if (previous) registeredEntries.delete(previous)
+  registeredEntries.add(entry)
   handlers.set(source, entry)
   let released = false
   return () => {
     if (released) return
     released = true
+    registeredEntries.delete(entry)
     if (handlers.get(source) === entry) {
       handlers.delete(source)
     }
-    activeRegistrations = Math.max(0, activeRegistrations - 1)
-    if (activeRegistrations === 0) {
+    if (registeredEntries.size === 0) {
       window.removeEventListener('message', onWindowMessage)
     }
   }

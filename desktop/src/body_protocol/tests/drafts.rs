@@ -103,13 +103,16 @@ async fn draft_rich_body_reuses_passive_mail_rendering_and_dark_theme() {
     ] {
         assert!(html.contains(expected), "missing {expected}: {html}");
     }
+    let body_start = html.find("<body>").expect("body start");
+    assert!(html[..body_start].contains(&format!("<script>{LINK_MENU_SCRIPT}</script>")));
+    let body_html = &html[body_start..];
     for forbidden in [
         "<script",
         "evil()",
         "https://example.invalid/tracker",
         "javascript:",
     ] {
-        assert!(!html.contains(forbidden));
+        assert!(!body_html.contains(forbidden));
     }
     assert!(protocol.prepare(&core, draft.id.clone()).await.is_err());
     assert!(
@@ -273,7 +276,8 @@ async fn legacy_plain_drafts_render_escaped_lines_and_removed_accounts_revoke_re
         document.contains("Legacy &lt;script&gt;text&lt;/script&gt;")
             && document.contains("Second line")
     );
-    assert!(!document.contains("<script>"));
+    let body_start = document.find("<body>").expect("body start");
+    assert!(!document[body_start..].contains("<script"));
     // The account check also rejects an orphaned draft if cascade cleanup is
     // interrupted or this external test connection has foreign keys disabled.
     db.execute("DELETE FROM accounts WHERE id = ?1", [&draft.account_id])
@@ -341,4 +345,28 @@ async fn draft_documents_never_fold_a_trailing_quote() {
     let html = html(&protocol, &core, &url).await;
     assert!(html.contains("Quoted") && html.contains("<blockquote "));
     assert!(!html.contains("<details") && !html.contains("<summary"));
+}
+
+#[tokio::test]
+async fn draft_resolve_link_returns_real_url_and_invalidates_on_revision_change() {
+    let (_directory, core, _, _db) = fixture();
+    let draft = with_image(&core);
+    let protocol = BodyProtocol::default();
+    let (_url, token) = prepare(&protocol, &core, &draft).await;
+
+    let resolved = protocol
+        .resolve_link(&core, &draft.id, 0, &token)
+        .await
+        .unwrap();
+    assert_eq!(resolved, "https://example.invalid/draft");
+
+    let _updated = update(&core, &draft, "<p>Updated without link</p>");
+    assert_eq!(
+        protocol
+            .resolve_link(&core, &draft.id, 0, &token)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }
