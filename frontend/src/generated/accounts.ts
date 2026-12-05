@@ -723,7 +723,11 @@ mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: A
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */
-listDividers: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+listDividers: boolean,
+/**
+ * Show the check that marks a message whose complete original is on this device.
+ */
+showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
  * Which end of a conversation shows the newest message.
  */

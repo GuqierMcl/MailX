@@ -565,6 +565,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "attachmentDisplay": "full",
                     "listDensity": "default",
                     "listDividers": false,
+                    "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "threadOrder": "oldestFirst",
