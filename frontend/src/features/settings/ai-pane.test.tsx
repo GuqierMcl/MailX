@@ -358,9 +358,9 @@ describe('provider icon', () => {
     expect(container.innerHTML).not.toContain('<path')
   })
 
-  it('uses the bundled logo of a built-in provider without asking the host', () => {
+  it.each(['openai', 'magpie', 'xai'])('uses the bundled logo of %s without asking the host', (providerId) => {
     const client = testClient()
-    render(<AiProviderIcon client={client} providerId="openai" name="OpenAI" />)
+    render(<AiProviderIcon client={client} providerId={providerId} name={providerId} />)
     expect(screen.getByTestId('ai-provider-mask').style.maskImage).toMatch(/^url\("(data:image\/svg\+xml|\/).*svg/)
     expect(client.aiProviderIcon).not.toHaveBeenCalled()
   })

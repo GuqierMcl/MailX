@@ -496,7 +496,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     { id: 'openai', name: 'OpenAI', protocol: 'openaiCompatible', baseUrl: 'https://api.openai.com/v1', builtIn: true },
     { id: 'anthropic', name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', builtIn: true },
     { id: 'deepseek', name: 'DeepSeek', protocol: 'openaiCompatible', baseUrl: 'https://api.deepseek.com', builtIn: true },
+    { id: 'xai', name: 'xAI', protocol: 'openaiCompatible', baseUrl: 'https://api.x.ai/v1', builtIn: true },
     { id: 'ollama', name: 'Ollama', protocol: 'openaiCompatible', baseUrl: 'http://localhost:11434/v1', builtIn: true, local: true },
+    { id: 'magpie', name: 'Magpie', protocol: 'openaiCompatible', baseUrl: 'http://127.0.0.1:3425/v1', builtIn: true, local: true },
     { id: 'groq', name: 'Groq', protocol: 'openaiCompatible', baseUrl: 'https://api.groq.com/openai/v1', builtIn: false },
     { id: 'mistral', name: 'Mistral', protocol: 'openaiCompatible', baseUrl: 'https://api.mistral.ai/v1', builtIn: false },
   ]
