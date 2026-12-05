@@ -7,12 +7,16 @@ use super::types::{Account, ConnectionConfig, CredentialTrust, RouteConfig};
 use super::{AccountService, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
-use crate::mail::Folder;
+use crate::mail::render::Rendered;
+use crate::mail::{Folder, LocalFolderDeletion};
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
 use crate::smtp::{SmtpLogin, SmtpPlan};
+use crate::storage::bodies::StoredBlob;
+use crate::storage::import_export::{LocalExportRow, LocalImportOutcome};
 use crate::storage::proxy_endpoint;
 use crate::sync::folders::FolderRecord;
+use crate::sync::headers::MessageRecord;
 
 #[derive(Debug)]
 pub(crate) struct SyncPlan {
@@ -299,6 +303,123 @@ impl AccountService {
         super::validate_uuid(account_id, "accountId")?;
         self.storage.load(account_id)?;
         self.storage.mail_folders(account_id)
+    }
+
+    /// Creates a folder in the local container (and the container itself on
+    /// first use). `parent_id` nests it under another local folder.
+    pub fn create_local_folder(
+        &mut self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage.create_local_folder(name, parent_id)
+    }
+
+    /// Renames a user-created local folder. The structural Trash is refused.
+    pub fn rename_local_folder(&mut self, folder_id: &str, name: &str) -> Result<Folder, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.rename_local_folder(folder_id, name)
+    }
+
+    /// Deletes a local folder after moving its mail into the container's
+    /// Trash. Nothing is permanently deleted until Trash is emptied.
+    pub fn delete_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<LocalFolderDeletion, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.delete_local_folder(folder_id)
+    }
+
+    /// Copies messages into a local folder; bodies must already be cached.
+    pub fn copy_messages_to_local(
+        &mut self,
+        message_ids: &[String],
+        target_folder_id: &str,
+    ) -> Result<Vec<String>, AppError> {
+        validate_uuid(target_folder_id, "targetFolderId")?;
+        for id in message_ids {
+            super::validate_email_id(id)?;
+        }
+        self.storage
+            .copy_messages_to_local(message_ids, target_folder_id)
+    }
+
+    /// Folder roles of the messages, for validating a combined save-and-delete.
+    pub fn message_folder_roles(&self, message_ids: &[String]) -> Result<Vec<String>, AppError> {
+        for id in message_ids {
+            super::validate_email_id(id)?;
+        }
+        self.storage.message_folder_roles(message_ids)
+    }
+
+    /// Opens an import batch into a local folder.
+    pub(crate) fn start_local_import(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<(String, String, String), AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.start_local_import(folder_id)
+    }
+
+    /// Writes an imported body to the blob store before its row references it.
+    pub(crate) fn put_import_blob(&self, raw: &[u8]) -> Result<StoredBlob, AppError> {
+        self.storage.put_blob(raw)
+    }
+
+    pub(crate) fn import_local_message(
+        &mut self,
+        batch_id: &str,
+        folder_id: &str,
+        blob: &StoredBlob,
+        message_id: &str,
+        record: &MessageRecord,
+        rendered: &Rendered,
+    ) -> Result<LocalImportOutcome, AppError> {
+        self.storage
+            .import_local_message(batch_id, folder_id, blob, message_id, record, rendered)
+    }
+
+    pub(crate) fn finish_local_import(
+        &mut self,
+        batch_id: &str,
+        total: u32,
+        imported: u32,
+        duplicates: u32,
+        failed: u32,
+    ) -> Result<(), AppError> {
+        self.storage
+            .finish_local_import(batch_id, total, imported, duplicates, failed)
+    }
+
+    pub(crate) fn undo_import_batch(&mut self, batch_id: &str) -> Result<u32, AppError> {
+        validate_uuid(batch_id, "batchId")?;
+        self.storage.undo_import_batch(batch_id)
+    }
+
+    pub(crate) fn export_message_blob(&self, email_id: &str) -> Result<StoredBlob, AppError> {
+        super::validate_email_id(email_id)?;
+        self.storage.export_message_blob(email_id)
+    }
+
+    pub(crate) fn export_local_folder_rows(
+        &self,
+        folder_id: &str,
+    ) -> Result<Vec<LocalExportRow>, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.export_local_folder_rows(folder_id)
+    }
+
+    pub(crate) fn export_folder_name(&self, folder_id: &str) -> Result<String, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.export_folder_name(folder_id)
+    }
+
+    pub(crate) fn read_export_blob(&self, blob: &StoredBlob) -> Result<Vec<u8>, AppError> {
+        self.storage.read_blob(blob)
     }
 
     /// The cached folders of every account, read from local data only.

@@ -8,7 +8,7 @@ import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
 const account = exampleAccount({ displayName: '工作邮箱' })
-const folder = (id: string, role: Folder['role']): Folder => ({ id, accountId: account.id, parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 })
+const folder = (id: string, role: Folder['role']): Folder => ({ id, accountId: account.id, parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 })
 const inbox = folder('inbox', 'inbox')
 const sent = folder('sent', 'sent')
 

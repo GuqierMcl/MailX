@@ -1869,6 +1869,19 @@ fn exhausted_pending_changes_do_not_starve_newer_ones_and_batch_queue_ops_work()
         rusqlite::params![one, crate::storage::MAX_FLAG_ATTEMPTS],
     )
     .unwrap();
+    // Give the two live changes distinct timestamps: when they share a
+    // millisecond the query breaks the tie by message id, and the assertion
+    // below must not depend on which id sorts first.
+    for (message, updated_at) in [
+        (&two, "2000-01-01T00:00:01.000Z"),
+        (&three, "2000-01-01T00:00:02.000Z"),
+    ] {
+        f.db.execute(
+            "UPDATE flag_changes SET updated_at = ?2 WHERE message_id = ?1",
+            rusqlite::params![message, updated_at],
+        )
+        .unwrap();
+    }
     let pending = f.service.pending_flag_changes(&f.account.id, 2).unwrap();
     let ids: Vec<&str> = pending.iter().map(|c| c.message_id.as_str()).collect();
     assert_eq!(ids, vec![two.as_str(), three.as_str()]);

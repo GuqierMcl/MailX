@@ -284,7 +284,14 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令与参数 | 结果 |
 | --- | --- |
-| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下最近一次同步的文件夹，含 `parentId` 层级、角色、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_create_local`，`{ name, parentId? }` | `Folder`：在本机容器中新建文件夹，首次调用会创建容器（不写凭证、连接或路由）。`parentId` 须为同容器内可选的本机文件夹；同父级重名（不区分大小写）、空名或名称过长返回 `validation`，父级不存在返回 `notFound` |
+| `folders_rename_local`，`{ folderId, name }` | `Folder`：重命名用户创建的本机文件夹；结构性「已删除」返回 `unsupported`，名称规则与新建相同 |
+| `folders_delete_local`，`{ folderId }` | `LocalFolderDeletion`：删除本机文件夹及其子文件夹，邮件在同一事务内移入本机「已删除」，保持 `messages.id` 不变并从目标 `folder_seq` 重铸 `uid`；只有清空「已删除」才永久删除。结构性「已删除」、没有可用「已删除」或对远端文件夹调用时返回 `unsupported`；删除或移动已在进行时返回 `alreadyDeleting` / `alreadyMoving` |
+| `local_import`，`{ folderId }` | `LocalImportReport \| null`：打开原生文件选择器，把 `.eml` / mbox 文件导入本机文件夹；取消返回 `null`。批次记录导入 / 重复 / 失败数量，可用 `local_import_undo` 整体撤销；单个文件内解析失败不阻塞整批 |
+| `local_import_undo`，`{ batchId }` | `number`：删除该批次导入的邮件，并把不再被引用的正文哈希写入 `blob_retirements`；重复撤销返回 `validation` |
+| `local_export_message`，`{ emailId }` | `"saved" \| "cancelled"`：把完整原文写入用户选择的 `.eml`；正文未完整缓存时返回 `bodyNotCached` |
+| `local_export_folder`，`{ folderId }` | `"saved" \| "cancelled"`：把本机文件夹中正文完整的邮件按 mboxrd 写入用户选择的文件，`From ` / `>From ` 行无损往返 |
 | `refreshSync(accountId)` | `sync_refresh`，`{ accountId }` | 无数据；让该账号的同步 worker 立即开始下一轮，跳过等待或退避。账号不存在返回 `notFound`；登录被拒、需改设置才会重试的账号不会被唤醒（避免锁号），也不报错。重复请求合并为一次 |
 | `sync_states`，无参数 | `AccountSyncState[]`：每个账号的 `phase`（`syncing` / `idle` / `failed`）、`lastSyncedAt`、`failure`、来源 / 运行版本和每目录状态 |
 
@@ -613,6 +620,15 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **撤销。** 执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。
 - **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。
 - 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
+
+### 保存到本地文件夹
+
+`saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)` 对应 `emails_save_to_local`，`{ emailIds, targetFolderId, deleteOriginal }`，返回 `LocalFolderSave { copiedIds, deletion }`；只开放给主窗口。
+
+- **复制而非移动。** 每封邮件在目标本地文件夹产生一条新行（新 `messages.id`，`local_only` + `authoritative`），复用源邮件的 `raw_sha256` 正文与附件，原邮件保持不动；`copiedIds` 按输入顺序。
+- **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
+- **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
+- **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
 
 ### 归档（仅本机）
 

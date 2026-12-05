@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Storage, encode};
 use crate::error::AppError;
-use crate::mail::{Folder, FolderRole};
+use crate::mail::{Folder, FolderOrigin, FolderRole};
 use crate::sync::folders::FolderRecord;
 
 fn role_text(role: FolderRole) -> &'static str {
@@ -164,7 +164,8 @@ impl Storage {
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
-             a.mailbox_source_id
+             a.mailbox_source_id,
+             f.origin
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              WHERE f.account_id = ?1",
         )?;
@@ -183,6 +184,8 @@ impl Storage {
                         counts_known: row.get(7)?,
                         archived_count: 0,
                         archived_unread_count: 0,
+                        origin: FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                            .unwrap_or(FolderOrigin::Remote),
                     },
                     row.get(8)?,
                 ))

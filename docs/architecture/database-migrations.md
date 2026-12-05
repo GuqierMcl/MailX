@@ -203,6 +203,10 @@ frontend/src/features/startup/
 
 `0055_search_docs_body_index.sql` 为 `search_docs` 建立部分索引 `search_docs_with_body`（`email_id`，仅 `has_body = 1` 的行），使邮件列表 `email_coverage` 统计已索引正文数量时直接读取有正文的索引项，避免在多文件夹视图下全扫 `messages` 或仅含信头的 `search_docs` 行；不新增表，不改已有数据。
 
+### 本地导入批次
+
+`0056_import_batches.sql` 新增 `import_batches(id, account_id, folder_id, created_at, finished_at, undone_at, total_count, imported_count, duplicate_count, failed_count)`，并为 `messages` 增加可空的 `import_batch_id`（`REFERENCES import_batches ON DELETE SET NULL`，删除批次历史不会删除邮件），建立 `messages(import_batch_id)` 部分索引。`.eml` / mbox 导入在同一本机容器内按 `raw_sha256` 去重；撤销批次删除该批次创建的全部邮件，并把不再被任何消息引用的正文哈希写入 `blob_retirements`，由启动清理统一回收。该迁移只加表与可空列，旧版应用按前向规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

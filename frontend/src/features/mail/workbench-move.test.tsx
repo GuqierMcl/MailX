@@ -9,7 +9,7 @@ import { Workbench } from './workbench'
 
 const account = exampleAccount({ displayName: '工作邮箱' })
 function folder(id: string, role: Folder['role'], name = id, parentId: string | null = null): Folder {
-  return { id, accountId: account.id, parentId, name, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 }
+  return { id, accountId: account.id, parentId, name, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 }
 const inbox = folder('inbox', 'inbox')
 const trash = folder('trash', 'trash')

@@ -9,7 +9,7 @@ import { t } from '@/i18n'
 import { Workbench } from './workbench'
 
 const account = exampleAccount()
-const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 1, totalCount: 1, archivedCount: 0, archivedUnreadCount: 0 }
+const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 1, totalCount: 1, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 const mail: EmailSummary = {
   id: 'otp', accountId: account.id, folderId: inbox.id, subject: 'Your verification code',
   from: { name: 'Example', address: 'login@example.test' }, to: { addresses: [], total: 0 },

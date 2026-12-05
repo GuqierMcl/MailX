@@ -18,7 +18,7 @@ const summary = (over: Partial<EmailSummary> = {}): EmailSummary => ({
 })
 const detail = (over: Partial<EmailSummary> = {}): EmailDetail => ({ summary: summary(over), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })
 const folder = (over: Partial<Folder> = {}): Folder => ({
-  id: FOLDER, accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, archivedUnreadCount: 0, ...over,
+  id: FOLDER, accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0, ...over,
 })
 
 function setup(text: string, { email = detail(), folders = [folder()] }: { email?: EmailDetail | Error; folders?: Folder[] } = {}) {

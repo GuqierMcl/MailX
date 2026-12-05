@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS = { mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPE
 const account = exampleAccount()
 const inbox: Folder = {
   id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox',
-  selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+  selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
 }
 
 function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary {

@@ -64,6 +64,13 @@ pub enum EwsBackend {
     Ews,
 }
 
+/// The local container has no server, credentials or proxy of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum LocalBackend {
+    #[serde(rename = "local")]
+    Local,
+}
+
 /// The legacy IMAP/SMTP wire shape stays unchanged, including in recovery
 /// journals. Exchange has an explicit discriminator and no synthetic mail ports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -72,6 +79,9 @@ pub enum MailConnection {
     Ews {
         backend: EwsBackend,
         ews: EwsConnectionConfig,
+    },
+    Local {
+        backend: LocalBackend,
     },
     ImapSmtp {
         imap: ConnectionConfig,
@@ -95,21 +105,21 @@ impl MailConnection {
     pub fn imap_smtp_mut(&mut self) -> Option<(&mut ConnectionConfig, &mut ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } => None,
+            Self::Ews { .. } | Self::Local { .. } => None,
         }
     }
 
     pub fn imap_smtp(&self) -> Option<(&ConnectionConfig, &ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } => None,
+            Self::Ews { .. } | Self::Local { .. } => None,
         }
     }
 
     pub fn ews(&self) -> Option<&EwsConnectionConfig> {
         match self {
             Self::Ews { ews, .. } => Some(ews),
-            Self::ImapSmtp { .. } => None,
+            Self::ImapSmtp { .. } | Self::Local { .. } => None,
         }
     }
 
@@ -120,6 +130,7 @@ impl MailConnection {
     pub fn backend(&self) -> MailBackend {
         match self {
             Self::Ews { .. } => MailBackend::Ews,
+            Self::Local { .. } => MailBackend::Local,
             Self::ImapSmtp { .. } => MailBackend::ImapSmtp,
         }
     }
@@ -426,6 +437,18 @@ pub struct ProtocolAuthenticationSummary {
     pub trust: CredentialTrust,
 }
 
+impl ProtocolAuthenticationSummary {
+    /// The local container stores no credentials; this keeps the shared summary shape.
+    pub(crate) fn local() -> Self {
+        Self {
+            id: String::new(),
+            generation: 0,
+            credential_configured: false,
+            trust: CredentialTrust::Trusted,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum OAuthAuthenticationState {
@@ -450,6 +473,8 @@ pub enum AccountAuthenticationSummary {
     OAuth2(OAuthAuthenticationSummary),
     #[serde(rename = "ewsNtlm")]
     EwsNtlm(EwsAuthenticationSummary),
+    #[serde(rename = "local")]
+    Local,
 }
 
 impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
@@ -462,6 +487,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             OAuth2(OAuthAuthenticationSummary),
             #[serde(rename = "ewsNtlm")]
             EwsNtlm(EwsAuthenticationSummary),
+            Local,
         }
         #[derive(Deserialize)]
         #[serde(untagged)]
@@ -475,6 +501,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             }
             Compatible::Tagged(Tagged::OAuth2(value)) => Ok(Self::OAuth2(value)),
             Compatible::Tagged(Tagged::EwsNtlm(value)) => Ok(Self::EwsNtlm(value)),
+            Compatible::Tagged(Tagged::Local) => Ok(Self::Local),
         }
     }
 }
@@ -486,7 +513,7 @@ impl AccountAuthenticationSummary {
     pub fn password(&self) -> Option<&PasswordAuthenticationSummary> {
         match self {
             Self::Password(value) => Some(value),
-            Self::OAuth2(_) | Self::EwsNtlm(_) => None,
+            Self::OAuth2(_) | Self::EwsNtlm(_) | Self::Local => None,
         }
     }
     pub fn receive(&self) -> ProtocolAuthenticationSummary {
@@ -494,6 +521,7 @@ impl AccountAuthenticationSummary {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.imap),
             Self::OAuth2(value) => value.imap.clone(),
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
+            Self::Local => ProtocolAuthenticationSummary::local(),
         }
     }
     pub fn submit(&self) -> ProtocolAuthenticationSummary {
@@ -501,6 +529,7 @@ impl AccountAuthenticationSummary {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.smtp),
             Self::OAuth2(value) => value.smtp.clone(),
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
+            Self::Local => ProtocolAuthenticationSummary::local(),
         }
     }
 }

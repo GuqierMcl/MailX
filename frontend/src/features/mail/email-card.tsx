@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, recipientsLabel } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
+import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
@@ -465,6 +466,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {email.hasAttachment && (
                   <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
+                {!group && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="shrink-0" />}
               </div>
             </div>
             {/* The slot is always reserved, even without a preview, so every row has one height. */}

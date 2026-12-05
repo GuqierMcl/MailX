@@ -374,6 +374,8 @@
   "methodImapSmtp": "IMAP/SMTP",
   "browserSignInMethod": "{{name}} · 浏览器登录",
   "connectionDetails": "连接详情",
+  "localContainer": "本地文件夹",
+  "localContainerDetail": "只保存在这台电脑，不使用服务器连接。",
   "credentialsNeedConfirmationShort": "凭证需要确认",
   "verificationBothPassed": "收发均已通过",
   "verificationIncomingFailed": "收信未通过",

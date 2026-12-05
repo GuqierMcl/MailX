@@ -65,6 +65,8 @@ import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
 import { canMove, inboxOf, useMoveEmail, type MoveItem } from './use-move-email'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
+import { useSaveToLocal } from './use-save-to-local'
+import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
 import { useMailStateChanges } from './use-mail-state-changes'
@@ -697,6 +699,21 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
+  const saveLocal = useSaveToLocal(client)
+  // Export needs the complete original; the marker already says when it is on disk.
+  const exportLocal = useCallback(async (emailId: string) => {
+    try {
+      if (await client.exportLocalMessage(emailId) === 'saved') toast.success(t('mail:exported'))
+    } catch (error) {
+      toast.error(t('mail:exportFailed'), { description: errorText(error) })
+    }
+  }, [client])
+  // Mail already in the local container moves between its folders; copying it
+  // there would only make a duplicate.
+  const canSaveToLocal = useCallback((email: Pick<EmailSummary, 'accountId'>) => {
+    const account = accounts.find((item) => item.id === email.accountId)
+    return Boolean(account && account.authentication.kind !== 'local')
+  }, [accounts])
   // Exchange accounts cannot move mail between folders yet.
   const isEws = useCallback((accountId: string) => {
     const account = accounts.find((item) => item.id === accountId)
@@ -713,7 +730,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
       && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
       && Boolean(inboxOf(folders, email.accountId)),
-  }), [canMoveItems, folders, isEws, moveEmail])
+    onSaveToLocal: (email) => saveLocal.choose([email.id]),
+    canSaveToLocal,
+    onExportLocal: (email) => void exportLocal(email.id),
+    canExportLocal: (email) => email.offlineState === 'offlineReady',
+  }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     if (openedRef.current?.id === email.id) {
@@ -726,6 +747,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     deleteMany: deleteEmail.requestBatch,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
+    saveMany: (items) => {
+      const ids = items.filter((item) => canSaveToLocal(item)).map((item) => item.id)
+      if (ids.length > 0) saveLocal.choose(ids)
+    },
+    canSaveMany: (items) => items.some((item) => canSaveToLocal(item)),
     archiveMany: archiveEmails,
     flagMany: setFlags,
   })
@@ -1213,6 +1239,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     outboxCount,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
+    client,
+    onFoldersChanged: refreshAccounts,
   }
 
   return (
@@ -1650,6 +1678,16 @@ export function Workbench({ client }: { client: MailxClient }) {
         // `V` set the reader to advance; a cancelled picker moved nothing.
         onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
       />
+      {saveLocal.request && (
+        <SaveToLocalDialog
+          request={saveLocal.request}
+          folders={folders}
+          client={client}
+          onClose={saveLocal.onCancel}
+          onSaved={saveLocal.onSaved}
+          onFoldersChanged={refreshAccounts}
+        />
+      )}
       <RemoveLocalCopyDialog
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}
