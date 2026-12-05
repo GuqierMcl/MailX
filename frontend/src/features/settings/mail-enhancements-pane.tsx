@@ -22,6 +22,14 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   ) as Record<SyncWindow, string>
   const swipeOptions = Object.fromEntries(SWIPE_ACTIONS.map((action) => [action, t(`swipeOption.${action}`)]))
   return <SettingsPage>
+    <SettingsGroup title={t('reading')}>
+      <SettingsRow label={t('autoMarkAsRead')} description={t('autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead">
+        <Switch id="mail.autoMarkAsRead" checked={settings.data?.settings.mail.autoMarkAsRead ?? true}
+          disabled={!settings.data}
+          onCheckedChange={(autoMarkAsRead) => update.mutate({ autoMarkAsRead })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['autoMarkAsRead']} />
+    </SettingsGroup>
     <SettingsGroup title={t('inboxSwipes')} description={t('inboxSwipesHint')}>
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (
         <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}>

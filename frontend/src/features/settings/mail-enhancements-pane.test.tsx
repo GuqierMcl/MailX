@@ -79,4 +79,30 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.trashVerificationMailAfterCopy).toBe(false)
   })
 
+  it('defaults auto-mark-as-read on and persists turning it off across reopens', async () => {
+    const client = testClient()
+    const { unmount } = render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '打开邮件时自动标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).not.toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false } })
+    unmount()
+    render(<MailEnhancementsPane client={client} />)
+    await waitFor(() => expect(screen.getByRole('switch', { name: '打开邮件时自动标为已读' })).not.toBeChecked())
+  })
+
+  it('keeps auto-mark-as-read on when saving fails', async () => {
+    const client = testClient()
+    client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
+    render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '打开邮件时自动标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    await userEvent.click(toggle)
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(toggle).toBeChecked()
+    expect((await client.getSettings()).settings.mail.autoMarkAsRead).toBe(true)
+  })
+
 })

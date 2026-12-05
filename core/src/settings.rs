@@ -1072,6 +1072,8 @@ pub struct MailSettings {
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on an inbox message. Defaults to toggling read status.
     pub swipe_right: SwipeAction,
+    /// Automatically mark unread messages as read when opened in the reader.
+    pub auto_mark_as_read: bool,
 }
 
 impl Default for MailSettings {
@@ -1083,6 +1085,7 @@ impl Default for MailSettings {
             detect_action_items: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
+            auto_mark_as_read: true,
         }
     }
 }
@@ -1853,6 +1856,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 for key in [
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
+                    "autoMarkAsRead",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

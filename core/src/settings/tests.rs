@@ -554,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -1908,6 +1908,59 @@ fn inbox_swipe_settings_recover_each_direction_independently() {
             saved
         );
     }
+}
+
+#[test]
+fn auto_mark_as_read_defaults_on_repairs_invalid_values_and_persists() {
+    assert!(MailSettings::default().auto_mark_as_read);
+    for value in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"autoMarkAsRead": null, "autoCopyVerificationCodes": true})),
+        Some(serde_json::json!({"autoMarkAsRead": "no", "autoCopyVerificationCodes": true})),
+        Some(serde_json::json!({"autoMarkAsRead": 0, "autoCopyVerificationCodes": true})),
+    ] {
+        let directory = TempDir::new().unwrap();
+        if let Some(mail) = value.as_ref() {
+            fs::write(
+                directory.path().join(SETTINGS_FILE_NAME),
+                serde_json::json!({"version": 1, "settings": {"mail": mail}}).to_string(),
+            )
+            .unwrap();
+        }
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert!(snapshot.settings.mail.auto_mark_as_read);
+        assert!(!snapshot.recovered);
+        if value
+            .as_ref()
+            .and_then(|mail| mail.get("autoCopyVerificationCodes"))
+            .is_some()
+        {
+            assert!(snapshot.settings.mail.auto_copy_verification_codes);
+        }
+    }
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                auto_mark_as_read: false,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.mail.auto_mark_as_read);
+    assert!(
+        !SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .auto_mark_as_read
+    );
 }
 
 #[test]
