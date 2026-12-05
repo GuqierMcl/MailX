@@ -7,7 +7,7 @@ const account = exampleAccount()
 /** Old enough that a retryable failure is past the quiet window. */
 const OLD = '2026-10-18T08:00:00.000Z'
 const network = { code: 'network' as const, message: '无法连接到邮件服务器。', detail: null, willRetry: true }
-const sent: Folder = { id: 'sent', accountId: account.id, name: 'Sent', role: 'sent', parentId: null, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 }
+const sent: Folder = { id: 'sent', accountId: account.id, name: 'Sent', role: 'sent', parentId: null, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 
 describe('folder sync state snapshots', () => {
   it('rejects another source and snapshots from older tasks or sequences', () => {
@@ -34,6 +34,11 @@ describe('folder sync state snapshots', () => {
       folders: [exampleFolderSyncState('sent', { phase: 'waiting' })],
     })
     expect(folderSyncStatus([sent], { [account.id]: state }, false)).toEqual({ phase: 'failed', failure: '邮箱服务器拒绝了账号登录，请检查密码或授权码。', windowCapped: false })
+  })
+
+  it('treats local folders as idle because they never sync', () => {
+    const local: Folder = { ...sent, id: 'local-1', name: '资料', role: 'other', origin: 'local' }
+    expect(folderSyncStatus([local], {}, false)).toEqual({ phase: 'idle', failure: null, windowCapped: false })
   })
 
   it('shows a completed empty scope for an account without an inbox', () => {

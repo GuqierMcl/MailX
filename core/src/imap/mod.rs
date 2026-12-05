@@ -1133,6 +1133,59 @@ impl Session {
         Ok(flags)
     }
 
+    /// Sets or clears one flag across a batch of UIDs in the selected folder,
+    /// returning the subset of requested UIDs confirmed to now hold `set`.
+    /// Any UID the server omitted from its `STORE` response is queried once in
+    /// a single `UID FETCH ... (UID FLAGS)` round trip.
+    pub(crate) async fn store_flags(
+        &mut self,
+        uids: &[u32],
+        flag: &str,
+        set: bool,
+    ) -> Result<HashSet<u32>, ImapError> {
+        let set_str = nonempty_uid_set(uids)?;
+        if !matches!(flag, "\\Seen" | "\\Flagged") {
+            return Err(ImapError::Protocol("unsupported flag".into()));
+        }
+        let command = format!(
+            "UID STORE {set_str} {}FLAGS ({flag})",
+            if set { "+" } else { "-" }
+        );
+        let mut by_uid: std::collections::HashMap<u32, Vec<String>> = self
+            .checked_command(&command, |response, _| match response {
+                Response::Fetch(_, attributes) => fetch_identity(attributes, uids),
+                _ => Ok(None),
+            })
+            .await?
+            .into_iter()
+            .collect();
+        let missing: Vec<u32> = uids
+            .iter()
+            .copied()
+            .filter(|uid| !by_uid.contains_key(uid))
+            .collect();
+        if !missing.is_empty() {
+            let query = format!("UID FETCH {} (UID FLAGS)", nonempty_uid_set(&missing)?);
+            let fetched = self
+                .checked_command(&query, |response, _| match response {
+                    Response::Fetch(_, attributes) => fetch_identity(attributes, &missing),
+                    _ => Ok(None),
+                })
+                .await?;
+            by_uid.extend(fetched);
+        }
+        let confirmed = uids
+            .iter()
+            .copied()
+            .filter(|uid| {
+                by_uid.get(uid).is_some_and(|flags| {
+                    flags.iter().any(|kept| kept.eq_ignore_ascii_case(flag)) == set
+                })
+            })
+            .collect();
+        Ok(confirmed)
+    }
+
     pub(crate) async fn search_since(
         &mut self,
         date: NaiveDate,
@@ -3218,6 +3271,28 @@ mod tests {
             session.store_flag(9, "\\Flagged", false).await.unwrap(),
             ["\\Seen"]
         );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn store_flags_batches_uids_and_fetches_only_silent_ones() {
+        let (mut session, server) = writable_session(vec![
+            (
+                "UID STORE 1:4 +FLAGS (\\Seen)".into(),
+                "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n{tag} OK stored\r\n"
+                    .into(),
+            ),
+            (
+                "UID FETCH 3:4 (UID FLAGS)".into(),
+                "* 3 FETCH (UID 3 FLAGS (\\Seen))\r\n{tag} OK fetched\r\n".into(),
+            ),
+        ])
+        .await;
+        let confirmed = session
+            .store_flags(&[1, 2, 3, 4], "\\Seen", true)
+            .await
+            .unwrap();
+        assert_eq!(confirmed, HashSet::from([1, 3]));
         server.await.unwrap();
     }
 

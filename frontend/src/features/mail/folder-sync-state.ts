@@ -19,6 +19,10 @@ export function folderSyncStatus(folders: Folder[], states: Record<string, Accou
       : accounts.length > 0 && accounts.every((state) => state.phase === 'idle') ? 'idle' : 'waiting'
     return { phase, failure: failure ? errorText(failure) : null, windowCapped }
   }
+  // Local folders have no server and never queue a sync round.
+  if (folders.every((folder) => folder.origin === 'local')) {
+    return { phase: 'idle', failure: null, windowCapped }
+  }
   // Only a failure worth showing replaces the rows; a young retryable one reads
   // as "still syncing", because the list is usually still usable.
   const scoped = folders.map((folder) => {

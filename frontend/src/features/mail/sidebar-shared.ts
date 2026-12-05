@@ -2,6 +2,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
 import type { OpenIntent } from '@/features/outbox/use-compose'
+import type { MailxClient } from '@/lib/mailx-client'
 import type { Mailbox } from './mailbox'
 
 /** Shown in the tooltip; the shortcut itself is handled by the workbench. */
@@ -41,4 +42,8 @@ export type MailSidebarProps = {
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  /** Local folder management; omitted leaves the group read-only. */
+  client?: MailxClient
+  /** Re-reads accounts and folders after a local folder changes. */
+  onFoldersChanged?: () => void
 }

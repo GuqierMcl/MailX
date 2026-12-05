@@ -52,6 +52,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod local_files;
 mod oauth;
 mod organize;
 mod overview;
@@ -541,6 +542,34 @@ impl MailxCore {
         self.accounts()?.mail_folders(account_id)
     }
 
+    /// Creates a folder in the local container, which is created on demand.
+    pub fn create_local_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        let folder = self.accounts()?.create_local_folder(name, parent_id)?;
+        // The first local folder also creates the container, after launch. Give
+        // it its write-back loop now so deletions made in this session run when
+        // their undo window closes instead of waiting for the next start.
+        self.sync.restart(&folder.account_id);
+        Ok(folder)
+    }
+
+    /// Renames a user-created local folder.
+    pub fn rename_local_folder(&self, folder_id: &str, name: &str) -> Result<Folder, AppError> {
+        self.accounts()?.rename_local_folder(folder_id, name)
+    }
+
+    /// Deletes a local folder after moving its mail into the container's
+    /// Trash; only emptying Trash deletes it for good.
+    pub fn delete_local_folder(
+        &self,
+        folder_id: &str,
+    ) -> Result<crate::mail::LocalFolderDeletion, AppError> {
+        self.accounts()?.delete_local_folder(folder_id)
+    }
+
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
         self.accounts()?.list_emails(query)
     }
@@ -774,6 +803,44 @@ impl MailxCore {
         let account_id = self.accounts()?.cancel_move(batch_id)?;
         self.sync.changes_waiting(&account_id);
         Ok(())
+    }
+
+    /// Copies complete messages into a local folder. A body that is not cached
+    /// is downloaded whole first, so the copy keeps the original MIME with all
+    /// its attachments and inline images. With `delete_original`, the originals
+    /// are deleted after the copies exist (five-second undo); mail already in
+    /// Trash is refused with `confirmationRequired` because that would be a
+    /// permanent deletion.
+    pub async fn save_emails_to_local(
+        &self,
+        email_ids: &[String],
+        target_folder_id: &str,
+        delete_original: bool,
+    ) -> Result<crate::mail::LocalFolderSave, AppError> {
+        if email_ids.is_empty() || email_ids.len() > 500 {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        if delete_original {
+            let roles = self.accounts()?.message_folder_roles(email_ids)?;
+            if roles.iter().any(|role| role == "trash") {
+                return Err(AppError::new(ErrorCode::ConfirmationRequired));
+            }
+        }
+        for id in email_ids {
+            self.bodies.fetch(id.clone()).await?;
+        }
+        let copied_ids = self
+            .accounts()?
+            .copy_messages_to_local(email_ids, target_folder_id)?;
+        let deletion = if delete_original {
+            Some(self.delete_emails(email_ids, false)?)
+        } else {
+            None
+        };
+        Ok(crate::mail::LocalFolderSave {
+            copied_ids,
+            deletion,
+        })
     }
 
     /// Archives inbox emails on this device only; nothing is sent to the
@@ -1525,6 +1592,20 @@ mod tests {
 
     fn create(core: &MailxCore, port: u16) -> Account {
         core.create_account(create_request(port)).unwrap()
+    }
+
+    #[test]
+    fn local_folder_creation_starts_the_container_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _events) = open(&directory, &runtime);
+        let folder = core.create_local_folder("资料", None).unwrap();
+        let states = core.sync.states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].account_id, folder.account_id);
+        // The container has no server to sync; its worker only drains the local
+        // deletion queue, so the account starts idle instead of "syncing".
+        assert_eq!(states[0].phase, SyncPhase::Idle);
     }
 
     #[test]

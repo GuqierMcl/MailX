@@ -1854,6 +1854,97 @@ fn pending_changes_carry_everything_needed_to_address_the_message() {
     );
 }
 
+#[test]
+fn exhausted_pending_changes_do_not_starve_newer_ones_and_batch_queue_ops_work() {
+    let mut f = setup();
+    put(&mut f, &[record(1), record(2), record(3)]);
+    let (one, two, three) = (message_id(&f, 1), message_id(&f, 2), message_id(&f, 3));
+    f.service.set_message_flag(&one, Flag::Seen, true).unwrap();
+    f.service.set_message_flag(&two, Flag::Seen, true).unwrap();
+    f.service
+        .set_message_flag(&three, Flag::Seen, true)
+        .unwrap();
+    f.db.execute(
+        "UPDATE flag_changes SET attempts = ?2, updated_at = '2000-01-01T00:00:00.000Z' WHERE message_id = ?1",
+        rusqlite::params![one, crate::storage::MAX_FLAG_ATTEMPTS],
+    )
+    .unwrap();
+    // Give the two live changes distinct timestamps: when they share a
+    // millisecond the query breaks the tie by message id, and the assertion
+    // below must not depend on which id sorts first.
+    for (message, updated_at) in [
+        (&two, "2000-01-01T00:00:01.000Z"),
+        (&three, "2000-01-01T00:00:02.000Z"),
+    ] {
+        f.db.execute(
+            "UPDATE flag_changes SET updated_at = ?2 WHERE message_id = ?1",
+            rusqlite::params![message, updated_at],
+        )
+        .unwrap();
+    }
+    let pending = f.service.pending_flag_changes(&f.account.id, 2).unwrap();
+    let ids: Vec<&str> = pending.iter().map(|c| c.message_id.as_str()).collect();
+    assert_eq!(ids, vec![two.as_str(), three.as_str()]);
+    f.service.retry_flag_changes(&pending[..1]).unwrap();
+    assert_eq!(
+        f.service
+            .pending_flag_changes(&f.account.id, 10)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.message_id == two)
+            .unwrap()
+            .attempts,
+        1
+    );
+    assert_eq!(f.service.finish_flag_changes(&pending).unwrap(), 2);
+    assert!(
+        f.service
+            .pending_flag_changes(&f.account.id, 10)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn large_keep_ids_across_many_folders_stays_within_sqlite_parameter_limit() {
+    let mut f = setup();
+    let mut read = record(1);
+    read.flags = vec!["\\Seen".into()];
+    put(&mut f, &[read]);
+    let kept = message_id(&f, 1);
+    // Add 39 more selectable inbox-role folders (40 total). With 500 keep_ids,
+    // fanning out 40 * 503 = 20,120+ variables would exceed the per-folder budget.
+    for index in 0..39 {
+        f.db.execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+             VALUES (?1, ?2, ?3, ?4, ?4, 'inbox', 1, '[]', 0, 0, '')",
+            rusqlite::params![
+                format!("extra-inbox-{index}"),
+                f.account.id,
+                f.account.mailbox_source_id,
+                format!("ExtraInbox{index}"),
+            ],
+        )
+        .unwrap();
+    }
+    let mut keep_ids = vec![kept.clone()];
+    while keep_ids.len() < crate::mail::MAX_KEEP_IDS {
+        keep_ids.push(uuid::Uuid::new_v4().to_string());
+    }
+    let query = EmailListQuery {
+        folder_role: Some(FolderRole::Inbox),
+        unread: Some(true),
+        keep_ids,
+        ..Default::default()
+    };
+    let page = f.service.list_emails(&query).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, kept);
+    let selected = f.service.select_emails(&query).unwrap();
+    assert_eq!(selected.items.len(), 1);
+    assert_eq!(selected.items[0].id, kept);
+}
+
 // ---- unread counts follow local read changes ----------------------------
 
 fn folder_counts(f: &Fixture) -> (u32, bool) {

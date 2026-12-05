@@ -18,58 +18,88 @@ const LOCAL_STAR_BODY = 'mail:localStarDescription'
 /** `EmailSummary` fields each flag drives. */
 const FIELD = { read: 'isRead', starred: 'isStarred' } as const
 
-/** Applies `change` to the listed copy of one message in every cached list page. */
-function patchLists(
+type SummaryPatch = (summary: EmailSummary) => EmailSummary
+
+/** Applies per-id patches to every cached list page in one pass, keeping untouched pages intact. */
+function patchListsMany(
   client: ReturnType<typeof useQueryClient>,
-  emailId: string,
-  change: (summary: EmailSummary) => EmailSummary,
+  changes: ReadonlyMap<string, SummaryPatch>,
 ) {
-  client.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) =>
-    data && {
-      ...data,
-      pages: data.pages.map((page) => ({
+  client.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) => {
+    if (!data) return data
+    let changed = false
+    const pages = data.pages.map((page) => {
+      if (!page.items.some((item) => changes.has(item.id))) return page
+      changed = true
+      return {
         ...page,
-        items: page.items.map((item) => (item.id === emailId ? change(item) : item)),
-      })),
+        items: page.items.map((item) => {
+          const patch = changes.get(item.id)
+          return patch ? patch(item) : item
+        }),
+      }
     })
+    return changed ? { ...data, pages } : data
+  })
 }
 
 /**
- * Applies `change` to the reader's own copy of a message, wherever it is cached.
+ * Applies per-id patches to the reader's own copy of any cached message.
  * The reader no longer borrows its flags from the list, and the list may not even
  * contain the message (a filter, another mailbox), so it is updated directly.
  */
-function patchOpened(
+function patchOpenedMany(
   client: ReturnType<typeof useQueryClient>,
-  emailId: string,
-  change: (summary: EmailSummary) => EmailSummary,
+  changes: ReadonlyMap<string, SummaryPatch>,
 ) {
-  client.setQueriesData<EmailDetail>({ queryKey: mailKeys.email(emailId) }, (detail) =>
-    detail && { ...detail, summary: change(detail.summary) })
+  client.setQueriesData<EmailDetail>({
+    queryKey: mailKeys.emailDetails(),
+    predicate: (query) => typeof query.queryKey[2] === 'string' && changes.has(query.queryKey[2]),
+  }, (detail) => {
+    if (!detail) return detail
+    const patch = changes.get(detail.summary.id)
+    return patch ? { ...detail, summary: patch(detail.summary) } : detail
+  })
 }
 
 /** The conversation rows are copies of the summaries too; keep their dots and stars in step. */
-function patchConversations(
+function patchConversationsMany(
   client: ReturnType<typeof useQueryClient>,
-  emailId: string,
-  change: (summary: EmailSummary) => EmailSummary,
+  changes: ReadonlyMap<string, SummaryPatch>,
 ) {
-  client.setQueriesData<ConversationPage>({ queryKey: mailKeys.conversations() }, (data) =>
-    data && { ...data, messages: data.messages.map((item) => (item.id === emailId ? change(item) : item)) })
+  client.setQueriesData<ConversationPage>({ queryKey: mailKeys.conversations() }, (data) => {
+    if (!data || !data.messages.some((item) => changes.has(item.id))) return data
+    return {
+      ...data,
+      messages: data.messages.map((item) => {
+        const patch = changes.get(item.id)
+        return patch ? patch(item) : item
+      }),
+    }
+  })
 }
 
 /** `mailKeys.email(id)` entries, as opposed to lists and the folder tree. */
 const isEmailDetail = (query: { queryKey: readonly unknown[] }) => query.queryKey[1] === 'email'
 
+/** Updates list rows, open readers and conversations for a batch of messages in a single pass. */
+function patchManyEverywhere(
+  client: ReturnType<typeof useQueryClient>,
+  changes: ReadonlyMap<string, SummaryPatch>,
+) {
+  if (changes.size === 0) return
+  patchListsMany(client, changes)
+  patchOpenedMany(client, changes)
+  patchConversationsMany(client, changes)
+}
+
 /** Both places a message's flags are shown: the list rows and the open reader. */
 function patchEverywhere(
   client: ReturnType<typeof useQueryClient>,
   emailId: string,
-  change: (summary: EmailSummary) => EmailSummary,
+  change: SummaryPatch,
 ) {
-  patchLists(client, emailId, change)
-  patchOpened(client, emailId, change)
-  patchConversations(client, emailId, change)
+  patchManyEverywhere(client, new Map([[emailId, change]]))
 }
 
 /**
@@ -122,12 +152,18 @@ export function useMessageFlags(client: MailxClient) {
     const targets = items.filter((item) => !item.localOnly).slice(0, SELECTION_LIMIT)
     const left = items.filter((item) => !item.localOnly).slice(SELECTION_LIMIT).map((item) => item.id)
     const changing = targets.filter((item) => item[field] !== wanted)
-    for (const item of changing) patchEverywhere(queryClient, item.id, (row) => ({ ...row, [field]: wanted, pendingChanges: true }))
+    const applyPatch: SummaryPatch = (row) => ({ ...row, [field]: wanted, pendingChanges: true })
+    patchManyEverywhere(queryClient, new Map(changing.map((item) => [item.id, applyPatch])))
+    const before = new Map(changing.map((item) => [item.id, item[field]]))
     const restore = (ids: string[]) => {
-      const before = new Map(changing.map((item) => [item.id, item[field]]))
+      const patches = new Map<string, SummaryPatch>()
       for (const id of ids) {
-        if (before.has(id)) patchEverywhere(queryClient, id, (row) => ({ ...row, [field]: before.get(id), pendingChanges: false }))
+        if (before.has(id)) {
+          const previous = before.get(id)!
+          patches.set(id, (row) => ({ ...row, [field]: previous, pendingChanges: false }))
+        }
       }
+      patchManyEverywhere(queryClient, patches)
     }
     const refreshCounts = () => {
       if (flag === 'read') void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
@@ -153,9 +189,13 @@ export function useMessageFlags(client: MailxClient) {
     restore(failedIds)
     const localStars = outcome.results.filter((result) => result.outcome === 'localOnly')
     // Not pending: a local-only star is final.
-    for (const result of localStars) patchEverywhere(queryClient, result.emailId, (row) => ({ ...row, pendingChanges: false }))
+    if (localStars.length > 0) {
+      const clearPending: SummaryPatch = (row) => ({ ...row, pendingChanges: false })
+      patchManyEverywhere(queryClient, new Map(localStars.map((result) => [result.emailId, clearPending])))
+    }
+    const failedSet = new Set(failedIds)
     const failed = [...failedIds, ...local, ...left]
-    const done = targets.map((item) => item.id).filter((id) => !failedIds.includes(id))
+    const done = targets.map((item) => item.id).filter((id) => !failedSet.has(id))
     const title = failed.length > 0
       ? t('mail:batchFlagPartial', { count: done.length, failed: failed.length })
       : t(flag === 'read' ? (wanted ? 'mail:batchMarkedRead' : 'mail:batchMarkedUnread') : (wanted ? 'mail:batchStarred' : 'mail:batchUnstarred'), { count: done.length })

@@ -366,6 +366,18 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0054_local_first_ownership.sql"),
     },
+    Migration {
+        version: 55,
+        description: "partial index for search documents with cached bodies",
+        required_tables: &["search_docs"],
+        sql: include_str!("migrations/0055_search_docs_body_index.sql"),
+    },
+    Migration {
+        version: 56,
+        description: "local import batches and their messages",
+        required_tables: &["import_batches", "messages"],
+        sql: include_str!("migrations/0056_import_batches.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -955,7 +967,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 54);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 56);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1871,7 +1883,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            54
+            56
         );
     }
 
@@ -2047,7 +2059,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        // Second consecutive open/apply check (`verify_required_tables` on all 54 migrations).
+        // Second consecutive open/apply check (`verify_required_tables` on all migrations).
         apply(&mut db, MIGRATIONS).unwrap();
 
         let protocol_kind: String = db
@@ -2074,6 +2086,21 @@ mod tests {
             })
             .unwrap();
         assert_eq!(retired_count, 0);
+    }
+
+    #[test]
+    fn search_docs_body_index_migration_creates_partial_index() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let sql: String = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'search_docs_with_body'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("search_docs"));
+        assert!(sql.contains("has_body = 1"));
     }
 
     #[test]

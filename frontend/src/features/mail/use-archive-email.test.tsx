@@ -20,7 +20,7 @@ function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
 }
 
 function folder(id: string, role: Folder['role']): Folder {
-  return { id, accountId: 'account-1', parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 }
+  return { id, accountId: 'account-1', parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 }
 
 function Harness({ client, target, onHidden }: {

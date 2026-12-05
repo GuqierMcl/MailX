@@ -6,6 +6,8 @@
 //! into Trash or expunges them, and then turns each message into a `deleted`
 //! tombstone. A deletion that cannot be done gives the message back.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
@@ -78,12 +80,12 @@ fn adjust_unread(
     delta: i64,
     local_counts: bool,
 ) -> Result<(), AppError> {
-    tx.execute(
+    tx.prepare_cached(
         "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
          WHERE id = (SELECT folder_id FROM messages WHERE id = ?1 AND is_read = 0)
            AND (synced_at <> '' OR ?3)",
-        params![message_id, delta, local_counts],
-    )?;
+    )?
+    .execute(params![message_id, delta, local_counts])?;
     Ok(())
 }
 
@@ -105,9 +107,10 @@ impl Storage {
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledDeletion, AppError> {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
         for id in message_ids {
-            if !ids.contains(&id.as_str()) {
+            if seen.insert(id.as_str()) {
                 ids.push(id);
             }
         }
@@ -126,7 +129,7 @@ impl Storage {
             // waiting for deletion is hidden and so reads as missing too.
             type CandidateRow = (String, String, String, String, String, String, u32, u32);
             let row: Option<CandidateRow> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT m.account_id, m.mailbox_source_id, m.folder_id, f.role, f.origin,
                             m.sync_link_state, m.uid_validity, m.uid
                      FROM messages m
@@ -136,20 +139,19 @@ impl Storage {
                      WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                            row.get(7)?,
-                        ))
-                    },
-                )
+                )?
+                .query_row([id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                })
                 .optional()?;
             let Some((
                 account_id,
@@ -183,37 +185,34 @@ impl Storage {
             let trash: Option<String> = if role == "trash" {
                 None
             } else if needs_server {
-                tx.query_row(
+                tx.prepare_cached(
                     "SELECT id FROM folders
                      WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
                        AND origin = 'remote' AND selectable = 1
                      ORDER BY remote_name LIMIT 1",
-                    params![account_id, source_id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
                 .optional()?
             } else if capabilities.supports_server_folders {
                 // On mirror backends (IMAP/EWS), a local-only deletion must never
                 // move a row into a server-mirrored `origin = 'remote'` Trash folder
                 // without server upload; only an `origin = 'local'` Trash qualifies.
-                tx.query_row(
+                tx.prepare_cached(
                     "SELECT id FROM folders
                      WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
                        AND origin = 'local' AND selectable = 1
                      ORDER BY remote_name LIMIT 1",
-                    params![account_id, source_id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
                 .optional()?
             } else {
-                tx.query_row(
+                tx.prepare_cached(
                     "SELECT id FROM folders
                      WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = 'trash'
                        AND selectable = 1
                      ORDER BY (origin = 'local') DESC, remote_name LIMIT 1",
-                    params![account_id, source_id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row(params![account_id, source_id], |row| row.get(0))
                 .optional()?
             };
             let permanent = trash.is_none();
@@ -221,25 +220,25 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::ConfirmationRequired));
             }
             permanent_any |= permanent;
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT INTO message_deletions (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
                     uid_validity, uid, target_folder_id, permanent, due_at, created_at
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    id,
-                    batch_id,
-                    account_id,
-                    source_id,
-                    folder_id,
-                    uid_validity,
-                    uid,
-                    trash,
-                    permanent,
-                    timestamp(due_at),
-                    timestamp(now),
-                ],
-            )?;
+            )?
+            .execute(params![
+                id,
+                batch_id,
+                account_id,
+                source_id,
+                folder_id,
+                uid_validity,
+                uid,
+                trash,
+                permanent,
+                timestamp(due_at),
+                timestamp(now),
+            ])?;
             let local_counts = !needs_server;
             adjust_unread(&tx, id, -1, local_counts)?;
             if !account_ids.contains(&account_id) {
@@ -402,17 +401,13 @@ impl Storage {
         {
             let (true, Some(folder_remote_name)) = (usable, folder_name) else {
                 adjust_unread(&tx, &message_id, 1, !supports_server_delete)?;
-                tx.execute(
-                    "DELETE FROM message_deletions WHERE message_id = ?1",
-                    [&message_id],
-                )?;
+                tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
+                    .execute([&message_id])?;
                 abandoned += 1;
                 continue;
             };
-            tx.execute(
-                "UPDATE message_deletions SET started = 1 WHERE message_id = ?1",
-                [&message_id],
-            )?;
+            tx.prepare_cached("UPDATE message_deletions SET started = 1 WHERE message_id = ?1")?
+                .execute([&message_id])?;
             due.push(PendingDeletion {
                 message_id,
                 folder_id,
@@ -655,14 +650,16 @@ impl Storage {
         let tx = self.db.transaction()?;
         let stamp = timestamp(Utc::now());
         for id in message_ids {
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
                  WHERE id = ?1 AND remote_state = 'present'",
-                params![id, stamp],
-            )?;
+            )?
+            .execute(params![id, stamp])?;
             search_index::refresh_message(&tx, id)?;
-            tx.execute("DELETE FROM flag_changes WHERE message_id = ?1", [id])?;
-            tx.execute("DELETE FROM message_deletions WHERE message_id = ?1", [id])?;
+            tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
+                .execute([id])?;
+            tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
+                .execute([id])?;
         }
         tx.commit()?;
         Ok(())
@@ -678,16 +675,16 @@ impl Storage {
         let mut given_back = 0;
         for id in message_ids {
             let attempts: Option<u32> = tx
-                .query_row(
+                .prepare_cached(
                     "UPDATE message_deletions SET attempts = attempts + 1
                      WHERE message_id = ?1 RETURNING attempts",
-                    [id],
-                    |row| row.get(0),
-                )
+                )?
+                .query_row([id], |row| row.get(0))
                 .optional()?;
             if attempts.is_some_and(|attempts| attempts >= MAX_DELETION_ATTEMPTS) {
                 adjust_unread(&tx, id, 1, false)?;
-                tx.execute("DELETE FROM message_deletions WHERE message_id = ?1", [id])?;
+                tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
+                    .execute([id])?;
                 given_back += 1;
             }
         }
@@ -700,7 +697,11 @@ impl Storage {
         let tx = self.db.transaction()?;
         for id in message_ids {
             // Only a row still waiting took the unread number away.
-            if tx.execute("DELETE FROM message_deletions WHERE message_id = ?1", [id])? > 0 {
+            if tx
+                .prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
+                .execute([id])?
+                > 0
+            {
                 adjust_unread(&tx, id, 1, false)?;
             }
         }

@@ -6,6 +6,7 @@ import { visibleSyncFailure } from './sync-quiet'
 
 /** Whether a saved credential or the route must be confirmed again before MailX uses it. */
 export function needsTrust(account: Account): boolean {
+  if (account.authentication.kind === 'local') return false
   if (account.authentication.kind === 'ewsNtlm') return account.authentication.credential.trust === 'needsConfirmation' || (account.route.kind === 'custom' && account.route.authentication?.trust === 'needsConfirmation')
   return account.authentication.imap.trust === 'needsConfirmation'
     || account.authentication.smtp.trust === 'needsConfirmation'
@@ -44,6 +45,7 @@ export function accountIssues(account: Account, sync: AccountSyncState | undefin
 /** How the account connects: the plain protocol pair, or the provider's browser sign-in. */
 export function connectionMethod(account: Account): string {
   if ('ews' in account) return t('accounts:ewsConnection')
+  if (account.authentication.kind === 'local') return t('accounts:localContainer')
   return account.authentication.kind === 'oauth2'
     ? t('accounts:browserSignInMethod', { name: providerOf(account.providerId).name })
     : t('accounts:methodImapSmtp')

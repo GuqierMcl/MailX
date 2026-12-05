@@ -35,7 +35,7 @@ it('saves a new address and retries its separate server without adding a second 
   const client = setup([primary])
   client.listFolders.mockResolvedValue([{
     id: 'project', accountId: account.id, parentId: null, role: 'other', name: 'Project', selectable: true,
-    countsKnown: false, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+    countsKnown: false, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
   }])
   client.saveIdentity.mockResolvedValue([primary, { ...alias, smtp: null }])
   client.saveIdentitySmtp.mockRejectedValueOnce(new MailxClientError({ code: 'storageUnavailable', message: '', field: null }))

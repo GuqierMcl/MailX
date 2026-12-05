@@ -374,6 +374,8 @@
   "methodImapSmtp": "IMAP/SMTP",
   "browserSignInMethod": "{{name}} · Browser sign-in",
   "connectionDetails": "Connection details",
+  "localContainer": "Local folders",
+  "localContainerDetail": "Kept on this computer only — no server connection.",
   "credentialsNeedConfirmationShort": "Credentials need confirming",
   "verificationBothPassed": "Both passed",
   "verificationIncomingFailed": "Incoming failed",

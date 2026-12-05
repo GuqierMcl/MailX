@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, Delete02Icon, FolderExportIcon, Mail01Icon, MailOpen01Icon, StarIcon, StarOffIcon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, ArchiveRestoreIcon, Delete02Icon, Folder01Icon, FolderExportIcon, Mail01Icon, MailOpen01Icon, StarIcon, StarOffIcon } from '@hugeicons/core-free-icons'
 import type { SelectedEmail } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/icon-button'
@@ -22,6 +22,10 @@ export type SelectionActions = {
   onMove?: () => void
   /** Whether the picked messages can move together (one account, server mail); see `canMove`. */
   canMovePicked: boolean
+  /** Opens the local folder picker for the picked messages; `undefined` where saving is not offered. */
+  onSaveToLocal?: () => void
+  /** Whether at least one picked message can be copied to a local folder. */
+  canSavePicked: boolean
   /** An action is running; the buttons wait for it. */
   busy: boolean
 }
@@ -77,6 +81,15 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onClick={actions.onMove}
           >
             <HugeiconsIcon icon={FolderExportIcon} />
+          </IconButton>
+        )}
+        {actions.onSaveToLocal && (
+          <IconButton
+            label={t('mail:saveToLocal')}
+            disabled={none || !actions.canSavePicked}
+            onClick={actions.onSaveToLocal}
+          >
+            <HugeiconsIcon icon={Folder01Icon} />
           </IconButton>
         )}
         <IconButton

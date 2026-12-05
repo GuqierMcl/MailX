@@ -482,7 +482,7 @@ describe('showcase seed', () => {
     expect(page.items.some((item) => item.isStarred)).toBe(true)
     expect(page.items.some((item) => !item.isRead)).toBe(true)
     const addresses = [
-      ...accounts.flatMap((account) => 'imap' in account ? [account.emailAddress, account.imap.username, account.smtp.username] : [account.emailAddress, account.ews.username]),
+      ...accounts.flatMap((account) => 'imap' in account ? [account.emailAddress, account.imap.username, account.smtp.username] : 'ews' in account ? [account.emailAddress, account.ews.username] : [account.emailAddress]),
       ...page.items.map((item) => item.from.address),
     ]
     for (const detail of await Promise.all(page.items.map((item) => client.getEmail(item.id)))) {

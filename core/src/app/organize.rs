@@ -1,5 +1,5 @@
 //! Batched local mail changes shared by UI and tool callers.
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::{FlagChange, MailxCore, MessageFlag};
@@ -124,62 +124,21 @@ impl MailxCore {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let mut service = self.accounts()?;
-        let mut results = Vec::with_capacity(email_ids.len());
-        let mut affected = ArchiveEffects::default();
-        let mut wake = BTreeSet::new();
-        for id in email_ids {
-            let mut result = EmailFlagResult {
-                email_id: id.clone(),
-                is_read: None,
-                is_starred: None,
-            };
-            let summary = service.email_summary(id);
-            let mut changed = false;
-            for (wanted, flag, output) in [
-                (is_read, crate::storage::Flag::Seen, &mut result.is_read),
-                (
-                    is_starred,
-                    crate::storage::Flag::Flagged,
-                    &mut result.is_starred,
-                ),
-            ] {
-                let Some(wanted) = wanted else {
-                    continue;
-                };
-                let outcome = match &summary {
-                    Ok(summary) if !summary.local_only => service
-                        .set_message_flag(id, flag, wanted)
-                        .map(FlagChange::from),
-                    Ok(_) => Err(AppError::new(ErrorCode::NotFound)),
-                    Err(error) => Err(error.clone()),
-                };
-                if let (Ok(summary), Ok(outcome)) = (&summary, &outcome) {
-                    if *outcome == FlagChange::Queued {
-                        wake.insert(summary.account_id.clone());
-                    }
-                    if *outcome != FlagChange::Unchanged {
-                        changed = true;
-                    }
-                }
-                *output = Some(outcome);
-            }
-            if changed {
-                let summary = summary.as_ref().expect("a successful change had a summary");
-                if !affected.account_ids.contains(&summary.account_id) {
-                    affected.account_ids.push(summary.account_id.clone());
-                }
-                if !affected.email_ids.contains(id) {
-                    affected.email_ids.push(id.clone());
-                    affected.changed_count += 1;
-                }
-            }
-            results.push(result);
-        }
+        let outcome = service.set_messages_flags(email_ids, is_read, is_starred)?;
         drop(service);
-        for account in wake {
+        for account in outcome.wake {
             self.sync.changes_waiting(&account);
         }
-        self.emit_mail_state(affected, source, MailStateChangeKind::Flags, None);
+        self.emit_mail_state(outcome.affected, source, MailStateChangeKind::Flags, None);
+        let results = outcome
+            .results
+            .into_iter()
+            .map(|item| EmailFlagResult {
+                email_id: item.email_id,
+                is_read: item.is_read.map(|res| res.map(FlagChange::from)),
+                is_starred: item.is_starred.map(|res| res.map(FlagChange::from)),
+            })
+            .collect();
         Ok(results)
     }
 
@@ -192,9 +151,10 @@ impl MailxCore {
         flag: MessageFlag,
         wanted: bool,
     ) -> Result<FlagBatchOutcome, AppError> {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(email_ids.len());
         let mut ids: Vec<String> = Vec::with_capacity(email_ids.len());
         for id in email_ids {
-            if !ids.contains(id) {
+            if seen.insert(id.as_str()) {
                 ids.push(id.clone());
             }
         }
