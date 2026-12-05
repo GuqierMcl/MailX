@@ -852,3 +852,32 @@ describe('offline ready marker', () => {
     expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
   })
 })
+
+describe('local folder empty states', () => {
+  function renderEmpty(localFolderRole: 'trash' | 'other') {
+    render(
+      <EmailList
+        title="资料" emails={[]} accounts={null} loading={false}
+        syncStatus={{ phase: 'waiting', failure: null, windowCapped: false }}
+        localFolderRole={localFolderRole}
+        hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
+        filter="all" search="" selectedId={null} previewLines="one"
+        onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
+      />,
+    )
+  }
+
+  it('says what a local folder is for instead of promising a sync', () => {
+    renderEmpty('other')
+    expect(screen.getByText('这个文件夹里还没有邮件')).toBeInTheDocument()
+    expect(screen.getByText('可以把邮件保存到这里，或在设置里导入 .eml / mbox 文件。')).toBeInTheDocument()
+    expect(screen.queryByText('等待同步邮件…')).not.toBeInTheDocument()
+  })
+
+  it('explains an empty local Trash without sync wording', () => {
+    renderEmpty('trash')
+    expect(screen.getByText('回收站是空的')).toBeInTheDocument()
+    expect(screen.getByText('删除的本地邮件会先放在这里，清空回收站后才会永久删除。')).toBeInTheDocument()
+    expect(screen.queryByText(/同步/)).not.toBeInTheDocument()
+  })
+})

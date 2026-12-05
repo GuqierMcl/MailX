@@ -81,6 +81,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   accounts: Account[] | null
   loading: boolean
   syncStatus: ListSyncStatus
+  /** The open mailbox is a local folder, which never syncs; its empty copy differs. */
+  localFolderRole?: 'trash' | 'other'
   hasMore: boolean
   loadingMore: boolean
   refreshing: boolean
@@ -225,7 +227,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -264,6 +266,12 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       : t('mail:headersWillAppear')
   const searching = Boolean(search || hasDateFilter)
   const filtered = searching || filter === 'unread'
+  // A local folder has no server to wait for; say what can actually be done there.
+  const localEmpty = localFolderRole === 'trash'
+    ? { title: t('mail:localTrashEmpty'), description: t('mail:localTrashEmptyHint') }
+    : localFolderRole === 'other'
+      ? { title: t('mail:localFolderNoMail'), description: t('mail:localFolderNoMailHint') }
+      : null
   if (emails.length === 0 && !filtered) {
     return (
       <Empty>
@@ -271,9 +279,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{syncTitle}</EmptyTitle>
-          <EmptyDescription>{syncDescription}</EmptyDescription>
-          {syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          <EmptyTitle>{localEmpty?.title ?? syncTitle}</EmptyTitle>
+          <EmptyDescription>{localEmpty?.description ?? syncDescription}</EmptyDescription>
+          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
       </Empty>
     )
@@ -287,8 +295,8 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           </EmptyMedia>
           <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
           <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
-          {syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
-          {syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          {!localEmpty && syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
+          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
         {hasDateFilter && historyCoverage && <HistoryCoveragePrompt {...historyCoverage} dateSearch />}
       </Empty>

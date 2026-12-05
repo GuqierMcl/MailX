@@ -36,6 +36,11 @@ describe('folder sync state snapshots', () => {
     expect(folderSyncStatus([sent], { [account.id]: state }, false)).toEqual({ phase: 'failed', failure: '邮箱服务器拒绝了账号登录，请检查密码或授权码。', windowCapped: false })
   })
 
+  it('treats local folders as idle because they never sync', () => {
+    const local: Folder = { ...sent, id: 'local-1', name: '资料', role: 'other', origin: 'local' }
+    expect(folderSyncStatus([local], {}, false)).toEqual({ phase: 'idle', failure: null, windowCapped: false })
+  })
+
   it('shows a completed empty scope for an account without an inbox', () => {
     expect(folderSyncStatus([], { [account.id]: exampleSyncState() }, false).phase).toBe('idle')
   })

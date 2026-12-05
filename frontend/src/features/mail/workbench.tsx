@@ -416,6 +416,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
   }, [queryClient, sentRevision])
   const sentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
+  // Local folders have no server to sync; their empty state says so instead.
+  const localFolderRole = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
+    ? activeMailbox.folder.role === 'trash' ? 'trash' as const : 'other' as const
+    : undefined
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
@@ -1423,6 +1427,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || list.isPending}
               syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
+              localFolderRole={localFolderRole}
               hasMore={list.hasNextPage}
               loadingMore={list.isFetchingNextPage}
               refreshing={list.isFetching && !list.isFetchingNextPage}
