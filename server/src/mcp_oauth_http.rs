@@ -131,6 +131,10 @@ pub async fn handle_cors_preflight() -> Response {
             header::ACCESS_CONTROL_ALLOW_HEADERS,
             "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
         )
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "WWW-Authenticate, Mcp-Session-Id",
+        )
         .header(header::ACCESS_CONTROL_MAX_AGE, "86400")
         .body(Body::empty())
         .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
@@ -700,7 +704,11 @@ fn parse_oauth_form_and_client(
                 "Invalid HTTP Basic client credentials",
             )));
         };
-        if (!client_id.is_empty() && client_id != basic_id) || client_secret.is_some() {
+        if (!client_id.is_empty() && client_id != basic_id)
+            || client_secret
+                .as_deref()
+                .is_some_and(|form_secret| form_secret != basic_secret)
+        {
             return Err(Box::new(oauth_token_err_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
@@ -1492,23 +1500,6 @@ mod tests {
             .1
             .into_owned();
 
-        let missing_resource = app
-            .clone()
-            .oneshot(form_req(
-                "/api/v1/mcp/oauth/token",
-                None,
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("code", &code),
-                    ("client_id", &client_id),
-                    ("redirect_uri", redirect_uri),
-                    ("code_verifier", verifier),
-                ],
-            ))
-            .await
-            .unwrap();
-        assert_eq!(missing_resource.status(), StatusCode::BAD_REQUEST);
-
         let mismatched_resource = app
             .clone()
             .oneshot(form_req(
@@ -1544,6 +1535,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exchanged.status(), StatusCode::OK);
+
+        // Authorizing with `resource` also allows omitting `resource` on token exchange.
+        let decision_omit = app
+            .clone()
+            .oneshot(json_req(
+                Method::POST,
+                "/api/v1/mcp/oauth/authorize-decision",
+                Some(&session),
+                Some(json!({
+                    "approve": true,
+                    "enableMcp": true,
+                    "clientId": client_id,
+                    "redirectUri": redirect_uri,
+                    "responseType": "code",
+                    "scope": "mcp:tools",
+                    "codeChallenge": challenge,
+                    "codeChallengeMethod": "S256",
+                    "resource": resource
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(decision_omit.status(), StatusCode::OK);
+        let code_omit = Url::parse(
+            body_json(decision_omit).await["data"]["redirectTo"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .unwrap()
+        .1
+        .into_owned();
+        let exchanged_without_resource = app
+            .clone()
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                None,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code_omit),
+                    ("client_id", &client_id),
+                    ("redirect_uri", redirect_uri),
+                    ("code_verifier", verifier),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(exchanged_without_resource.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1759,6 +1800,7 @@ mod tests {
         assert_eq!(registration.status(), StatusCode::NOT_FOUND);
 
         let resp = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/oauth/authorize?client_id=test&response_type=code")
@@ -1773,5 +1815,91 @@ mod tests {
             .unwrap();
         let html = String::from_utf8_lossy(&bytes);
         assert!(html.contains("<div id=\"root\"></div>"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn token_endpoint_allows_matching_basic_and_form_secret_and_rejects_mismatch() {
+        let dir = TempDir::new().unwrap();
+        let state = builtin_state(dir.path());
+        let (_uid, sess) = create_session_for(&state, "both-sub", "both@example.test").await;
+        let app = api::router(Arc::clone(&state));
+        let redirect_uri = "https://oauth-redirect.googleusercontent.com/r/both-secret";
+
+        let created = body_json(
+            app.clone()
+                .oneshot(json_req(
+                    Method::POST,
+                    "/api/v1/auth/mcp-oauth/clients",
+                    Some(&sess),
+                    Some(json!({
+                        "name": "Dual Credential Client",
+                        "redirectUris": [redirect_uri]
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let client_id = created["data"]["clientId"].as_str().unwrap().to_owned();
+        let client_secret = created["data"]["clientSecret"].as_str().unwrap().to_owned();
+
+        let dec = body_json(
+            app.clone()
+                .oneshot(json_req(
+                    Method::POST,
+                    "/api/v1/mcp/oauth/authorize-decision",
+                    Some(&sess),
+                    Some(json!({
+                        "approve": true,
+                        "enableMcp": true,
+                        "clientId": client_id,
+                        "redirectUri": redirect_uri,
+                        "responseType": "code"
+                    })),
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let code = Url::parse(dec["data"]["redirectTo"].as_str().unwrap())
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .unwrap()
+            .1
+            .into_owned();
+
+        let mismatch = app
+            .clone()
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                Some((&client_id, &client_secret)),
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client_id),
+                    ("client_secret", "wrong-form-secret"),
+                    ("redirect_uri", redirect_uri),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+
+        let matching = app
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                Some((&client_id, &client_secret)),
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client_id),
+                    ("client_secret", &client_secret),
+                    ("redirect_uri", redirect_uri),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(matching.status(), StatusCode::OK);
     }
 }

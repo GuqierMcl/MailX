@@ -419,11 +419,38 @@ async fn authenticate_mcp(
     Ok((token_id, runtime))
 }
 
+fn with_mcp_cors(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        header::HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        header::HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        header::HeaderValue::from_static(
+            "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
+        ),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        header::HeaderValue::from_static("WWW-Authenticate, Mcp-Session-Id"),
+    );
+    resp
+}
+
 pub async fn handle_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    with_mcp_cors(handle_post_inner(state, headers, body).await)
+}
+
+async fn handle_post_inner(state: Arc<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     let (token_id, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
@@ -525,6 +552,10 @@ pub async fn handle_post(
 }
 
 pub async fn handle_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    with_mcp_cors(handle_get_inner(state, headers).await)
+}
+
+async fn handle_get_inner(state: Arc<AppState>, headers: HeaderMap) -> Response {
     let (_token_id, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
@@ -558,6 +589,10 @@ pub async fn handle_get(State(state): State<Arc<AppState>>, headers: HeaderMap) 
 }
 
 pub async fn handle_delete(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    with_mcp_cors(handle_delete_inner(state, headers).await)
+}
+
+async fn handle_delete_inner(state: Arc<AppState>, headers: HeaderMap) -> Response {
     let (_token_id, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
@@ -1533,5 +1568,83 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let _ = response_body(response).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_responses_include_cors_and_exposed_headers() {
+        let idp = MockOidc::start(true, "unused".to_owned()).await;
+        let dir = TempDir::new().unwrap();
+        let state = test_state(dir.path(), Some(&idp.issuer), true);
+        provision_and_enable(&state, "subject-a", "a@example.test").await;
+        let app = api::router(Arc::clone(&state));
+
+        let unauth = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                None,
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauth
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        let exposed = unauth
+            .headers()
+            .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(exposed.contains("WWW-Authenticate"), "{exposed}");
+        assert!(exposed.contains("Mcp-Session-Id"), "{exposed}");
+        let _ = response_body(unauth).await;
+
+        let (status, headers, _) = initialize(&app, "oauth-a").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        let exposed_ok = headers
+            .get(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(exposed_ok.contains("Mcp-Session-Id"), "{exposed_ok}");
+        let sid = headers
+            .get(MCP_SESSION_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+
+        let deleted = app
+            .oneshot(request(
+                Method::DELETE,
+                "/mcp",
+                Some("oauth-a"),
+                None,
+                Some(&sid),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            deleted
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
     }
 }

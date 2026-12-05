@@ -809,10 +809,8 @@ impl AuthStore {
         {
             return Err(OAuthTokenError::InvalidGrant);
         }
-        if let Some(bound_res) = stored_resource.as_deref()
-            && requested_resource.is_none_or(|req_res| {
-                bound_res.trim_end_matches('/') != req_res.trim().trim_end_matches('/')
-            })
+        if let (Some(bound_res), Some(req_res)) = (stored_resource.as_deref(), requested_resource)
+            && bound_res.trim_end_matches('/') != req_res.trim().trim_end_matches('/')
         {
             return Err(OAuthTokenError::InvalidGrant);
         }
@@ -1487,5 +1485,58 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn oauth_code_bound_to_resource_accepts_omitted_token_resource_and_rejects_mismatch() {
+        let (_dir, store, uid) = test_store_with_user();
+        let reg = store
+            .register_dcr_oauth_client(
+                Some("Resource Test"),
+                &["https://oauth-redirect.googleusercontent.com/r/res-test".to_owned()],
+                None,
+                &["oauth-redirect.googleusercontent.com".to_owned()],
+            )
+            .unwrap();
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let code = store
+            .create_mcp_oauth_code(
+                &reg.client_id,
+                &uid,
+                &reg.redirect_uris[0],
+                "mcp:tools",
+                Some(&challenge),
+                Some("S256"),
+                Some("https://mail.example.test/mcp"),
+            )
+            .unwrap();
+
+        assert_eq!(
+            store
+                .consume_mcp_oauth_code_with_resource(
+                    &code,
+                    &reg.client_id,
+                    &reg.redirect_uris[0],
+                    Some(verifier),
+                    Some("https://other.example/mcp"),
+                )
+                .unwrap_err(),
+            OAuthTokenError::InvalidGrant
+        );
+
+        let issued = store
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.verify_mcp_oauth_access_token(&issued.access_token).unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { user_id, .. } if user_id == uid
+        ));
     }
 }
