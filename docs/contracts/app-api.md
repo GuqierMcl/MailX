@@ -825,7 +825,7 @@ type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 S
 ```
 
 - 翻译与 AI 共用代理路由类型 `ServiceRoute`（原名 `TranslationRoute`，JSON 形状不变）。
-- 密钥必须是可打印 ASCII，最长 4096 字节，可以为空（本机 Ollama、LM Studio 不需要）；接口地址只接受带主机的 `http` / `https`，不带账号、查询参数或片段；名称 1–64 字符。校验失败返回 `validation`，错误中不含密钥原值。密钥存入 `SecretStore` 的 `mailx/ai/<connectionId>/api-key`，代理密码为 `mailx/ai/proxy-password`。
+- 密钥必须是可打印 ASCII，最长 4096 字节，可以为空（本机 Ollama、LM Studio、Magpie 不需要）；接口地址只接受带主机的 `http` / `https`，不带账号、查询参数或片段；名称 1–64 字符。校验失败返回 `validation`，错误中不含密钥原值。密钥存入 `SecretStore` 的 `mailx/ai/<connectionId>/api-key`，代理密码为 `mailx/ai/proxy-password`。
 - 图标 `data` 只能作为 CSS 遮罩使用，不能插入为标记。
 - 服务商返回的原文不传给界面，只返回固定错误码：`aiNotConfigured`（连接不存在）、`aiKeyRejected`（401 / 403）、`aiQuotaExceeded`（402）、`aiModelNotFound`（测试调用 404）、`aiRateLimited`（429）、`aiRequestRejected`（其他 3xx / 4xx，含不跟随的重定向）、`aiUnavailable`（5xx）、`aiNetwork`、`aiProxy`（代理失败，不回退直连）、`aiTimeout`、`aiInvalidResponse`。
 

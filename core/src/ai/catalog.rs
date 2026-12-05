@@ -37,7 +37,7 @@ pub(crate) const CATALOG_TIMEOUT: std::time::Duration = std::time::Duration::fro
 pub(crate) const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
 /// A cache older than this is reported as stale.
 pub(crate) const STALE_AFTER_SECONDS: i64 = 24 * 60 * 60;
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 const MAX_MODELS_PER_PROVIDER: usize = 3000;
 const MAX_PROVIDER_NAME_CHARS: usize = 64;
 const MAX_ETAG_BYTES: usize = 256;
@@ -100,6 +100,13 @@ pub(crate) const BUILT_INS: &[BuiltIn] = &[
         false,
     ),
     built_in(
+        "xai",
+        "xAI",
+        AiProtocol::OpenaiCompatible,
+        "https://api.x.ai/v1",
+        false,
+    ),
+    built_in(
         "zhipuai",
         "Zhipu AI",
         AiProtocol::OpenaiCompatible,
@@ -153,6 +160,13 @@ pub(crate) const BUILT_INS: &[BuiltIn] = &[
         "LM Studio",
         AiProtocol::OpenaiCompatible,
         "http://127.0.0.1:1234/v1",
+        true,
+    ),
+    built_in(
+        "magpie",
+        "Magpie",
+        AiProtocol::OpenaiCompatible,
+        "http://127.0.0.1:3425/v1",
         true,
     ),
 ];
