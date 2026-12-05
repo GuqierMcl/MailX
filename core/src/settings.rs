@@ -178,6 +178,8 @@ pub struct AppearanceSettings {
     pub list_density: ListDensity,
     /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
     pub list_dividers: bool,
+    /// Show the check that marks a message whose complete original is on this device.
+    pub show_offline_marker: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
     /// Which end of a conversation shows the newest message.
@@ -198,6 +200,7 @@ impl Default for AppearanceSettings {
             attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
             list_dividers: false,
+            show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),

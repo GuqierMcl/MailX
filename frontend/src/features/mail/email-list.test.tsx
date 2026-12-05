@@ -845,6 +845,12 @@ describe('offline ready marker', () => {
     expect(within(row).getByRole('img', { name: '仅在本机' })).toBeInTheDocument()
   })
 
+  it('hides the check when the setting is off but keeps the local-only marker', () => {
+    const [row] = renderList([email('quiet', { offlineState: 'offlineReady', localOnly: true })], null, 'one', false, { showOfflineMarker: false })
+    expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+    expect(within(row).getByRole('img', { name: '仅在本机' })).toBeInTheDocument()
+  })
+
   it('does not mark sender group rows', () => {
     const [row] = renderList([
       email('group', { senderGroup: { address: 'notifications@github.com', total: 3, unread: 1 } }),

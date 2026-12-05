@@ -204,6 +204,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
   const listDividers = settingsQuery.data?.settings.appearance.listDividers ?? false
+  const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
@@ -1442,6 +1443,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               selectedId={highlighted}
               listDensity={listDensity}
               listDividers={listDividers}
+              showOfflineMarker={showOfflineMarker}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
               groupByDate={groupByDate}

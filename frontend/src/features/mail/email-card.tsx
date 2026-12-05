@@ -93,6 +93,8 @@ type EmailCardProps = {
   selected: boolean
   listDensity?: ListDensity
   previewLines: PreviewLines
+  /** Show the check that marks a message whose complete original is on this device. */
+  showOfflineMarker?: boolean
   /** How a multi-account view names the owning mailbox on each row. */
   mailboxLabel?: MailboxLabel
   index: number
@@ -128,7 +130,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -466,7 +468,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {email.hasAttachment && (
                   <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
-                {!group && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="shrink-0" />}
+                {showOfflineMarker && !group && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="shrink-0" />}
               </div>
             </div>
             {/* The slot is always reserved, even without a preview, so every row has one height. */}
