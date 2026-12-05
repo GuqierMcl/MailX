@@ -4,14 +4,56 @@
 //! so a fresh install never grows an empty account. Its structural Trash folder
 //! is always present so deleting a local folder can keep mail recoverable.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
-use super::Storage;
-use crate::error::AppError;
+use super::folders::role_from_text;
+use super::{Storage, folder_seq};
+use crate::error::{AppError, ErrorCode};
+use crate::mail::{Folder, FolderOrigin, PROXY_GENERATION};
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The most characters a local folder name may have.
+const MAX_FOLDER_NAME_CHARS: usize = 255;
+
+/// The deepest nesting the tree walk follows before giving up. Creating a
+/// folder can only point at an existing folder, so a cycle cannot be built;
+/// the bound keeps a corrupted row from looping for ever.
+const MAX_FOLDER_DEPTH: i64 = 32;
+
+/// What deleting a local folder left behind: its mail is recoverable from the
+/// container's Trash until the user empties it.
+pub(crate) type LocalFolderDeletion = crate::mail::LocalFolderDeletion;
+
+fn clean_folder_name(name: &str) -> Result<String, AppError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_FOLDER_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(AppError::new(ErrorCode::Validation));
+    }
+    Ok(name.to_owned())
+}
+
+fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Result<Folder> {
+    Ok(Folder {
+        id: row.get(0)?,
+        account_id: account_id.to_owned(),
+        parent_id: row.get(1)?,
+        name: row.get(2)?,
+        role: role_from_text(&row.get::<_, String>(3)?),
+        origin: FolderOrigin::Local,
+        selectable: row.get(4)?,
+        counts_known: true,
+        unread_count: row.get(5)?,
+        total_count: row.get(6)?,
+        archived_count: 0,
+        archived_unread_count: 0,
+    })
 }
 
 impl Storage {
@@ -45,6 +87,299 @@ impl Storage {
         tx.commit()?;
         Ok(account_id)
     }
+
+    /// Creates a folder in the local container (and the container itself when
+    /// this is the first one). Top-level folders live directly in the
+    /// container; `parent_id` nests them under another local folder. Names are
+    /// unique among siblings, compared without case.
+    pub(crate) fn create_local_folder(
+        &mut self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        let name = clean_folder_name(name)?;
+        let account_id = self.ensure_local_account()?;
+        let tx = self.db.transaction()?;
+        let parent = match parent_id {
+            Some(parent_id) => {
+                let parent_row: Option<(String, bool, String)> = tx
+                    .query_row(
+                        "SELECT account_id, selectable, role FROM folders
+                         WHERE id = ?1 AND origin = 'local'",
+                        [parent_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                match parent_row {
+                    Some((parent_account, true, role))
+                        if parent_account == account_id && role != "trash" => {}
+                    Some(_) => return Err(AppError::new(ErrorCode::Validation)),
+                    None => return Err(AppError::new(ErrorCode::NotFound)),
+                }
+                Some(parent_id.to_owned())
+            }
+            None => None,
+        };
+        ensure_unique_sibling(&tx, &account_id, parent.as_deref(), &name, None)?;
+        let folder_id = Uuid::new_v4().to_string();
+        let timestamp = now();
+        tx.execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
+             VALUES (?1, ?2, 'local', ?3, ?4, ?5, NULL, 'other', 1, '[]', 0, 0, NULL, ?6, ?7, 'local')",
+            params![
+                folder_id,
+                account_id,
+                format!("local:{folder_id}"),
+                parent,
+                name,
+                PROXY_GENERATION.get(),
+                timestamp,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO folder_seq (folder_id, generation, highest_uid) VALUES (?1, ?2, 0)",
+            params![folder_id, PROXY_GENERATION.get()],
+        )?;
+        tx.commit()?;
+        read_local_folder(&self.db, &folder_id)
+    }
+
+    /// Renames a user-created local folder. The structural Trash keeps its
+    /// name; names stay unique among siblings without regard to case.
+    pub(crate) fn rename_local_folder(
+        &mut self,
+        folder_id: &str,
+        name: &str,
+    ) -> Result<Folder, AppError> {
+        let name = clean_folder_name(name)?;
+        let tx = self.db.transaction()?;
+        let folder: Option<(String, Option<String>, String)> = tx
+            .query_row(
+                "SELECT account_id, parent_id, role FROM folders
+                 WHERE id = ?1 AND origin = 'local'",
+                [folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((account_id, parent, role)) = folder else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if role != "other" {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        ensure_unique_sibling(&tx, &account_id, parent.as_deref(), &name, Some(folder_id))?;
+        tx.execute(
+            "UPDATE folders SET name = ?2 WHERE id = ?1",
+            params![folder_id, name],
+        )?;
+        tx.commit()?;
+        read_local_folder(&self.db, folder_id)
+    }
+
+    /// Deletes a local folder and its subtree after moving every present
+    /// message into the container's Trash. Message ids and bodies are kept;
+    /// only emptying Trash deletes them for good. Refused for the structural
+    /// Trash, for remote folders, and while a deletion or move of a message
+    /// inside is already being carried out.
+    pub(crate) fn delete_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<LocalFolderDeletion, AppError> {
+        let tx = self.db.transaction()?;
+        let folder: Option<(String, String)> = tx
+            .query_row(
+                "SELECT account_id, role FROM folders WHERE id = ?1 AND origin = 'local'",
+                [folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((account_id, role)) = folder else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        if role != "other" {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let trash: Option<String> = tx
+            .query_row(
+                "SELECT id FROM folders
+                 WHERE account_id = ?1 AND mailbox_source_id = 'local'
+                   AND origin = 'local' AND role = 'trash' AND selectable = 1
+                 LIMIT 1",
+                [&account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(trash) = trash else {
+            // The confirmation UI disables the entry; never drop mail on the floor.
+            return Err(AppError::new(ErrorCode::Unsupported));
+        };
+
+        let subtree: Vec<String> = {
+            let mut statement = tx.prepare(
+                "WITH RECURSIVE sub(id, depth) AS (
+                    SELECT ?1, 0
+                    UNION ALL
+                    SELECT f.id, sub.depth + 1 FROM folders f JOIN sub ON f.parent_id = sub.id
+                    WHERE sub.depth < ?2
+                 )
+                 SELECT id FROM sub",
+            )?;
+            statement
+                .query_map(params![folder_id, MAX_FOLDER_DEPTH], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+
+        // A message whose move or deletion is already running has a worker
+        // holding it; deleting its folder underneath would race that work.
+        let (deleting, moving): (bool, bool) = {
+            let mut statement = tx.prepare(
+                "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
+                                WHERE m.folder_id = ?1 AND d.started = 1),
+                        EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                                WHERE m.folder_id = ?1 AND v.started = 1)",
+            )?;
+            // Folders are few; walking the subtree keeps the statement simple.
+            let mut deleting = false;
+            let mut moving = false;
+            for id in &subtree {
+                let (d, v): (bool, bool) =
+                    statement.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                deleting |= d;
+                moving |= v;
+            }
+            (deleting, moving)
+        };
+        if deleting {
+            return Err(AppError::new(ErrorCode::AlreadyDeleting));
+        }
+        if moving {
+            return Err(AppError::new(ErrorCode::AlreadyMoving));
+        }
+
+        let messages: Vec<(String, bool)> = {
+            let mut statement = tx.prepare(
+                "SELECT m.id, m.is_read = 0 FROM messages m
+                 WHERE m.folder_id = ?1 AND m.remote_state = 'present'",
+            )?;
+            let mut messages = Vec::new();
+            for id in &subtree {
+                messages.extend(
+                    statement
+                        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+            messages
+        };
+
+        let timestamp = now();
+        let mut moved = 0u32;
+        let mut moved_unread = 0u32;
+        for (message_id, unread) in messages {
+            // A pending deletion or move belongs to the folder being deleted:
+            // drop it so the message stays visible in Trash instead of later
+            // vanishing or leaving the container behind the user's back.
+            tx.execute(
+                "DELETE FROM message_deletions WHERE message_id = ?1",
+                [&message_id],
+            )?;
+            let move_target: Option<String> = tx
+                .query_row(
+                    "SELECT target_folder_id FROM message_moves WHERE message_id = ?1",
+                    [&message_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(target) = move_target {
+                if unread {
+                    // Scheduling the move already counted the message as unread
+                    // in the target; the folder deletion takes that back.
+                    tx.execute(
+                        "UPDATE folders SET unread_count = MAX(0, unread_count - 1)
+                         WHERE id = ?1 AND synced_at <> ''",
+                        [&target],
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM message_moves WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+            }
+            let uid = folder_seq::allocate_next(&tx, &trash, PROXY_GENERATION)?;
+            tx.execute(
+                "UPDATE messages
+                 SET folder_id = ?2, uid_validity = ?3, uid = ?4,
+                     sync_link_state = CASE WHEN sync_link_state = 'linked' THEN 'detached'
+                                            ELSE sync_link_state END,
+                     updated_at = ?5
+                 WHERE id = ?1",
+                params![message_id, trash, PROXY_GENERATION.get(), uid, timestamp,],
+            )?;
+            moved += 1;
+            if unread {
+                moved_unread += 1;
+            }
+        }
+        if moved > 0 {
+            tx.execute(
+                "UPDATE folders
+                 SET total_count = total_count + ?2, unread_count = unread_count + ?3,
+                     synced_at = ?4
+                 WHERE id = ?1",
+                params![trash, moved, moved_unread, timestamp],
+            )?;
+        }
+        for id in &subtree {
+            tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(LocalFolderDeletion {
+            folder_id: folder_id.to_owned(),
+            moved_messages: moved,
+            trash_folder_id: trash,
+        })
+    }
+}
+
+fn read_local_folder(conn: &Connection, folder_id: &str) -> Result<Folder, AppError> {
+    conn.query_row(
+        "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
+                f.account_id
+         FROM folders f WHERE f.id = ?1 AND f.origin = 'local'",
+        [folder_id],
+        |row| {
+            let account_id: String = row.get(7)?;
+            folder_from_row(row, &account_id)
+        },
+    )
+    .optional()?
+    .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+}
+
+/// Rejects a name another local folder under the same parent already uses,
+/// ignoring case. `except` lets a rename keep its own name.
+fn ensure_unique_sibling(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    parent: Option<&str>,
+    name: &str,
+    except: Option<&str>,
+) -> Result<(), AppError> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM folders
+            WHERE account_id = ?1 AND mailbox_source_id = 'local' AND origin = 'local'
+              AND COALESCE(parent_id, '') = COALESCE(?2, '')
+              AND name = ?3 COLLATE NOCASE
+              AND (?4 IS NULL OR id <> ?4)
+        )",
+        params![account_id, parent, name, except],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Err(AppError::new(ErrorCode::Validation));
+    }
+    Ok(())
 }
 
 /// Inserts the local container's structural Trash folder and its UID allocator

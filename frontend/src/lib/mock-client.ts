@@ -2389,7 +2389,7 @@ function buildFolders(accountId: string, emails: EmailDetail[], customFolders: C
       unreadCount: inFolder.filter((email) => !email.summary.isRead && !email.summary.archived).length,
       totalCount: inFolder.length,
       archivedCount: inFolder.filter((email) => email.summary.archived).length,
-      archivedUnreadCount: inFolder.filter((email) => email.summary.archived && !email.summary.isRead).length,
+      origin: 'remote', archivedUnreadCount: inFolder.filter((email) => email.summary.archived && !email.summary.isRead).length,
     }
   })
 }

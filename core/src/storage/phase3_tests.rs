@@ -1,9 +1,12 @@
 //! Phase 3 acceptance coverage for the on-demand local container.
 
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use super::Storage;
 use crate::accounts::types::{AccountAuthenticationSummary, MailConnection};
+use crate::error::ErrorCode;
+use crate::mail::{FolderOrigin, FolderRole};
 
 #[test]
 fn local_container_is_created_on_demand_without_credentials_or_server_rows() {
@@ -106,4 +109,376 @@ fn local_container_is_created_on_demand_without_credentials_or_server_rows() {
     ));
     assert!(snapshot.profiles.is_empty());
     assert!(snapshot.proxy_secret.is_none());
+}
+
+fn insert_local_message(
+    storage: &Storage,
+    account_id: &str,
+    folder_id: &str,
+    uid: u32,
+    unread: bool,
+    subject: &str,
+) -> String {
+    let id = Uuid::new_v4().to_string();
+    storage
+        .db
+        .execute(
+            "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                 subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                 is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                 sync_link_state, body_retention, body_state)
+             VALUES (?1, ?2, 'local', ?3, 1, ?4, ?5, 'sender@example.test', '[]', '[]', '[]',
+                 '2026-11-01T10:00:00.000Z', ?6, 0, '[]', 0, 'present',
+                 '2026-11-01T10:00:00.000Z', 'local_only', 'authoritative', 'ready')",
+            rusqlite::params![id, account_id, folder_id, uid, subject, !unread as i64],
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn local_folders_are_created_nested_and_names_stay_unique() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+
+    let top = storage.create_local_folder("  Archive  ", None).unwrap();
+    assert_eq!(top.name, "Archive");
+    assert_eq!(top.origin, FolderOrigin::Local);
+    assert_eq!(top.role, FolderRole::Other);
+    assert!(top.selectable);
+    assert!(top.counts_known);
+    assert_eq!((top.unread_count, top.total_count), (0, 0));
+
+    let nested = storage.create_local_folder("2026", Some(&top.id)).unwrap();
+    assert_eq!(nested.parent_id.as_deref(), Some(top.id.as_str()));
+
+    // Sibling names ignore case; the same name may exist under another parent.
+    let clash = storage.create_local_folder("archive", None).unwrap_err();
+    assert_eq!(clash.code, ErrorCode::Validation);
+    let other = storage.create_local_folder("Other", None).unwrap();
+    storage
+        .create_local_folder("ARCHIVE", Some(&other.id))
+        .unwrap();
+
+    assert_eq!(
+        storage.create_local_folder("   ", None).unwrap_err().code,
+        ErrorCode::Validation
+    );
+    assert_eq!(
+        storage
+            .create_local_folder("bad\u{7}name", None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    assert_eq!(
+        storage
+            .create_local_folder(&"x".repeat(256), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    assert_eq!(
+        storage
+            .create_local_folder("orphan", Some(&Uuid::new_v4().to_string()))
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+
+    let trash: String = storage
+        .db
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'trash'",
+            [&top.account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        storage
+            .create_local_folder("under-trash", Some(&trash))
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+
+    // The list carries the origin so the host can group local folders apart.
+    let folders = storage.mail_folders(&top.account_id).unwrap();
+    let listed = folders
+        .iter()
+        .find(|folder| folder.id == nested.id)
+        .unwrap();
+    assert_eq!(listed.origin, FolderOrigin::Local);
+    assert!(listed.counts_known);
+}
+
+#[test]
+fn local_folders_rename_but_structural_trash_does_not() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+
+    let first = storage.create_local_folder("First", None).unwrap();
+    storage.create_local_folder("Second", None).unwrap();
+    let renamed = storage
+        .rename_local_folder(&first.id, "  Projects ")
+        .unwrap();
+    assert_eq!(renamed.name, "Projects");
+    assert_eq!(
+        storage
+            .rename_local_folder(&first.id, "second")
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    // Keeping the folder's own name (even with different case) is not a clash.
+    storage.rename_local_folder(&first.id, "PROJECTS").unwrap();
+
+    let trash: String = storage
+        .db
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'trash'",
+            [&first.account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        storage.rename_local_folder(&trash, "Bin").unwrap_err().code,
+        ErrorCode::Unsupported
+    );
+    assert_eq!(
+        storage
+            .rename_local_folder(&Uuid::new_v4().to_string(), "Gone")
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn deleting_a_local_folder_moves_its_subtree_mail_into_trash() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+
+    let parent = storage.create_local_folder("Parent", None).unwrap();
+    let child = storage
+        .create_local_folder("Child", Some(&parent.id))
+        .unwrap();
+    let keep = storage.create_local_folder("Keep", None).unwrap();
+    let parent_message = insert_local_message(
+        &storage,
+        &parent.account_id,
+        &parent.id,
+        1,
+        true,
+        "parent mail",
+    );
+    let child_message = insert_local_message(
+        &storage,
+        &child.account_id,
+        &child.id,
+        1,
+        false,
+        "child mail",
+    );
+    let kept_message =
+        insert_local_message(&storage, &keep.account_id, &keep.id, 1, true, "kept mail");
+
+    let trash: String = storage
+        .db
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'trash'",
+            [&parent.account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    let deleted = storage.delete_local_folder(&parent.id).unwrap();
+    assert_eq!(deleted.moved_messages, 2);
+    assert_eq!(deleted.trash_folder_id, trash);
+    assert_eq!(deleted.folder_id, parent.id);
+
+    let (id, folder_id, uid, uid_validity, link): (String, String, u32, u32, String) = storage
+        .db
+        .query_row(
+            "SELECT id, folder_id, uid, uid_validity, sync_link_state FROM messages
+             WHERE id = ?1",
+            [&parent_message],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(id, parent_message, "the message keeps its local id");
+    assert_eq!(folder_id, trash);
+    assert_eq!(uid_validity, 1);
+    assert_eq!(link, "local_only");
+
+    let child_uid: u32 = storage
+        .db
+        .query_row(
+            "SELECT uid FROM messages WHERE id = ?1",
+            [&child_message],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(child_uid, uid, "each moved message gets a fresh Trash uid");
+    let kept_folder: String = storage
+        .db
+        .query_row(
+            "SELECT folder_id FROM messages WHERE id = ?1",
+            [&kept_message],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_folder, keep.id, "other folders are untouched");
+
+    let (unread, total): (u32, u32) = storage
+        .db
+        .query_row(
+            "SELECT unread_count, total_count FROM folders WHERE id = ?1",
+            [&trash],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((unread, total), (1, 2));
+    let highest: u32 = storage
+        .db
+        .query_row(
+            "SELECT highest_uid FROM folder_seq WHERE folder_id = ?1",
+            [&trash],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(highest, 2);
+
+    for gone in [&parent.id, &child.id] {
+        let count: u32 = storage
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM folders WHERE id = ?1",
+                [gone],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    assert_eq!(
+        storage.delete_local_folder(&trash).unwrap_err().code,
+        ErrorCode::Unsupported
+    );
+    assert_eq!(
+        storage
+            .delete_local_folder(&Uuid::new_v4().to_string())
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn deleting_a_local_folder_takes_back_pending_work_instead_of_losing_mail() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+
+    let doomed = storage.create_local_folder("Doomed", None).unwrap();
+    let elsewhere = storage.create_local_folder("Elsewhere", None).unwrap();
+    let pending_delete = insert_local_message(
+        &storage,
+        &doomed.account_id,
+        &doomed.id,
+        1,
+        true,
+        "delete pending",
+    );
+    let pending_move = insert_local_message(
+        &storage,
+        &doomed.account_id,
+        &doomed.id,
+        2,
+        true,
+        "move pending",
+    );
+    let trash: String = storage
+        .db
+        .query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'trash'",
+            [&doomed.account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    storage
+        .db
+        .execute(
+            "INSERT INTO message_deletions (message_id, batch_id, account_id, mailbox_source_id,
+                 folder_id, uid_validity, uid, target_folder_id, permanent, due_at, created_at)
+             VALUES (?1, 'batch', ?2, 'local', ?3, 1, 1, ?4, 0,
+                 '2026-11-01T10:00:05.000Z', '2026-11-01T10:00:00.000Z')",
+            rusqlite::params![pending_delete, doomed.account_id, doomed.id, trash],
+        )
+        .unwrap();
+    storage
+        .db
+        .execute(
+            "INSERT INTO message_moves (message_id, batch_id, account_id, mailbox_source_id,
+                 folder_id, uid_validity, uid, target_folder_id, due_at, created_at)
+             VALUES (?1, 'batch', ?2, 'local', ?3, 1, 2, ?4,
+                 '2026-11-01T10:00:05.000Z', '2026-11-01T10:00:00.000Z')",
+            rusqlite::params![pending_move, doomed.account_id, doomed.id, elsewhere.id],
+        )
+        .unwrap();
+    storage
+        .db
+        .execute(
+            "UPDATE folders SET unread_count = 1 WHERE id = ?1",
+            [&elsewhere.id],
+        )
+        .unwrap();
+
+    let deleted = storage.delete_local_folder(&doomed.id).unwrap();
+    assert_eq!(deleted.moved_messages, 2);
+    assert_eq!(
+        storage
+            .db
+            .query_row("SELECT COUNT(*) FROM message_deletions", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        storage
+            .db
+            .query_row("SELECT COUNT(*) FROM message_moves", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    let elsewhere_unread: u32 = storage
+        .db
+        .query_row(
+            "SELECT unread_count FROM folders WHERE id = ?1",
+            [&elsewhere.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        elsewhere_unread, 0,
+        "the taken-back move is no longer counted"
+    );
+
+    let visible: u32 = storage
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE folder_id = ?1 AND remote_state = 'present'",
+            [&trash],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(visible, 2, "both messages stay recoverable in Trash");
 }

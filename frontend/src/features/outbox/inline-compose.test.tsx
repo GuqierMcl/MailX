@@ -17,7 +17,7 @@ vi.mock('@/features/composer/mail-body-editor', () => ({
 }))
 
 const account = exampleAccount()
-const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 2, archivedCount: 0, archivedUnreadCount: 0 }
+const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 2, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 function mail(id: string, subject: string): EmailSummary {
   return {
     senderGroup: null,

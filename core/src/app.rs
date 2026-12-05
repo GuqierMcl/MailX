@@ -541,6 +541,29 @@ impl MailxCore {
         self.accounts()?.mail_folders(account_id)
     }
 
+    /// Creates a folder in the local container, which is created on demand.
+    pub fn create_local_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        self.accounts()?.create_local_folder(name, parent_id)
+    }
+
+    /// Renames a user-created local folder.
+    pub fn rename_local_folder(&self, folder_id: &str, name: &str) -> Result<Folder, AppError> {
+        self.accounts()?.rename_local_folder(folder_id, name)
+    }
+
+    /// Deletes a local folder after moving its mail into the container's
+    /// Trash; only emptying Trash deletes it for good.
+    pub fn delete_local_folder(
+        &self,
+        folder_id: &str,
+    ) -> Result<crate::mail::LocalFolderDeletion, AppError> {
+        self.accounts()?.delete_local_folder(folder_id)
+    }
+
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {
         self.accounts()?.list_emails(query)
     }

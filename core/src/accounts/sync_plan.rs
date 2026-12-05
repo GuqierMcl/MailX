@@ -7,7 +7,7 @@ use super::types::{Account, ConnectionConfig, CredentialTrust, RouteConfig};
 use super::{AccountService, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
-use crate::mail::Folder;
+use crate::mail::{Folder, LocalFolderDeletion};
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
 use crate::smtp::{SmtpLogin, SmtpPlan};
@@ -299,6 +299,35 @@ impl AccountService {
         super::validate_uuid(account_id, "accountId")?;
         self.storage.load(account_id)?;
         self.storage.mail_folders(account_id)
+    }
+
+    /// Creates a folder in the local container (and the container itself on
+    /// first use). `parent_id` nests it under another local folder.
+    pub fn create_local_folder(
+        &mut self,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<Folder, AppError> {
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage.create_local_folder(name, parent_id)
+    }
+
+    /// Renames a user-created local folder. The structural Trash is refused.
+    pub fn rename_local_folder(&mut self, folder_id: &str, name: &str) -> Result<Folder, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.rename_local_folder(folder_id, name)
+    }
+
+    /// Deletes a local folder after moving its mail into the container's
+    /// Trash. Nothing is permanently deleted until Trash is emptied.
+    pub fn delete_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<LocalFolderDeletion, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.delete_local_folder(folder_id)
     }
 
     /// The cached folders of every account, read from local data only.

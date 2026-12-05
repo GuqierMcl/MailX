@@ -12,7 +12,7 @@ import { Workbench } from './workbench'
 const account = exampleAccount({ emailAddress: 'Work@Example.com' })
 const inbox: Folder = {
   id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox',
-  selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+  selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
 }
 
 function email(id: string, hour: number, overrides: Partial<EmailSummary> = {}): EmailSummary {
@@ -206,7 +206,7 @@ describe('conversation reader', () => {
     const client = setup(thread, thread[2])
     const trash: Folder = {
       id: 'trash', accountId: account.id, parentId: null, name: 'Trash', role: 'trash',
-      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
     }
     client.listFolders.mockResolvedValue([inbox, trash])
     client.deleteEmails.mockResolvedValue({ batchId: 'b1', skippedIds: [], permanent: false, undoUntil: new Date(Date.now() + 5000).toISOString() })
@@ -339,7 +339,7 @@ describe('conversation reader', () => {
     thread[2] = { ...thread[2], isRead: true }
     const trash: Folder = {
       id: 'trash', accountId: account.id, parentId: null, name: 'Trash', role: 'trash',
-      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
     }
     const client = setup(thread, thread[2])
     client.listFolders.mockResolvedValue([inbox, trash])

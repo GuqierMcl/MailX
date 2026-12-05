@@ -7,7 +7,7 @@ const account = exampleAccount()
 /** Old enough that a retryable failure is past the quiet window. */
 const OLD = '2026-10-18T08:00:00.000Z'
 const network = { code: 'network' as const, message: '无法连接到邮件服务器。', detail: null, willRetry: true }
-const sent: Folder = { id: 'sent', accountId: account.id, name: 'Sent', role: 'sent', parentId: null, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 }
+const sent: Folder = { id: 'sent', accountId: account.id, name: 'Sent', role: 'sent', parentId: null, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 
 describe('folder sync state snapshots', () => {
   it('rejects another source and snapshots from older tasks or sequences', () => {

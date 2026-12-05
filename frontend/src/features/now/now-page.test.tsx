@@ -30,7 +30,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
 }
 
 function inbox(unreadCount: number): Folder {
-  return { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount, totalCount: unreadCount + 2, archivedCount: 0, archivedUnreadCount: 0 }
+  return { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount, totalCount: unreadCount + 2, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 }
 
 function page(items: EmailSummary[]): EmailPage {

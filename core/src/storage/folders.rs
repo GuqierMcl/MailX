@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Storage, encode};
 use crate::error::AppError;
-use crate::mail::{Folder, FolderRole};
+use crate::mail::{Folder, FolderOrigin, FolderRole};
 use crate::sync::folders::FolderRecord;
 
 fn role_text(role: FolderRole) -> &'static str {
@@ -167,7 +167,8 @@ impl Storage {
              (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'
                 AND m.remote_state = 'present' AND {archived} {live}),
              (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'
-                AND m.remote_state = 'present' AND m.is_read = 0 AND {archived} {live})
+                AND m.remote_state = 'present' AND m.is_read = 0 AND {archived} {live}),
+             f.origin
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              WHERE f.account_id = ?1"
                 .replace("{archived}", super::messages::archived_sql!())
@@ -193,6 +194,8 @@ impl Storage {
                     counts_known: row.get(7)?,
                     archived_count: row.get(8)?,
                     archived_unread_count: archived_unread,
+                    origin: FolderOrigin::from_db_str(&row.get::<_, String>(10)?)
+                        .unwrap_or(FolderOrigin::Remote),
                 })
             })?
             .collect::<Result<_, _>>()?;

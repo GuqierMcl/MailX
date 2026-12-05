@@ -250,7 +250,13 @@ export type DraftConnectionVerification = { verificationId: string, imap: Protoc
 
 export type FolderRole = "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | "other";
 
+export type FolderOrigin = "remote" | "local";
+
 export type Folder = { id: string, accountId: string, parentId: string | null, name: string, role: FolderRole,
+/**
+ * `remote` for server folders; `local` for the local container.
+ */
+origin: FolderOrigin,
 /**
  * `false` for IMAP `\Noselect` containers that only group child folders.
  */
@@ -996,6 +1002,12 @@ permanent: boolean,
  * otherwise.
  */
 skippedIds: Array<string>, };
+
+export type LocalFolderDeletion = { folderId: string,
+/**
+ * Present messages moved into Trash (their ids and bodies are unchanged).
+ */
+movedMessages: number, trashFolderId: string, };
 
 export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
 

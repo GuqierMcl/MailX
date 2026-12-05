@@ -3,9 +3,9 @@ use mailx_core::{
     ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
     CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
     DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, MailOverview, MailOverviewQuery, RemoveAccountRequest,
-    SettingsPatch, SettingsSnapshot, SystemFont, UpdateConnectionRequest, UpdateProfileRequest,
-    VerifyAccountConnection, VerifyDraftConnection,
+    EwsSettingsDiscovery, Folder, LocalFolderDeletion, MailOverview, MailOverviewQuery,
+    RemoveAccountRequest, SettingsPatch, SettingsSnapshot, SystemFont, UpdateConnectionRequest,
+    UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
@@ -512,6 +512,81 @@ pub(crate) async fn folders_list(
         Ok(args) => {
             state
                 .run(move |core| core.mail_folders(&args.account_id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateLocalFolderArgs {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_create_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Folder>, ()> {
+    let args = authorize(&window, "folders_create_local")
+        .and_then(|_| parse::<CreateLocalFolderArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.create_local_folder(&args.name, args.parent_id.as_deref()))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameLocalFolderArgs {
+    folder_id: String,
+    name: String,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_rename_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Folder>, ()> {
+    let args = authorize(&window, "folders_rename_local")
+        .and_then(|_| parse::<RenameLocalFolderArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.rename_local_folder(&args.folder_id, &args.name))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FolderIdArgs {
+    folder_id: String,
+}
+
+#[tauri::command]
+pub(crate) async fn folders_delete_local(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<LocalFolderDeletion>, ()> {
+    let args = authorize(&window, "folders_delete_local")
+        .and_then(|_| parse::<FolderIdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.delete_local_folder(&args.folder_id))
                 .await
         }
         Err(error) => Err(error),

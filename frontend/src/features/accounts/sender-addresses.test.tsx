@@ -125,7 +125,7 @@ describe('sending addresses', () => {
     const client = setup(identity.isPrimary ? [initial] : [primary, initial])
     const folder: Folder = {
       id: 'archive', accountId: account.id, parentId: null, name: 'Filed', role: 'archive',
-      selectable: true, countsKnown: false, totalCount: 0, unreadCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      selectable: true, countsKnown: false, totalCount: 0, unreadCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
     }
     client.listFolders.mockResolvedValue([
       folder, { ...folder, id: 'other', accountId: 'another-account', name: 'Private' },
