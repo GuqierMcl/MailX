@@ -166,7 +166,7 @@ impl Runs {
                 snapshot.pending = Some(PendingConfirmation {
                     request_id: request_id.clone(),
                     call_id: call_id.clone(),
-                    request: request.clone(),
+                    request: (**request).clone(),
                 });
             }
             AssistantEventKind::Finished { reason } => snapshot.finished_reason = Some(*reason),
@@ -454,7 +454,7 @@ impl Runs {
             AssistantEventKind::Confirm {
                 request_id: request_id.clone(),
                 call_id: call_id.to_owned(),
-                request,
+                request: Box::new(request),
             },
         );
         Some((request_id, receiver))

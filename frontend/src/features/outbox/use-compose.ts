@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, ComposeOpenMode, DraftKind, OutboxChanged } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
+import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
@@ -165,6 +166,13 @@ export function useComposeEvents(
         // Just queued: say when it goes out, with a way back.
         void client.getOutbox(change.outboxId).then((item) => {
           if (!alive || item.state !== 'queued') return
+          if (new Date(item.updatedAt).getTime() > new Date(item.firstQueuedAt).getTime()) return
+          if (item.scheduledAt !== null) {
+            toast.success(t('composer:toast.scheduled', { date: formatFullTime(item.scheduledAt) }), {
+              action: { label: t('composer:action.view'), onClick: () => open.current(item.id) },
+            })
+            return
+          }
           // No undo window (the default) means nothing to announce beyond "正在发送".
           if (new Date(item.notBefore).getTime() - new Date(item.firstQueuedAt).getTime() < 1000) return
           const seconds = Math.ceil((new Date(item.notBefore).getTime() - Date.now()) / 1000)

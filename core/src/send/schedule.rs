@@ -48,7 +48,7 @@ pub(crate) fn transition(
 ) -> Transition {
     match outcome {
         SmtpOutcome::Transient(failure) => {
-            if now - first_queued_at > RETRY_WINDOW {
+            if attempts >= 2 && now - first_queued_at > RETRY_WINDOW {
                 let mut error = pre_data(&failure);
                 error.text = Some(error.text.unwrap_or_else(|| error.reason.clone()));
                 error.reason = "retryExhausted".to_owned();

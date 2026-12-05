@@ -28,7 +28,7 @@ const summary = (d: Draft): DraftSummary => ({ id: d.id, accountId: d.accountId,
 function item(overrides: Partial<OutboxItem> = {}): OutboxItem {
   return {
     id: 'out-1', draftId: 'draft-1', accountId: account.id, senderEmailAddress: account.emailAddress, messageId: '<m@x>', subject: '外发邮件', recipients: ['li@example.org'], recipientCount: 1,
-    state: 'queued', notBefore: '2026-10-23T12:00:10.000Z', dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: '2026-10-23T12:00:00.000Z',
+    state: 'queued', notBefore: '2026-10-23T12:00:10.000Z', scheduledAt: null, dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: '2026-10-23T12:00:00.000Z',
     error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null, resolution: null, supersededBy: null, createdAt: '2026-10-23T12:00:00.000Z', updatedAt: '2026-10-23T12:00:00.000Z', ...overrides,
   }
 }
@@ -451,5 +451,85 @@ describe('send toasts and notifications', () => {
     await act(async () => listeners.open({ accountId: account.id, emailId: null, outboxId: 'out-9' }))
     expect(await screen.findByRole('heading', { level: 2, name: '通知里的邮件' })).toBeInTheDocument()
     expect(rows('发件箱列表')[0]).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('queued scheduled item shows scheduled toast with 查看 instead of undo countdown', async () => {
+    const { client, listeners, outbox } = setup()
+    await screen.findByRole('list', { name: '邮件列表' })
+    const scheduledTime = new Date(Date.now() + 2 * 3_600_000).toISOString()
+    const scheduled = item({ id: 'out-sched', scheduledAt: scheduledTime, notBefore: scheduledTime })
+    outbox.current = [scheduled]
+    client.getOutbox.mockResolvedValue(scheduled)
+    await act(async () => listeners.outbox({ accountId: account.id, outboxId: 'out-sched', draftId: 'draft-1', state: 'queued', attempts: 0, nextAttemptAt: null, errorReason: null }))
+    expect((await screen.findAllByText(/已安排在 .+ 发送/)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+    await userEvent.click((await screen.findAllByRole('button', { name: '查看', hidden: true }))[0])
+    expect(await screen.findByRole('heading', { name: '发件箱' })).toBeInTheDocument()
+  })
+})
+
+describe('scheduled send in outbox', () => {
+  const scheduledTime = '2026-12-20T09:00:00.000Z'
+  const scheduledItem = (overrides: Partial<OutboxItem> = {}) => item({
+    id: 'out-sched',
+    subject: '定时周报',
+    scheduledAt: scheduledTime,
+    notBefore: scheduledTime,
+    ...overrides,
+  })
+
+  it('keeps Outbox visible, displays scheduled label in list, and renders icon buttons for edit, cancel, send now, and delete', async () => {
+    const { client, outbox } = setup({ outbox: [scheduledItem()] })
+    const outboxNav = await screen.findByRole('button', { name: '发件箱' })
+    await userEvent.click(outboxNav)
+    const list = await screen.findByRole('list', { name: '发件箱列表' })
+    expect(list).toHaveTextContent(/定时 · /)
+    await userEvent.click(rows('发件箱列表')[0])
+
+    expect(await screen.findByText(/将在 .+ 自动发出/)).toBeInTheDocument()
+
+    // Send now
+    client.sendOutboxNow.mockResolvedValue(scheduledItem({ scheduledAt: null }))
+    await userEvent.click(screen.getByRole('button', { name: '立即发送' }))
+    await waitFor(() => expect(client.sendOutboxNow).toHaveBeenCalledWith('out-sched'))
+
+    // Cancel schedule (moves back to drafts without opening composer)
+    client.cancelOutbox.mockResolvedValue(scheduledItem({ state: 'canceled' }))
+    await userEvent.click(screen.getByRole('button', { name: '取消定时' }))
+    await waitFor(() => expect(client.cancelOutbox).toHaveBeenCalledWith('out-sched'))
+    expect(client.openComposer).not.toHaveBeenCalled()
+    expect((await screen.findAllByText('已取消定时发送，邮件已移回草稿')).length).toBeGreaterThan(0)
+
+    // Re-edit (cancels outbox and opens composer)
+    await userEvent.click(screen.getByRole('button', { name: '重新编辑' }))
+    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1', false))
+
+    // Delete with confirmation
+    client.deleteOutbox.mockImplementation(async () => { outbox.current = [] })
+    await userEvent.click(screen.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('定时发送会被取消，邮件和它的草稿都会从这台电脑上删除')
+    expect(client.deleteOutbox).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteOutbox).toHaveBeenCalledWith('out-sched'))
+    expect(await screen.findByRole('heading', { name: '全部收件箱' })).toBeInTheDocument()
+  })
+
+  it('hides 立即发送 and shows 立即重试 when a scheduled item enters retry backoff', async () => {
+    const { client } = setup({
+      outbox: [scheduledItem({
+        attempts: 1,
+        nextAttemptAt: '2026-12-20T09:05:00.000Z',
+        error: { reason: 'connect', smtpCode: null, text: null, rejected: [] },
+      })],
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '发件箱' }))
+    await screen.findByRole('list', { name: '发件箱列表' })
+    await userEvent.click(rows('发件箱列表')[0])
+
+    expect(screen.queryByRole('button', { name: '立即发送' })).not.toBeInTheDocument()
+    client.retryOutboxNow.mockResolvedValue(scheduledItem())
+    await userEvent.click(screen.getByRole('button', { name: '立即重试' }))
+    await waitFor(() => expect(client.retryOutboxNow).toHaveBeenCalledWith('out-sched'))
   })
 })

@@ -145,8 +145,10 @@ pub struct OutboxItem {
     #[ts(type = "number")]
     pub recipient_count: u32,
     pub state: OutboxState,
-    /// Earliest time of the first attempt (end of the undo window).
+    /// Earliest time of the first attempt (end of the undo window or scheduled time).
     pub not_before: String,
+    /// Explicit scheduled send timestamp when the user or agent scheduled this message.
+    pub scheduled_at: Option<String>,
     pub data_started_at: Option<String>,
     /// Attempts started so far.
     #[ts(type = "number")]
@@ -178,6 +180,10 @@ pub struct QueueSendRequest {
     #[ts(type = "number")]
     pub expected_revision: u32,
     pub client_mutation_id: String,
+    /// Optional RFC 3339 future timestamp for scheduled sending.
+    #[serde(default)]
+    #[ts(optional)]
+    pub scheduled_at: Option<String>,
 }
 
 /// Settles an `unknown` item. `resend` queues a new attempt with the same

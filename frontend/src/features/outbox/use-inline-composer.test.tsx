@@ -21,6 +21,7 @@ function controller(overrides: Partial<ComposerController> = {}): ComposerContro
     discard: vi.fn(async () => undefined),
     isReadOnly: () => false,
     isLoaded: () => true,
+    getScheduledAt: () => null,
     ...overrides,
   }
 }
@@ -161,5 +162,14 @@ describe('the inline draft reported to the host', () => {
     act(() => hook.result.current.show(DRAFT, false))
     hook.unmount()
     expect(reported()).toEqual([null, DRAFT, null, DRAFT, null])
+  })
+
+  it('popOut forwards an unconfirmed scheduledAt to the standalone composer window', async () => {
+    const { hook, client } = setup()
+    const scheduled = '2026-12-20T09:00:00.000Z'
+    act(() => hook.result.current.show(DRAFT, true))
+    hook.result.current.controllerRef.current = controller({ isEmpty: () => false, getScheduledAt: () => scheduled })
+    await act(() => hook.result.current.popOut())
+    expect(client.openComposer).toHaveBeenCalledWith(DRAFT, true, scheduled)
   })
 })

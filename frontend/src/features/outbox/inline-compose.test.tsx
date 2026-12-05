@@ -332,7 +332,7 @@ describe('sending and keys', () => {
     const listener = client.onOutbox.mock.calls.at(-1)![0]
     const now = Date.now()
     const queued: OutboxItem = { id: 'out-1', draftId: SAVED_ID, accountId: account.id, senderEmailAddress: account.emailAddress, messageId: '<m@x>', subject: '草稿主题', recipients: ['li@example.org'], recipientCount: 1,
-      state: 'queued', notBefore: new Date(now + 10_000).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: new Date(now).toISOString(),
+      state: 'queued', notBefore: new Date(now + 10_000).toISOString(), scheduledAt: null, dataStartedAt: null, attempts: 0, nextAttemptAt: null, firstQueuedAt: new Date(now).toISOString(),
       error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null, resolution: null, supersededBy: null, createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() }
     client.getOutbox.mockResolvedValue(queued)
     client.cancelOutbox.mockResolvedValue({ ...queued, state: 'canceled' })

@@ -151,6 +151,7 @@
         "subject": "主题",
         "body": "正文",
         "attachments": "附件",
+        "scheduledAt": "定时发送",
         "emails": "邮件",
         "draft": "草稿",
         "change": "变更"

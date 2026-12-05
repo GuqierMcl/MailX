@@ -107,7 +107,7 @@ export type MockClientOptions = {
   /** Time from the end of the undo window to `sending`, and from `sending` to `accepted`. Default 600 ms each. */
   sendStepMs?: number
   /** Browser preview only: called when the main window "opens" a composer, e.g. to open a tab for it. */
-  onOpenComposer?: (draft: Draft, fresh: boolean) => void
+  onOpenComposer?: (draft: Draft, fresh: boolean, scheduledAt?: string | null) => void
   /**
    * Browser preview only: a composer tab starts with an empty mock, so it asks here for the draft
    * its URL names. Return `null` and the mock makes a blank draft with that id.
@@ -1660,7 +1660,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return clone(draft)
     },
     async listDrafts(accountId = null) {
-      return [...drafts.values()].filter((d) => !accountId || d.accountId === accountId)
+      return [...drafts.values()].filter((d) => (!accountId || d.accountId === accountId) && !lockedDrafts.has(d.id))
         .filter((d) => d.to.length + d.cc.length + d.bcc.length > 0 || d.attachments.some((a) => !a.inline && !a.fromTemplate) || ((d.subject.trim() !== '' || d.bodyText.trim() !== '' || templateFiles(d) > 0) && !(d.kind === 'new' && draftIsUntouched(d.subject, d.bodyHtml, d.untouchedFingerprint, templateFiles(d)))))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).map(summary)
     },
@@ -2019,12 +2019,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async attachmentPolicy() { return { maxTotalBytes: MOCK_ATTACHMENT_LIMIT, maxCount: 20, serverLimitMb: 10 } },
     onFilesDropped: () => () => undefined,
-    async queueSend({ draftId, expectedRevision, clientMutationId }) {
+    async queueSend({ draftId, expectedRevision, clientMutationId, scheduledAt }) {
       const draft = requireDraft(draftId)
       const again = outbox.byMutation(clientMutationId)
       if (again) return clone(again)
       if (lockedDrafts.has(draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       if (draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
+      if (scheduledAt != null) {
+        const ts = Date.parse(scheduledAt)
+        if (Number.isNaN(ts) || ts <= Date.now()) {
+          throw new MailxClientError({ code: 'validation', message: '定时发送时间必须在当前时间之后。', field: 'scheduledAt' })
+        }
+      }
       if (draft.attachments.reduce((sum, a) => sum + a.size, 0) > MOCK_ATTACHMENT_LIMIT) throw new MailxClientError({ code: 'attachmentTooLarge', message: '附件总大小超过 20 MB。', field: null })
       if (draft.attachments.length > 20) throw new MailxClientError({ code: 'tooManyAttachments', message: '附件最多 20 个。', field: null })
       const recipients = [...new Map([...draft.to, ...draft.cc, ...draft.bcc].map((entry) => [entry.address.toLowerCase(), entry])).values()]
@@ -2041,6 +2047,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         recipients: recipients.slice(0, 3).map((r) => r.address), recipientCount: recipients.length,
         copyFolder: writeCopy ? sender.sentFolder ?? defaultSentFolder(draft.accountId) : undefined,
         undoMs: settings.settings.compose.undoSendSeconds * 1000,
+        scheduledAt: scheduledAt ?? null,
         simulate: simulatedOutcome(recipients.map((r) => r.address)),
       }))
     },
@@ -2057,6 +2064,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       outbox.dropDead(draft.id)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
     },
+    async deleteOutbox(id) {
+      const item = outbox.require(id)
+      if (item.state === 'sending') throw new MailxClientError({ code: 'alreadySending', message: '已经开始发送，无法删除。', field: null })
+      if (item.state === 'queued') {
+        outbox.cancelSilent(id)
+        if (item.draftId) lockedDrafts.delete(item.draftId)
+      } else if (item.state !== 'failed') throw new MailxClientError({ code: 'conflict', message: '当前状态不能删除。', field: null })
+      if (item.draftId && lockedDrafts.has(item.draftId)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
+      const draft = item.draftId ? drafts.get(item.draftId) : undefined
+      if (!draft) { outbox.remove(id); return }
+      drafts.delete(draft.id)
+      outbox.dropDead(draft.id)
+      announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })
+    },
+    async sendOutboxNow(id) { return clone(outbox.sendNow(id)) },
     async removeLocalCopy(emailId) {
       const index = emails.findIndex((row) => row.summary.id === emailId)
       if (index < 0) throw notFound()
@@ -2067,9 +2089,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async retryOutboxNow(id) { return clone(outbox.retryNow(id)) },
     async retrySentCopy(id) { return clone(outbox.retryCopy(id)) },
     async resolveUnknown(request) { return clone(outbox.resolve(request.id, request.resolution)) },
-    async openComposer(draftId, fresh = false) {
+    async openComposer(draftId, fresh = false, scheduledAt = null) {
       const draft = clone(requireDraft(draftId))
-      options.onOpenComposer?.(draft, fresh)
+      options.onOpenComposer?.(draft, fresh, scheduledAt)
     },
     // The preview's composer tabs cannot be brought forward, so none counts as open.
     async focusComposer() { return false },
@@ -3110,6 +3132,7 @@ type QueueInput = {
   recipients: string[]
   recipientCount: number
   undoMs: number
+  scheduledAt?: string | null
   simulate?: Simulated
   /** Omitted when no IMAP write is needed; null when the Sent folder was missing. */
   copyFolder?: string | null
@@ -3147,10 +3170,12 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
     queue(input: QueueInput) {
       const now = new Date()
       const id = crypto.randomUUID()
+      const scheduledAt = input.scheduledAt ? new Date(input.scheduledAt).toISOString() : null
+      const delayMs = scheduledAt ? Math.max(0, Date.parse(scheduledAt) - now.getTime()) : input.undoMs
       const item: OutboxItem = {
         id, draftId: input.draftId, accountId: input.accountId, senderEmailAddress: input.senderEmailAddress, messageId: `<mock-${id}@mock.invalid>`, subject: input.subject,
         recipients: input.recipients, recipientCount: input.recipientCount, state: 'queued',
-        notBefore: new Date(now.getTime() + input.undoMs).toISOString(), dataStartedAt: null, attempts: 0, nextAttemptAt: null,
+        notBefore: scheduledAt ?? new Date(now.getTime() + input.undoMs).toISOString(), scheduledAt, dataStartedAt: null, attempts: 0, nextAttemptAt: null,
         firstQueuedAt: now.toISOString(), error: null, acceptedAt: null, serverReply: null, serverCopyMessageId: null, copyStatus: 'notNeeded', copyError: null,
         resolution: null, supersededBy: null, createdAt: now.toISOString(), updatedAt: now.toISOString(),
       }
@@ -3164,7 +3189,9 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       plans.set(id, input.simulate ?? { kind: 'accept' })
       byMutation.set(input.clientMutationId, id)
       announce(item)
-      timers.set(id, setTimeout(() => begin(id), input.undoMs + stepMs))
+      // Cap browser setTimeout delay so long schedules don't overflow 32-bit timer limits in preview mode.
+      const MAX_TIMEOUT = 2_147_483_000
+      timers.set(id, setTimeout(() => begin(id), Math.min(delayMs + stepMs, MAX_TIMEOUT)))
       return item
     },
     list(accountId: string | null, includeAll: boolean) {
@@ -3182,6 +3209,14 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       set(item, 'canceled')
       api.onCanceled?.(item)
       return item
+    },
+    cancelSilent(id: string) {
+      const item = api.require(id)
+      clearTimeout(timers.get(id))
+      timers.delete(id)
+      item.state = 'canceled'
+      item.nextAttemptAt = null
+      item.updatedAt = new Date().toISOString()
     },
     /** A draft's failed and canceled items go with the draft, as in the core. */
     dropDead(draftId: string) {
@@ -3202,6 +3237,20 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       if (item.state !== 'queued' || !item.nextAttemptAt) throw new MailxClientError({ code: 'conflict', message: '当前状态不能重试。', field: null })
       clearTimeout(timers.get(id))
       begin(id)
+      return item
+    },
+    sendNow(id: string) {
+      const item = api.require(id)
+      if (item.state === 'sending') throw new MailxClientError({ code: 'alreadySending', message: '已经开始发送。', field: null })
+      if (item.state !== 'queued') throw new MailxClientError({ code: 'conflict', message: '当前状态不能立即发送。', field: null })
+      clearTimeout(timers.get(id))
+      const now = new Date().toISOString()
+      item.notBefore = now
+      item.scheduledAt = null
+      item.nextAttemptAt = null
+      item.updatedAt = now
+      announce(item)
+      timers.set(id, setTimeout(() => begin(id), stepMs))
       return item
     },
     retryCopy(id: string) {

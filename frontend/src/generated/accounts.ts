@@ -1478,9 +1478,13 @@ messageId: string, subject: string,
  */
 recipients: Array<string>, recipientCount: number, state: OutboxState,
 /**
- * Earliest time of the first attempt (end of the undo window).
+ * Earliest time of the first attempt (end of the undo window or scheduled time).
  */
-notBefore: string, dataStartedAt: string | null,
+notBefore: string,
+/**
+ * Explicit scheduled send timestamp when the user or agent scheduled this message.
+ */
+scheduledAt: string | null, dataStartedAt: string | null,
 /**
  * Attempts started so far.
  */
@@ -1502,7 +1506,11 @@ resolution: OutboxResolution | null,
  */
 supersededBy: string | null, createdAt: string, updatedAt: string, };
 
-export type QueueSendRequest = { draftId: string, expectedRevision: number, clientMutationId: string, };
+export type QueueSendRequest = { draftId: string, expectedRevision: number, clientMutationId: string,
+/**
+ * Optional RFC 3339 future timestamp for scheduled sending.
+ */
+scheduledAt?: string, };
 
 export type ResolveUnknownRequest = { id: string, resolution: UnknownResolution, clientMutationId: string, };
 
@@ -1952,7 +1960,7 @@ export type ConfirmationDetails = { "type": "send", accountName: string, account
 /**
  * The first characters of the plain-text body.
  */
-bodyPreview: string, attachments: Array<ConfirmAttachment>, warnings: Array<ConfirmWarning>, } | { "type": "outbox", retry: boolean, senderAddress: string, subject: string,
+bodyPreview: string, attachments: Array<ConfirmAttachment>, warnings: Array<ConfirmWarning>, scheduledAt?: string, } | { "type": "outbox", retry: boolean, senderAddress: string, subject: string,
 /**
  * The first few recipients; `recipientCount` counts all.
  */

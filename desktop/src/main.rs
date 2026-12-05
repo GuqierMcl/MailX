@@ -543,6 +543,8 @@ fn main() {
             compose::outbox_get,
             compose::outbox_cancel,
             compose::outbox_delete_failed,
+            compose::outbox_delete,
+            compose::outbox_send_now,
             compose::outbox_retry_now,
             compose::outbox_retry_sent_copy,
             compose::outbox_resolve_unknown,

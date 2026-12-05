@@ -15,7 +15,7 @@ use crate::{
     send::types::*,
     smtp::{
         attachment::{AttachmentData, InlineImageData},
-        message::{BuiltMessage, OutgoingMessage, build, local_now, new_message_id},
+        message::{BuiltMessage, OutgoingMessage, build, local_at, new_message_id},
     },
     storage::{
         attachments::AttachmentFile,
@@ -72,11 +72,52 @@ fn uses_account_server(
     })
 }
 
-fn canonical(request: &QueueSendRequest) -> Result<String, AppError> {
-    serde_json::to_string(&serde_json::json!({
-        "op": "queueSend", "draftId": request.draft_id, "revision": request.expected_revision,
-    }))
-    .map_err(|_| AppError::new(ErrorCode::Internal))
+/// Maximum distance into the future a scheduled send may be placed.
+const MAX_SCHEDULE_DAYS: i64 = 366;
+
+pub(crate) fn parse_scheduled_at(value: Option<&str>) -> Result<Option<DateTime<Utc>>, AppError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(AppError::validation("scheduledAt"));
+    }
+    let parsed = DateTime::parse_from_rfc3339(trimmed)
+        .map_err(|_| AppError::validation("scheduledAt"))?
+        .with_timezone(&Utc);
+    Ok(Some(parsed))
+}
+
+/// Validates a non-empty `scheduledAt` timestamp is strictly in the future and
+/// within `MAX_SCHEDULE_DAYS` of `now`, returning its canonical UTC RFC 3339 form.
+pub(crate) fn validate_scheduled_at(raw: &str, now: DateTime<Utc>) -> Result<String, AppError> {
+    let parsed =
+        parse_scheduled_at(Some(raw))?.ok_or_else(|| AppError::validation("scheduledAt"))?;
+    if parsed <= now || parsed > now + chrono::Duration::days(MAX_SCHEDULE_DAYS) {
+        return Err(AppError::validation("scheduledAt"));
+    }
+    Ok(crate::send::clock::stamp(parsed))
+}
+
+fn canonical(
+    request: &QueueSendRequest,
+    scheduled_at: Option<DateTime<Utc>>,
+) -> Result<String, AppError> {
+    let value = match scheduled_at {
+        Some(at) => serde_json::json!({
+            "op": "queueSend",
+            "draftId": request.draft_id,
+            "revision": request.expected_revision,
+            "scheduledAt": crate::send::clock::stamp(at),
+        }),
+        None => serde_json::json!({
+            "op": "queueSend",
+            "draftId": request.draft_id,
+            "revision": request.expected_revision,
+        }),
+    };
+    serde_json::to_string(&value).map_err(|_| AppError::new(ErrorCode::Internal))
 }
 
 fn require_account(allowed: Option<&[String]>, account_id: &str) -> Result<(), AppError> {
@@ -103,6 +144,8 @@ pub(crate) struct SendBuild {
     canonical: String,
     files: Vec<AttachmentFile>,
     blobs: BlobStore,
+    scheduled_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
 }
 
 /// Phase two: the MIME bytes, already written to the blob store.
@@ -163,7 +206,7 @@ impl SendBuild {
             reply_to: self.sender.reply_to.as_deref(),
             draft: &draft,
             message_id: &self.message_id,
-            date: local_now(),
+            date: local_at(self.scheduled_at.unwrap_or(self.now)),
             attachments: &attachments,
             inline_images: &inline_images,
         })?;
@@ -204,7 +247,7 @@ impl AccountService {
         undo_send_seconds: u32,
         now: DateTime<Utc>,
     ) -> Result<(OutboxItem, Option<DraftChanged>), AppError> {
-        match self.prepare_send(request, undo_send_seconds)? {
+        match self.prepare_send_scoped(request, undo_send_seconds, now, None)? {
             SendPlan::Replay(item) => Ok((*item, None)),
             SendPlan::Build(build) => {
                 let frozen = build.freeze()?;
@@ -221,6 +264,7 @@ impl AccountService {
     ) -> Result<Option<OutboxItem>, AppError> {
         validate_uuid(&request.draft_id, "draftId")?;
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
+        let scheduled_at = parse_scheduled_at(request.scheduled_at.as_deref())?;
         let Some((item, saved)) = self
             .storage
             .outbox_by_mutation(&request.client_mutation_id)?
@@ -228,7 +272,7 @@ impl AccountService {
             return Ok(None);
         };
         require_account(allowed_accounts, &item.account_id)?;
-        if saved != canonical(request)? {
+        if saved != canonical(request, scheduled_at)? {
             return Err(AppError::new(ErrorCode::IdempotencyConflict));
         }
         Ok(Some(item))
@@ -241,22 +285,29 @@ impl AccountService {
         request: &QueueSendRequest,
         undo_send_seconds: u32,
     ) -> Result<SendPlan, AppError> {
-        self.prepare_send_scoped(request, undo_send_seconds, None)
+        self.prepare_send_scoped(request, undo_send_seconds, Utc::now(), None)
     }
 
     pub(crate) fn prepare_send_scoped(
         &self,
         request: &QueueSendRequest,
         undo_send_seconds: u32,
+        now: DateTime<Utc>,
         allowed_accounts: Option<&[String]>,
     ) -> Result<SendPlan, AppError> {
         if !UNDO_CHOICES.contains(&undo_send_seconds) {
             return Err(AppError::validation("undoSendSeconds"));
         }
+        let scheduled_at = parse_scheduled_at(request.scheduled_at.as_deref())?;
         if let Some(item) = self.replay_send_scoped(request, allowed_accounts)? {
             return Ok(SendPlan::Replay(Box::new(item)));
         }
-        let canonical = canonical(request)?;
+        if let Some(at) = scheduled_at
+            && (at <= now || at > now + chrono::Duration::days(MAX_SCHEDULE_DAYS))
+        {
+            return Err(AppError::validation("scheduledAt"));
+        }
+        let canonical = canonical(request, scheduled_at)?;
         let draft = self.storage.get_draft(&request.draft_id)?;
         require_account(allowed_accounts, &draft.account_id)?;
         if draft.revision != request.expected_revision {
@@ -301,6 +352,8 @@ impl AccountService {
             canonical,
             files,
             blobs: self.storage.blobs.clone(),
+            scheduled_at,
+            now,
         })))
     }
 
@@ -358,7 +411,10 @@ impl AccountService {
             recipients_preview: &recipients_preview,
             preview: &preview,
             attachment_count,
-            not_before: now + chrono::Duration::seconds(i64::from(undo_send_seconds)),
+            not_before: build
+                .scheduled_at
+                .unwrap_or_else(|| now + chrono::Duration::seconds(i64::from(undo_send_seconds))),
+            scheduled_at: build.scheduled_at,
             now,
         })?;
         let locked = DraftChanged {
@@ -408,6 +464,44 @@ impl AccountService {
     pub(crate) fn outbox_delete_failed(&self, id: &str) -> Result<Option<DraftChanged>, AppError> {
         validate_uuid(id, "outboxId")?;
         self.storage.delete_failed(id)
+    }
+
+    /// Deletes an unsent (`queued` or `failed`) item and the draft behind it.
+    pub(crate) fn outbox_delete(
+        &self,
+        id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Option<DraftChanged>, Option<String>), AppError> {
+        validate_uuid(id, "outboxId")?;
+        self.storage.delete_unsent(id, now)
+    }
+
+    pub(crate) fn outbox_send_now_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<(OutboxItem, Option<(StoredBlob, BlobStore)>), AppError> {
+        validate_uuid(id, "outboxId")?;
+        self.storage.send_now_snapshot(id)
+    }
+
+    pub(crate) fn outbox_commit_send_now(
+        &self,
+        id: &str,
+        new_snapshot: Option<&StoredBlob>,
+        now: DateTime<Utc>,
+    ) -> Result<OutboxItem, AppError> {
+        validate_uuid(id, "outboxId")?;
+        self.storage.commit_send_now(id, new_snapshot, now)
+    }
+
+    pub(crate) fn refresh_sending_snapshot(
+        &self,
+        id: &str,
+        new_snapshot: &StoredBlob,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        validate_uuid(id, "outboxId")?;
+        self.storage.refresh_sending_snapshot(id, new_snapshot, now)
     }
 
     /// Removes a local Sent copy; `email_id` is its `local-sent:` id.
@@ -545,6 +639,8 @@ impl AccountService {
             .iter()
             .filter(|item| {
                 item.state == OutboxState::Queued
+                    && crate::send::clock::parse_stamp(&item.not_before)
+                        .is_none_or(|not_before| not_before <= now)
                     && uses_account_server(&identities, &overrides, &item.sender_email_address)
             })
             .map(|item| &item.id)
@@ -559,6 +655,8 @@ impl AccountService {
             .into_iter()
             .filter(|item| {
                 item.state == OutboxState::Queued
+                    && crate::send::clock::parse_stamp(&item.not_before)
+                        .is_none_or(|not_before| not_before <= now)
                     && uses_account_server(&identities, &overrides, &item.sender_email_address)
             })
             .map(|item| Changed { item, draft: None })
@@ -821,6 +919,7 @@ mod tests {
             draft_id: draft.id.clone(),
             expected_revision: draft.revision,
             client_mutation_id: id(),
+            scheduled_at: None,
         }
     }
 
