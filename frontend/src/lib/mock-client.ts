@@ -141,6 +141,34 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     ? [[emails[index].summary.id, seed.verificationCode] as const] : []))
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
+  /** The local container, created the first time a local folder needs it. */
+  const localAccount = (): Account => {
+    const existing = accounts.find((account) => account.authentication.kind === 'local')
+    if (existing) return existing
+    const timestamp = new Date().toISOString()
+    const account: Account = {
+      id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
+      syncWindow: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
+      authentication: { kind: 'local' }, route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null,
+      connectionStatus: 'unverified', createdAt: timestamp, updatedAt: timestamp, backend: 'local',
+    }
+    accounts.push(account)
+    folders.push({
+      id: 'local-trash', accountId: account.id, parentId: null, name: 'Trash', role: 'trash', origin: 'local',
+      selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+    })
+    return account
+  }
+  const cleanLocalFolderName = (name: string) => {
+    const clean = name.trim()
+    if (!clean || [...clean].length > 255 || [...clean].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+      throw new MailxClientError({ code: 'validation', message: '文件夹名称不能为空。', field: null })
+    }
+    return clean
+  }
+  const localFolderWithName = (accountId: string, parentId: string | null, name: string, except?: string) =>
+    folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
+      && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
   let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: true, recovered: false }
 
@@ -953,6 +981,63 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     onAccountRemoved(listener) { removalListeners.add(listener); return () => { removalListeners.delete(listener) } },
     listFolders: async (accountId) => structuredClone(folders.filter((folder) => folder.accountId === accountId)),
+    async createLocalFolder(name, parentId = null) {
+      const clean = cleanLocalFolderName(name)
+      const account = localAccount()
+      if (parentId != null) {
+        const parent = folders.find((folder) => folder.id === parentId && folder.accountId === account.id
+          && folder.origin === 'local' && folder.selectable && folder.role !== 'trash')
+        if (!parent) throw new MailxClientError({ code: 'validation', message: '父文件夹不存在。', field: null })
+      }
+      if (localFolderWithName(account.id, parentId, clean)) {
+        throw new MailxClientError({ code: 'validation', message: '同一位置已有同名文件夹。', field: null })
+      }
+      const folder: Folder = {
+        id: `local-${crypto.randomUUID()}`, accountId: account.id, parentId, name: clean, role: 'other', origin: 'local',
+        selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      }
+      folders.push(folder)
+      return structuredClone(folder)
+    },
+    async renameLocalFolder(folderId, name) {
+      const clean = cleanLocalFolderName(name)
+      const folder = folders.find((row) => row.id === folderId && row.origin === 'local')
+      if (!folder) throw notFound()
+      if (folder.role !== 'other') throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能重命名。', field: null })
+      if (localFolderWithName(folder.accountId, folder.parentId ?? null, clean, folder.id)) {
+        throw new MailxClientError({ code: 'validation', message: '同一位置已有同名文件夹。', field: null })
+      }
+      folder.name = clean
+      return structuredClone(folder)
+    },
+    async deleteLocalFolder(folderId) {
+      const folder = folders.find((row) => row.id === folderId && row.origin === 'local')
+      if (!folder) throw notFound()
+      if (folder.role !== 'other') throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能删除。', field: null })
+      const trash = folders.find((row) => row.accountId === folder.accountId && row.role === 'trash' && row.origin === 'local')
+      if (!trash) throw new MailxClientError({ code: 'unsupported', message: '没有可用的已删除文件夹。', field: null })
+      const subtree = new Set([folder.id])
+      for (let changed = true; changed;) {
+        changed = false
+        for (const row of folders) {
+          if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+            subtree.add(row.id)
+            changed = true
+          }
+        }
+      }
+      const moved = emails.filter((email) => subtree.has(email.summary.folderId))
+      for (const email of moved) email.summary.folderId = trash.id
+      if (moved.length > 0) {
+        trash.totalCount += moved.length
+        trash.unreadCount += moved.filter((email) => !email.summary.isRead).length
+      }
+      for (const id of subtree) {
+        const index = folders.findIndex((row) => row.id === id)
+        if (index >= 0) folders.splice(index, 1)
+      }
+      return { folderId, movedMessages: moved.length, trashFolderId: trash.id }
+    },
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,

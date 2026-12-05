@@ -4,12 +4,14 @@ import { errorText } from '@/i18n/errors'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
+  Add01Icon,
   Alert02Icon,
   Archive03Icon,
   ArrowRight01Icon,
   AtSignIcon,
   Delete02Icon,
   File01Icon,
+  Folder01Icon,
   InboxIcon,
   MailUpload01Icon,
   MoreHorizontalIcon,
@@ -51,9 +53,14 @@ import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import { LocalFolderDialog } from './local-folder-dialog'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged }: MailSidebarProps) {
   useTranslation()
+  const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
+  // The local container has no inbox and its own group at the foot of the list.
+  const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
+  const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const toggle = (id: string, open: boolean) => {
     const next = new Set(collapsed)
@@ -108,14 +115,14 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
 
   /** Each account's folder of this role, in the user's account order. */
-  const byAccount = (role: FolderRole): AccountChild[] => accounts.flatMap((account) => {
+  const byAccount = (role: FolderRole): AccountChild[] => remoteAccounts.flatMap((account) => {
     const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === role)
     if (!folder) return []
     const badge = role === 'inbox' ? countBadge(folder.unreadCount, folder.countsKnown)
       : role === 'junk' && folder.countsKnown && folder.unreadCount > 0 ? <UnreadDot /> : null
     return [{ account, badge, active: folder.id === selectedId, mailbox: { kind: 'folder', folder } }]
   })
-  const archivedByAccount: AccountChild[] = accounts.flatMap((account) => {
+  const archivedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
     if (!inbox) return []
     return [{
@@ -244,7 +251,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                     <SidebarMenuSkeleton showIcon />
                   </SidebarMenuItem>
                 ))}
-              {accounts.map((account) => {
+              {remoteAccounts.map((account) => {
                 const own = folders.filter((folder) => folder.accountId === account.id)
                 const tree = buildFolderTree(own)
                 const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
@@ -355,6 +362,51 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                   </Collapsible>
                 )
               })}
+              {localAccounts.map((account) => {
+                const own = folders.filter((folder) => folder.accountId === account.id)
+                const trashHasMail = own.some((folder) => folder.role === 'trash' && (folder.totalCount > 0 || folder.unreadCount > 0))
+                // The group appears with the first local folder and stays while Trash
+                // holds mail, so deleting the last folder cannot hide what it moved there.
+                if (!own.some((folder) => folder.role !== 'trash') && !trashHasMail) return null
+                const tree = buildFolderTree(own)
+                const open = isOpen(`account:${account.id}`)
+                return (
+                  <Collapsible
+                    key={account.id}
+                    open={open}
+                    onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
+                    render={<SidebarMenuItem />}
+                  >
+                    <CollapsibleTrigger render={<SidebarMenuButton className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" title={t('mail:localFoldersHint')} />}>
+                      <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
+                      <HugeiconsIcon icon={Folder01Icon} />
+                      <span>{t('mail:localFolders')}</span>
+                    </CollapsibleTrigger>
+                    {client && (
+                      <SidebarMenuAction
+                        aria-label={t('mail:localFolderCreateTitle')}
+                        onClick={(event) => { event.stopPropagation(); setCreatingLocalFolder(true) }}
+                      >
+                        <HugeiconsIcon icon={Add01Icon} />
+                      </SidebarMenuAction>
+                    )}
+                    <CollapsibleContent>
+                      <SidebarMenuSub>
+                        {tree.map((node) => (
+                          <FolderItem
+                            key={node.folder.id}
+                            node={node}
+                            selectedId={selectedId}
+                            collapsed={collapsed}
+                            onToggle={toggle}
+                            onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                          />
+                        ))}
+                      </SidebarMenuSub>
+                    </CollapsibleContent>
+                  </Collapsible>
+                )
+              })}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -376,6 +428,19 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
+      {client && creatingLocalFolder && (
+        <LocalFolderDialog
+          open
+          title={t('mail:localFolderCreateTitle')}
+          description={t('mail:localFoldersHint')}
+          submitLabel={t('mail:localFolderCreate')}
+          onClose={() => setCreatingLocalFolder(false)}
+          onSubmit={async (name) => {
+            await client.createLocalFolder(name)
+            onFoldersChanged?.()
+          }}
+        />
+      )}
     </div>
   )
 }

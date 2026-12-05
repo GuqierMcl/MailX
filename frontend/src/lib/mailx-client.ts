@@ -94,6 +94,7 @@ import type {
   EmailListQuery,
   EmailPage,
   Folder,
+  LocalFolderDeletion,
   SettingsSnapshot,
   SettingsPatch,
   SystemFont,
@@ -221,6 +222,12 @@ export interface MailxClient {
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
+  /** Creates a folder in the local container; the container appears on first use. */
+  createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
+  /** Renames a user-created local folder. */
+  renameLocalFolder(folderId: string, name: string): Promise<Folder>
+  /** Deletes a local folder; its mail moves into the local Trash first. */
+  deleteLocalFolder(folderId: string): Promise<LocalFolderDeletion>
   listSyncStates(): Promise<AccountSyncState[]>
   /**
    * Changes read / starred in the local copy at once; writing it to the server
@@ -790,6 +797,9 @@ export function createDesktopClient(): MailxClient {
     removeAccount: (request) => call<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener) => subscribe<AccountRemoval>('mailx://account-removed', listener),
     listFolders: (accountId) => call<Folder[]>('folders_list', { accountId }),
+    createLocalFolder: (name, parentId = null) => call<Folder>('folders_create_local', { name, parentId }),
+    renameLocalFolder: (folderId, name) => call<Folder>('folders_rename_local', { folderId, name }),
+    deleteLocalFolder: (folderId) => call<LocalFolderDeletion>('folders_delete_local', { folderId }),
     listSyncStates: () => call<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => call('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack(listener) {

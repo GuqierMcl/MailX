@@ -282,7 +282,10 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令与参数 | 结果 |
 | --- | --- |
-| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下最近一次同步的文件夹，含 `parentId` 层级、角色、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_create_local`，`{ name, parentId? }` | `Folder`：在本机容器中新建文件夹，首次调用会创建容器（不写凭证、连接或路由）。`parentId` 须为同容器内可选的本机文件夹；同父级重名（不区分大小写）、空名或名称过长返回 `validation`，父级不存在返回 `notFound` |
+| `folders_rename_local`，`{ folderId, name }` | `Folder`：重命名用户创建的本机文件夹；结构性「已删除」返回 `unsupported`，名称规则与新建相同 |
+| `folders_delete_local`，`{ folderId }` | `LocalFolderDeletion`：删除本机文件夹及其子文件夹，邮件在同一事务内移入本机「已删除」，保持 `messages.id` 不变并从目标 `folder_seq` 重铸 `uid`；只有清空「已删除」才永久删除。结构性「已删除」、没有可用「已删除」或对远端文件夹调用时返回 `unsupported`；删除或移动已在进行时返回 `alreadyDeleting` / `alreadyMoving` |
 | `refreshSync(accountId)` | `sync_refresh`，`{ accountId }` | 无数据；让该账号的同步 worker 立即开始下一轮，跳过等待或退避。账号不存在返回 `notFound`；登录被拒、需改设置才会重试的账号不会被唤醒（避免锁号），也不报错。重复请求合并为一次 |
 | `sync_states`，无参数 | `AccountSyncState[]`：每个账号的 `phase`（`syncing` / `idle` / `failed`）、`lastSyncedAt`、`failure`、来源 / 运行版本和每目录状态 |
 

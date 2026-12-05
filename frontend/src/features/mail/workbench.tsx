@@ -1202,6 +1202,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     outboxCount,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
+    client,
+    onFoldersChanged: refreshAccounts,
   }
 
   return (
