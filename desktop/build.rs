@@ -1,4 +1,17 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Adds the foreground-presentation callback to the notification
+        // delegate mac-notification-sys installs; see the file's header.
+        let source = "src/notifications/foreground.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new()
+            .file(source)
+            // The whole backend is deprecated by macOS but still the one the
+            // dependency uses; MailX only adds a callback to its delegate.
+            .flag("-Wno-deprecated-declarations")
+            .compile("mailx_foreground");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let source = "src/trackpad/contacts.c";
         println!("cargo:rerun-if-changed={source}");
