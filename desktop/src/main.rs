@@ -404,6 +404,8 @@ fn main() {
             commands::emails_body_links,
             commands::links_request,
             commands::links_open,
+            commands::links_copy,
+            commands::links_open_context,
             commands::links_open_external,
             commands::sync_states,
             commands::sync_refresh,

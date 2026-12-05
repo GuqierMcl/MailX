@@ -176,6 +176,8 @@ pub struct AppearanceSettings {
     pub font_size: FontSize,
     pub attachment_display: AttachmentDisplay,
     pub list_density: ListDensity,
+    /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
+    pub list_dividers: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
     /// Which end of a conversation shows the newest message.
@@ -195,6 +197,7 @@ impl Default for AppearanceSettings {
             font_size: FontSize::default(),
             attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
+            list_dividers: false,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
             thread_order: ThreadOrder::default(),
@@ -1069,6 +1072,8 @@ pub struct MailSettings {
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on an inbox message. Defaults to toggling read status.
     pub swipe_right: SwipeAction,
+    /// Automatically mark unread messages as read when opened in the reader.
+    pub auto_mark_as_read: bool,
 }
 
 impl Default for MailSettings {
@@ -1080,6 +1085,7 @@ impl Default for MailSettings {
             detect_action_items: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
+            auto_mark_as_read: true,
         }
     }
 }
@@ -1827,6 +1833,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 appearance.remove("listDensity");
             }
             if appearance
+                .get("listDividers")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                appearance.remove("listDividers");
+            }
+            if appearance
                 .get("groupByDate")
                 .is_some_and(|value| !value.is_boolean())
             {
@@ -1844,6 +1856,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 for key in [
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
+                    "autoMarkAsRead",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

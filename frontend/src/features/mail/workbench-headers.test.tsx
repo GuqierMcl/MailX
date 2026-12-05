@@ -216,6 +216,8 @@ describe('synced inbox headers', () => {
     await screen.findByRole('list', { name: '邮件列表' })
     await userEvent.click(rows()[0])
     await screen.findByRole('heading', { name: selected.subject })
+    // Opening an unread message marks it read and refreshes folder counts.
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2))
     const refreshed = deferred<EmailPage>()
     client.listEmails.mockReturnValueOnce(refreshed.promise)
     idle()
@@ -228,7 +230,7 @@ describe('synced inbox headers', () => {
     expect(within(rows()[1]).queryByLabelText('未读')).not.toBeInTheDocument()
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null, limit: 100 }))
     // Folder reloads are coalesced, so they land shortly after the event.
-    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2), { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(3), { timeout: 3000 })
     expect(client.getEmail).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('正文暂时无法加载。')).toBeInTheDocument()
   })
@@ -379,9 +381,10 @@ describe('synced inbox headers', () => {
     await userEvent.click(rows()[102])
     // Opening the row loads its detail and its conversation; allow a slow runner.
     await screen.findByRole('heading', { name: items[102].subject }, { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2))
     const calls = client.listEmails.mock.calls.length
     emit(exampleSyncState({ sequence: 2, folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent', { dataRevision: 1 })] }))
-    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2), { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(3), { timeout: 3000 })
     expect(client.listEmails).toHaveBeenCalledTimes(calls)
     expect(rows()).toHaveLength(103)
     expect(rows()[102]).toHaveAttribute('aria-current', 'true')
@@ -588,6 +591,37 @@ describe('synced inbox headers', () => {
     await userEvent.click(await screen.findByRole('button', { name: '标为未读' }))
     await waitFor(() => expect(client.setFlag).toHaveBeenLastCalledWith(unread.id, 'read', false))
     expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
+  })
+
+  it('waits for settings and keeps an opened unread message unread when auto-mark-as-read is off', async () => {
+    const unread = email('unread-keep', { isRead: false })
+    const { client } = setup([unread])
+    const baseSettings = await client.getSettings()
+    let resolveSettings: (value: typeof baseSettings) => void = () => undefined
+    client.getSettings.mockImplementation(() => new Promise((resolve) => { resolveSettings = resolve }))
+    let openNotification: (request: { kind: 'message'; accountId: string; emailId: string }) => void = () => undefined
+    client.onNotificationOpen.mockImplementation((listener) => { openNotification = listener; return () => undefined })
+    render(withTitleBar(<Workbench client={client} />))
+    // Even if a notification opens an unread message before settings finish loading,
+    // nothing marks it read until the preference is known.
+    act(() => openNotification({ kind: 'message', accountId: unread.accountId, emailId: unread.id }))
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledWith(unread.id))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(client.setFlag).not.toHaveBeenCalled()
+    await act(async () => {
+      resolveSettings({
+        ...baseSettings,
+        settings: { ...baseSettings.settings, mail: { ...baseSettings.settings.mail, autoMarkAsRead: false } },
+      })
+    })
+    await screen.findByRole('heading', { name: unread.subject })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(client.setFlag).not.toHaveBeenCalled()
+    const toolbarMarkRead = screen.getAllByRole('button', { name: '标为已读' })
+      .filter((button) => !button.closest('[aria-label="邮件列表"]'))
+    expect(toolbarMarkRead).toHaveLength(1)
+    await userEvent.click(toolbarMarkRead[0])
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith(unread.id, 'read', true))
   })
 
   it('closes the reader when the message turns out to be gone for good', async () => {

@@ -147,9 +147,9 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 修改正文 CSP、sandbox、自定义协议、链接拦截或升级 Tauri / Wry 时，按受影响行为和平台安排专项原生验证：
 
-- 使用隔离数据目录与合成邮件，覆盖正文 / CID 显示、脚本与应用 IPC 隔离、未授权资源请求，以及打开链接后正文保留。
+- 使用隔离数据目录与合成邮件，覆盖正文 / CID 显示、脚本与应用 IPC 隔离、未授权资源请求、打开链接后正文保留，以及在单封阅读、对话卡片流和草稿预览中右键超链接“复制链接”得到真实 URL（不含 `mailx-body` 内部地址或文档令牌）、“打开链接”正常打开、普通文本右键仍保留系统原生菜单、右键 L1 识别高亮不出现内部链接复制项、在正文内点击/滚动/按 Esc 可立即关闭菜单。
 - 确认 WebView2 可能保留冻结的 `__TAURI_INTERNALS__` 底层成员；要证明的是邮件无法执行脚本或获得可调用的应用 IPC，不是该对象完全不存在。Windows 的资源地址与 CSP 使用浏览器实际 origin，不能沿用 Wry 重写后的 scheme。
-- 对话卡片流的 `autosize=1` 路径额外覆盖：验证静态 `sha256` 测高脚本外的一切内联/属性/DOM Clobbering 脚本均被拦截；实测三平台 opaque sandbox 下 `postMessage` 的 `event.origin` 值；在 Windows WebView2 上确认 `allow-scripts` 子帧无法调用 `__TAURI_INTERNALS__.postMessage`、`window.ipc` 或任何 Tauri 命令；验证明暗主题下的正文高度测量、Windows 占位滚动条无振荡与宽表格不产生多余底部空白、宽表格在触控板 / 滚轮下的横向滚动与不阻塞外层纵向滚动、超过 16,000px 夹紧后在运行期移除 `scrolling="no"` 时 WebView2 与 WebKitGTK 确实恢复内部纵向滚动、引用 `<details>` 展开/收起（不把展开内容滚出视口）及上方视口外卡片高度变化时的滚动锚点稳定、以及点击或 Tab 进入正文时卡片选中切换与键盘滚动。
+- 正文隔离与静态脚本路径（覆盖单封阅读、草稿预览与对话卡片流）：验证静态 `sha256` 宿主脚本外的一切内联/属性/DOM Clobbering 脚本均被拦截；实测三平台 opaque sandbox 下 `postMessage` 的 `event.origin` 值；在 Windows WebView2 上确认 `allow-scripts` 子帧无法调用 `__TAURI_INTERNALS__.postMessage`、`window.ipc` 或任何 Tauri 命令；对话卡片流的 `autosize=1` 路径额外验证明暗主题下的正文高度测量、Windows 占位滚动条无振荡与宽表格不产生多余底部空白、宽表格在触控板 / 滚轮下的横向滚动与不阻塞外层纵向滚动、超过 16,000px 夹紧后在运行期移除 `scrolling="no"` 时 WebView2 与 WebKitGTK 确实恢复内部纵向滚动、引用 `<details>` 展开/收起（不把展开内容滚出视口）及上方视口外卡片高度变化时的滚动锚点稳定、以及点击或 Tab 进入正文时卡片选中切换与键盘滚动。
 - 记录实际提交、引擎 / 平台、验证方法、结果与未覆盖范围，写进 PR 描述。验证方法按当次改动确定，不要求恢复原专用脚手架。
 
 ### 账号与偏好的可重复检查

@@ -719,7 +719,11 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
+/**
+ * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
+ */
+listDividers: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
  * Which end of a conversation shows the newest message.
  */
@@ -940,7 +944,11 @@ swipeLeft: SwipeAction,
 /**
  * Action for a right swipe on an inbox message. Defaults to toggling read status.
  */
-swipeRight: SwipeAction, };
+swipeRight: SwipeAction,
+/**
+ * Automatically mark unread messages as read when opened in the reader.
+ */
+autoMarkAsRead: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 

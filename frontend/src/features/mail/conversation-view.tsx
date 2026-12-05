@@ -167,6 +167,7 @@ export type ConversationViewProps = {
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
+  autoMarkAsRead?: boolean | null
   onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
@@ -204,6 +205,7 @@ export function ConversationView({
   onClose,
   onFlag,
   onMarkRead,
+  autoMarkAsRead = true,
   onRespond,
   onDelete,
   onRemoveLocal,
@@ -754,6 +756,7 @@ export function ConversationView({
                   onCollapse={() => collapseCard(message)}
                   onFlag={onFlag}
                   onMarkRead={onMarkRead}
+                  autoMarkAsRead={autoMarkAsRead}
                   onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
                   onDelete={onDelete}
                   onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
@@ -882,6 +885,7 @@ function ExpandedCard({
   onCollapse,
   onFlag,
   onMarkRead,
+  autoMarkAsRead,
   onRespond,
   onDelete,
   onRequestRemoveLocal,
@@ -912,6 +916,7 @@ function ExpandedCard({
   onCollapse: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
+  autoMarkAsRead: boolean | null
   onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
@@ -984,8 +989,23 @@ function ExpandedCard({
 
   // Auto-mark unread expanded cards as read once loaded and visible in viewport.
   useEffect(() => {
-    if (isActive || hidden || localOnly || summary.isRead || summary.pendingChanges || !autoReadEligibleRef.current) return
-    if (!inViewport || !email || detailLoading) return
+    if (summary.isRead) {
+      autoReadEligibleRef.current = false
+      return
+    }
+    if (hidden || localOnly || !autoReadEligibleRef.current) return
+    if (!email || detailLoading || autoMarkAsRead === null) return
+    if (isActive) {
+      // `useMarkOpenedAsRead` owns the decision for the active card; never
+      // retroactively mark it read if focus later moves to another card.
+      autoReadEligibleRef.current = false
+      return
+    }
+    if (summary.pendingChanges || !inViewport) return
+    if (!autoMarkAsRead) {
+      autoReadEligibleRef.current = false
+      return
+    }
     if (typeof IntersectionObserver !== 'function') {
       autoReadEligibleRef.current = false
       onMarkRead(summary)
@@ -997,7 +1017,7 @@ function ExpandedCard({
       onMarkRead(summary)
     }, 600)
     return () => clearTimeout(timer)
-  }, [isActive, hidden, localOnly, summary, inViewport, email, detailLoading, onMarkRead])
+  }, [isActive, hidden, localOnly, summary, inViewport, email, detailLoading, autoMarkAsRead, onMarkRead])
 
   const handleHeightChange = useCallback((nextHeight: number) => {
     const prev = lastHeightRef.current

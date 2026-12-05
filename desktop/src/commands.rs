@@ -1109,6 +1109,57 @@ pub(crate) async fn links_open(
     Ok(respond(result))
 }
 
+#[tauri::command]
+pub(crate) async fn links_copy(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args =
+        authorize(&window, "links_copy").and_then(|_| parse::<LinkRequestArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_link(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::verification_codes::write_clipboard(&app, &url)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn links_open_context(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    use tauri_plugin_opener::OpenerExt;
+    let args = authorize(&window, "links_open_context")
+        .and_then(|_| parse::<LinkRequestArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_link(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        window
+            .opener()
+            .open_url(url, None::<&str>)
+            .map_err(|_| AppError::new(ErrorCode::Internal))
+    }
+    .await;
+    Ok(respond(result))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalLinkArgs {
@@ -1117,7 +1168,7 @@ struct ExternalLinkArgs {
 
 /// Opens a web link the app itself shows (AI replies, summaries, help, about
 /// and release pages) in the system browser. Mail body links never come here:
-/// they go through the bound `links_request` / `links_open` confirmation.
+/// they go through the bound `links_request` / `links_open` / `links_open_context` flow.
 #[tauri::command]
 pub(crate) async fn links_open_external(
     window: WebviewWindow,

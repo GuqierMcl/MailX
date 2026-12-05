@@ -5,8 +5,9 @@
  * the same keys to its own actions. Editing keys (copy, paste, select all,
  * undo) and Tab navigation are untouched.
  *
- * This covers the app document only. The mail body lives in a script-less
- * sandboxed frame that page scripts cannot reach, and is deliberately left as is.
+ * This covers the app document only. The mail body lives in an opaque sandboxed
+ * frame that app page scripts cannot reach; normal text keeps its native context
+ * menu while bound links are handled by the body protocol's static host script.
  */
 
 const EDITABLE =

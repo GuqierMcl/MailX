@@ -240,6 +240,24 @@ describe('settings dialog', () => {
     }))
   })
 
+  it('offers optional list dividers, off by default, and updates the live preview', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+    const toggle = await screen.findByRole('switch', { name: '显示分割线' })
+    expect(toggle).not.toBeChecked()
+    expect(document.querySelectorAll('[data-slot="mail-list-divider"]')).toHaveLength(0)
+
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, listDividers: true },
+    })
+    const dividers = document.querySelectorAll('[data-slot="mail-list-divider"]')
+    expect(dividers).toHaveLength(2)
+    expect(dividers[0]).toHaveAttribute('data-hidden')
+    expect(dividers[1]).not.toHaveAttribute('data-hidden')
+  })
+
   it('offers list preview lines, one by default', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })

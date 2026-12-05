@@ -146,6 +146,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         <MailListPreview
           groupByDate={appearance.groupByDate}
           listDensity={appearance.listDensity}
+          listDividers={appearance.listDividers}
           previewLines={appearance.previewLines}
           mailboxLabel={appearance.mailboxLabel}
           fontSize={appearance.fontSize}
@@ -171,6 +172,13 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(listDensity) => change({ listDensity })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:listDividers')} htmlFor="appearance.listDividers">
+          <Switch
+            id="appearance.listDividers"
+            checked={appearance.listDividers}
+            onCheckedChange={(listDividers) => change({ listDividers })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:previewLines')}>
           <SettingsSegmentedControl
             ariaLabel={t('settings:previewLines')}
@@ -187,7 +195,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailboxLabel) => change({ mailboxLabel })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
@@ -437,16 +445,17 @@ const PREVIEW_LINE_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   three: 'line-clamp-3',
 }
 
-const PREVIEW_DENSITY: Record<ListDensity, { listGap: string; row: string; avatar: string; contentGap: string }> = {
-  compact: { listGap: 'gap-0.5', row: 'py-1', avatar: 'size-6 text-[10px]', contentGap: 'gap-0' },
-  default: { listGap: 'gap-1', row: 'py-2', avatar: 'size-7 text-[11px]', contentGap: 'gap-0.5' },
-  comfortable: { listGap: 'gap-2', row: 'py-2.5', avatar: 'size-7 text-[11px]', contentGap: 'gap-1' },
+const PREVIEW_DENSITY: Record<ListDensity, { listGap: string; row: string; avatar: string; contentGap: string; divider: string }> = {
+  compact: { listGap: 'gap-0.5', row: 'py-1', avatar: 'size-6 text-[10px]', contentGap: 'gap-0', divider: 'mt-px' },
+  default: { listGap: 'gap-1', row: 'py-2', avatar: 'size-7 text-[11px]', contentGap: 'gap-0.5', divider: 'mt-0.5' },
+  comfortable: { listGap: 'gap-2', row: 'py-2.5', avatar: 'size-7 text-[11px]', contentGap: 'gap-1', divider: 'mt-1' },
 }
 
-/** Live decorative preview reflecting list density, date grouping, mailbox badge, and font size. */
-function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel, fontSize }: {
+/** Live decorative preview reflecting list density, dividers, date grouping, mailbox badge, and font size. */
+function MailListPreview({ groupByDate, listDensity, listDividers, previewLines, mailboxLabel, fontSize }: {
   groupByDate: boolean
   listDensity: ListDensity
+  listDividers: boolean
   previewLines: PreviewLines
   mailboxLabel: MailboxLabel
   fontSize: FontSize
@@ -476,6 +485,17 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
       time: groupByDate ? '11:05' : '11/29',
       subject: t('settings:previewSample2Subject'),
       snippet: t('settings:previewSample2Snippet'),
+    },
+    {
+      unread: false,
+      initial: t('settings:previewSample3Sender').slice(0, 1),
+      avatarBg: 'hsl(262 45% 48%)',
+      mailboxColor: '#7c3aed',
+      sender: t('settings:previewSample3Sender'),
+      mailbox: t('settings:previewSample3Mailbox'),
+      time: groupByDate ? '09:15' : '11/28',
+      subject: t('settings:previewSample3Subject'),
+      snippet: t('settings:previewSample3Snippet'),
     },
   ]
   return (
@@ -526,6 +546,14 @@ function MailListPreview({ groupByDate, listDensity, previewLines, mailboxLabel,
                   </p>
                 )}
               </div>
+              {listDividers && index < rows.length - 1 && (
+                <span
+                  aria-hidden="true"
+                  data-slot="mail-list-divider"
+                  data-hidden={index === 0 ? '' : undefined}
+                  className={cn('mail-list-divider pointer-events-none absolute inset-x-2 top-full h-px', density.divider)}
+                />
+              )}
             </div>
           ))}
         </div>

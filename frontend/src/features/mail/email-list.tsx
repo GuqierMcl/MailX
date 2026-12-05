@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
@@ -97,6 +97,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   selectedId: string | null
   /** Row vertical spacing and padding, from the appearance settings. */
   listDensity?: ListDensity
+  /** Draw subtle hairlines between adjacent message rows, from the appearance settings. */
+  listDividers?: boolean
   /** Lines of body preview per row, from the appearance settings. */
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
@@ -223,7 +225,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -294,7 +296,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
   }
   return (
     <VirtualRows
-      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
       onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       swipe={swipe} moving={moving}
@@ -360,6 +362,7 @@ type VirtualRowsProps = {
   stale: boolean
   selectedId: string | null
   listDensity: ListDensity
+  listDividers: boolean
   previewLines: PreviewLines
   mailboxLabel?: MailboxLabel
   groupByDate: boolean
@@ -394,7 +397,7 @@ type VirtualRowsProps = {
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, listDividers, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -634,6 +637,13 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     else selection.toggle(email)
   }
 
+  const isRowHighlighted = (target: Extract<ListRow, { email: EmailSummary }>) => {
+    const { email } = target
+    if (email.id === menuOpenId) return true
+    if (selection?.active) return !email.senderGroup && selection.isSelected(email.id)
+    return !email.senderGroup && email.id === selectedId
+  }
+
   return (
     <ScrollArea
       viewportRef={viewportRef}
@@ -713,40 +723,55 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
               )
             }
             const { email, position, group, startsGroup } = row
+            const nextRow = rows[item.index + 1]
+            const showDivider = listDividers && Boolean(nextRow && 'email' in nextRow)
+            const dividerHidden = showDivider && nextRow && 'email' in nextRow
+              ? isRowHighlighted(row) || isRowHighlighted(nextRow)
+              : false
             return (
-              <EmailCard
-                key={item.key}
-                ref={virtualizer.measureElement}
-                index={item.index}
-                position={position}
-                count={emails.length}
-                style={style}
-                email={email}
-                timeLabel={group && boundaries
-                  ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
-                  : formatListTime(email.receivedAt, now)}
-                dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
-                sentView={sentView}
-                account={accounts?.find((account) => account.id === email.accountId) ?? null}
-                selected={!email.senderGroup && email.id === selectedId}
-                listDensity={listDensity}
-                previewLines={previewLines}
-                mailboxLabel={mailboxLabel}
-                onFlag={onFlag}
-                onArchive={onArchive}
-                onDelete={onDelete}
-                onRemoveLocal={onRemoveLocal}
-                canArchive={canArchive}
-                verification={verification}
-                selectionMode={selection?.active ?? false}
-                picked={selection?.isSelected(email.id) ?? false}
-                swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
-                menuOpen={email.id === menuOpenId}
-                registerHover={registerHover}
-                onPointerHoverStart={onPointerHoverStart}
-                onPointerHoverEnd={onPointerHoverEnd}
-                onSelect={(intent) => clickRow(email, intent)}
-              />
+              <Fragment key={item.key}>
+                <EmailCard
+                  ref={virtualizer.measureElement}
+                  index={item.index}
+                  position={position}
+                  count={emails.length}
+                  style={style}
+                  email={email}
+                  timeLabel={group && boundaries
+                    ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                    : formatListTime(email.receivedAt, now)}
+                  dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
+                  sentView={sentView}
+                  account={accounts?.find((account) => account.id === email.accountId) ?? null}
+                  selected={!email.senderGroup && email.id === selectedId}
+                  listDensity={listDensity}
+                  previewLines={previewLines}
+                  mailboxLabel={mailboxLabel}
+                  onFlag={onFlag}
+                  onArchive={onArchive}
+                  onDelete={onDelete}
+                  onRemoveLocal={onRemoveLocal}
+                  canArchive={canArchive}
+                  verification={verification}
+                  selectionMode={selection?.active ?? false}
+                  picked={selection?.isSelected(email.id) ?? false}
+                  swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
+                  menuOpen={email.id === menuOpenId}
+                  registerHover={registerHover}
+                  onPointerHoverStart={onPointerHoverStart}
+                  onPointerHoverEnd={onPointerHoverEnd}
+                  onSelect={(intent) => clickRow(email, intent)}
+                />
+                {showDivider && (
+                  <div
+                    aria-hidden="true"
+                    data-slot="mail-list-divider"
+                    data-hidden={dividerHidden ? '' : undefined}
+                    style={{ transform: `translateY(${Math.round(item.end) + Math.floor(metrics.rowGap / 2)}px)` }}
+                    className="mail-list-divider pointer-events-none absolute inset-x-5 h-px"
+                  />
+                )}
+              </Fragment>
             )
           })}
         </ContextMenuPrimitive.Trigger>

@@ -328,6 +328,7 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.font_size, FontSize::Default);
     // Settings saved before the option existed get the one-line default.
     assert_eq!(appearance.list_density, ListDensity::Default);
+    assert!(!appearance.list_dividers);
     assert_eq!(appearance.preview_lines, PreviewLines::One);
     assert_eq!(appearance.mailbox_label, MailboxLabel::Name);
 }
@@ -387,6 +388,58 @@ fn list_density_persists_and_a_document_without_it_loads_as_default() {
         repaired.settings.appearance.list_density,
         ListDensity::Default
     );
+}
+
+#[test]
+fn list_dividers_default_off_persist_and_recover_invalid_values() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(!store.get().unwrap().settings.appearance.list_dividers);
+
+    store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                list_dividers: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let text = file_text(&directory, SETTINGS_FILE_NAME);
+    assert!(text.contains("\"listDividers\": true"));
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(restored.settings.appearance.list_dividers);
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.theme, ThemeMode::Dark);
+    assert!(!legacy.settings.appearance.list_dividers);
+
+    for invalid in [r#""invalid""#, "null"] {
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            format!(r#"{{"version":1,"settings":{{"appearance":{{"theme":"dark","listDividers":{invalid}}}}}}}"#),
+        )
+        .unwrap();
+        let repaired = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!repaired.recovered);
+        assert_eq!(repaired.settings.appearance.theme, ThemeMode::Dark);
+        assert!(!repaired.settings.appearance.list_dividers);
+    }
 }
 
 #[test]
@@ -501,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read" },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -511,6 +564,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "fontSize": "default",
                     "attachmentDisplay": "full",
                     "listDensity": "default",
+                    "listDividers": false,
                     "previewLines": "one",
                     "mailboxLabel": "name",
                     "threadOrder": "oldestFirst",
@@ -1854,6 +1908,59 @@ fn inbox_swipe_settings_recover_each_direction_independently() {
             saved
         );
     }
+}
+
+#[test]
+fn auto_mark_as_read_defaults_on_repairs_invalid_values_and_persists() {
+    assert!(MailSettings::default().auto_mark_as_read);
+    for value in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"autoMarkAsRead": null, "autoCopyVerificationCodes": true})),
+        Some(serde_json::json!({"autoMarkAsRead": "no", "autoCopyVerificationCodes": true})),
+        Some(serde_json::json!({"autoMarkAsRead": 0, "autoCopyVerificationCodes": true})),
+    ] {
+        let directory = TempDir::new().unwrap();
+        if let Some(mail) = value.as_ref() {
+            fs::write(
+                directory.path().join(SETTINGS_FILE_NAME),
+                serde_json::json!({"version": 1, "settings": {"mail": mail}}).to_string(),
+            )
+            .unwrap();
+        }
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert!(snapshot.settings.mail.auto_mark_as_read);
+        assert!(!snapshot.recovered);
+        if value
+            .as_ref()
+            .and_then(|mail| mail.get("autoCopyVerificationCodes"))
+            .is_some()
+        {
+            assert!(snapshot.settings.mail.auto_copy_verification_codes);
+        }
+    }
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                auto_mark_as_read: false,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.mail.auto_mark_as_read);
+    assert!(
+        !SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .auto_mark_as_read
+    );
 }
 
 #[test]

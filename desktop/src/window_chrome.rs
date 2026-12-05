@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mailx_core::Activity;
 use mailx_core::diagnostics::{DiagnosticEvent, WindowLoadStage};
@@ -208,12 +208,86 @@ enum TitleBarGesture {
     Nothing,
 }
 
-/// Upper bound on waiting for the initial HTML/logo paint before showing the
-/// main window, so a slow dev server or asset stall never leaves it invisible.
+/// Shortest wait before a page that reported itself may be shown, so the boot
+/// splash has painted instead of being replaced by an empty window. A page that
+/// never reports itself is not shown at all; the stall watchdog rebuilds it.
 const INITIAL_SHOW_FALLBACK: Duration = Duration::from_millis(450);
+
+/// How often a hidden window checks whether its page has begun loading, so the
+/// boot splash is shown as soon as it can render.
+const SHOW_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// A first launch after an install has been seen to sit far longer than this
+/// without a single page event, while a merely slow page reports itself well
+/// before it. A page that never begins loading by then is rebuilt.
+const PAGE_LOAD_GRACE: Duration = Duration::from_secs(8);
+
+/// How many times a window whose page never began loading is rebuilt. Each
+/// rebuild gets a fresh WebView and, with it, a fresh WebView2 browser process,
+/// which is what a stalled page has been seen to need.
+const PAGE_LOAD_REBUILDS: u32 = 2;
+
+/// Time a rebuilt window waits for the previous browser process to release the
+/// profile before its WebView is created.
+const PAGE_LOAD_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// How far one main window's page got. Shared by the load callbacks, the show
+/// fallback and the stall watchdog so none of them has to guess.
+struct PageBoot {
+    /// Whether the page should be shown once it can render.
+    visible: AtomicBool,
+    /// The document began loading, so the boot splash is on its way.
+    started: AtomicBool,
+    finished: AtomicBool,
+    /// Whether the window was already shown for this attempt.
+    shown: AtomicBool,
+}
+
+impl PageBoot {
+    fn new(visible: bool) -> Self {
+        Self {
+            visible: AtomicBool::new(visible),
+            started: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
+        }
+    }
+
+    /// The document said something, in either order: a page that finished
+    /// without a recorded start still loaded.
+    fn reported(&self) -> bool {
+        self.started.load(Ordering::SeqCst) || self.finished.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether a window whose page has not reported itself after `waited` must be
+/// rebuilt. A page that reported itself is never rebuilt, however slow.
+fn page_is_stalled(reported: bool, waited: Duration) -> bool {
+    !reported && waited >= PAGE_LOAD_GRACE
+}
+
+/// Whether another rebuild is allowed after `attempt` rebuilds.
+fn may_rebuild(attempt: u32) -> bool {
+    attempt < PAGE_LOAD_REBUILDS
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 
 /// Builds the main window from `tauri.conf.json` with platform title bar settings.
 pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<WebviewWindow> {
+    create_main_window_attempt(app, visible, 0)
+}
+
+/// One attempt at the main window. `attempt` counts rebuilds already made, so
+/// the watchdog stops after [`PAGE_LOAD_REBUILDS`].
+fn create_main_window_attempt(
+    app: &AppHandle,
+    visible: bool,
+    attempt: u32,
+) -> tauri::Result<WebviewWindow> {
+    let began = Instant::now();
     let config = app
         .config()
         .app
@@ -223,10 +297,8 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
     let navigation_app = app.clone();
-    let show_on_load = Arc::new(AtomicBool::new(visible));
-    let shown = Arc::new(AtomicBool::new(false));
-    let load_show_flag = show_on_load.clone();
-    let load_shown = shown.clone();
+    let boot = Arc::new(PageBoot::new(visible));
+    let load_boot = boot.clone();
     // Created hidden: the window-state plugin restores size and position while
     // the window is built, and waiting for the initial page load avoids flashing
     // an empty window before the boot splash renders.
@@ -237,8 +309,14 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             .on_navigation(move |url| crate::body_protocol::navigation(&navigation_app, url))
             .on_page_load(move |window, payload| {
                 let finished = payload.event() == PageLoadEvent::Finished;
+                if finished {
+                    load_boot.finished.store(true, Ordering::SeqCst);
+                } else {
+                    load_boot.started.store(true, Ordering::SeqCst);
+                }
                 // A blank window after an update has to be told apart from a
-                // page that ran and failed: record how far the document got.
+                // page that ran and failed: record how far the document got and
+                // how long it took to get there.
                 crate::diagnostics::record(
                     window.app_handle(),
                     DiagnosticEvent::WindowLoad {
@@ -247,15 +325,11 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
                         } else {
                             WindowLoadStage::Started
                         },
+                        elapsed_ms: elapsed_ms(began),
                     },
                 );
-                if finished
-                    && load_show_flag.load(Ordering::SeqCst)
-                    && !load_shown.swap(true, Ordering::SeqCst)
-                {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    main_window_shown(window.app_handle());
+                if finished {
+                    show_main_window(window.app_handle(), &load_boot);
                 }
             }),
     );
@@ -267,31 +341,122 @@ pub(crate) fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Resul
             },
         );
     })?;
+    // WebView2 creation is where a first launch after an install has stalled.
+    // Recording its cost tells that apart from a page that never loaded.
+    crate::diagnostics::record(
+        app,
+        DiagnosticEvent::WindowBuild {
+            elapsed_ms: elapsed_ms(began),
+        },
+    );
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     crate::trackpad::attach(&window);
     watch_state(&window);
     crate::compose::watch_close(&window);
     crate::lifecycle::mark_main_created(app);
     crate::badge::refresh(app);
+    // A main thread that cannot run its queue looks exactly like a stalled
+    // WebView from the page's side. One probe tells them apart.
+    if attempt == 0 {
+        let probe = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let handle = probe.clone();
+            let _ = probe.run_on_main_thread(move || {
+                crate::diagnostics::record(
+                    &handle,
+                    DiagnosticEvent::UiThreadReady {
+                        elapsed_ms: elapsed_ms(began),
+                    },
+                );
+            });
+        });
+    }
     // A second launch can arrive after the caller sampled intent but before
     // build() registered the main window. Sample once more after registration;
     // later callbacks can find and show the window themselves.
     if visible || crate::autostart::user_activated(app) {
-        show_on_load.store(true, Ordering::SeqCst);
+        boot.visible.store(true, Ordering::SeqCst);
         let fallback_app = app.clone();
-        let fallback_shown = shown.clone();
+        let fallback_boot = boot.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(INITIAL_SHOW_FALLBACK).await;
-            if !fallback_shown.swap(true, Ordering::SeqCst)
-                && let Some(window) = fallback_app.get_webview_window(MAIN_WINDOW)
-            {
-                let _ = window.show();
-                let _ = window.set_focus();
-                main_window_shown(&fallback_app);
+            // Never show an empty WebView: without a page it is the blank white
+            // rectangle users report. Wait for the document to report itself;
+            // one that never does belongs to the stall watchdog.
+            let mut waited = Duration::ZERO;
+            while !fallback_boot.reported() && waited < PAGE_LOAD_GRACE {
+                tokio::time::sleep(SHOW_POLL_INTERVAL).await;
+                waited += SHOW_POLL_INTERVAL;
+            }
+            if fallback_boot.reported() {
+                show_main_window(&fallback_app, &fallback_boot);
             }
         });
     }
+    watch_page_load(app, visible, attempt, &boot);
     Ok(window)
+}
+
+/// Shows the main window once, unless it was already shown for this attempt or
+/// the window is meant to stay hidden (a login launch the user has not opened).
+fn show_main_window(app: &AppHandle, boot: &PageBoot) {
+    if !boot.visible.load(Ordering::SeqCst) || boot.shown.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        main_window_shown(app);
+    }
+}
+
+/// Rebuilds the main window when its page never begins loading. A blank window
+/// after an update has been seen to come from a WebView2 browser process that
+/// never delivered a single navigation; a fresh WebView gets a new one.
+fn watch_page_load(app: &AppHandle, visible: bool, attempt: u32, boot: &Arc<PageBoot>) {
+    let app = app.clone();
+    let boot = boot.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut waited = Duration::ZERO;
+        while !boot.reported() && waited < PAGE_LOAD_GRACE {
+            tokio::time::sleep(SHOW_POLL_INTERVAL).await;
+            waited += SHOW_POLL_INTERVAL;
+        }
+        if !page_is_stalled(boot.reported(), waited)
+            || crate::compose::is_quitting(&app)
+            || crate::lifecycle::is_main_released(&app)
+            || app.get_webview_window(MAIN_WINDOW).is_none()
+        {
+            return;
+        }
+        crate::diagnostics::record(&app, DiagnosticEvent::WindowLoadStalled { attempt });
+        if !may_rebuild(attempt) {
+            crate::diagnostics::record(&app, DiagnosticEvent::WindowLoadFailed { attempt });
+            // Nothing else can be tried: leave the window on screen so the
+            // user can close it, as a reported blank window does today.
+            show_main_window(&app, &boot);
+            return;
+        }
+        // The page is not coming. Discard this WebView so the rebuild gets a
+        // fresh browser process instead of the stalled one.
+        let destroy = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = destroy.get_webview_window(MAIN_WINDOW) {
+                let _ = window.destroy();
+            }
+        });
+        tokio::time::sleep(PAGE_LOAD_RETRY_DELAY).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if crate::compose::is_quitting(&handle)
+                || crate::lifecycle::is_main_released(&handle)
+                || handle.get_webview_window(MAIN_WINDOW).is_some()
+            {
+                return;
+            }
+            let _ = create_main_window_attempt(&handle, visible, attempt + 1);
+        });
+    });
 }
 
 /// The platform title bar treatment shared by every window: macOS keeps the
@@ -616,6 +781,33 @@ mod tests {
 
     use super::*;
     use WindowButton::{Close, Maximize, Minimize};
+
+    #[test]
+    fn a_page_that_never_starts_is_rebuilt_only_a_bounded_number_of_times() {
+        // A page that reported itself is never rebuilt, however slow.
+        assert!(!page_is_stalled(true, PAGE_LOAD_GRACE));
+        assert!(!page_is_stalled(true, PAGE_LOAD_GRACE * 2));
+        // A page still within the grace period is left alone.
+        assert!(!page_is_stalled(
+            false,
+            PAGE_LOAD_GRACE - Duration::from_millis(1)
+        ));
+        // One that never started is rebuilt, but only PAGE_LOAD_REBUILDS times.
+        assert!(page_is_stalled(false, PAGE_LOAD_GRACE));
+        assert!(may_rebuild(0));
+        assert!(may_rebuild(PAGE_LOAD_REBUILDS - 1));
+        assert!(!may_rebuild(PAGE_LOAD_REBUILDS));
+        assert!(!may_rebuild(PAGE_LOAD_REBUILDS + 1));
+    }
+
+    #[test]
+    fn a_hidden_window_never_reports_a_page() {
+        let hidden = PageBoot::new(false);
+        assert!(!hidden.visible.load(Ordering::SeqCst));
+        assert!(!hidden.started.load(Ordering::SeqCst));
+        assert!(!hidden.finished.load(Ordering::SeqCst));
+        assert!(!hidden.shown.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn decoration_layout_splits_sides_and_skips_non_buttons() {

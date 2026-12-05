@@ -203,11 +203,15 @@ export function Workbench({ client }: { client: MailxClient }) {
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
+  const listDividers = settingsQuery.data?.settings.appearance.listDividers ?? false
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
+  const autoMarkAsRead: boolean | null = settingsQuery.isPending
+    ? null
+    : (settingsQuery.data?.settings.mail.autoMarkAsRead ?? true)
   const listWidth = clampListWidth(settingsQuery.data?.settings.layout.listWidth ?? LIST_DEFAULT)
   const layoutReady = !settingsQuery.isPending
   const assistant = useAssistantUsable(client)
@@ -584,6 +588,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     // The reader shows the selection summary instead while picking messages.
     Boolean(opened && body.email && !body.detail.isPending && !selecting && !inlineShown),
     (email, flag, wanted) => void setFlag(email, flag, wanted),
+    0,
+    autoMarkAsRead,
   )
 
   // A clicked notification: one message opens in the reader (wherever the list
@@ -929,9 +935,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setOpened({ id: email.id, accountId: email.accountId, source: nextSource })
   }, [keepListed])
   const markReadInThread = useCallback((email: EmailSummary) => {
+    if (autoMarkAsRead !== true) return
     keepListed(email.id)
     void setFlag(email, 'read', true)
-  }, [keepListed, setFlag])
+  }, [autoMarkAsRead, keepListed, setFlag])
   const saveThreadUiState = useCallback((state: SavedThreadUiState) => {
     const session = threadStateRef.current.threadSession
     if (session) savedThreadStates.current.set(session.sessionId, state)
@@ -1370,6 +1377,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedDraft}
                 listDensity={listDensity}
+                listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setDraftChoice(id); setReaderCollapsed(false) }}
               />
@@ -1381,6 +1389,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts.length > 1 ? accounts : null}
                 selectedId={selectedOutbox?.id ?? null}
                 listDensity={listDensity}
+                listDividers={listDividers}
                 mailboxLabel={mailboxLabel}
                 onSelect={(id) => { leaveInlineFor(); setOutboxChoice(id); setReaderCollapsed(false) }}
               />
@@ -1423,6 +1432,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               selectedId={highlighted}
               listDensity={listDensity}
+              listDividers={listDividers}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
               groupByDate={groupByDate}
@@ -1570,6 +1580,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onClose={closeReader}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onMarkRead={markReadInThread}
+              autoMarkAsRead={autoMarkAsRead}
               onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}

@@ -406,6 +406,8 @@ export interface MailxClient {
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
   openLink(request: BodyLinkIdentity & { requestId: string }): Promise<void>
+  copyLink(request: BodyLinkIdentity): Promise<void>
+  openContextLink(request: BodyLinkIdentity): Promise<void>
   onLinkRequest(listener: (request: BodyLinkRequest) => void): () => void
   /** L0 `.ics` calendar events extracted from a received email, merged with user states. */
   getCalendarItems(emailId: string): Promise<DetectedActionItem[]>
@@ -930,6 +932,8 @@ export function createDesktopClient(): MailxClient {
     bodyLinks: (emailId, documentToken) => call('emails_body_links', { emailId, documentToken }),
     requestLink: ({ emailId, index, documentToken }) => call('links_request', { emailId, index, documentToken }),
     openLink: ({ emailId, index, documentToken, requestId }) => call('links_open', { emailId, index, documentToken, requestId }),
+    copyLink: ({ emailId, index, documentToken }) => call('links_copy', { emailId, index, documentToken }),
+    openContextLink: ({ emailId, index, documentToken }) => call('links_open_context', { emailId, index, documentToken }),
     onLinkRequest(listener) {
       if (!available) return () => undefined
       let disposed = false

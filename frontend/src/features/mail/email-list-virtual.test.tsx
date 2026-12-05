@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { EmailSummary, ListDensity, PreviewLines, WeekStartsOn } from '@/generated/accounts'
 import { testViewport } from '@/test/viewport'
 import { EmailList } from './email-list'
+import type { SelectionActions } from './selection-header'
+import type { ListSelection } from './use-list-selection'
 
 function email(index: number, overrides: Partial<EmailSummary> = {}): EmailSummary {
   return {
@@ -22,22 +24,26 @@ type Options = {
   loadMoreError?: string | null
   selectedId?: string | null
   listDensity?: ListDensity
+  listDividers?: boolean
   previewLines?: PreviewLines
   groupByDate?: boolean
   weekStartsOn?: WeekStartsOn
+  selection?: ListSelection
+  selectionActions?: SelectionActions
 }
 
 function renderList(emails: EmailSummary[], options: Options = {}) {
   const onLoadMore = vi.fn()
   const onFilterChange = vi.fn()
   const onSelect = vi.fn()
-  const list = (items: EmailSummary[], { hasMore = false, loadingMore = false, loadMoreError = null, selectedId = null, listDensity = 'default', previewLines = 'one', groupByDate, weekStartsOn }: Options) => (
+  const list = (items: EmailSummary[], { hasMore = false, loadingMore = false, loadMoreError = null, selectedId = null, listDensity = 'default', listDividers, previewLines = 'one', groupByDate, weekStartsOn, selection, selectionActions }: Options) => (
     <EmailList
       title="全部收件箱" emails={items} accounts={null} loading={false}
       syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={false} stale={false} loadMoreError={loadMoreError} error={null}
-      filter="all" search="" selectedId={selectedId} listDensity={listDensity} previewLines={previewLines}
+      filter="all" search="" selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} previewLines={previewLines}
       groupByDate={groupByDate} weekStartsOn={weekStartsOn}
+      selection={selection} selectionActions={selectionActions}
       onFilterChange={onFilterChange} onSelect={onSelect} onLoadMore={onLoadMore}
     />
   )
@@ -200,6 +206,71 @@ describe('date headings in the virtualized list', () => {
 
       act(() => { vi.advanceTimersByTime(500) })
       expect(headingTexts()).toEqual(['昨天', '上周'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders optional row dividers without changing list height, skipping headings and hiding next to selected or picked rows', () => {
+    vi.useFakeTimers({ now: monday, toFake: ['Date'] })
+    try {
+      const flat = [email(0), email(1), email(2)]
+      const dividers = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slot="mail-list-divider"]'))
+      const listHeight = () => (screen.getByRole('list', { name: '邮件列表' }) as HTMLElement).style.height
+
+      const { rerenderList } = renderList(flat, { groupByDate: false })
+      const heightWithoutDividers = listHeight()
+      expect(dividers()).toHaveLength(0)
+
+      rerenderList(flat, { groupByDate: false, listDividers: true })
+      expect(listHeight()).toBe(heightWithoutDividers)
+      expect(dividers()).toHaveLength(2)
+      expect(dividers().every((node) => !node.hasAttribute('data-hidden'))).toBe(true)
+
+      rerenderList(flat, { groupByDate: false, listDividers: true, selectedId: 'm1' })
+      expect(dividers().every((node) => node.hasAttribute('data-hidden'))).toBe(true)
+
+      rerenderList(flat, { groupByDate: false, listDividers: true, selectedId: 'm0' })
+      expect(dividers()[0]).toHaveAttribute('data-hidden')
+      expect(dividers()[1]).not.toHaveAttribute('data-hidden')
+
+      const selection: ListSelection = {
+        active: true,
+        count: 1,
+        items: [],
+        isSelected: (id) => id === 'm2',
+        allSelected: false,
+        truncated: false,
+        start: vi.fn(),
+        enter: vi.fn(),
+        exit: vi.fn(),
+        toggle: vi.fn(),
+        extend: vi.fn(),
+        deselectAll: vi.fn(),
+        selectAll: vi.fn(),
+        drop: vi.fn(),
+        keep: vi.fn(),
+      }
+      const selectionActions: SelectionActions = {
+        onSelectAll: vi.fn(),
+        onFlag: vi.fn(),
+        archiveMode: 'archive',
+        canArchiveItem: () => false,
+        onArchive: vi.fn(),
+        onDelete: vi.fn(),
+        canMovePicked: false,
+        canSavePicked: false,
+        busy: false,
+      }
+      rerenderList(flat, { groupByDate: false, listDividers: true, selectedId: 'm0', selection, selectionActions })
+      // In selection mode, the opened highlight steps aside; only dividers adjacent to picked rows hide.
+      expect(dividers()[0]).not.toHaveAttribute('data-hidden')
+      expect(dividers()[1]).toHaveAttribute('data-hidden')
+
+      const grouped = [receivedOn(0, 23, 10), receivedOn(1, 23, 9), receivedOn(2, 22, 9)]
+      rerenderList(grouped, { groupByDate: true, listDividers: true, selectedId: null, selection: undefined, selectionActions: undefined })
+      expect(headingTexts()).toEqual(['今天', '昨天'])
+      expect(dividers()).toHaveLength(1)
     } finally {
       vi.useRealTimers()
     }

@@ -67,15 +67,18 @@ fn response_headers(
     assert_eq!(headers["Referrer-Policy"], "no-referrer");
     assert_eq!(headers["Cache-Control"], "no-store");
     let images = image_scope.map_or_else(|| "data:".to_owned(), |scope| format!("data: {scope}"));
-    let sandbox = if image_scope.is_some() {
-        " sandbox;"
+    let script_directives = if image_scope.is_some() {
+        format!(
+            " sandbox allow-scripts; script-src {};",
+            link_menu_script_hash()
+        )
     } else {
-        ""
+        String::new()
     };
     assert_eq!(
         headers["Content-Security-Policy"],
         format!(
-            "default-src 'none';{sandbox} style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app}"
+            "default-src 'none';{script_directives} style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {app}"
         )
     );
     assert!(!headers.contains_key("Access-Control-Allow-Origin"));
@@ -1273,7 +1276,8 @@ async fn reader_documents_fold_the_trailing_quote_without_scripts_and_still_bind
             "{html}"
         );
         assert!(html.contains("<details class=\"mailx-quote\">"));
-        assert!(!html.contains("<script"));
+        let body_start = html.find("<body>").expect("body start");
+        assert!(!html[body_start..].contains("<script"));
         // Reply text stays outside; the image inside the fold is bound.
         let (before, folded) = html.split_once("<details").unwrap();
         assert!(before.contains("Reply text") && !before.contains("Quoted line"));
@@ -1327,7 +1331,7 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     let id = &ids[0];
     let prepared = protocol.prepare(&core, id.clone()).await.unwrap();
 
-    // Default document stays zero-script.
+    // Default document allows only the static sha256 link-menu script in <head>.
     let plain_url = format!(
         "{BODY_ORIGIN}/document/{id}?token={}",
         prepared.document_token
@@ -1342,14 +1346,53 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(!plain_csp.contains("script-src"), "{plain_csp}");
-    assert!(plain_csp.contains("sandbox;"), "{plain_csp}");
-    assert!(!plain_csp.contains("allow-scripts"), "{plain_csp}");
+    let expected_link_hash = link_menu_script_hash();
+    assert!(
+        plain_csp.contains(&format!(
+            "sandbox allow-scripts; script-src {expected_link_hash};"
+        )),
+        "{plain_csp}"
+    );
+    assert!(
+        !plain_csp.contains("script-src 'unsafe-inline'"),
+        "{plain_csp}"
+    );
     let plain_html = String::from_utf8(plain_resp.into_body()).unwrap();
-    assert!(!plain_html.contains("<script"), "{plain_html}");
+    let link_script_tag = format!("<script>{LINK_MENU_SCRIPT}</script>");
+    let plain_script_pos = plain_html
+        .find(&link_script_tag)
+        .expect("link menu script present");
+    let plain_head_end = plain_html.find("</head>").expect("head end");
+    let plain_body_start = plain_html.find("<body>").expect("body start");
+    assert!(plain_script_pos < plain_head_end && plain_head_end < plain_body_start);
+    assert!(!plain_html.contains(AUTOSIZE_SCRIPT));
+    assert!(!plain_html[plain_body_start..].contains("<script"));
 
-    // Autosize document adds only the static sha256 script hash in CSP and places
-    // the script in <head> before <body>, while stripping viewport feedback CSS.
+    // Legacy numbered-links mode keeps non-autosize documents strictly zero-script.
+    let numbered = BodyProtocol::new(true);
+    let numbered_prepared = numbered.prepare(&core, id.clone()).await.unwrap();
+    let numbered_url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}",
+        numbered_prepared.document_token
+    );
+    let (numbered_resp, _) = numbered
+        .serve(&core, request(Method::GET, &numbered_url), APP_ORIGIN)
+        .await;
+    assert_eq!(numbered_resp.status(), StatusCode::OK);
+    let numbered_csp = numbered_resp
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(!numbered_csp.contains("script-src"), "{numbered_csp}");
+    assert!(numbered_csp.contains("sandbox;"), "{numbered_csp}");
+    assert!(!numbered_csp.contains("allow-scripts"), "{numbered_csp}");
+    let numbered_html = String::from_utf8(numbered_resp.into_body()).unwrap();
+    assert!(!numbered_html.contains("<script"), "{numbered_html}");
+
+    // Autosize document adds both static sha256 script hashes in CSP and places
+    // both scripts in <head> before <body>, while stripping viewport feedback CSS.
     let auto_url = format!(
         "{BODY_ORIGIN}/document/{id}?token={}&autosize=1",
         prepared.document_token
@@ -1367,7 +1410,7 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     let expected_hash = autosize_script_hash();
     assert!(
         auto_csp.contains(&format!(
-            "sandbox allow-scripts; script-src {expected_hash};"
+            "sandbox allow-scripts; script-src {expected_link_hash} {expected_hash};"
         )),
         "{auto_csp}"
     );
@@ -1377,10 +1420,13 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     );
     let auto_html = String::from_utf8(auto_resp.into_body()).unwrap();
     let script_tag = format!("<script>{AUTOSIZE_SCRIPT}</script>");
+    let link_pos = auto_html
+        .find(&link_script_tag)
+        .expect("link menu script present");
     let script_pos = auto_html.find(&script_tag).expect("host script present");
     let head_end = auto_html.find("</head>").expect("head end");
     let body_start = auto_html.find("<body>").expect("body start");
-    assert!(script_pos < head_end && head_end < body_start);
+    assert!(link_pos < head_end && script_pos < head_end && head_end < body_start);
     assert!(auto_html.contains("mailx-autosize-active"));
     assert!(auto_html.contains("mailx-autosize-clamped"));
     assert!(!auto_html.contains("max-height"));
@@ -1394,4 +1440,48 @@ async fn autosize_documents_emit_static_hash_csp_head_script_and_sanitized_css()
     assert!(!auto_html.contains("sticky"));
     assert!(auto_html.contains("padding:8px"));
     assert!(auto_html.contains("color:blue"));
+}
+
+#[tokio::test]
+async fn resolve_link_returns_real_url_only_for_active_bound_documents() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+
+    let resolved = protocol
+        .resolve_link(&core, &ids[0], 0, &token)
+        .await
+        .unwrap();
+    assert_eq!(resolved, "https://example.invalid/full/path?x=1&y=2");
+
+    // Cross-email, out-of-range index, and unknown tokens are rejected.
+    for (id, index, bad_token) in [
+        (ids[1].as_str(), 0, token.as_str()),
+        (ids[0].as_str(), 1, token.as_str()),
+        (ids[0].as_str(), 0, "00000000-0000-4000-8000-000000000000"),
+    ] {
+        assert_eq!(
+            protocol
+                .resolve_link(&core, id, index, bad_token)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    // Releasing the token invalidates link resolution immediately.
+    protocol.release(&ids[0], &token).unwrap();
+    assert_eq!(
+        protocol
+            .resolve_link(&core, &ids[0], 0, &token)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
 }

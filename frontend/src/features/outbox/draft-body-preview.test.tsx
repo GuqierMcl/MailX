@@ -59,7 +59,7 @@ describe('saved draft rich body preview', () => {
     const frame = await screen.findByTitle(bodyTitle)
     fireEvent.load(frame)
     expect(frame).toHaveAttribute('src', 'mailx-body://localhost/document/draft-one?token=draft-token-1')
-    expect(frame).toHaveAttribute('sandbox', '')
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer')
     expect(frame).not.toHaveAttribute('srcdoc')
     expect(client.prepareDraftBody).toHaveBeenCalledExactlyOnceWith('draft-one', 2)

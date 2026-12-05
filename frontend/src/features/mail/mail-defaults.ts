@@ -7,4 +7,5 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   detectActionItems: true,
   swipeLeft: 'archive',
   swipeRight: 'read',
+  autoMarkAsRead: true,
 }

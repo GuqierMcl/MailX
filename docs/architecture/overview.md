@@ -42,7 +42,7 @@ MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工�
 | UI | React + TypeScript + Vite，已初始化 | 三栏工作台与设置弹窗；桌面通过 MailxClient 读取同步文件夹、各目录头部、统一列表与分页，普通浏览器预览使用 mock；HTTP 留待后续 |
 | UI 基础 | shadcn `base-mira` preset，已初始化 | 账号业务界面使用 shadcn 组件组合，缺少组件时按现有 preset 安装 |
 | 文本语言 | `i18next + react-i18next`；Rust 使用有类型的共享资源子集，已实现 | 根 `locales/{zh-CN,en}/` 随包提供，语言由设置快照统一派生；宿主注入系统语言，core 不读取平台 API。首版只适配文本，日期等区域格式化另行规划 |
-| 桌面 | Tauri v2，已初始化 | 使用 `frontend/dist` / Vite `devUrl`；账号 IPC、user-data-dir 与系统凭据库装配已接通；正文经自定义协议与空 sandbox iframe 隔离；`tauri-plugin-single-instance` 使第二次启动只唤起已运行的窗口，`tauri-plugin-window-state` 记住主窗口的大小、位置与最大化 / 全屏（刻意不恢复窗口装饰与可见性，主窗口先隐藏创建、恢复后再显示）；打包版本去掉浏览器默认行为（右键菜单、刷新 / 打印 / 查找 / 检查器快捷键等），主界面靠前端拦截，Windows 另用 WebView2 设置关闭浏览器快捷键与表单记忆；邮件正文所在的沙箱 iframe 有意不处理 |
+| 桌面 | Tauri v2，已初始化 | 使用 `frontend/dist` / Vite `devUrl`；账号 IPC、user-data-dir 与系统凭据库装配已接通；正文经自定义协议与 opaque sandbox iframe（仅静态 `sha256` 宿主脚本）隔离；`tauri-plugin-single-instance` 使第二次启动只唤起已运行的窗口，`tauri-plugin-window-state` 记住主窗口的大小、位置与最大化 / 全屏（刻意不恢复窗口装饰与可见性，主窗口先隐藏创建、恢复后再显示）；打包版本去掉浏览器默认行为（右键菜单、刷新 / 打印 / 查找 / 检查器快捷键等），主界面靠前端拦截，Windows 另用 WebView2 设置关闭浏览器快捷键与表单记忆；邮件正文沙箱 iframe 内普通文本保留原生右键菜单，绑定链接由静态宿主脚本交主窗口弹出可信菜单 |
 | 核心 | Rust，`MailxCore` 应用服务门面 | 账号存储为单连接加锁的短事务，宿主经阻塞线程调用；每个账号一个 tokio 后台同步任务，运行时由宿主注入；持锁期间不做网络 I/O |
 | 接收 / 发送 | `async-imap` 用于同步与标记写回；`lettre` 构建发送 MIME，SMTP 会话在 core 实现 | IMAP 与 SMTP 连接统一经过账号路由；已有受控服务器测试，通用 OAuth / XOAUTH2 已实现但生产注册为空，完整真实服务商组合仍待验证，详见[写信与发送](sending.md) |
 | MIME / HTML | `mail-parser` + `full_encoding` 与 `ammonia` 已采用 | 多字符集头部与 MIME 正文解码、HTML / CSS 净化、内嵌图片验证及 iframe + CSP 隔离已有实现 |
@@ -131,7 +131,7 @@ branding/                   # 主 Logo 源稿、品牌变体、分享素材与�
 当前账号配置链路为：shadcn 表单 → MailxClient → 受限 Tauri IPC → AccountService → SecretStore 与 SQLite 更新恢复。保存配置的短事务不连接邮箱，成功后宿主启动或重启该账号的后台同步任务；完整模型与操作边界见[账号配置](account-configuration.md)。
 
 1. **同步（当前）**：账号配置 → 路由与认证 → `STATUS` / `EXAMINE` / `UID SEARCH` → 每批最多 200 封头部 → 短事务写入与游标推进 → 逐目录数据版本事件 → UI 重新查询。账号之间并发且暂不设全局上限，账号内顺序对账所有可选文件夹；前台轮询每 20 秒一轮，IDLE 在线时改为 3 分钟，后台为 3–10 分钟，目录每 10 分钟到期刷新。独立 IDLE 连接监视收件箱并唤醒同步；头部同步不下载正文。
-2. **阅读（当前）**：缓存查询 → 缺失时按账号路由经独立连接 BODY.PEEK 下载 → 有界 MIME 解码与 HTML 净化 → 本地缓存 → 空 sandbox 隔离渲染。远程图片按安全性设置询问 / 自动加载 / 永不加载，经 Rust 识别实际格式并验证，在本次阅读内存与按账号、来源及连接版本隔离的磁盘缓存中复用；失败有固定原因和手动重试。自定义代理可显式启用 HTTPS 图片域名解析，具体限制见[网络与安全](network-security.md)。点击正文外链由 Rust 交给系统打开；附件可经系统另存为对话框保存。
+2. **阅读（当前）**：缓存查询 → 缺失时按账号路由经独立连接 BODY.PEEK 下载 → 有界 MIME 解码与 HTML 净化 → 本地缓存 → opaque sandbox 隔离渲染。远程图片按安全性设置询问 / 自动加载 / 永不加载，经 Rust 识别实际格式并验证，在本次阅读内存与按账号、来源及连接版本隔离的磁盘缓存中复用；失败有固定原因和手动重试。自定义代理可显式启用 HTTPS 图片域名解析，具体限制见[网络与安全](network-security.md)。点击或右键正文外链由 Rust 校验活跃绑定后交给系统打开或写入剪贴板；附件可经系统另存为对话框保存。
 3. **发送**：写信窗口检查完整收件人与附件并两次点击发送，或授权的 MCP / Agent 调用发送工具 → 核心校验账号范围、权限、草稿版本和幂等键 → 固化版本与 MIME → 单个队列项 → SMTP → 记录 accepted / failed / unknown。网络不确定时不自动重发。细节见[写信与发送设计](sending.md)。
 4. **内置助手**：用户配置模型和可读账号 → 「此刻」概述或对话请求 → 内容披露与权限检查 → core 中流式调用模型并按需执行该入口获准的工具 → Tauri 事件驱动界面更新。发信默认逐封确认，对话可保存在本机。见[内置 AI 工具权限](ai-permissions.md)。
 5. **外部 Agent**：用户开启 MCP → token 握手 → 统一授权（邮件整理、草稿与本机文件附件管理、直接发送、发件箱查询与取消） → MCP 适配层 → 工具层（显式对外可见的工具） → 应用权限 → 与 UI 相同服务 → 返回限量文本和元数据，不返回密钥和宿主路径；不能删除邮件。

@@ -165,6 +165,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     bodyLinks: vi.fn<MailxClient['bodyLinks']>().mockImplementation(async (_id, documentToken) => ({ documentToken, links: [] })),
     requestLink: vi.fn<MailxClient['requestLink']>().mockResolvedValue(undefined),
     openLink: vi.fn<MailxClient['openLink']>().mockResolvedValue(undefined),
+    copyLink: vi.fn<MailxClient['copyLink']>().mockResolvedValue(undefined),
+    openContextLink: vi.fn<MailxClient['openContextLink']>().mockResolvedValue(undefined),
     onLinkRequest: vi.fn<MailxClient['onLinkRequest']>().mockReturnValue(() => undefined),
     getCalendarItems: vi.fn<MailxClient['getCalendarItems']>().mockResolvedValue([]),
     listDocumentActions: vi.fn<MailxClient['listDocumentActions']>().mockImplementation(async (_id, documentToken) => ({ documentToken, items: [] })),

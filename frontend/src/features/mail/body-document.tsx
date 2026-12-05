@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Delayed } from '@/components/ui/delayed'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toast } from '@/components/ui/toast'
 import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus } from '@/generated/accounts'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
@@ -17,6 +18,7 @@ import { useUpdateSecurity } from '@/features/settings/settings-queries'
 import { cn } from '@/lib/utils'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
+import { BodyLinkMenu, type ActiveBodyLinkMenu } from './body-link-menu'
 import {
   AUTOSIZE_TIMEOUT_MS,
   FALLBACK_AUTO_HEIGHT,
@@ -25,6 +27,7 @@ import {
   postBodyHeightAck,
   postBodyHeightProbe,
   registerBodyHeightListener,
+  type BodyLinkMenuPayload,
 } from './body-height'
 
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
@@ -183,6 +186,12 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null)
   const [heightClamped, setHeightClamped] = useState(false)
   const [heightTimedOut, setHeightTimedOut] = useState(false)
+  const [linkMenu, setLinkMenu] = useState<ActiveBodyLinkMenu | null>(null)
+  const [prevShowing, setPrevShowing] = useState(showing)
+  if (prevShowing !== showing) {
+    setPrevShowing(showing)
+    if (!showing && linkMenu !== null) setLinkMenu(null)
+  }
   const handleHeightChange = useEffectEvent((height: number) => {
     onHeightChange?.(height)
   })
@@ -191,6 +200,25 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   })
   const handleActionClick = useEffectEvent((item: DetectedActionItem) => {
     onActionItemClick?.(item)
+  })
+  const handleLinkMenu = useEffectEvent((payload: BodyLinkMenuPayload) => {
+    const token = currentToken.current
+    if (!active.current || !showing || document.visibilityState === 'hidden' || !token) return
+    if (payload.kind === 'action' && payload.selection.length === 0) {
+      setLinkMenu(null)
+      return
+    }
+    const rect = iframeRef.current?.getBoundingClientRect()
+    const localX = rect && rect.width > 0 ? Math.min(Math.max(payload.x, 0), rect.width) : payload.x
+    const localY = rect && rect.height > 0 ? Math.min(Math.max(payload.y, 0), rect.height) : payload.y
+    setLinkMenu({
+      kind: payload.kind,
+      index: payload.index,
+      x: (rect?.left ?? 0) + localX,
+      y: (rect?.top ?? 0) + localY,
+      selection: payload.selection,
+      documentToken: token,
+    })
   })
   useEffect(() => {
     let live = true
@@ -256,6 +284,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     setMeasuredHeight(null)
     setHeightClamped(false)
     setHeightTimedOut(false)
+    setLinkMenu(null)
     setImageStatuses([])
     setImagesSettled(false)
     setDocumentToken(null)
@@ -264,29 +293,33 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   }
 
   useEffect(() => {
-    if (!effectiveAutoHeight || !documentToken) return
-    guardRef.current.reset()
+    if (!documentToken) return
+    if (effectiveAutoHeight) guardRef.current.reset()
     const source = iframeRef.current?.contentWindow
     const stopMessages = source
       ? registerBodyHeightListener(source, {
-          onHeight: ({ height, clamped }) => {
-            const verdict = guardRef.current.accept(height)
-            if (!verdict.accept) {
-              if (guardRef.current.isLocked()) {
-                setHeightClamped(true)
-                postBodyHeightAck(source, 'auto')
+          onHeight: effectiveAutoHeight
+            ? ({ height, clamped }) => {
+                const verdict = guardRef.current.accept(height)
+                if (!verdict.accept) {
+                  if (guardRef.current.isLocked()) {
+                    setHeightClamped(true)
+                    postBodyHeightAck(source, 'auto')
+                  }
+                  return
+                }
+                const allowInternalScroll = clamped || verdict.locked
+                setMeasuredHeight(verdict.height)
+                setHeightClamped(allowInternalScroll)
+                postBodyHeightAck(source, allowInternalScroll ? 'auto' : 'hidden')
               }
-              return
-            }
-            const allowInternalScroll = clamped || verdict.locked
-            setMeasuredHeight(verdict.height)
-            setHeightClamped(allowInternalScroll)
-            postBodyHeightAck(source, allowInternalScroll ? 'auto' : 'hidden')
-          },
-          onFocus: () => { handleFrameFocus() },
+            : undefined,
+          onFocus: effectiveAutoHeight ? () => { handleFrameFocus() } : undefined,
+          onLinkMenu: (payload) => { handleLinkMenu(payload) },
+          onDismissMenu: () => { setLinkMenu(null) },
         })
       : () => undefined
-    const container = containerRef.current
+    const container = effectiveAutoHeight ? containerRef.current : null
     let observer: ResizeObserver | undefined
     if (container && typeof ResizeObserver === 'function') {
       let lastWidth = container.getBoundingClientRect().width
@@ -304,8 +337,22 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     return () => {
       stopMessages()
       observer?.disconnect()
+      setLinkMenu(null)
     }
   }, [effectiveAutoHeight, documentToken])
+
+  const visibleLinkMenu = showing && linkMenu && linkMenu.documentToken === documentToken ? linkMenu : null
+
+  useEffect(() => {
+    if (!visibleLinkMenu) return
+    const dismiss = () => setLinkMenu(null)
+    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('resize', dismiss)
+    return () => {
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+    }
+  }, [visibleLinkMenu])
 
   useEffect(() => {
     if (!effectiveAutoHeight || !frameReady || measuredHeight !== null || !documentToken) return
@@ -354,6 +401,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       setFrameReady(false)
       setMeasuredHeight(null)
       setHeightTimedOut(false)
+      setLinkMenu(null)
       setImageStatuses([])
       setImagesSettled(false)
       setError(null)
@@ -429,6 +477,52 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     }
   }
 
+  const copyMenuLink = () => {
+    const target = visibleLinkMenu
+    setLinkMenu(null)
+    if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
+    void client.copyLink({ emailId, index: target.index, documentToken: target.documentToken }).then(
+      () => { toast.success(t('mail:bodyLinkCopied')) },
+      (failure: unknown) => {
+        if (active.current && currentToken.current === target.documentToken) {
+          toast.error(t('mail:copyBodyLinkFailed'), { description: errorDetail(clientFailure(failure)) })
+        }
+      },
+    )
+  }
+
+  const openMenuLink = () => {
+    const target = visibleLinkMenu
+    setLinkMenu(null)
+    if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
+    void client.openContextLink({ emailId, index: target.index, documentToken: target.documentToken }).then(
+      () => {
+        if (active.current && currentToken.current === target.documentToken) {
+          setError((current) => current?.operation === 'link' ? null : current)
+        }
+      },
+      (failure: unknown) => {
+        if (active.current && currentToken.current === target.documentToken) {
+          setError({ operation: 'link', cause: clientFailure(failure) })
+        }
+      },
+    )
+  }
+
+  const copyMenuSelection = () => {
+    const text = visibleLinkMenu?.selection ?? ''
+    setLinkMenu(null)
+    if (!text) return
+    const clipboard = globalThis.navigator?.clipboard
+    if (!clipboard?.writeText) {
+      toast.error(t('mail:copySelectedTextFailed'))
+      return
+    }
+    void clipboard.writeText(text).catch(() => {
+      toast.error(t('mail:copySelectedTextFailed'))
+    })
+  }
+
   const sessionPad = autoHeight ? 'px-4' : undefined
   return <div className={cn('flex flex-col gap-2', !autoHeight && 'min-h-0 flex-1')}>
     {error && (
@@ -447,6 +541,15 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           disabled={retrying || cooldown || imageStatuses.some((status) => status.loading)} onRetry={() => { void retryImages() }}
           onInspect={() => setInspection((value) => value + 1)} />
       </div>
+    </FailureBoundary>
+    <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={documentToken}>
+      <BodyLinkMenu
+        menu={visibleLinkMenu}
+        onClose={() => setLinkMenu(null)}
+        onOpenLink={openMenuLink}
+        onCopyLink={copyMenuLink}
+        onCopySelection={copyMenuSelection}
+      />
     </FailureBoundary>
     {!documentToken ? <div className={sessionPad}><BodySkeleton /></div> : effectiveAutoHeight ? (
       <div ref={containerRef} className="relative w-full">
@@ -470,9 +573,10 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       </div>
     ) : (
       <iframe
+        ref={iframeRef}
         key={documentToken}
         title={title ?? t('mail:htmlBody')}
-        sandbox=""
+        sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         src={bodyDocumentUrl(emailId, documentToken, dark, false)}
         className={cn(
