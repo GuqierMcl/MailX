@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -11,7 +11,8 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
-import { WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
+import { WebInstanceSecuritySummary, WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { webBackend } from '@/lib/dev-mock'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
@@ -25,6 +26,8 @@ import { McpFeedback } from './mcp-feedback'
 export function McpPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
   const queryClient = useQueryClient()
+  const security = useContext(WebInstanceSecurityContext)
+  const remoteDisabled = webBackend && security?.remoteMcpEnabled !== true
   const settings = useSettings(client)
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
@@ -77,8 +80,12 @@ export function McpPane({ client }: { client: MailxClient }) {
         <span className="block">{t(settings.isError ? 'readFailed' : 'mcpToggleFailed')}</span>
         {errorText(settings.error ?? error)}
       </McpFeedback>}
+      {security && <WebInstanceSecuritySummary security={security} />}
+      {remoteDisabled && <p data-settings-notice="" className="text-sm text-muted-foreground">
+        {t('webRemoteMcpDisabledHint')}
+      </p>}
       <SettingsRow label={t('mcpEnable')} htmlFor="mcp.enabled">
-        <Switch id="mcp.enabled" checked={enabled} disabled={!settings.data || pending}
+        <Switch id="mcp.enabled" checked={enabled} disabled={remoteDisabled || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
       <SettingsRow label={t('mcpStatus')}>
@@ -90,8 +97,8 @@ export function McpPane({ client }: { client: MailxClient }) {
       {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
     {webBackend ? (
-      <div className="flex flex-col gap-3">
-        <WebRemoteMcpOAuthClients />
+      security?.remoteMcpEnabled && <div className="flex flex-col gap-3">
+        {security.mcpOAuthMode === 'builtin' && <WebRemoteMcpOAuthClients />}
         <WebRemoteMcpTokens />
       </div>
     ) : (

@@ -28,9 +28,8 @@ pub(crate) mod test_support;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use rustls::client::Resumption;
@@ -116,31 +115,90 @@ impl fmt::Display for NetError {
     }
 }
 
-/// Process-wide outbound address policy used by hosted multi-tenant `mailx-server`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Process-wide outbound address policy. The desktop uses its account routes
+/// directly. The server checks both the target and any configured proxy.
+#[derive(Debug, Clone)]
 pub enum OutboundPolicy {
-    /// Desktop / local default: permits private LAN and custom proxy mail endpoints.
     AllowAll,
-    /// Multi-tenant server default: blocks loopback, RFC1918, link-local/cloud metadata,
-    /// reserved ranges, and user-supplied SOCKS/HTTP CONNECT proxies.
-    PublicInternetOnly,
+    Hosted {
+        allow_private_outbound: bool,
+        allowed_private_hosts: Arc<[String]>,
+        allow_custom_proxies: bool,
+    },
 }
 
-static OUTBOUND_POLICY: AtomicU8 = AtomicU8::new(0);
+static OUTBOUND_POLICY: RwLock<OutboundPolicy> = RwLock::new(OutboundPolicy::AllowAll);
 
 pub fn set_outbound_policy(policy: OutboundPolicy) {
-    let raw = match policy {
-        OutboundPolicy::AllowAll => 0,
-        OutboundPolicy::PublicInternetOnly => 1,
-    };
-    OUTBOUND_POLICY.store(raw, Ordering::Release);
+    *OUTBOUND_POLICY.write().expect("outbound policy lock") = policy;
 }
 
-pub fn outbound_policy() -> OutboundPolicy {
-    match OUTBOUND_POLICY.load(Ordering::Acquire) {
-        1 => OutboundPolicy::PublicInternetOnly,
-        _ => OutboundPolicy::AllowAll,
+fn outbound_policy() -> OutboundPolicy {
+    OUTBOUND_POLICY
+        .read()
+        .expect("outbound policy lock")
+        .clone()
+}
+
+fn bare_host(host: &str) -> &str {
+    host.trim_matches(['[', ']']).trim_end_matches('.')
+}
+
+impl OutboundPolicy {
+    fn allows_address(&self, host: &str, ip: IpAddr) -> bool {
+        let Self::Hosted {
+            allow_private_outbound,
+            allowed_private_hosts,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        let ip = ip.to_canonical();
+        if images::public_ip(ip) {
+            return true;
+        }
+
+        // The allowlist and broad LAN opt-in never include link-local or known
+        // cloud metadata addresses, including EC2's IPv6 ULA endpoint.
+        let private = match ip {
+            IpAddr::V4(ip) => ip.is_private() || ip.is_loopback(),
+            IpAddr::V6(ip) => {
+                (ip.is_unique_local() || ip.is_loopback())
+                    && ip.segments() != [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+            }
+        };
+        private
+            && (*allow_private_outbound
+                || allowed_private_hosts
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(bare_host(host))))
     }
+
+    async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let addresses: Vec<_> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+            .await?
+            .filter(|addr| self.allows_address(host, addr.ip()))
+            .collect();
+        if addresses.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "target address is blocked by outbound network policy",
+            ));
+        }
+        Ok(addresses)
+    }
+
+    async fn connect_tcp(&self, host: &str, port: u16) -> std::io::Result<TcpStream> {
+        let addresses = self.resolve(host, port).await?;
+        TcpStream::connect(addresses.as_slice()).await
+    }
+}
+
+/// Connect to a checked address snapshot while the caller retains the original
+/// hostname for HTTP and TLS verification.
+pub async fn connect_outbound_tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    outbound_policy().connect_tcp(host, port).await
 }
 
 /// Opens a plain stream to `host:port` along `route`.
@@ -149,44 +207,51 @@ pub(crate) async fn connect(
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
-    connect_with_policy(route, host, port, outbound_policy()).await
+    connect_with_policy(route, host, port, &outbound_policy()).await
 }
 
-pub(crate) async fn connect_with_policy(
+async fn connect_with_policy(
     route: &NetRoute,
     host: &str,
     port: u16,
-    policy: OutboundPolicy,
+    policy: &OutboundPolicy,
 ) -> Result<BoxedStream, NetError> {
     let attempt = async {
-        if policy == OutboundPolicy::PublicInternetOnly {
-            if route.proxy.is_some() {
+        let Some(proxy) = &route.proxy else {
+            return policy
+                .connect_tcp(host, port)
+                .await
+                .map(|stream| Box::new(stream) as BoxedStream)
+                .map_err(|error| NetError::Connect(error.to_string()));
+        };
+        if let OutboundPolicy::Hosted {
+            allow_custom_proxies,
+            ..
+        } = policy
+        {
+            if !allow_custom_proxies {
                 return Err(NetError::Proxy(
                     "custom outbound proxies are disabled by server policy".into(),
                 ));
             }
-            let resolved = tokio::net::lookup_host((host, port))
+            let targets = policy
+                .resolve(host, port)
                 .await
                 .map_err(|error| NetError::Connect(error.to_string()))?;
-            let checked: Vec<SocketAddr> = resolved
-                .filter(|addr| images::public_ip(addr.ip()))
-                .collect();
-            if checked.is_empty() {
-                return Err(NetError::Connect(
-                    "target address is blocked by outbound network policy".into(),
-                ));
+            let mut result = Err(NetError::Proxy("no reachable tunnel target".into()));
+            for target in targets {
+                let stream = policy
+                    .connect_tcp(&proxy.host, proxy.port)
+                    .await
+                    .map_err(|error| NetError::Proxy(error.to_string()))?;
+                result = proxy::tunnel(stream, proxy, &target.ip().to_string(), port).await;
+                if result.is_ok() {
+                    break;
+                }
             }
-            return TcpStream::connect(&checked[..])
-                .await
-                .map(|stream| Box::new(stream) as BoxedStream)
-                .map_err(|error| NetError::Connect(error.to_string()));
-        }
-        match &route.proxy {
-            None => TcpStream::connect((host, port))
-                .await
-                .map(|stream| Box::new(stream) as BoxedStream)
-                .map_err(|error| NetError::Connect(error.to_string())),
-            Some(proxy) => proxy::connect(proxy, host, port).await,
+            result
+        } else {
+            proxy::connect(proxy, host, port).await
         }
     };
     timeout(CONNECT_TIMEOUT, attempt)
@@ -636,15 +701,15 @@ mod tests {
 
     #[tokio::test]
     async fn public_internet_only_policy_blocks_private_targets_and_proxies() {
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from([]),
+            allow_custom_proxies: false,
+        };
         for blocked in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"] {
-            let err = connect_with_policy(
-                &NetRoute::default(),
-                blocked,
-                993,
-                OutboundPolicy::PublicInternetOnly,
-            )
-            .await
-            .unwrap_err();
+            let err = connect_with_policy(&NetRoute::default(), blocked, 993, &policy)
+                .await
+                .unwrap_err();
             assert!(matches!(err, NetError::Connect(_)), "{blocked}: {err:?}");
         }
         let proxied = NetRoute {
@@ -656,15 +721,50 @@ mod tests {
             }),
             image_proxy_dns: false,
         };
-        let err = connect_with_policy(
-            &proxied,
-            "imap.example.com",
-            993,
-            OutboundPolicy::PublicInternetOnly,
-        )
-        .await
-        .unwrap_err();
+        let err = connect_with_policy(&proxied, "imap.example.com", 993, &policy)
+            .await
+            .unwrap_err();
         assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn hosted_allowlist_permits_only_the_named_private_host_and_blocks_metadata() {
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from(["127.0.0.1".into(), "imap.example".into()]),
+            allow_custom_proxies: false,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let route = NetRoute::default();
+        let _stream = connect_with_policy(&route, "127.0.0.1", port, &policy)
+            .await
+            .unwrap();
+        listener.accept().await.unwrap();
+        assert!(
+            connect_with_policy(&route, "::1", port, &policy)
+                .await
+                .is_err()
+        );
+        let private = "10.0.0.1".parse().unwrap();
+        assert!(policy.allows_address("IMAP.example.", private));
+        assert!(!policy.allows_address("sub.imap.example", private));
+        for addr in [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "fe80::1",
+            "fd00:ec2::254",
+        ] {
+            let policy = OutboundPolicy::Hosted {
+                allow_private_outbound: true,
+                allowed_private_hosts: Arc::from([addr.into()]),
+                allow_custom_proxies: true,
+            };
+            assert!(
+                !policy.allows_address(addr, addr.parse().unwrap()),
+                "{addr}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -87,6 +87,15 @@ pub struct AuthSessionResponse {
     pub local_enabled: bool,
     pub setup_required: bool,
     pub remote_mcp_enabled: bool,
+    #[serde(rename = "mcpOAuthMode")]
+    pub mcp_oauth_mode: &'static str,
+    #[serde(rename = "mcpOAuthDcrEnabled")]
+    pub mcp_oauth_dcr_enabled: bool,
+    #[serde(rename = "mcpOAuthDcrAllowedHosts")]
+    pub mcp_oauth_dcr_allowed_hosts: Vec<String>,
+    pub allow_private_outbound: bool,
+    pub allowed_private_hosts: Vec<String>,
+    pub allow_custom_proxies: bool,
     pub body_origin: String,
     pub csrf_token: Option<String>,
     pub user: Option<AuthUser>,

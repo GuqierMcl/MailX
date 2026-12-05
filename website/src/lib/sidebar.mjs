@@ -8,7 +8,7 @@ export const sidebar = [
   {
     label: '开始使用',
     translations: { en: 'Getting Started' },
-    items: ['docs', 'docs/install', 'docs/add-account'],
+    items: ['docs', 'docs/install', 'docs/add-account', 'docs/self-hosting'],
   },
   {
     label: '日常使用',

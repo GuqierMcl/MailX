@@ -126,6 +126,7 @@ impl AuthMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum McpOAuthMode {
+    Disabled,
     Builtin,
     ExternalOidc,
 }
@@ -133,6 +134,7 @@ pub enum McpOAuthMode {
 impl McpOAuthMode {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Disabled => "disabled",
             Self::Builtin => "builtin",
             Self::ExternalOidc => "external_oidc",
         }
@@ -182,6 +184,8 @@ pub struct ServerConfig {
     pub mcp_oauth_dcr_enabled: bool,
     pub mcp_oauth_dcr_allowed_hosts: Vec<String>,
     pub allow_private_outbound: bool,
+    pub allowed_private_hosts: Vec<String>,
+    pub allow_custom_proxies: bool,
     pub trusted_proxies: Vec<IpNet>,
 }
 
@@ -289,6 +293,10 @@ impl ServerConfig {
             "MAILX_BODY_ORIGIN",
         )?;
 
+        if public_origin == body_origin {
+            return Err("MAILX_BODY_ORIGIN must differ from MAILX_PUBLIC_ORIGIN".to_owned());
+        }
+
         let cookie_secure = public_origin.starts_with("https://");
         let data_dir: PathBuf = get_trimmed("MAILX_DATA_DIR")
             .unwrap_or_else(|| "data".to_owned())
@@ -319,44 +327,54 @@ impl ServerConfig {
             None => 1800,
         };
 
-        let remote_mcp_enabled = match get_trimmed("MAILX_REMOTE_MCP_ENABLED") {
-            Some(raw) => parse_bool(&raw, "MAILX_REMOTE_MCP_ENABLED")?,
-            None => true,
+        let enabled = |key| match get_trimmed(key) {
+            Some(raw) => parse_bool(&raw, key),
+            None => Ok(false),
         };
-
-        let mcp_oauth_mode = match get_trimmed("MAILX_MCP_OAUTH_MODE") {
-            Some(raw) => match raw.to_ascii_lowercase().as_str() {
-                "builtin" => McpOAuthMode::Builtin,
-                "external_oidc" => McpOAuthMode::ExternalOidc,
-                other => {
-                    return Err(format!(
-                        "invalid MAILX_MCP_OAUTH_MODE '{other}' (expected builtin|external_oidc)"
-                    ));
-                }
-            },
-            None => McpOAuthMode::Builtin,
+        let remote_mcp_enabled = enabled("MAILX_REMOTE_MCP_ENABLED")?;
+        let mcp_oauth_mode = match get_trimmed("MAILX_MCP_OAUTH_MODE")
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            None | Some("disabled" | "none") => McpOAuthMode::Disabled,
+            Some("builtin") => McpOAuthMode::Builtin,
+            Some("external_oidc") => McpOAuthMode::ExternalOidc,
+            Some(other) => {
+                return Err(format!(
+                    "invalid MAILX_MCP_OAUTH_MODE '{other}' (expected disabled|builtin|external_oidc)"
+                ));
+            }
         };
+        if remote_mcp_enabled && mcp_oauth_mode == McpOAuthMode::Disabled {
+            return Err(
+                "MAILX_REMOTE_MCP_ENABLED requires MAILX_MCP_OAUTH_MODE=builtin or external_oidc"
+                    .to_owned(),
+            );
+        }
 
-        let mcp_oauth_dcr_enabled = match get_trimmed("MAILX_MCP_OAUTH_DCR_ENABLED") {
-            Some(raw) => parse_bool(&raw, "MAILX_MCP_OAUTH_DCR_ENABLED")?,
-            None => true,
-        };
+        let mcp_oauth_dcr_enabled = enabled("MAILX_MCP_OAUTH_DCR_ENABLED")?;
+        let dcr_hosts_key = "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS";
+        let mcp_oauth_dcr_allowed_hosts =
+            parse_host_list(get_trimmed(dcr_hosts_key).as_deref(), dcr_hosts_key)?;
+        if mcp_oauth_dcr_enabled {
+            if !remote_mcp_enabled || mcp_oauth_mode != McpOAuthMode::Builtin {
+                return Err(
+                    "MAILX_MCP_OAUTH_DCR_ENABLED requires remote MCP and builtin OAuth".to_owned(),
+                );
+            }
+            if mcp_oauth_dcr_allowed_hosts.is_empty() {
+                return Err(format!(
+                    "MAILX_MCP_OAUTH_DCR_ENABLED requires a nonempty {dcr_hosts_key}"
+                ));
+            }
+        }
 
-        let mcp_oauth_dcr_allowed_hosts = get_trimmed("MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS")
-            .map(|raw| {
-                raw.split(',')
-                    .map(|part| part.trim().to_ascii_lowercase())
-                    .filter(|part| !part.is_empty())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        let allow_private_outbound = match get_trimmed("MAILX_ALLOW_PRIVATE_OUTBOUND") {
-            Some(raw) => parse_bool(&raw, "MAILX_ALLOW_PRIVATE_OUTBOUND")?,
-            None => false,
-        };
+        let allow_private_outbound = enabled("MAILX_ALLOW_PRIVATE_OUTBOUND")?;
+        let allowed_hosts_key = "MAILX_ALLOWED_PRIVATE_HOSTS";
+        let allowed_private_hosts =
+            parse_host_list(get_trimmed(allowed_hosts_key).as_deref(), allowed_hosts_key)?;
+        let allow_custom_proxies = enabled("MAILX_ALLOW_CUSTOM_PROXIES")?;
 
         let trusted_proxies =
             parse_trusted_proxies(get_trimmed("MAILX_TRUSTED_PROXIES").as_deref())?;
@@ -382,6 +400,8 @@ impl ServerConfig {
             mcp_oauth_dcr_enabled,
             mcp_oauth_dcr_allowed_hosts,
             allow_private_outbound,
+            allowed_private_hosts,
+            allow_custom_proxies,
             trusted_proxies,
         })
     }
@@ -393,6 +413,43 @@ impl ServerConfig {
     pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
         self.trusted_proxies.iter().any(|net| net.contains(ip))
     }
+}
+
+/// Canonicalize exact hostnames and IP literals the same way URLs do.
+fn parse_host_list(raw: Option<&str>, key: &str) -> Result<Vec<String>, String> {
+    let mut hosts = BTreeSet::new();
+    for item in raw
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let host = if let Ok(ip) = item.parse::<IpAddr>() {
+            ip.to_string()
+        } else {
+            match url::Host::parse(item) {
+                Ok(url::Host::Domain(domain))
+                    if domain.trim_end_matches('.').split('.').all(|label| {
+                        !label.is_empty()
+                            && label
+                                .bytes()
+                                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+                    }) =>
+                {
+                    domain.trim_end_matches('.').to_ascii_lowercase()
+                }
+                Ok(url::Host::Ipv4(ip)) => ip.to_string(),
+                Ok(url::Host::Ipv6(ip)) => ip.to_string(),
+                _ => {
+                    return Err(format!(
+                        "{key} must contain exact hostnames or IP addresses: '{item}'"
+                    ));
+                }
+            }
+        };
+        hosts.insert(host);
+    }
+    Ok(hosts.into_iter().collect())
 }
 
 fn parse_bind_addr<F>(get_trimmed: &F, name: &str, default_port: u16) -> Result<SocketAddr, String>
@@ -559,18 +616,24 @@ mod tests {
     }
 
     #[test]
-    fn mcp_oauth_builtin_defaults_and_overrides_validate_cleanly() {
+    fn hosted_capabilities_default_to_disabled() {
         let defaults =
             ServerConfig::from_lookup(|k| (k == "MAILX_MASTER_KEY").then(|| "ab".repeat(32)))
                 .unwrap();
-        assert_eq!(defaults.mcp_oauth_mode, McpOAuthMode::Builtin);
-        assert!(defaults.mcp_oauth_dcr_enabled);
+        assert!(!defaults.remote_mcp_enabled);
+        assert_eq!(defaults.mcp_oauth_mode, McpOAuthMode::Disabled);
+        assert!(!defaults.mcp_oauth_dcr_enabled);
+        assert!(!defaults.allow_private_outbound);
+        assert!(defaults.allowed_private_hosts.is_empty());
+        assert!(!defaults.allow_custom_proxies);
         assert!(defaults.mcp_oauth_dcr_allowed_hosts.is_empty());
 
         let custom = ServerConfig::from_lookup(|k| match k {
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             "MAILX_MCP_OAUTH_MODE" => Some("external_oidc".to_owned()),
             "MAILX_MCP_OAUTH_DCR_ENABLED" => Some("false".to_owned()),
+            "MAILX_ALLOWED_PRIVATE_HOSTS" => Some(" IMAP.local. , [::1] ".to_owned()),
+            "MAILX_ALLOW_CUSTOM_PROXIES" => Some("true".to_owned()),
             "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => Some(
                 " Example.COM , oauth-redirect.googleusercontent.com , example.com ".to_owned(),
             ),
@@ -579,6 +642,8 @@ mod tests {
         .unwrap();
         assert_eq!(custom.mcp_oauth_mode, McpOAuthMode::ExternalOidc);
         assert!(!custom.mcp_oauth_dcr_enabled);
+        assert_eq!(custom.allowed_private_hosts, ["::1", "imap.local"]);
+        assert!(custom.allow_custom_proxies);
         assert_eq!(
             custom.mcp_oauth_dcr_allowed_hosts,
             vec![
@@ -595,5 +660,60 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn remote_mcp_and_dcr_require_explicit_safe_configuration() {
+        for (mode, remote, dcr, hosts, expected) in [
+            (None, true, false, None, "MAILX_MCP_OAUTH_MODE"),
+            (Some("disabled"), true, false, None, "MAILX_MCP_OAUTH_MODE"),
+            (Some("none"), true, false, None, "MAILX_MCP_OAUTH_MODE"),
+            (
+                Some("builtin"),
+                false,
+                true,
+                Some("client.example"),
+                "requires remote MCP",
+            ),
+            (
+                Some("external_oidc"),
+                true,
+                true,
+                Some("client.example"),
+                "requires remote MCP",
+            ),
+            (
+                Some("builtin"),
+                true,
+                true,
+                None,
+                "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS",
+            ),
+            (
+                Some("builtin"),
+                true,
+                true,
+                Some(" , , "),
+                "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS",
+            ),
+            (
+                Some("builtin"),
+                true,
+                true,
+                Some("*.example.com"),
+                "exact hostnames",
+            ),
+        ] {
+            let error = ServerConfig::from_lookup(|key| match key {
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_REMOTE_MCP_ENABLED" => Some(remote.to_string()),
+                "MAILX_MCP_OAUTH_MODE" => mode.map(str::to_owned),
+                "MAILX_MCP_OAUTH_DCR_ENABLED" => Some(dcr.to_string()),
+                "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => hosts.map(str::to_owned),
+                _ => None,
+            })
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 }

@@ -7,14 +7,23 @@ export interface WebAuthUser {
   totpEnabled: boolean
 }
 
-export interface AuthSessionResponse {
+export interface WebInstanceSecurity {
+  remoteMcpEnabled: boolean
+  mcpOAuthMode: 'disabled' | 'builtin' | 'external_oidc'
+  mcpOAuthDcrEnabled: boolean
+  mcpOAuthDcrAllowedHosts: string[]
+  allowPrivateOutbound: boolean
+  allowedPrivateHosts: string[]
+  allowCustomProxies: boolean
+}
+
+export interface AuthSessionResponse extends WebInstanceSecurity {
   authenticated: boolean
   authMode: string
   oidcEnabled: boolean
   oidcProviderName?: string | null
   localEnabled: boolean
   setupRequired: boolean
-  remoteMcpEnabled: boolean
   bodyOrigin: string
   csrfToken: string | null
   user: WebAuthUser | null

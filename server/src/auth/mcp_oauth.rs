@@ -189,8 +189,9 @@ pub fn validate_oauth_redirect_uri(
         _ => return Err("redirect_uri must use https:// or loopback http://".to_owned()),
     }
     if let Some(hosts) = allowed_hosts
-        && !hosts.is_empty()
-        && !hosts.iter().any(|allowed| allowed == &lower_host)
+        && !hosts
+            .iter()
+            .any(|allowed| allowed == lower_host.trim_matches(['[', ']']).trim_end_matches('.'))
     {
         return Err(format!(
             "redirect_uri host '{lower_host}' is not allowed for dynamic registration"
@@ -1272,6 +1273,7 @@ mod tests {
             .is_ok()
         );
         assert!(validate_oauth_redirect_uri("https://other.example/cb", Some(&allowlist)).is_err());
+        assert!(validate_oauth_redirect_uri("https://other.example/cb", Some(&[])).is_err());
     }
 
     #[test]
@@ -1282,7 +1284,7 @@ mod tests {
                 Some("Gemini Custom MCP"),
                 &["https://oauth-redirect.googleusercontent.com/r/test".to_owned()],
                 None,
-                &[],
+                &["oauth-redirect.googleusercontent.com".to_owned()],
             )
             .unwrap();
         assert_eq!(reg.token_endpoint_auth_method, "none");

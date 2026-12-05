@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
+import { WebInstanceSecurityContext } from './web-instance-security-context'
 import {
   createMcpOAuthClient,
   createMcpToken,
@@ -29,6 +30,7 @@ import {
   type McpTokensListResponse,
   type TotpStatusResponse,
   type WebAuthUser,
+  type WebInstanceSecurity,
 } from './auth-api'
 
 async function copyTextWithToast(
@@ -150,7 +152,7 @@ export function WebRemoteMcpOAuthClients() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-medium">{t('webMcpOAuthSectionTitle')}</span>
           <Badge variant="outline">
-            {data?.dcrEnabled !== false
+            {data?.dcrEnabled === true
               ? t('webMcpOAuthDiscoveryHint')
               : t('webMcpOAuthDiscoveryOnlyHint')}
           </Badge>
@@ -486,6 +488,38 @@ export function WebRemoteMcpTokens() {
   )
 }
 
+export function WebInstanceSecuritySummary({ security }: { security: WebInstanceSecurity }) {
+  const { t } = useTranslation('settings')
+  const state = (enabled: boolean) => t(enabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')
+  const rows = [
+    [t('webRemoteMcpCapability'), state(security.remoteMcpEnabled)],
+    [t('webMcpOAuthCapability'), security.mcpOAuthMode === 'builtin'
+      ? t('webMcpOAuthBuiltinMode')
+      : security.mcpOAuthMode === 'external_oidc'
+        ? t('webMcpOAuthExternalMode')
+        : state(false)],
+    [t('webMcpDcrCapability'), state(security.mcpOAuthDcrEnabled)],
+    [t('webMcpDcrHosts'), security.mcpOAuthDcrAllowedHosts?.join(', ') || t('webNoAllowedHosts')],
+    [t('webPrivateOutboundCapability'), state(security.allowPrivateOutbound)],
+    [t('webPrivateOutboundHosts'), security.allowedPrivateHosts?.join(', ') || t('webNoAllowedHosts')],
+    [t('webCustomProxiesCapability'), state(security.allowCustomProxies)],
+  ]
+
+  return (
+    <section aria-label={t('webInstanceSecurityTitle')} className="space-y-2 text-sm">
+      <h3 className="font-medium">{t('webInstanceSecurityTitle')}</h3>
+      <dl className="space-y-1">
+        {rows.map(([label, value]) => (
+          <div key={label} className="grid grid-cols-2 gap-3">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="break-words">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
 export function WebAccountButton({
   user,
   oidcProviderName,
@@ -496,6 +530,7 @@ export function WebAccountButton({
   onLoggedOut: () => void
 }) {
   const { t } = useTranslation('settings')
+  const security = useContext(WebInstanceSecurityContext)
   const [open, setOpen] = useState(false)
   const [totpStatus, setTotpStatus] = useState<TotpStatusResponse | null>(null)
   const [newCodes, setNewCodes] = useState<string[] | null>(null)
@@ -604,7 +639,8 @@ export function WebAccountButton({
               </div>
             )}
 
-            <WebRemoteMcpTokens />
+            {security && <WebInstanceSecuritySummary security={security} />}
+            {security?.remoteMcpEnabled && <WebRemoteMcpTokens />}
           </div>
         </DialogContent>
       </Dialog>

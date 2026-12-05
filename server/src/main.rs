@@ -147,10 +147,10 @@ fn run_server() -> ExitCode {
         }
     };
 
-    mailx_core::set_outbound_policy(if config.allow_private_outbound {
-        mailx_core::OutboundPolicy::AllowAll
-    } else {
-        mailx_core::OutboundPolicy::PublicInternetOnly
+    mailx_core::set_outbound_policy(mailx_core::OutboundPolicy::Hosted {
+        allow_private_outbound: config.allow_private_outbound,
+        allowed_private_hosts: config.allowed_private_hosts.clone().into(),
+        allow_custom_proxies: config.allow_custom_proxies,
     });
 
     let rt = match tokio::runtime::Builder::new_multi_thread()

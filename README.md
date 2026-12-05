@@ -132,6 +132,10 @@ bun run check                 # run version, i18n, generated types, typecheck, l
 
 See [docs/development/README.md](docs/development/README.md) for the full list of commands.
 
+## Self-host MailX Server
+
+Build the server from this repository to use MailX in a browser. MailX Server supports multiple users, local sign-in or OIDC, and optional remote MCP. The [self-hosting guide](docs/guides/en/self-hosting.md) covers Compose, two HTTPS origins, backups and amd64 / arm64 builds.
+
 ## Privacy & Data
 
 | Data | Where it lives or goes | Control |
@@ -148,13 +152,13 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 - **AI details:** After consent, your prompt along with the text, subject, sender, recipients, date, and attachment names of involved mail or drafts are sent to the provider you configured (scoped to the mailboxes you allow). Opening AI settings also fetches a public model catalog from [models.dev](https://models.dev). Chats and summaries stay on this computer, and consent can be withdrawn in Settings.
 - **MCP details:** Enabling MCP grants connected local clients access to all accounts, draft management, local file attachments, attachment export, and direct sending without per-message confirmation (a client may forward mail content to its AI provider).
 
-See the [privacy guide](docs/guides/en/privacy.md) for the full breakdown.
+In a self-hosted instance, mail and settings live on the instance disk. Mailbox credentials are encrypted per user. The instance administrator controls its authentication provider, outgoing connections and backups. See the [privacy guide](docs/guides/en/privacy.md) for the full breakdown.
 
 ## Known Limitations
 
 - Archive is local to this computer. Moving messages to arbitrary server folders and synchronizing local drafts to the server are not implemented, and local sent copies do not upload.
 - Initial synchronization starts with a fixed 30-day window and fills up to the newest 1,000 messages per folder per round, retaining previously cached messages. Search covers local content; unopened message bodies may be missing from results, and attachments are searched by name, not by their contents.
-- Browser sign-in for Gmail and other providers, and the self-hosted web version, are still planned.
+- Browser sign-in for Gmail and other providers is planned. Self-hosted Web deployments run as a single instance with local storage.
 
 ## Documentation
 

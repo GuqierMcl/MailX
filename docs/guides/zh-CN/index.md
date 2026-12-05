@@ -5,11 +5,11 @@ sidebar:
   label: 欢迎
 ---
 
-这份指南会带你从安装、添加邮箱开始，快速上手 MailX 的各项功能。还没有安装？先到[下载页](/zh-CN/download/)选择你的系统。
+这份指南会带你从安装、添加邮箱开始，快速上手 MailX 的各项功能。还没有安装？先到[下载页](https://mailxapp.com/zh-CN/download/)选择你的系统。
 
 ## 什么是 MailX？
 
-MailX 是一款免费、开源的桌面邮件应用，适用于 macOS、Windows 和 Linux，没有广告，也不需要注册 MailX 账号。
+MailX 是开源免费的邮件工作台，支持 macOS、Windows 和 Linux。你也可以自托管 MailX Server，在浏览器中使用工作台。
 
 - **所有邮箱，放进一个收件箱**：工作、个人、学校的邮箱都能加进来一起看，不用在多个应用和网页之间来回切换。
 - **邮件留在你自己的电脑上**：MailX 没有自己的邮件服务器，你的邮件和密码只保存在本机，断网也能翻看已经下载的邮件。
@@ -23,6 +23,7 @@ MailX 是一款免费、开源的桌面邮件应用，适用于 macOS、Windows 
 - [写信与发送](/zh-CN/docs/writing/)：写信、插图与附件、草稿、撤销发送和发件箱。
 - [翻译邮件](/zh-CN/docs/translation/)：就地翻译外文邮件，排版不变，随时切回原文。
 - [使用 AI 助手](/zh-CN/docs/ai/)：接入 AI 服务商或本机模型，帮你找邮件、总结长信、辅助写信。
+- [自托管 MailX Server](/zh-CN/docs/self-hosting/)：运行浏览器工作台，配置 HTTPS 并备份实例。
 - [隐私](/zh-CN/docs/privacy/)：看看 MailX 把什么留在你的电脑上，又会在什么时候连接网络。
 
 ## 需要帮助？

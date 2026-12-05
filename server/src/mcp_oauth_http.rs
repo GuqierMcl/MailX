@@ -1011,6 +1011,11 @@ mod tests {
             "MAILX_DATA_DIR" => Some(dir.clone()),
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
+            "MAILX_REMOTE_MCP_ENABLED" | "MAILX_MCP_OAUTH_DCR_ENABLED" => Some("true".to_owned()),
+            "MAILX_MCP_OAUTH_MODE" => Some("builtin".to_owned()),
+            "MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS" => {
+                Some("oauth-redirect.googleusercontent.com".to_owned())
+            }
             _ => None,
         })
         .unwrap();
@@ -1189,6 +1194,28 @@ mod tests {
                 .unwrap(),
             "*"
         );
+    }
+
+    #[tokio::test]
+    async fn dcr_rejects_registration_if_any_redirect_host_is_outside_the_allowlist() {
+        let dir = TempDir::new().unwrap();
+        let app = api::router(builtin_state(dir.path()));
+        let response = app
+            .oneshot(json_req(
+                Method::POST,
+                "/oauth/register",
+                None,
+                Some(json!({
+                    "redirect_uris": [
+                        "https://oauth-redirect.googleusercontent.com/r/allowed",
+                        "https://sub.oauth-redirect.googleusercontent.com/r/denied"
+                    ]
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(response).await["error"], "invalid_redirect_uri");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1681,16 +1708,55 @@ mod tests {
 
         let data_str = data_dir.to_string_lossy().into_owned();
         let static_str = static_dir.to_string_lossy().into_owned();
-        let cfg = ServerConfig::from_lookup(move |k| match k {
-            "MAILX_DATA_DIR" => Some(data_str.clone()),
-            "MAILX_STATIC_DIR" => Some(static_str.clone()),
-            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
-            "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
-            _ => None,
-        })
-        .unwrap();
-        let state = AppState::new(cfg).unwrap();
-        let app = api::router(state);
+        let config = |remote_enabled| {
+            ServerConfig::from_lookup(|k| match k {
+                "MAILX_DATA_DIR" => Some(data_str.clone()),
+                "MAILX_STATIC_DIR" => Some(static_str.clone()),
+                "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+                "MAILX_PUBLIC_ORIGIN" => Some(PUBLIC_ORIGIN.to_owned()),
+                "MAILX_REMOTE_MCP_ENABLED" if remote_enabled => Some("true".to_owned()),
+                "MAILX_MCP_OAUTH_MODE" if remote_enabled => Some("builtin".to_owned()),
+                _ => None,
+            })
+            .unwrap()
+        };
+
+        let app = api::router(AppState::new(config(false)).unwrap());
+        for (method, uri) in [
+            (Method::GET, "/mcp"),
+            (Method::POST, "/mcp"),
+            (Method::OPTIONS, "/mcp"),
+            (Method::GET, "/oauth/authorize"),
+            (Method::POST, "/oauth/register"),
+            (Method::OPTIONS, "/api/v1/mcp/oauth/register"),
+            (Method::GET, "/.well-known/oauth-protected-resource/mcp"),
+            (Method::OPTIONS, "/.well-known/oauth-authorization-server"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(json_req(method, uri, None, None))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+        let session = app
+            .oneshot(json_req(Method::GET, "/api/v1/auth/session", None, None))
+            .await
+            .unwrap();
+        let session = body_json(session).await;
+        assert_eq!(session["data"]["remoteMcpEnabled"], false);
+        assert_eq!(session["data"]["mcpOAuthMode"], "disabled");
+        assert_eq!(session["data"]["mcpOAuthDcrEnabled"], false);
+        assert_eq!(session["data"]["allowPrivateOutbound"], false);
+        assert_eq!(session["data"]["allowCustomProxies"], false);
+
+        let app = api::router(AppState::new(config(true)).unwrap());
+        let registration = app
+            .clone()
+            .oneshot(json_req(Method::OPTIONS, "/oauth/register", None, None))
+            .await
+            .unwrap();
+        assert_eq!(registration.status(), StatusCode::NOT_FOUND);
 
         let resp = app
             .oneshot(

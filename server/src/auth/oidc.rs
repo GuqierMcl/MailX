@@ -17,8 +17,7 @@ use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use ring::signature::{ED25519, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -39,7 +38,46 @@ const BEARER_CACHE_TTL: Duration = Duration::from_secs(60);
 const BEARER_CACHE_MAX_ENTRIES: usize = 1024;
 const MAX_BEARER_TOKEN_BYTES: usize = 8192;
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+type HttpClient = Client<HttpsConnector<OidcConnector>, Full<Bytes>>;
+
+#[derive(Clone)]
+struct OidcConnector;
+
+impl tower::Service<http::Uri> for OidcConnector {
+    type Response = TokioIo<tokio::net::TcpStream>;
+    type Error = std::io::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::io::Result<Self::Response>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, uri: http::Uri) -> Self::Future {
+        Box::pin(async move {
+            let host = uri.host().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "OIDC URL is missing a host",
+                )
+            })?;
+            let port = uri
+                .port_u16()
+                .unwrap_or(if uri.scheme_str() == Some("https") {
+                    443
+                } else {
+                    80
+                });
+            mailx_core::connect_outbound_tcp(host, port)
+                .await
+                .map(TokioIo::new)
+        })
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct DiscoveryDoc {
@@ -215,9 +253,15 @@ impl OidcAuthProvider {
 
         let builder = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls_config);
         let connector = if config.allow_insecure_http {
-            builder.https_or_http().enable_http1().build()
+            builder
+                .https_or_http()
+                .enable_http1()
+                .wrap_connector(OidcConnector)
         } else {
-            builder.https_only().enable_http1().build()
+            builder
+                .https_only()
+                .enable_http1()
+                .wrap_connector(OidcConnector)
         };
         let http = Client::builder(TokioExecutor::new()).build(connector);
 

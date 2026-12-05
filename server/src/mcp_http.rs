@@ -1,7 +1,7 @@
 //! Remote Streamable HTTP MCP endpoint (`/mcp`).
 //!
 //! Security & protocol contract:
-//! - Controlled by `MAILX_REMOTE_MCP_ENABLED` (default `true`).
+//! - Controlled by `MAILX_REMOTE_MCP_ENABLED` (default `false`).
 //! - Strictly rejects browser Session Cookies (`mailx_web_session` or missing Bearer -> `401`).
 //! - Publishes RFC 9728 Protected Resource Metadata for OAuth clients.
 //! - Authenticates static `mxmcp_` tokens against `mcp_tokens` and OIDC OAuth
@@ -156,6 +156,7 @@ fn unauthorized_mcp(state: &AppState, oauth_error: Option<&str>, msg: &str) -> R
     }
     if state.config.remote_mcp_enabled {
         match state.config.mcp_oauth_mode {
+            McpOAuthMode::Disabled => {}
             McpOAuthMode::Builtin => {
                 challenge.push_str(&format!(
                     ", resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
@@ -201,6 +202,7 @@ pub async fn handle_oauth_protected_resource(State(state): State<Arc<AppState>>)
         return StatusCode::NOT_FOUND.into_response();
     }
     let body = match state.config.mcp_oauth_mode {
+        McpOAuthMode::Disabled => return StatusCode::NOT_FOUND.into_response(),
         McpOAuthMode::Builtin => json!({
             "resource": format!("{}/mcp", state.config.public_origin),
             "authorization_servers": [state.config.public_origin],
@@ -302,7 +304,9 @@ async fn authenticate_mcp(
         return Ok((token_id, runtime));
     }
 
-    if raw_token.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX) {
+    if state.config.mcp_oauth_mode == McpOAuthMode::Builtin
+        && raw_token.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX)
+    {
         let outcome = state
             .auth
             .verify_mcp_oauth_access_token(raw_token)
@@ -339,7 +343,11 @@ async fn authenticate_mcp(
         return Ok((token_id, runtime));
     }
 
-    let Some(oidc) = state.oidc.as_ref() else {
+    let Some(oidc) = state
+        .oidc
+        .as_ref()
+        .filter(|_| state.config.mcp_oauth_mode == McpOAuthMode::ExternalOidc)
+    else {
         return Err(unauthorized_mcp(
             state,
             Some("invalid_token"),

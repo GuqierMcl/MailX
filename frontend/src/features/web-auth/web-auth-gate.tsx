@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { WebInstanceSecurityContext } from './web-instance-security-context'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -183,11 +184,11 @@ export function WebAuthGate({
 
   if (session?.authenticated && session.user) {
     return (
-      <>
+      <WebInstanceSecurityContext.Provider value={session}>
         {children(session.user, () => {
           void refreshSession()
         }, session)}
-      </>
+      </WebInstanceSecurityContext.Provider>
     )
   }
 

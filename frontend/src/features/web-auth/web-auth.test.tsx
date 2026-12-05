@@ -7,9 +7,19 @@ import {
   getActiveCsrfToken,
   getActiveWebBodyOrigin,
 } from './auth-api'
-import { WebAccountButton, WebRemoteMcpOAuthClients } from './web-account-security'
+import { WebAccountButton, WebInstanceSecuritySummary, WebRemoteMcpOAuthClients } from './web-account-security'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
 import { WebAuthGate } from './web-auth-gate'
+
+const instanceSecurity = {
+  remoteMcpEnabled: true,
+  mcpOAuthMode: 'builtin',
+  mcpOAuthDcrEnabled: true,
+  mcpOAuthDcrAllowedHosts: ['client.example.test'],
+  allowPrivateOutbound: false,
+  allowedPrivateHosts: ['imap.example.test'],
+  allowCustomProxies: false,
+} satisfies import('./auth-api').WebInstanceSecurity
 
 describe('HttpMailxClient and WebAuthGate', () => {
   afterEach(() => {
@@ -19,6 +29,12 @@ describe('HttpMailxClient and WebAuthGate', () => {
     window.history.replaceState(null, '', '/')
   })
 
+  it('shows the configured callback and private hosts in the security summary', () => {
+    render(<WebInstanceSecuritySummary security={instanceSecurity} />)
+    expect(screen.getByText('client.example.test')).toBeVisible()
+    expect(screen.getByText('imap.example.test')).toBeVisible()
+  })
+
   it('attaches X-CSRF-Token on mutating HTTP calls and triggers session expiration on 401', async () => {
     applySessionMetadata({
       authenticated: true,
@@ -26,7 +42,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
       oidcEnabled: true,
       localEnabled: true,
       setupRequired: false,
-      remoteMcpEnabled: true,
+      ...instanceSecurity,
       bodyOrigin: 'https://mail-body.example.com/',
       csrfToken: 'csrf-test-123',
       user: {
@@ -102,7 +118,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
             oidcEnabled: true,
             localEnabled: true,
             setupRequired: true,
-            remoteMcpEnabled: true,
+            ...instanceSecurity,
             bodyOrigin: 'https://mail-body.example.com',
             csrfToken: null,
             user: null,
@@ -125,7 +141,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
               oidcEnabled: true,
               localEnabled: true,
               setupRequired: false,
-              remoteMcpEnabled: true,
+              ...instanceSecurity,
               bodyOrigin: 'https://mail-body.example.com',
               csrfToken: 'csrf-after-setup',
               user: {
@@ -270,7 +286,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
       oidcEnabled: true,
       localEnabled: true,
       setupRequired: false,
-      remoteMcpEnabled: true,
+      ...instanceSecurity,
       user: {
         id: 'u-1',
         email: 'alice@example.com',
@@ -419,7 +435,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
       oidcEnabled: true,
       localEnabled: true,
       setupRequired: false,
-      remoteMcpEnabled: true,
+      ...instanceSecurity,
       user: {
         id: 'u-1',
         email: 'alice@example.com',

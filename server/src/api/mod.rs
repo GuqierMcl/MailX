@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{any, delete, get, post};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::{HeaderMap, Method, StatusCode, header};
@@ -75,28 +75,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/auth/mcp-oauth/clients/{client_id}",
             delete(mcp_oauth_http::handle_revoke_user_client),
-        )
-        // Built-in MCP OAuth 2.1 Authorization Server & RFC 7591 DCR
-        .route(
-            "/api/v1/mcp/oauth/register",
-            post(mcp_oauth_http::handle_dcr_register)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/api/v1/mcp/oauth/authorize-context",
-            get(mcp_oauth_http::handle_authorize_context),
-        )
-        .route(
-            "/api/v1/mcp/oauth/authorize-decision",
-            post(mcp_oauth_http::handle_authorize_decision),
-        )
-        .route(
-            "/api/v1/mcp/oauth/token",
-            post(mcp_oauth_http::handle_token).options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/api/v1/mcp/oauth/revoke",
-            post(mcp_oauth_http::handle_revoke).options(mcp_oauth_http::handle_cors_preflight),
         )
         // SSE real-time events
         .route("/api/v1/events", get(sse_events))
@@ -168,51 +146,100 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         // Complete typed RPC surface covering every `MailxClient` operation
         .route("/api/v1/rpc/{command}", post(rpc_dispatch))
-        // Remote Streamable HTTP MCP
-        .route(
-            "/mcp",
-            post(mcp_http::handle_post)
-                .get(mcp_http::handle_get)
-                .delete(mcp_http::handle_delete)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(mcp_oauth_http::handle_oauth_authorization_server)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server/mcp",
-            get(mcp_oauth_http::handle_oauth_authorization_server)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(mcp_http::handle_oauth_protected_resource)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
-        .route(
-            "/.well-known/oauth-protected-resource/mcp",
-            get(mcp_http::handle_oauth_protected_resource)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
+        .route("/oauth", any(not_found))
+        .route("/oauth/{*rest}", any(not_found))
+        .route("/api/v1/mcp/oauth/{*rest}", any(not_found))
         .route(
             "/.well-known/{*rest}",
-            get(mcp_oauth_http::handle_well_known_not_found)
-                .options(mcp_oauth_http::handle_cors_preflight),
-        )
+            any(mcp_oauth_http::handle_well_known_not_found),
+        );
+
+    let mut api_router = if state.config.remote_mcp_enabled {
+        api_router
+            .route(
+                "/mcp",
+                post(mcp_http::handle_post)
+                    .get(mcp_http::handle_get)
+                    .delete(mcp_http::handle_delete)
+                    .options(mcp_oauth_http::handle_cors_preflight),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(mcp_http::handle_oauth_protected_resource)
+                    .options(mcp_oauth_http::handle_cors_preflight),
+            )
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(mcp_http::handle_oauth_protected_resource)
+                    .options(mcp_oauth_http::handle_cors_preflight),
+            )
+    } else {
+        api_router.route("/mcp", any(not_found))
+    };
+    let builtin = state.config.remote_mcp_enabled
+        && state.config.mcp_oauth_mode == crate::config::McpOAuthMode::Builtin;
+    if builtin {
+        api_router = api_router
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(mcp_oauth_http::handle_oauth_authorization_server)
+                    .options(mcp_oauth_http::handle_cors_preflight),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server/mcp",
+                get(mcp_oauth_http::handle_oauth_authorization_server)
+                    .options(mcp_oauth_http::handle_cors_preflight),
+            )
+            .route(
+                "/api/v1/mcp/oauth/authorize-context",
+                get(mcp_oauth_http::handle_authorize_context),
+            )
+            .route(
+                "/api/v1/mcp/oauth/authorize-decision",
+                post(mcp_oauth_http::handle_authorize_decision),
+            )
+            .route(
+                "/api/v1/mcp/oauth/token",
+                post(mcp_oauth_http::handle_token).options(mcp_oauth_http::handle_cors_preflight),
+            )
+            .route(
+                "/api/v1/mcp/oauth/revoke",
+                post(mcp_oauth_http::handle_revoke).options(mcp_oauth_http::handle_cors_preflight),
+            );
+        if state.config.mcp_oauth_dcr_enabled {
+            api_router = api_router
+                .route(
+                    "/api/v1/mcp/oauth/register",
+                    post(mcp_oauth_http::handle_dcr_register)
+                        .options(mcp_oauth_http::handle_cors_preflight),
+                )
+                .route(
+                    "/oauth/register",
+                    post(mcp_oauth_http::handle_dcr_register)
+                        .options(mcp_oauth_http::handle_cors_preflight),
+                );
+        }
+    }
+
+    let api_router = api_router
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
-
     if let Some(static_dir) = &state.config.static_dir {
         let index_file = static_dir.join("index.html");
         let spa_service = ServeDir::new(static_dir).not_found_service(ServeFile::new(&index_file));
-        api_router
-            .route_service("/oauth/authorize", ServeFile::new(&index_file))
-            .fallback_service(spa_service)
+        let api_router = if builtin {
+            api_router.route_service("/oauth/authorize", ServeFile::new(&index_file))
+        } else {
+            api_router
+        };
+        api_router.fallback_service(spa_service)
     } else {
         api_router
     }
+}
+
+async fn not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
 }
 
 pub(crate) fn api_ok<T: Serialize>(data: T) -> Response {
@@ -359,6 +386,20 @@ fn build_session_dto(
         local_enabled,
         setup_required,
         remote_mcp_enabled: state.config.remote_mcp_enabled,
+        mcp_oauth_mode: if state.config.remote_mcp_enabled {
+            state.config.mcp_oauth_mode.as_str()
+        } else {
+            "disabled"
+        },
+        mcp_oauth_dcr_enabled: state.config.mcp_oauth_dcr_enabled,
+        mcp_oauth_dcr_allowed_hosts: session
+            .map(|_| state.config.mcp_oauth_dcr_allowed_hosts.clone())
+            .unwrap_or_default(),
+        allow_private_outbound: state.config.allow_private_outbound,
+        allowed_private_hosts: session
+            .map(|_| state.config.allowed_private_hosts.clone())
+            .unwrap_or_default(),
+        allow_custom_proxies: state.config.allow_custom_proxies,
         body_origin: state.config.body_origin.clone(),
         csrf_token: session.map(|s| s.csrf_token.clone()),
         user: session.map(|s| s.user.clone()),
