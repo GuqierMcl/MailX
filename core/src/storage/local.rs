@@ -61,25 +61,11 @@ impl Storage {
     /// Trash folder when missing.
     pub(crate) fn ensure_local_account(&mut self) -> Result<String, AppError> {
         let tx = self.db.transaction()?;
-        let existing: Option<String> = tx
-            .query_row(
-                "SELECT id FROM accounts
-                 WHERE COALESCE(protocol_kind, mail_backend) = 'local'
-                 ORDER BY created_at, id LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let account_id = match existing {
+        let account_id = match Storage::local_container_account(&tx)? {
             Some(id) => id,
             None => {
                 let id = Uuid::new_v4().to_string();
-                let timestamp = now();
-                tx.execute(
-                    "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind)
-                     VALUES (?1,1,'Local Folders',NULL,NULL,0,NULL,'',NULL,'local',?2,?2,'imapSmtp','local')",
-                    params![id, timestamp],
-                )?;
+                Storage::insert_local_container_account(&tx, &id, &now())?;
                 id
             }
         };

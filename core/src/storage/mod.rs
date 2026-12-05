@@ -196,6 +196,46 @@ impl Storage {
         })
     }
 
+    /// The local container's account id, if one exists. Finding it reads the
+    /// accounts table's backend columns, so the lookup stays beside the
+    /// persistence adapter and callers only see the resolved backend.
+    pub(crate) fn local_container_account(conn: &Connection) -> Result<Option<String>, AppError> {
+        let mut statement = conn.prepare(
+            "SELECT id, protocol_kind, mail_backend FROM accounts ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, protocol_kind, legacy) = row?;
+            if MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
+                == Some(MailBackend::Local)
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Creates the local container's account row: no credentials, routes or
+    /// server identity, only the display name and the backend columns.
+    pub(crate) fn insert_local_container_account(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        timestamp: &str,
+    ) -> Result<(), AppError> {
+        tx.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind)
+             VALUES (?1,1,'Local Folders',NULL,NULL,0,NULL,'',NULL,'local',?2,?2,'imapSmtp','local')",
+            params![id, timestamp],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
         #[cfg(test)]
         if let Some(backend) = self.test_backends.get(account_id) {
