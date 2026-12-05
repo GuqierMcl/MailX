@@ -86,14 +86,36 @@ pub enum DiagnosticEvent {
     StartupFailure {
         code: crate::ErrorCode,
     },
+    /// The main window's WebView was created. `elapsed_ms` counts from the
+    /// moment the host asked for the window, so a large value means WebView2
+    /// itself was slow rather than the page.
+    WindowBuild {
+        elapsed_ms: u64,
+    },
     /// The main window's document began or finished loading. Missing events
-    /// tell a blank window apart from a broken page.
+    /// tell a blank window apart from a broken page. `elapsed_ms` counts from
+    /// the same moment as [`DiagnosticEvent::WindowBuild`].
     WindowLoad {
         stage: WindowLoadStage,
+        elapsed_ms: u64,
     },
     /// The main window's WebView could not be built at all.
     WindowBuildFailed {
         code: crate::ErrorCode,
+    },
+    /// The document never began loading within the grace period, so the window
+    /// is rebuilt from scratch; `attempt` counts rebuilds already made.
+    WindowLoadStalled {
+        attempt: u32,
+    },
+    /// Rebuilding a stalled window did not help and no further attempt is made.
+    WindowLoadFailed {
+        attempt: u32,
+    },
+    /// The main thread ran a task queued when the window was created. A large
+    /// `elapsed_ms` means the host thread was blocked, not WebView2.
+    UiThreadReady {
+        elapsed_ms: u64,
     },
     /// The interface made its first call into the host, so its document was
     /// running. A blank window has no such event.
@@ -207,18 +229,36 @@ mod tests {
     #[test]
     fn window_events_stay_typed_and_named() {
         assert_eq!(
-            serde_json::to_value(DiagnosticEvent::WindowLoad {
-                stage: WindowLoadStage::Started
-            })
-            .unwrap(),
-            serde_json::json!({"event": "window_load", "stage": "started"})
+            serde_json::to_value(DiagnosticEvent::WindowBuild { elapsed_ms: 12 }).unwrap(),
+            serde_json::json!({"event": "window_build", "elapsed_ms": 12})
         );
         assert_eq!(
             serde_json::to_value(DiagnosticEvent::WindowLoad {
-                stage: WindowLoadStage::Finished
+                stage: WindowLoadStage::Started,
+                elapsed_ms: 3,
             })
             .unwrap(),
-            serde_json::json!({"event": "window_load", "stage": "finished"})
+            serde_json::json!({"event": "window_load", "stage": "started", "elapsed_ms": 3})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowLoad {
+                stage: WindowLoadStage::Finished,
+                elapsed_ms: 4,
+            })
+            .unwrap(),
+            serde_json::json!({"event": "window_load", "stage": "finished", "elapsed_ms": 4})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowLoadStalled { attempt: 1 }).unwrap(),
+            serde_json::json!({"event": "window_load_stalled", "attempt": 1})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::WindowLoadFailed { attempt: 2 }).unwrap(),
+            serde_json::json!({"event": "window_load_failed", "attempt": 2})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::UiThreadReady { elapsed_ms: 900 }).unwrap(),
+            serde_json::json!({"event": "ui_thread_ready", "elapsed_ms": 900})
         );
         assert_eq!(
             serde_json::to_value(DiagnosticEvent::UiBoot).unwrap(),
