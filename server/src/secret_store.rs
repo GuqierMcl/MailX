@@ -52,6 +52,7 @@ impl Drop for VaultLockGuard<'_> {
 pub struct EncryptedVaultStore {
     user_id: String,
     vault_path: PathBuf,
+    #[cfg(unix)]
     lock_path: PathBuf,
     derived_key: Zeroizing<[u8; 32]>,
     lock: Mutex<()>,
@@ -74,6 +75,7 @@ impl EncryptedVaultStore {
         Ok(Self {
             user_id: user_id.to_owned(),
             vault_path: user_dir.join("vault.enc"),
+            #[cfg(unix)]
             lock_path: user_dir.join("vault.lock"),
             derived_key: okm,
             lock: Mutex::new(()),
