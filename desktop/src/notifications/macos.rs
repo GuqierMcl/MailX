@@ -13,6 +13,23 @@ use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
 use super::{CodeAction, CodeActionHandler, CodeNotification, CodeNotificationKind};
 
+// macOS presents a notification sent by the frontmost app only when its
+// notification center delegate says so. The delegate comes from
+// `mac-notification-sys`; this native callback installs
+// `userNotificationCenter:shouldPresentNotification:` on it. MailX already
+// decides whether to send while the window is in front, so the answer is
+// always yes. See `foreground.m`.
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    safe fn mailx_notifications_show_when_foreground() -> bool;
+}
+
+/// Idempotent. A `false` return means the delegate class could not be found,
+/// which leaves macOS's ordinary behavior (no banner while MailX is in front).
+fn enable_foreground_presentation() -> bool {
+    mailx_notifications_show_when_foreground()
+}
+
 /// The ordinary notification tap handler must ignore notifications with this
 /// key: the dedicated handler below owns both their copy and open actions.
 pub(super) const TOKEN_KEY: &str = "mailxVerificationToken";
@@ -25,6 +42,10 @@ struct Registered;
 /// so hiding the WebView does not suspend copying. Copy actions never call the
 /// application's focus/open path; the parent routes the two actions separately.
 pub(super) fn setup(app: &AppHandle, handler: CodeActionHandler) -> Result<(), ()> {
+    // The delegate class exists before the first notification; install the
+    // foreground callback once so every later notification, including the
+    // ones the plugin sends, can present while MailX is in front.
+    let _ = enable_foreground_presentation();
     if app.try_state::<Registered>().is_some() {
         return Err(());
     }
@@ -106,6 +127,8 @@ pub(super) fn show_plain(
     } else {
         &app.config().identifier
     });
+    // Cheap and idempotent; setup() normally installed it already.
+    let _ = enable_foreground_presentation();
     let wait = WAITING
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| {
             (waiting < MAX_WAITING).then_some(waiting + 1)
@@ -161,6 +184,13 @@ fn action(identifier: &str, token: Option<&str>) -> Option<CodeAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_native_delegate_is_told_to_present_while_the_app_is_in_front() {
+        assert!(enable_foreground_presentation());
+        // Idempotent: the second call finds the method already installed.
+        assert!(enable_foreground_presentation());
+    }
 
     #[test]
     fn copy_undo_and_body_taps_are_routed_as_distinct_actions() {
