@@ -1,6 +1,6 @@
 # MailX 文档入口
 
-状态：**桌面收发、本地全文搜索与本地 MCP 已有实现；通用 OAuth 基础已有实现但生产服务商未开放；内置 AI 与服务器 Web 宿主为后续规划**。此目录记录产品行为、架构边界、开发流程和设计依据，接口与技术选型仍可演化。验证什么、怎么验证、什么算验证通过写在[验证指引](development/validation.md)；具体结果、测试数量与实际测试过的平台、服务商、客户端组合写进 PR 描述与 CI 运行记录，发布状态以 [CHANGELOG](../CHANGELOG.md) 与 [GitHub Releases](https://github.com/GuqierMcl/MailX/releases) 为准。
+状态：**桌面收发、本地全文搜索与本地 MCP 已有实现；通用 OAuth 基础已有实现但生产服务商未开放；服务器 Web 宿主与内置助手已有实现**。此目录记录产品行为、架构边界、开发流程和设计依据，接口与技术选型仍可演化。验证什么、怎么验证、什么算验证通过写在[验证指引](development/validation.md)；具体结果、测试数量与实际测试过的平台、服务商、客户端组合写进 PR 描述与 CI 运行记录，发布状态以 [CHANGELOG](../CHANGELOG.md) 与 [GitHub Releases](https://github.com/GuqierMcl/MailX/releases) 为准。
 
 **演化约定：** 后续可以出现新的设计，技术栈、模块边界、产品范围、接口和里程碑都允许调整或替换。文中的“采用”“必须”“不允许”描述的是该草案内部为保证一致性所需的条件，不意味着永久冻结该方案。新方案落地时更新相关文档与状态即可，无需为偏离初始设想单独取得批准。
 
@@ -10,6 +10,7 @@
 
 - 了解项目：先看[产品范围](product/README.md)，再看[架构总览](architecture/overview.md)。
 - 安装与使用：阅读[用户入门](guides/README.md)（[简体中文](guides/zh-CN/README.md)），了解账号接入、本地缓存、发送、MCP 配置与已知限制。
+- 自托管 Web：查看[服务器架构](architecture/web-server.md)与[自托管指南](guides/zh-CN/self-hosting.md)，了解认证、租户隔离、远程 MCP、部署和恢复。
 - 开始编码：先看[开发指南](development/README.md)和[实施路线图](roadmap/README.md)，根据当前实现与验证缺口选择任务。
 - 准备发布：阅读[发版流程](development/release.md)和[验证指引](development/validation.md)，核对版本、更新日志、安装包与本次 PR 中记录的平台结果。
 - 理解当前账号能力：阅读[账号配置与凭证生命周期](architecture/account-configuration.md)和[应用 API](contracts/app-api.md)。
@@ -33,7 +34,7 @@
 | [product/](product/README.md) | 产品目标、当前范围、兼容边界与非目标 | 当前范围 / 后续 Planned |
 | [guides/](guides/README.md) | 用户指南，`zh-CN/` 与 `en/` 一一对应，中文为主；官网文档的构建源。两处旧 `README.md` 待新指南写完后移除 | 重写中 |
 | [architecture/](architecture/README.md) | 当前包边界与后续数据、流程设计 | 部分 Implemented |
-| [contracts/](contracts/README.md) | 当前桌面 IPC 与本地 MCP 契约；后续 HTTP 设计 | 部分 Implemented / 接口未冻结 |
+| [contracts/](contracts/README.md) | 桌面 IPC、HTTP 与本地 / 远程 MCP 契约 | 部分 Implemented / 接口未冻结 |
 | [ai-runtime/](ai-runtime/README.md) | 模型适配、运行生命周期和权限 | Initial draft |
 | [development/](development/README.md) | 开发、发布流程与验证指引 | 自动检查可执行；平台及服务商证据单列 |
 | [adr/](adr/README.md) | 选型理由、代价与重新评估条件 | Accepted / Proposed |

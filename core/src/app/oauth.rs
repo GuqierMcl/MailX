@@ -73,6 +73,15 @@ pub struct OAuthBrowserAuthorization {
     pub session_id: String,
     pub authorization_url: String,
 }
+/// OAuth 2.0 Device Authorization Grant prompt for remote hosted Web sign-in.
+pub struct OAuthDeviceAuthorization {
+    pub session_id: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub user_code: String,
+    pub expires_in_secs: u64,
+    pub interval_secs: u64,
+}
 fn error(error: crate::auth::OAuthError) -> AppError {
     use crate::auth::OAuthError;
     AppError::new(match error {
@@ -133,6 +142,78 @@ impl MailxCore {
             authorization_url: start.authorization_url,
         })
     }
+    pub async fn begin_oauth_account_device(
+        &self,
+        input: BeginOAuthAccount,
+    ) -> Result<OAuthDeviceAuthorization, AppError> {
+        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+        let registration = provider.registration().clone();
+        let verifier = provider.identity_verifier();
+        let route = crate::accounts::oauth::authorization_route(&input.route)?;
+        let start = self
+            .oauth_sessions
+            .begin_device(registration, verifier, route, input.route)
+            .await
+            .map_err(error)?;
+        Ok(OAuthDeviceAuthorization {
+            session_id: start.session_id,
+            verification_uri: start.verification_uri,
+            verification_uri_complete: start.verification_uri_complete,
+            user_code: start.user_code,
+            expires_in_secs: start.expires_in_secs,
+            interval_secs: start.interval_secs,
+        })
+    }
+    pub async fn begin_oauth_reauthorization_device(
+        &self,
+        input: BeginOAuthReauthorization,
+    ) -> Result<OAuthDeviceAuthorization, AppError> {
+        let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+        let registration = provider.registration().clone();
+        let verifier = provider.identity_verifier();
+        let (request, route) = self
+            .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
+            .await?;
+        let start = self
+            .oauth_sessions
+            .begin_reauthorization_device(
+                registration,
+                verifier,
+                route,
+                request,
+                input.account_id,
+                input.expected_revision,
+            )
+            .await
+            .map_err(error)?;
+        Ok(OAuthDeviceAuthorization {
+            session_id: start.session_id,
+            verification_uri: start.verification_uri,
+            verification_uri_complete: start.verification_uri_complete,
+            user_code: start.user_code,
+            expires_in_secs: start.expires_in_secs,
+            interval_secs: start.interval_secs,
+        })
+    }
+    async fn prepare_reauth(
+        &self,
+        account_id: &str,
+        expected_revision: u32,
+        expected_provider_id: &str,
+    ) -> Result<(CreateAccountRequest, crate::net::NetRoute), AppError> {
+        let service = self.service.clone();
+        let account_id = account_id.to_owned();
+        let (request, route) = tokio::task::spawn_blocking(move || {
+            crate::accounts::lock_service(&service)
+                .prepare_oauth_reauthorization(&account_id, expected_revision)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        if request.config.provider_id.as_deref() != Some(expected_provider_id) {
+            return Err(AppError::validation("providerId"));
+        }
+        Ok((request, route))
+    }
     pub async fn begin_oauth_reauthorization(
         &self,
         input: BeginOAuthReauthorization,
@@ -140,18 +221,9 @@ impl MailxCore {
         let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
         let registration = provider.registration().clone();
         let verifier = provider.identity_verifier();
-        let service = self.service.clone();
-        let account_id = input.account_id.clone();
-        let expected_revision = input.expected_revision;
-        let (request, route) = tokio::task::spawn_blocking(move || {
-            crate::accounts::lock_service(&service)
-                .prepare_oauth_reauthorization(&account_id, expected_revision)
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        if request.config.provider_id.as_deref() != Some(&registration.id) {
-            return Err(AppError::validation("providerId"));
-        }
+        let (request, route) = self
+            .prepare_reauth(&input.account_id, input.expected_revision, &registration.id)
+            .await?;
         let start = self
             .oauth_sessions
             .begin_reauthorization(
@@ -220,6 +292,17 @@ impl MailxCore {
             .map(Into::into)
             .map_err(error)
     }
+    pub async fn poll_finish_oauth_account(
+        &self,
+        input: OAuthSessionRequest,
+        max_wait: std::time::Duration,
+    ) -> Result<Option<OAuthSignInResult>, AppError> {
+        self.oauth_sessions
+            .poll_finish(&input.session_id, max_wait)
+            .await
+            .map(|opt| opt.map(Into::into))
+            .map_err(error)
+    }
     /// Tries a typed address with the session's own token; no second browser trip.
     pub async fn confirm_oauth_mailbox(
         &self,
@@ -272,16 +355,10 @@ impl MailxCore {
             }
         }
     }
-    /// Waits for the browser of a reauthorization and saves the renewed grant.
-    pub async fn finish_oauth_reauthorization(
+    async fn apply_completed_reauthorization(
         &self,
-        input: OAuthSessionRequest,
+        completed: crate::accounts::oauth_sessions::CompletedReauthorization,
     ) -> Result<Account, AppError> {
-        let completed = self
-            .oauth_sessions
-            .finish_reauthorization(&input.session_id)
-            .await
-            .map_err(error)?;
         let service = self.service.clone();
         let account = tokio::task::spawn_blocking(move || {
             crate::accounts::lock_service(&service).reauthorize_oauth(
@@ -296,6 +373,35 @@ impl MailxCore {
         self.sync.restart(&account.id);
         self.outbox.start(&account.id);
         Ok(account)
+    }
+    /// Waits for the browser of a reauthorization and saves the renewed grant.
+    pub async fn finish_oauth_reauthorization(
+        &self,
+        input: OAuthSessionRequest,
+    ) -> Result<Account, AppError> {
+        let completed = self
+            .oauth_sessions
+            .finish_reauthorization(&input.session_id)
+            .await
+            .map_err(error)?;
+        self.apply_completed_reauthorization(completed).await
+    }
+    pub async fn poll_finish_oauth_reauthorization(
+        &self,
+        input: OAuthSessionRequest,
+        max_wait: std::time::Duration,
+    ) -> Result<Option<Account>, AppError> {
+        let Some(completed) = self
+            .oauth_sessions
+            .poll_finish_reauthorization(&input.session_id, max_wait)
+            .await
+            .map_err(error)?
+        else {
+            return Ok(None);
+        };
+        self.apply_completed_reauthorization(completed)
+            .await
+            .map(Some)
     }
 }
 

@@ -119,8 +119,9 @@ pub(super) fn register(tools: &mut Tools) {
             ..Annotations::WRITES_LOCAL
         },
     )
-    // Files are read only for add, which the handler checks again.
-    .requires(&[Action::DraftWrite, Action::FilesRead])
+    // Host files are read only for `add`, which `edit_attachments` checks via `Action::FilesRead`
+    // so hosted `mailx-server` callers can still remove attachments without local file access.
+    .requires(&[Action::DraftWrite])
     .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(edit, edit_attachments);
@@ -258,6 +259,9 @@ fn edit_attachments(
 ) -> Result<EditDraftAttachmentsOutput, ToolError> {
     match input.action {
         AttachmentAction::Add => {
+            if !call.ctx.grant.allows(Action::FilesRead) {
+                return Err(ToolError::new(ToolErrorCode::NotPermitted));
+            }
             if input.attachment_id.is_some() {
                 return Err(ToolError::invalid("attachmentId", "not used when adding"));
             }

@@ -162,8 +162,8 @@ describe('desktop client boundary', () => {
     const request = { emailId: 'email', index: 3, documentToken: 'document', requestId: 'grant', url: 'https://ignored.example' }
     await client.requestLink(request)
     await client.openLink(request)
-    await client.copyLink(request)
-    await client.openContextLink(request)
+    await client.copyLink?.(request)
+    await client.openContextLink?.(request)
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],

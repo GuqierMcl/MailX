@@ -19,27 +19,39 @@ pub(super) struct ExchangeResponse {
     pub id_token: Option<SecretValue>,
 }
 
-pub(super) async fn exchange(
+pub(super) struct DeviceCodeGrantResponse {
+    pub device_code: SecretValue,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+pub(super) enum DeviceTokenPoll {
+    Pending,
+    SlowDown,
+    Granted(ExchangeResponse),
+}
+
+async fn post_form_raw(
     route: &NetRoute,
     endpoint: &Url,
     body: String,
-    previous: Option<SecretValue>,
-    required_scopes: &[String],
-) -> Result<ExchangeResponse, OAuthError> {
+) -> Result<(hyper::StatusCode, Vec<u8>), OAuthError> {
     tokio::time::timeout(
         Duration::from_secs(30),
-        exchange_inner(route, endpoint, body, previous, required_scopes),
+        post_form_raw_inner(route, endpoint, body),
     )
     .await
     .map_err(|_| OAuthError::Timeout)?
 }
-async fn exchange_inner(
+
+async fn post_form_raw_inner(
     route: &NetRoute,
     endpoint: &Url,
     body: String,
-    previous: Option<SecretValue>,
-    required_scopes: &[String],
-) -> Result<ExchangeResponse, OAuthError> {
+) -> Result<(hyper::StatusCode, Vec<u8>), OAuthError> {
     let host = endpoint.host_str().ok_or(OAuthError::InvalidRegistration)?;
     let mut stream = crate::net::connect(
         route,
@@ -64,9 +76,6 @@ async fn exchange_inner(
         let _ = connection.await;
     }));
     let authority = &endpoint[url::Position::BeforeHost..url::Position::AfterPort];
-    let resource = url::form_urlencoded::parse(body.as_bytes())
-        .find(|(key, _)| key == "resource")
-        .map(|(_, v)| v.into_owned());
     let request = Request::post(endpoint.path())
         .header(header::HOST, authority)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -84,9 +93,9 @@ async fn exchange_inner(
     if status.is_server_error() {
         return Err(OAuthError::ServerUnavailable);
     }
-    let mut body = response.into_body();
+    let mut response_body = response.into_body();
     let mut bytes = Vec::new();
-    while let Some(frame) = body.frame().await {
+    while let Some(frame) = response_body.frame().await {
         let frame = frame.map_err(|_| OAuthError::Network)?;
         if let Some(data) = frame.data_ref() {
             if bytes.len() + data.len() > 65536 {
@@ -95,15 +104,19 @@ async fn exchange_inner(
             bytes.extend_from_slice(data);
         }
     }
-    if !status.is_success() {
-        let error: oauth2::StandardErrorResponse<oauth2::basic::BasicErrorResponseType> =
-            serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
-        return Err(error_kind(error.error()));
-    }
+    Ok((status, bytes))
+}
+
+fn parse_token_response(
+    bytes: &[u8],
+    resource: Option<String>,
+    previous: Option<SecretValue>,
+    required_scopes: &[String],
+) -> Result<ExchangeResponse, OAuthError> {
     use oauth2::TokenResponse;
     let parsed: oauth2::basic::BasicTokenResponse =
-        serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
-    let id_token = serde_json::from_slice::<serde_json::Value>(&bytes)
+        serde_json::from_slice(bytes).map_err(|_| OAuthError::InvalidResponse)?;
+    let id_token = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
         .and_then(|v| v.get("id_token")?.as_str().map(str::to_owned))
         .filter(|t| !t.is_empty() && t.len() <= 16384 && !t.chars().any(char::is_control))
@@ -149,6 +162,106 @@ async fn exchange_inner(
         },
         id_token,
     })
+}
+
+pub(super) async fn exchange(
+    route: &NetRoute,
+    endpoint: &Url,
+    body: String,
+    previous: Option<SecretValue>,
+    required_scopes: &[String],
+) -> Result<ExchangeResponse, OAuthError> {
+    let resource = url::form_urlencoded::parse(body.as_bytes())
+        .find(|(key, _)| key == "resource")
+        .map(|(_, v)| v.into_owned());
+    let (status, bytes) = post_form_raw(route, endpoint, body).await?;
+    if !status.is_success() {
+        let error: oauth2::StandardErrorResponse<oauth2::basic::BasicErrorResponseType> =
+            serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
+        return Err(error_kind(error.error()));
+    }
+    parse_token_response(&bytes, resource, previous, required_scopes)
+}
+
+pub(super) async fn request_device_code(
+    route: &NetRoute,
+    endpoint: &Url,
+    client_id: &str,
+    scopes: &[String],
+) -> Result<DeviceCodeGrantResponse, OAuthError> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([("client_id", client_id), ("scope", &scopes.join(" "))])
+        .finish();
+    let (status, bytes) = post_form_raw(route, endpoint, body).await?;
+    if !status.is_success() {
+        let error: oauth2::StandardErrorResponse<oauth2::basic::BasicErrorResponseType> =
+            serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
+        return Err(error_kind(error.error()));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
+    let get_str = |key: &str, max_len: usize| -> Option<String> {
+        let value = json.get(key)?.as_str()?.trim();
+        (!value.is_empty() && value.len() <= max_len && !value.chars().any(char::is_control))
+            .then(|| value.to_owned())
+    };
+    let device_code = get_str("device_code", 16384).ok_or(OAuthError::InvalidResponse)?;
+    let user_code = get_str("user_code", 128).ok_or(OAuthError::InvalidResponse)?;
+    let verification_uri = get_str("verification_uri", 2048)
+        .or_else(|| get_str("verification_url", 2048))
+        .ok_or(OAuthError::InvalidResponse)?;
+    let verification_uri_complete = get_str("verification_uri_complete", 4096);
+    let expires_in = match json.get("expires_in").and_then(|v| v.as_u64()) {
+        Some(0) => return Err(OAuthError::InvalidResponse),
+        Some(n) => n,
+        None => 300,
+    };
+    let interval = match json.get("interval").and_then(|v| v.as_u64()) {
+        Some(0) => return Err(OAuthError::InvalidResponse),
+        Some(n) => n,
+        None => 5,
+    };
+    Ok(DeviceCodeGrantResponse {
+        device_code: SecretValue::new(device_code),
+        user_code,
+        verification_uri,
+        verification_uri_complete,
+        expires_in,
+        interval,
+    })
+}
+
+pub(super) async fn poll_device_token(
+    route: &NetRoute,
+    endpoint: &Url,
+    client_id: &str,
+    device_code: &SecretValue,
+    required_scopes: &[String],
+) -> Result<DeviceTokenPoll, OAuthError> {
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("client_id", client_id),
+            ("device_code", device_code.expose_secret()),
+        ])
+        .finish();
+    let (status, bytes) = post_form_raw(route, endpoint, body).await?;
+    if !status.is_success() {
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
+        match json.get("error").and_then(|v| v.as_str()) {
+            Some("authorization_pending") => return Ok(DeviceTokenPoll::Pending),
+            Some("slow_down") => return Ok(DeviceTokenPoll::SlowDown),
+            Some("access_denied") => return Err(OAuthError::AuthorizationDenied),
+            Some("expired_token") => return Err(OAuthError::ExpiredSession),
+            _ => {
+                let error: oauth2::StandardErrorResponse<oauth2::basic::BasicErrorResponseType> =
+                    serde_json::from_slice(&bytes).map_err(|_| OAuthError::InvalidResponse)?;
+                return Err(error_kind(error.error()));
+            }
+        }
+    }
+    parse_token_response(&bytes, None, None, required_scopes).map(DeviceTokenPoll::Granted)
 }
 
 /// Lifetime assumed when a token response omits `expires_in`.

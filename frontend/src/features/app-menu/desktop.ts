@@ -6,19 +6,23 @@ import type { CommandId, MenuGroup } from './model'
 export type MenuWindow = { label: string; title: string; focused: boolean }
 
 export async function listMenuWindows() {
+  if (!isTauri()) return []
   const result = await invoke<ApiResult<MenuWindow[]>>('app_menu_windows')
   return result.ok ? result.data : []
 }
 
 export function updateNativeMenu(groups: MenuGroup[]) {
+  if (!isTauri()) return Promise.resolve()
   return invoke('app_menu_update', { groups })
 }
 
 export function focusMenuWindow(label: string) {
+  if (!isTauri()) return Promise.resolve()
   return invokeMenuCommand('app_menu_focus_window', { label })
 }
 
 export function forwardMenuCommand(id: CommandId) {
+  if (!isTauri()) return Promise.resolve()
   return invokeMenuCommand('app_menu_main_action', { id })
 }
 

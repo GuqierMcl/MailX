@@ -714,7 +714,14 @@ pub(super) fn grant_for(
             .map(|a| a.id)
             .collect()
     };
-    Some(policy::grant(settings, &ids))
+    let mut grant = policy::grant(settings, &ids);
+    if !inner
+        .allow_local_files
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        grant.actions.remove(&crate::tools::Action::FilesRead);
+    }
+    Some(grant)
 }
 
 /// Every `address` string in a tool result, lowercased.

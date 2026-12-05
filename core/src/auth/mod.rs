@@ -89,6 +89,8 @@ pub(crate) struct ProviderRegistration {
     pub mail_policy: MailEndpointPolicy,
     pub authorization_endpoint: Url,
     pub token_endpoint: Url,
+    #[serde(default)]
+    pub device_authorization_endpoint: Option<Url>,
     pub scopes: Vec<String>,
     pub resource: Option<String>,
     #[serde(default)]
@@ -107,6 +109,49 @@ pub(crate) struct ProviderRegistration {
     #[serde(default)]
     pub login_hint: bool,
 }
+/// Validates a registered provider endpoint (no credentials, query, or fragment).
+fn validate_registered_endpoint(endpoint: &Url) -> Result<(), OAuthError> {
+    if endpoint.scheme() == "https"
+        && endpoint.host_str().is_some()
+        && endpoint.username().is_empty()
+        && endpoint.password().is_none()
+        && endpoint.fragment().is_none()
+        && endpoint.query().is_none()
+    {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if endpoint.scheme() == "http"
+        && endpoint.host_str() == Some("127.0.0.1")
+        && endpoint.username().is_empty()
+        && endpoint.password().is_none()
+        && endpoint.fragment().is_none()
+        && endpoint.query().is_none()
+    {
+        return Ok(());
+    }
+    Err(OAuthError::InvalidRegistration)
+}
+
+/// Validates a user-facing verification URI returned by a device authorization endpoint.
+fn validate_verification_url(raw: &str) -> Result<String, OAuthError> {
+    let parsed = Url::parse(raw).map_err(|_| OAuthError::InvalidResponse)?;
+    let https_ok = parsed.scheme() == "https";
+    #[cfg(test)]
+    let test_loopback_ok = parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1");
+    #[cfg(not(test))]
+    let test_loopback_ok = false;
+    if !(https_ok || test_loopback_ok)
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(OAuthError::InvalidResponse);
+    }
+    Ok(parsed.to_string())
+}
+
 /// Authorization parameters the flow sets itself.
 const RESERVED_AUTHORIZE_PARAMS: &[&str] = &[
     "response_type",
@@ -222,26 +267,11 @@ impl ProviderRegistration {
                 return Err(OAuthError::InvalidRegistration);
             }
         }
-        for endpoint in [&self.authorization_endpoint, &self.token_endpoint] {
-            if endpoint.scheme() != "https"
-                || endpoint.host_str().is_none()
-                || !endpoint.username().is_empty()
-                || endpoint.password().is_some()
-                || endpoint.fragment().is_some()
-                || endpoint.query().is_some()
-            {
-                #[cfg(test)]
-                if endpoint.scheme() == "http"
-                    && endpoint.host_str() == Some("127.0.0.1")
-                    && endpoint.query().is_none()
-                    && endpoint.fragment().is_none()
-                    && endpoint.username().is_empty()
-                    && endpoint.password().is_none()
-                {
-                    continue;
-                }
-                return Err(OAuthError::InvalidRegistration);
-            }
+        for endpoint in [&self.authorization_endpoint, &self.token_endpoint]
+            .into_iter()
+            .chain(self.device_authorization_endpoint.iter())
+        {
+            validate_registered_endpoint(endpoint)?;
         }
         if !(self.redirect_path.is_empty()
             || self.redirect_path.len() <= 128
@@ -626,7 +656,7 @@ impl OAuthSession {
             ])
             .finish()
         };
-        let transport::ExchangeResponse { tokens, id_token } = transport::exchange(
+        let exchange = transport::exchange(
             route,
             &self.provider.token_endpoint,
             body,
@@ -634,44 +664,171 @@ impl OAuthSession {
             &self.provider.scopes,
         )
         .await?;
-        if tokens.refresh_token.is_none() {
-            return Err(OAuthError::InvalidResponse);
-        }
-        let evidence = IdentityEvidence {
-            access_token: &tokens.access_token,
-            id_token: id_token.as_ref(),
-            nonce: self.nonce.as_deref(),
-            client_id: &self.provider.client_id,
-        };
-        let mut identity =
-            tokio::time::timeout(Duration::from_secs(30), verifier.check(&evidence, route))
-                .await
-                .map_err(|_| OAuthError::Timeout)??;
-        drop(id_token);
-        identity.mailbox_hint = identity.mailbox_hint.as_deref().and_then(address_shaped);
-        let hint = identity.mailbox_hint.clone();
-        let mut signed = SignedIn {
-            provider: self.provider,
-            tokens,
-            identity,
-            mailbox: None,
-        };
-        match known_mailbox {
-            // Reauthorization: the account's own address is the only mailbox
-            // this sign-in may serve, so a refusal is an error.
-            Some(mailbox) => signed.prove(verifier, route, mailbox).await?,
-            // New account: try the sign-in's address, and leave the mailbox
-            // open for the user to name when the server does not accept it.
-            None => {
-                if let Some(hint) = hint {
-                    match signed.prove(verifier, route, &hint).await {
-                        Ok(()) | Err(OAuthError::MailboxRefused) => {}
-                        Err(error) => return Err(error),
-                    }
+        finalize_exchange(
+            self.provider,
+            exchange,
+            self.nonce.as_deref(),
+            route,
+            verifier,
+            known_mailbox,
+        )
+        .await
+    }
+}
+
+async fn finalize_exchange(
+    provider: ProviderRegistration,
+    exchange: transport::ExchangeResponse,
+    nonce: Option<&str>,
+    route: &NetRoute,
+    verifier: &dyn IdentityVerifier,
+    known_mailbox: Option<&str>,
+) -> Result<SignedIn, OAuthError> {
+    let transport::ExchangeResponse { tokens, id_token } = exchange;
+    if tokens.refresh_token.is_none() {
+        return Err(OAuthError::InvalidResponse);
+    }
+    let evidence = IdentityEvidence {
+        access_token: &tokens.access_token,
+        id_token: id_token.as_ref(),
+        nonce,
+        client_id: &provider.client_id,
+    };
+    let mut identity =
+        tokio::time::timeout(Duration::from_secs(30), verifier.check(&evidence, route))
+            .await
+            .map_err(|_| OAuthError::Timeout)??;
+    drop(id_token);
+    identity.mailbox_hint = identity.mailbox_hint.as_deref().and_then(address_shaped);
+    let hint = identity.mailbox_hint.clone();
+    let mut signed = SignedIn {
+        provider,
+        tokens,
+        identity,
+        mailbox: None,
+    };
+    match known_mailbox {
+        // Reauthorization: the account's own address is the only mailbox
+        // this sign-in may serve, so a refusal is an error.
+        Some(mailbox) => signed.prove(verifier, route, mailbox).await?,
+        // New account: try the sign-in's address, and leave the mailbox
+        // open for the user to name when the server does not accept it.
+        None => {
+            if let Some(hint) = hint {
+                match signed.prove(verifier, route, &hint).await {
+                    Ok(()) | Err(OAuthError::MailboxRefused) => {}
+                    Err(error) => return Err(error),
                 }
             }
         }
-        Ok(signed)
+    }
+    Ok(signed)
+}
+
+pub(crate) struct DeviceAuthorizationPrompt {
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub user_code: String,
+    pub expires_in_secs: u64,
+    pub interval_secs: u64,
+}
+
+/// OAuth 2.0 Device Authorization Grant (RFC 8628) session for remote hosts
+/// that cannot receive browser `127.0.0.1` callbacks.
+pub(crate) struct DeviceCodeSession {
+    provider: ProviderRegistration,
+    device_code: SecretValue,
+    interval: Duration,
+    deadline: Instant,
+}
+
+impl DeviceCodeSession {
+    pub(crate) async fn begin(
+        provider: ProviderRegistration,
+        route: &NetRoute,
+    ) -> Result<(Self, DeviceAuthorizationPrompt), OAuthError> {
+        provider.validate()?;
+        let endpoint = provider
+            .device_authorization_endpoint
+            .as_ref()
+            .ok_or(OAuthError::UnsupportedProvider)?;
+        let grant =
+            transport::request_device_code(route, endpoint, &provider.client_id, &provider.scopes)
+                .await?;
+        let verification_uri = validate_verification_url(&grant.verification_uri)?;
+        let verification_uri_complete = grant
+            .verification_uri_complete
+            .as_deref()
+            .map(validate_verification_url)
+            .transpose()?;
+        let expires_in_secs = grant.expires_in.clamp(30, 900);
+        let interval_secs = grant.interval.clamp(2, 30);
+        let deadline = Instant::now() + Duration::from_secs(expires_in_secs);
+        Ok((
+            Self {
+                provider,
+                device_code: grant.device_code,
+                interval: Duration::from_secs(interval_secs),
+                deadline,
+            },
+            DeviceAuthorizationPrompt {
+                verification_uri,
+                verification_uri_complete,
+                user_code: grant.user_code,
+                expires_in_secs,
+                interval_secs,
+            },
+        ))
+    }
+
+    pub(crate) async fn poll_complete(
+        mut self,
+        route: &NetRoute,
+        verifier: &dyn IdentityVerifier,
+        known_mailbox: Option<&str>,
+    ) -> Result<SignedIn, OAuthError> {
+        loop {
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(OAuthError::ExpiredSession);
+            }
+            let remaining = self.deadline.saturating_duration_since(now);
+            let wait = if cfg!(test) {
+                Duration::from_millis(20).min(remaining)
+            } else {
+                self.interval.min(remaining)
+            };
+            tokio::time::sleep(wait).await;
+            if Instant::now() >= self.deadline {
+                return Err(OAuthError::ExpiredSession);
+            }
+            match transport::poll_device_token(
+                route,
+                &self.provider.token_endpoint,
+                &self.provider.client_id,
+                &self.device_code,
+                &self.provider.scopes,
+            )
+            .await?
+            {
+                transport::DeviceTokenPoll::Pending => continue,
+                transport::DeviceTokenPoll::SlowDown => {
+                    self.interval =
+                        (self.interval + Duration::from_secs(5)).min(Duration::from_secs(30));
+                }
+                transport::DeviceTokenPoll::Granted(exchange) => {
+                    return finalize_exchange(
+                        self.provider,
+                        exchange,
+                        None,
+                        route,
+                        verifier,
+                        known_mailbox,
+                    )
+                    .await;
+                }
+            }
+        }
     }
 }
 

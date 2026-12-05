@@ -20,8 +20,8 @@ pub(crate) use html::sanitize as sanitize_document;
 pub use quotes::fold_quotes;
 
 pub use html::{
-    ResourceBinding, bind_numbered_resources, bind_resources, is_allowed_link,
-    prepare_autosize_html, remote_images,
+    ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,
+    is_allowed_link, prepare_autosize_html, remote_images,
 };
 
 /// Compute the CSP `'sha256-...'` source expression for a static host script.

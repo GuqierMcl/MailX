@@ -855,5 +855,41 @@ describe('add account wizard', () => {
       view.rerender(<AddAccountDialog {...props} open={false} />)
       await waitFor(() => expect(client.cancelOAuthAccount).toHaveBeenCalledWith(SESSION))
     })
+
+    it('renders the device code card and lets the user copy the code and open the verification page', async () => {
+      const client = testClient()
+      let resolveFinish!: (result: { kind: 'verified'; emailAddress: string }) => void
+      client.beginOAuthAccount.mockResolvedValue({
+        sessionId: SESSION,
+        deviceCode: {
+          userCode: 'TEST-CODE',
+          verificationUri: 'https://www.microsoft.com/link',
+          verificationUriComplete: 'https://www.microsoft.com/link?otc=TEST-CODE',
+          expiresInSecs: 900,
+        },
+      })
+      client.finishOAuthAccount.mockImplementation(() => new Promise((resolve) => { resolveFinish = resolve }))
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+      const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+      try {
+        render(<AddAccountDialog open accounts={[]} client={client} onClose={vi.fn()} onCreated={vi.fn()} />)
+        const dialog = screen.getByRole('dialog', { name: '添加邮箱账号' })
+        await userEvent.click(await toSignInStep(dialog, MICROSOFT_PERSONAL_PROVIDER))
+
+        expect(await within(dialog).findByText('TEST-CODE')).toBeInTheDocument()
+        await userEvent.click(within(dialog).getByRole('button', { name: '复制代码' }))
+        expect(writeText).toHaveBeenCalledWith('TEST-CODE')
+        expect(await within(dialog).findByRole('button', { name: '已复制' })).toBeInTheDocument()
+
+        await userEvent.click(within(dialog).getByRole('button', { name: '打开微软验证页' }))
+        expect(openSpy).toHaveBeenCalledWith('https://www.microsoft.com/link?otc=TEST-CODE', '_blank', 'noopener,noreferrer')
+
+        resolveFinish({ kind: 'verified', emailAddress: 'lin@outlook.com' })
+        expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
   })
 })

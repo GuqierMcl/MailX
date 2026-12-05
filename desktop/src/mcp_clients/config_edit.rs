@@ -530,12 +530,45 @@ fn write_with_hook(
         (restore.hook)(WritePhase::Publishing, path, Some(&restore.backup))?;
         fs::hard_link(&temporary, path).map_err(|_| ())?;
         restore.armed = false;
+        if let Some(fname) = path.file_name().map(|n| n.to_string_lossy().into_owned()) {
+            prune_old_backups(parent, &fname, 3);
+        }
         Ok(())
     })();
     // Successful publication leaves a second link to the staging inode; all
     // failure paths also discard staging without touching any competing save.
     let _ = fs::remove_file(temporary);
     result
+}
+
+fn prune_old_backups(parent: &Path, file_name: &str, keep: usize) {
+    let prefix = format!("{file_name}.mailx-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut backups: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let s = name.to_str()?;
+            if !s.starts_with(&prefix) || !s.ends_with(".bak") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((mtime, s.to_owned(), entry.path()))
+        })
+        .collect();
+    if backups.len() <= keep {
+        return;
+    }
+    backups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, stale) in backups.into_iter().skip(keep) {
+        let _ = fs::remove_file(stale);
+    }
 }
 
 #[cfg(test)]
@@ -743,6 +776,64 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "before");
         assert_eq!(backup_contents(dir.path()), vec!["before"]);
+    }
+
+    #[test]
+    fn successful_publication_prunes_old_mailx_backups_to_the_latest_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let prefix = "config.json.mailx-";
+        let mut expected_latest = Vec::new();
+        for (index, name) in [
+            "000-old.bak",
+            "001-old.bak",
+            "002-old.bak",
+            "003-old.bak",
+            "004-old.bak",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let backup = dir.path().join(format!("{prefix}{name}"));
+            fs::write(&backup, format!("backup-{index}")).unwrap();
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(index as u64);
+            fs::File::options()
+                .write(true)
+                .open(&backup)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            expected_latest.push((
+                fs::metadata(&backup).unwrap().modified().unwrap(),
+                backup.file_name().unwrap().to_string_lossy().into_owned(),
+            ));
+        }
+        expected_latest.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        fs::write(&path, "before").unwrap();
+        write(&path, Some("before"), "after").unwrap();
+
+        let remaining = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".bak"))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut expected_latest = expected_latest
+            .into_iter()
+            .take(2)
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+        expected_latest.push(
+            remaining
+                .iter()
+                .find(|name| name.contains(".mailx-") && !name.contains("-old.bak"))
+                .unwrap()
+                .clone(),
+        );
+        let expected_latest = expected_latest
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(remaining, expected_latest);
     }
 
     #[test]

@@ -121,7 +121,36 @@ pub fn bind_resources(
     sanitized_html: &str,
     resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
 ) -> String {
-    bind(sanitized_html, false, resolve)
+    bind(sanitized_html, false, resolve, valid_desktop_binding)
+}
+
+/// Bind a trusted renderer result to routes under one HTTP(S) document prefix.
+/// Unresolved slots and URLs outside that document's resource routes are removed.
+pub fn bind_resources_with_prefix(
+    sanitized_html: &str,
+    allowed_prefix: &str,
+    resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
+) -> String {
+    let prefix = http_resource_url(allowed_prefix.trim_end_matches('/'));
+    bind(sanitized_html, false, resolve, |value, binding| {
+        let Some((prefix, url)) = prefix.as_ref().zip(http_resource_url(value)) else {
+            return false;
+        };
+        if url.origin() != prefix.origin() {
+            return false;
+        }
+        let route = match binding {
+            ResourceBinding::Remote { .. } => "/remote/",
+            ResourceBinding::Part { .. } => "/part/",
+            ResourceBinding::PartIndex { .. } => "/partindex/",
+            ResourceBinding::Link { .. } => "/link/",
+            ResourceBinding::Action { .. } => "/action/",
+        };
+        url.path()
+            .strip_prefix(prefix.path().trim_end_matches('/'))
+            .and_then(|suffix| suffix.strip_prefix(route))
+            .is_some_and(|resource| !resource.is_empty())
+    })
 }
 
 /// Bind images while replacing link slots with passive, one-based text labels.
@@ -131,14 +160,17 @@ pub fn bind_numbered_resources(
     sanitized_html: &str,
     resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
 ) -> String {
-    bind(sanitized_html, true, resolve)
+    bind(sanitized_html, true, resolve, valid_desktop_binding)
 }
 
 fn bind(
     sanitized_html: &str,
     numbered_links: bool,
     mut resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
+    validate: impl Fn(&str, ResourceBinding<'_>) -> bool,
 ) -> String {
+    let mut resolve =
+        |binding: ResourceBinding<'_>| resolve(binding).filter(|url| validate(url, binding));
     let mut document = Html::parse_fragment(sanitized_html);
     let ids: Vec<_> = document
         .tree
@@ -156,10 +188,6 @@ fn bind(
         if remote {
             if let Some(url) = resolve(ResourceBinding::Remote {
                 index: remote_index,
-            })
-            .filter(|url| {
-                valid_resource_url(url, true)
-                    && Url::parse(url).is_ok_and(|url| url.path().starts_with("/remote/"))
             }) {
                 set_attr(element, "src", &url);
             }
@@ -215,7 +243,7 @@ fn bind(
                     .and_then(|index| resolve(ResourceBinding::PartIndex { index })),
                 SlotKind::Link | SlotKind::Action => None,
             };
-            if let Some(url) = resolved.filter(|url| valid_resource_url(url, true)) {
+            if let Some(url) = resolved {
                 set_attr(element, "background", &url);
             }
         }
@@ -251,7 +279,7 @@ fn bind(
                 .and_then(|index| resolve(ResourceBinding::Action { index })),
         };
         let is_part = matches!(kind, SlotKind::Part | SlotKind::PartIndex);
-        if let Some(url) = resolved.filter(|url| valid_resource_url(url, is_part)) {
+        if let Some(url) = resolved {
             set_attr(element, if is_part { "src" } else { "href" }, &url);
         }
     }
@@ -264,6 +292,45 @@ enum SlotKind {
     PartIndex,
     Link,
     Action,
+}
+
+fn valid_desktop_binding(value: &str, binding: ResourceBinding<'_>) -> bool {
+    match binding {
+        ResourceBinding::Remote { .. } => {
+            valid_resource_url(value, true)
+                && Url::parse(value).is_ok_and(|url| url.path().starts_with("/remote/"))
+        }
+        ResourceBinding::Part { .. } | ResourceBinding::PartIndex { .. } => {
+            valid_resource_url(value, true)
+        }
+        ResourceBinding::Link { .. } | ResourceBinding::Action { .. } => {
+            valid_resource_url(value, false)
+        }
+    }
+}
+
+fn http_resource_url(value: &str) -> Option<Url> {
+    let (_, rest) = value.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+        || value
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        // Reject paths that the URL parser would normalize before requesting.
+        && url.path().strip_prefix('/') == Some(path))
+    .then_some(url)
 }
 
 fn valid_resource_url(value: &str, part: bool) -> bool {

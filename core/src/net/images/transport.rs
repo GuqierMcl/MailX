@@ -54,7 +54,12 @@ pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageF
         }
         // The user selected this proxy as the resolver. A local lookup would
         // both leak the target and say nothing about the proxy's final address.
-        return Ok(Target::ProxyDomain);
+        if matches!(
+            crate::net::outbound_policy(),
+            crate::net::OutboundPolicy::AllowAll
+        ) {
+            return Ok(Target::ProxyDomain);
+        }
     }
     let port = url
         .port_or_known_default()
@@ -80,11 +85,15 @@ pub(super) fn resolved_targets(
     addresses: &[IpAddr],
 ) -> Result<Vec<IpAddr>, ImageFetchError> {
     let tls_domain = url.scheme() == "https" && matches!(url.host(), Some(url::Host::Domain(_)));
+    let desktop = matches!(
+        crate::net::outbound_policy(),
+        crate::net::OutboundPolicy::AllowAll
+    );
     let mut candidates = Vec::new();
     for &ip in addresses.iter().take(MAX_RESOLVED_ADDRESSES) {
         // The known TUN mapping exception requires a named HTTPS origin. TLS
         // authenticates that origin, not the mapping's ultimate public address.
-        if (public_ip(ip) || (tls_domain && fake_ip(ip))) && !candidates.contains(&ip) {
+        if (public_ip(ip) || (desktop && tls_domain && fake_ip(ip))) && !candidates.contains(&ip) {
             candidates.push(ip);
             if candidates.len() == MAX_CANDIDATES {
                 break;

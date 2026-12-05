@@ -147,6 +147,19 @@ impl Grant {
         )
     }
 
+    /// Hosted Remote MCP grant for `mailx-server`: permits mail, draft, and outbox
+    /// operations within the tenant's isolated store while strictly forbidding host
+    /// filesystem reads (`files:read`) and exports (`files:write`).
+    pub fn remote_mcp_default() -> Self {
+        Self::new(
+            AccountScope::All,
+            Self::mcp_default()
+                .actions
+                .into_iter()
+                .filter(|action| !matches!(action, Action::FilesRead | Action::FilesWrite)),
+        )
+    }
+
     pub fn allows(&self, action: Action) -> bool {
         self.actions.contains(&action)
     }

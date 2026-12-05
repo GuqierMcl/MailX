@@ -301,6 +301,7 @@ async fn lifecycle(rotating: bool) {
         },
         authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/authorize")).unwrap(),
         token_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap(),
+        device_authorization_endpoint: None,
         scopes: vec!["mail".into()],
         resource: Some("urn:mail".into()),
         allowed_targets: vec![],
@@ -425,6 +426,7 @@ fn pending_fixture(port: u16) -> ProviderRegistration {
         },
         authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/authorize")).unwrap(),
         token_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap(),
+        device_authorization_endpoint: None,
         scopes: vec!["mail".into()],
         resource: Some("urn:mail".into()),
         allowed_targets: vec![],
@@ -739,6 +741,7 @@ fn revoked_manager(token_port: u16, imap: u16, smtp: u16) -> Arc<TokenManager> {
         authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{token_port}/authorize"))
             .unwrap(),
         token_endpoint: Url::parse(&format!("http://127.0.0.1:{token_port}/token")).unwrap(),
+        device_authorization_endpoint: None,
         scopes: vec!["mail".into()],
         resource: None,
         allowed_targets: vec![],
@@ -1026,6 +1029,7 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
         authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{token_port}/authorize"))
             .unwrap(),
         token_endpoint: Url::parse(&format!("http://127.0.0.1:{token_port}/token")).unwrap(),
+        device_authorization_endpoint: None,
         scopes: vec!["mail".into()],
         resource: None,
         allowed_targets: vec![],
@@ -1334,4 +1338,162 @@ async fn imap_invalid_grant_refresh_returns_signin_required_and_marks_reauthoriz
     assert!(manager.needs_reauthorization());
     token_server.await.unwrap();
     imap_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn session_coordinator_device_poll_preserves_pending_session_until_granted() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let registration = ProviderRegistration {
+        id: "device-fixture".into(),
+        client_id: "public-client".into(),
+        registration_id: "device-fixture-v1".into(),
+        mail_policy: MailEndpointPolicy {
+            imap: MailProtocolPolicy {
+                host: "imap.example.com".into(),
+                port: 993,
+                tls: crate::TlsMode::Implicit,
+                login: MailLoginPolicy::Mailbox,
+            },
+            smtp: MailProtocolPolicy {
+                host: "smtp.example.com".into(),
+                port: 465,
+                tls: crate::TlsMode::Implicit,
+                login: MailLoginPolicy::Mailbox,
+            },
+        },
+        authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/authorize")).unwrap(),
+        token_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap(),
+        device_authorization_endpoint: Some(
+            Url::parse(&format!("http://127.0.0.1:{port}/devicecode")).unwrap(),
+        ),
+        scopes: vec!["mail".into()],
+        resource: None,
+        allowed_targets: vec![],
+        redirect_path: "/callback".into(),
+        extra_authorize_params: vec![],
+        login_hint: false,
+    };
+
+    let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut gate_rx = Some(gate_rx);
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            loop {
+                let mut chunk = [0_u8; 2048];
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap_or("0")
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if bytes.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let head = String::from_utf8_lossy(&bytes);
+            let target = head.lines().next().unwrap_or("");
+            if target.starts_with("POST /devicecode ") {
+                let body = serde_json::json!({
+                    "device_code": "dc-session-1",
+                    "user_code": "WXYZ-5678",
+                    "verification_uri": format!("http://127.0.0.1:{port}/link"),
+                    "expires_in": 300,
+                    "interval": 5
+                })
+                .to_string();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            } else if target.starts_with("GET /identity ") {
+                let body = r#"{"sub":"subject-1","email":"lin@example.com"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                break;
+            } else {
+                let grant_now = gate_rx.as_mut().is_some_and(|rx| rx.try_recv().is_ok());
+                let (status, body) = if grant_now {
+                    gate_rx = None;
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "access_token": "initial-access",
+                            "refresh_token": "session-refresh",
+                            "token_type": "Bearer",
+                            "expires_in": 3600,
+                            "scope": "mail"
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"authorization_pending"}"#.into(),
+                    )
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    });
+
+    let coordinator = oauth_sessions::SessionCoordinator::default();
+    let start = coordinator
+        .begin_device(
+            registration,
+            Arc::new(FixtureIdentity::new(port)),
+            NetRoute::default(),
+            crate::accounts::types::RouteInput::Direct,
+        )
+        .await
+        .unwrap();
+    assert_eq!(start.user_code, "WXYZ-5678");
+
+    // Short poll returns Pending without consuming or aborting the session.
+    assert_eq!(
+        coordinator
+            .poll_finish(&start.session_id, Duration::from_millis(30))
+            .await
+            .unwrap(),
+        None
+    );
+
+    gate_tx.send(()).unwrap();
+    let mut final_state = None;
+    for _ in 0..20 {
+        if let Some(state) = coordinator
+            .poll_finish(&start.session_id, Duration::from_millis(50))
+            .await
+            .unwrap()
+        {
+            final_state = Some(state);
+            break;
+        }
+    }
+    assert_eq!(
+        final_state,
+        Some(oauth_sessions::SignInState::Verified(
+            "lin@example.com".into()
+        ))
+    );
+    server.await.unwrap();
 }

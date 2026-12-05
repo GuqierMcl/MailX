@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { CloseBehavior, LanguagePreference, StartupView } from '@/generated/accounts'
+import { webBackend } from '@/lib/dev-mock'
 import type { MailxClient } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
@@ -61,7 +62,7 @@ export function GeneralPane({ client }: { client: MailxClient }) {
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
       <SettingsSaveError update={update} fields={['language', 'startupView']} />
     </SettingsGroup>
-    <SettingsGroup title={t('downloads')}>
+    {!webBackend && <SettingsGroup title={t('downloads')}>
       <SettingsRow
         label={t('downloadDirectory')}
         description={downloadDirectory
@@ -94,8 +95,8 @@ export function GeneralPane({ client }: { client: MailxClient }) {
       {pickDownloadDirectory.isError && <ErrorNotice message={errorText(pickDownloadDirectory.error)} />}
       {clearDownloadDirectory.isError && <ErrorNotice message={errorText(clearDownloadDirectory.error)} />}
       <SettingsSaveError update={update} fields={['askDownloadLocation']} />
-    </SettingsGroup>
-    <AutostartSettings client={client} />
+    </SettingsGroup>}
+    {!webBackend && <AutostartSettings client={client} />}
     {snapshot && <SettingsGroup title={t('windowBehavior')}>
       <SettingsRow label={t('closeBehavior')} description={t('closeBehaviorHint')} htmlFor="general.closeBehavior">
         <Select value={settings.data?.settings.general.closeBehavior ?? 'ask'} items={closeItems}

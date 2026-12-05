@@ -2,7 +2,7 @@ import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { convertFileSrc } from '@tauri-apps/api/core'
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -15,6 +15,7 @@ import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus } from '@
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurity } from '@/features/settings/settings-queries'
+import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
 import { cn } from '@/lib/utils'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
@@ -33,6 +34,13 @@ import {
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
 
 function bodyDocumentUrl(emailId: string, documentToken: string, dark: boolean, autoSize: boolean) {
+  if (!isTauri()) {
+    const base = getActiveWebBodyOrigin() ?? window.location.origin
+    const url = new URL(`${base}/body/${encodeURIComponent(emailId)}/${encodeURIComponent(documentToken)}/document`)
+    if (dark) url.searchParams.set('scheme', 'dark')
+    if (autoSize) url.searchParams.set('autosize', '1')
+    return url.href
+  }
   const url = new URL(convertFileSrc('', 'mailx-body'))
   url.pathname = `/document/${encodeURIComponent(emailId)}`
   url.searchParams.set('token', documentToken)
@@ -295,7 +303,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   useEffect(() => {
     if (!documentToken) return
     if (effectiveAutoHeight) guardRef.current.reset()
-    const source = iframeRef.current?.contentWindow
+    const source = isTauri() ? iframeRef.current?.contentWindow : null
     const stopMessages = source
       ? registerBodyHeightListener(source, {
           onHeight: effectiveAutoHeight
@@ -481,7 +489,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     const target = visibleLinkMenu
     setLinkMenu(null)
     if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
-    void client.copyLink({ emailId, index: target.index, documentToken: target.documentToken }).then(
+    void client.copyLink?.({ emailId, index: target.index, documentToken: target.documentToken }).then(
       () => { toast.success(t('mail:bodyLinkCopied')) },
       (failure: unknown) => {
         if (active.current && currentToken.current === target.documentToken) {
@@ -495,7 +503,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     const target = visibleLinkMenu
     setLinkMenu(null)
     if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
-    void client.openContextLink({ emailId, index: target.index, documentToken: target.documentToken }).then(
+    void client.openContextLink?.({ emailId, index: target.index, documentToken: target.documentToken }).then(
       () => {
         if (active.current && currentToken.current === target.documentToken) {
           setError((current) => current?.operation === 'link' ? null : current)
@@ -576,7 +584,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         ref={iframeRef}
         key={documentToken}
         title={title ?? t('mail:htmlBody')}
-        sandbox="allow-scripts"
+        sandbox={isTauri() ? 'allow-scripts' : 'allow-same-origin'}
         referrerPolicy="no-referrer"
         src={bodyDocumentUrl(emailId, documentToken, dark, false)}
         className={cn(

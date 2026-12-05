@@ -51,13 +51,13 @@ pub use app::{
     CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
     MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
-    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, ProtocolVerification,
-    RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection, TodayActivity,
-    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
-    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp,
+    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
+    OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
+    ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
+    TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
+    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
+    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -115,6 +115,7 @@ pub use mail::action_items::{
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
