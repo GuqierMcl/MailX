@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@/test
 import { describe, expect, it, vi } from 'vitest'
 import { exampleAccount } from '@/features/accounts/test-fixtures'
 import type { Account, EmailSummary, PreviewLines } from '@/generated/accounts'
+import { SHIFT_ACTION_ARM_MS } from './email-card'
 import { EmailList } from './email-list'
 import { formatListTime } from './format'
 
@@ -581,6 +582,104 @@ describe('row actions', () => {
       expect(onFlag).toHaveBeenCalledWith(target, 'read', false)
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('hands the toolbar to the row that shifts under a stationary pointer with a double-click guard', () => {
+    vi.useFakeTimers()
+    const originalElementFromPoint = document.elementFromPoint
+    let hitTarget: Element | null = null
+    document.elementFromPoint = vi.fn(() => hitTarget)
+    try {
+      const first = email('a')
+      const second = email('b')
+      const third = email('c')
+      const onDelete = vi.fn()
+      const onSelect = vi.fn()
+      const props = {
+        title: '全部收件箱', accounts: null, loading: false,
+        syncStatus: { phase: 'idle' as const, failure: null, windowCapped: false },
+        hasMore: false, loadingMore: false, refreshing: false, stale: false, loadMoreError: null, error: null,
+        filter: 'all' as const, search: '', selectedId: null, previewLines: 'one' as const,
+        onFilterChange: vi.fn(), onSelect, onLoadMore: vi.fn(),
+        onFlag: vi.fn(), onArchive: vi.fn(), onDelete, canArchive: () => true,
+      }
+      const { rerender } = render(<EmailList {...props} emails={[first, second, third]} />)
+      const list = screen.getByRole('list', { name: '邮件列表' })
+      const rowA = within(list).getAllByRole('listitem')[0]
+      hitTarget = rowA
+      act(() => { fireEvent.mouseEnter(rowA, { clientX: 320, clientY: 40 }) })
+      act(() => { vi.advanceTimersByTime(250) })
+      fireEvent.click(within(rowA).getByRole('button', { name: '删除' }), { detail: 1 })
+      expect(onDelete).toHaveBeenCalledWith(first)
+
+      // Row A leaves the list and row B shifts into the same slot under the stationary pointer.
+      const rowB = within(list).getAllByRole('listitem')[1]
+      hitTarget = rowB
+      rerender(<EmailList {...props} emails={[second, third]} />)
+
+      const toolbarB = rowB.querySelector('[data-slot="email-quick-actions"]') as HTMLElement
+      expect(toolbarB).toBeInTheDocument()
+      expect(toolbarB).not.toHaveAttribute('data-armed')
+      expect(toolbarB).toHaveAttribute('data-row-action')
+      expect(toolbarB).toHaveClass('[&>*]:pointer-events-none')
+
+      // Still inside the 300ms shift cooldown: a double click neither deletes nor opens row B.
+      act(() => { vi.advanceTimersByTime(SHIFT_ACTION_ARM_MS - 50) })
+      expect(toolbarB).not.toHaveAttribute('data-armed')
+      fireEvent.click(within(rowB).getByRole('button', { name: '删除' }), { detail: 1 })
+      expect(onDelete).toHaveBeenCalledTimes(1)
+      expect(onSelect).not.toHaveBeenCalled()
+
+      // Once armed, the user can delete row B directly and row C takes over next.
+      act(() => { vi.advanceTimersByTime(60) })
+      expect(toolbarB).toHaveAttribute('data-armed')
+      expect(toolbarB).not.toHaveAttribute('data-row-action')
+      fireEvent.click(within(rowB).getByRole('button', { name: '删除' }), { detail: 1 })
+      expect(onDelete).toHaveBeenCalledWith(second)
+
+      const rowC = within(list).getAllByRole('listitem')[1]
+      hitTarget = rowC
+      rerender(<EmailList {...props} emails={[third]} />)
+      expect(rowC.querySelector('[data-slot="email-quick-actions"]')).toBeInTheDocument()
+      expect(rowC.querySelector('[data-slot="email-quick-actions"]')).not.toHaveAttribute('data-armed')
+    } finally {
+      document.elementFromPoint = originalElementFromPoint
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not wake a replacement toolbar when a heading, empty space, or dialog covers the pointer', () => {
+    const originalElementFromPoint = document.elementFromPoint
+    let hitTarget: Element | null = null
+    document.elementFromPoint = vi.fn(() => hitTarget)
+    try {
+      const first = email('a')
+      const second = email('b')
+      const props = {
+        title: '全部收件箱', accounts: null, loading: false,
+        syncStatus: { phase: 'idle' as const, failure: null, windowCapped: false },
+        hasMore: false, loadingMore: false, refreshing: false, stale: false, loadMoreError: null, error: null,
+        filter: 'all' as const, search: '', selectedId: null, previewLines: 'one' as const,
+        onFilterChange: vi.fn(), onSelect: vi.fn(), onLoadMore: vi.fn(),
+        onFlag: vi.fn(), onArchive: vi.fn(), onDelete: vi.fn(), canArchive: () => true,
+      }
+      const { rerender } = render(<EmailList {...props} emails={[first, second]} />)
+      const list = screen.getByRole('list', { name: '邮件列表' })
+      const rowA = within(list).getAllByRole('listitem')[0]
+      act(() => { fireEvent.mouseEnter(rowA, { clientX: 320, clientY: 40 }) })
+
+      // Pointer now lands on the empty list container instead of an email row.
+      hitTarget = list
+      rerender(<EmailList {...props} emails={[second]} />)
+      const rowB = within(list).getAllByRole('listitem')[0]
+      expect(rowB.querySelector('[data-slot="email-quick-actions"]')).not.toBeInTheDocument()
+
+      // Moving the pointer inside row B wakes its toolbar without requiring leaving and re-entering.
+      act(() => { fireEvent.mouseMove(rowB, { clientX: 322, clientY: 40 }) })
+      expect(rowB.querySelector('[data-slot="email-quick-actions"]')).toBeInTheDocument()
+    } finally {
+      document.elementFromPoint = originalElementFromPoint
     }
   })
 
