@@ -13,9 +13,13 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
 ### 🚀 Feature
 
-- Add local folders for offline mail storage, saving remote messages as local copies, importing `.eml` and `.mbox` files, exporting to `.mbox`, and a subtle marker for messages fully stored on this computer. / 新增本地文件夹用于离线存放邮件，支持将远程邮件另存为本机副本、导入 `.eml` 与 `.mbox` 文件、导出为 `.mbox`，并为已完整保存在本机的邮件显示离线可用标记。 ([#356](https://github.com/GuqierMcl/MailX/pull/356))
+- Extend trackpad horizontal swipes from the inbox to all message lists (including Sent, Spam, Trash, custom folders, Starred, Archived, Contacts and Search results), sharing the left and right swipe settings under Settings → Mail → Enhancements. / 将触摸板横滑操作从收件箱扩展到所有邮件列表（包括已发送、垃圾邮件、已删除、自定义文件夹、星标、已归档、联系人与搜索结果），共用「设置 → 邮件 → 增强」中的左右滑配置。 ([#355](https://github.com/GuqierMcl/MailX/pull/355))
+- Add Magpie (local gateway) and xAI API as built-in AI providers under Settings → Integrations → AI. / 在「设置 → 集成 → AI」中新增 Magpie（本机网关）与 xAI API 两个内置 AI 服务商。 ([#359](https://github.com/GuqierMcl/MailX/pull/359))
+- Add Local storage and local folders for offline mail storage, saving remote messages as local copies, importing `.eml` and `.mbox` files, exporting to `.mbox` (from Settings → Local storage or the sidebar right-click menu), and a subtle marker for messages fully stored on this computer. / 新增「本机存储」与本地文件夹用于离线存放邮件，支持将远程邮件另存为本机副本、从「设置 → 本机存储」或侧栏右键菜单导入 `.eml` / `.mbox` 文件与导出为 `.mbox`，并为已完整保存在本机的邮件显示离线可用标记。 ([#356](https://github.com/GuqierMcl/MailX/pull/356), [#358](https://github.com/GuqierMcl/MailX/pull/358), [#362](https://github.com/GuqierMcl/MailX/pull/362))
 - Add a setting to turn off automatically marking unread messages as read when you open them. / 新增「打开邮件时自动标为已读」开关，可按需关闭打开未读邮件后自动标为已读的行为。 ([#353](https://github.com/GuqierMcl/MailX/pull/353))
 - Add an optional Show dividers switch under Settings → Appearance → Message list to display subtle dividers between list rows. / 在「设置 → 外观 → 邮件列表」中新增可选的「显示分割线」开关，可在列表行之间显示柔和分割线。 ([#347](https://github.com/GuqierMcl/MailX/pull/347))
 - Rich-text composer adds font family and font size pickers, horizontal dividers, inline code, code blocks, and list indentation, with a unified formatting toolbar across the composer, signatures and templates. / 写信、签名与模板编辑器统一富文本工具栏，新增字体与字号选择、分割线、行内代码、代码块以及列表缩进。 ([#335](https://github.com/GuqierMcl/MailX/pull/335), [#337](https://github.com/GuqierMcl/MailX/pull/337))
@@ -462,7 +466,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/GuqierMcl/MailX/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/GuqierMcl/MailX/compare/v0.5.4...v0.5.5
