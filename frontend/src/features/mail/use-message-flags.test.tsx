@@ -138,8 +138,16 @@ describe('read and starred changes', () => {
 })
 
 describe('opening a message marks it read', () => {
-  function Harness({ summary, shown, onFlag }: { summary: EmailSummary | null; shown: boolean; onFlag: (e: EmailSummary, f: 'read', w: boolean) => void }) {
-    useMarkOpenedAsRead(summary, shown, onFlag)
+  function Harness({
+    summary, shown, onFlag, delayMs = 0, enabled = true,
+  }: {
+    summary: EmailSummary | null
+    shown: boolean
+    onFlag: (e: EmailSummary, f: 'read', w: boolean) => void
+    delayMs?: number
+    enabled?: boolean | null
+  }) {
+    useMarkOpenedAsRead(summary, shown, onFlag, delayMs, enabled)
     return null
   }
 
@@ -182,6 +190,61 @@ describe('opening a message marks it read', () => {
     rerender(<Harness summary={email({ id: 'b' })} shown onFlag={onFlag} />)
     await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(2))
     expect(onFlag.mock.calls[1][0].id).toBe('b')
+  })
+
+  it('does not mark an open unread message when disabled, even if re-enabled while still open', async () => {
+    const onFlag = vi.fn()
+    const unread = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={unread} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Re-enabling the preference does not retroactively mark the already-viewed message.
+    rerender(<Harness summary={unread} shown enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Opening a different unread message afterward marks it read as expected.
+    rerender(<Harness summary={email({ id: 'b' })} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+    expect(onFlag.mock.calls[0][0].id).toBe('b')
+  })
+
+  it('waits until the preference finishes loading before deciding', async () => {
+    const onFlag = vi.fn()
+    const first = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={first} shown enabled={null} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    rerender(<Harness summary={first} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+
+    const second = email({ id: 'b' })
+    rerender(<Harness summary={second} shown enabled={null} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    rerender(<Harness summary={second} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+    expect(onFlag.mock.calls[0][0].id).toBe('b')
+  })
+
+  it('re-evaluates the same unread message after closing and re-opening, and cancels pending timers if disabled', async () => {
+    const onFlag = vi.fn()
+    const unread = email({ id: 'a' })
+    const { rerender } = render(<Harness summary={unread} shown enabled={false} onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onFlag).not.toHaveBeenCalled()
+    // Closing clears the per-opening decision so re-opening after re-enabling marks it read.
+    rerender(<Harness summary={null} shown={false} enabled={false} onFlag={onFlag} />)
+    rerender(<Harness summary={unread} shown enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+
+    // Disabling while a delayed timer is pending cancels it.
+    const onDelayedFlag = vi.fn()
+    const delayed = email({ id: 'c' })
+    const second = render(<Harness summary={delayed} shown delayMs={40} enabled onFlag={onDelayedFlag} />)
+    second.rerender(<Harness summary={delayed} shown delayMs={40} enabled={false} onFlag={onDelayedFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    expect(onDelayedFlag).not.toHaveBeenCalled()
   })
 })
 

@@ -172,6 +172,48 @@ describe('conversation reader', () => {
     })
   })
 
+  it('auto-expands unread messages in a thread without marking them read when auto-mark-as-read is off', async () => {
+    const thread = threeMessages()
+    thread[0] = { ...thread[0], isRead: false }
+    const client = setup(thread, thread[2])
+    const snapshot = await client.getSettings()
+    await client.updateSettings({ mail: { ...snapshot.settings.mail, autoMarkAsRead: false } })
+    await open(client)
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(client.setFlag).not.toHaveBeenCalled()
+    // Manual mark-read from the toolbar still works.
+    const markReadButtons = screen.getAllByRole('button', { name: '标为已读' })
+      .filter((button) => !button.closest('[aria-label="邮件列表"]'))
+    expect(markReadButtons).toHaveLength(1)
+    await userEvent.click(markReadButtons[0])
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('m3', 'read', true))
+  })
+
+  it('does not retroactively mark a previously active unread card read after re-enabling and clicking another card', async () => {
+    const thread = threeMessages()
+    const client = setup(thread, thread[2])
+    let notifySettings: (event: { revision: number }) => void = () => undefined
+    client.onSettingsChanged.mockImplementation(async (listener) => { notifySettings = listener; return () => undefined })
+    const snapshot = await client.getSettings()
+    await client.updateSettings({ mail: { ...snapshot.settings.mail, autoMarkAsRead: false } })
+    await open(client)
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(client.setFlag).not.toHaveBeenCalled()
+
+    // Turn auto-mark-as-read back on while the thread stays open, then focus another card.
+    const next = await client.updateSettings({ mail: { ...snapshot.settings.mail, autoMarkAsRead: true } })
+    const beforeCalls = client.getSettings.mock.calls.length
+    act(() => notifySettings({ revision: next.revision }))
+    await waitFor(() => expect(client.getSettings.mock.calls.length).toBeGreaterThan(beforeCalls))
+    await userEvent.click(screen.getByText('正文 m1'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(client.setFlag).not.toHaveBeenCalledWith('m3', 'read', true)
+  })
+
   it('keeps the root and adjacent message visible and folds long middle runs on threads over 10 messages', async () => {
     const thread = Array.from({ length: 12 }, (_, index) => email(`m${index + 1}`, index + 1))
     await open(setup(thread, thread[11]))
