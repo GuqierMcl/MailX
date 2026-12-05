@@ -34,7 +34,7 @@ MailX asks before the first use. After that, to do what you ask, it sends what y
 
 If you turn on summarizing emails as you open them, or always summarize certain senders, that mail is sent when you open it. Both are off by default.
 
-With a model that runs on your computer, such as Ollama, mail goes only to that model. You can take back your agreement at any time in Settings.
+With a model that runs on your computer, such as Ollama, mail goes only to that model. Magpie also runs locally, but it may forward requests to the upstream services you configured, so those requests may leave your computer. You can take back your agreement at any time in Settings.
 
 Each mail account can have its own proxy. If the proxy cannot be reached, MailX stops; it never quietly connects without it.
 
