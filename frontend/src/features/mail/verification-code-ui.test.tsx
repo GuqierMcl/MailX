@@ -20,7 +20,7 @@ function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
     id: 'otp', accountId: 'a', folderId: 'inbox', subject: 'Your verification code',
     from: { name: 'Example', address: 'login@example.test' }, to: { addresses: [], total: 0 },
     receivedAt: '2025-01-01T00:00:00Z', preview: '', isRead: false, isStarred: true,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false,
     localOnly: false, archived: false, matchSnippet: null, senderGroup: null, ...overrides,
   }
 }

@@ -23,7 +23,7 @@ fn role_text(role: FolderRole) -> &'static str {
     }
 }
 
-fn role_from_text(text: &str) -> FolderRole {
+pub(super) fn role_from_text(text: &str) -> FolderRole {
     match text {
         "inbox" => FolderRole::Inbox,
         "sent" => FolderRole::Sent,
@@ -61,7 +61,10 @@ impl Storage {
         }
 
         let mut ids: HashMap<String, String> = {
-            let mut query = tx.prepare("SELECT remote_name, id FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2")?;
+            let mut query = tx.prepare(
+                "SELECT remote_name, id FROM folders
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+            )?;
             query
                 .query_map([account_id, mailbox_source_id], |row| {
                     Ok((row.get(0)?, row.get(1)?))
@@ -73,13 +76,21 @@ impl Storage {
                 .or_insert_with(|| Uuid::new_v4().to_string());
         }
 
+        super::bodies::retire_folder_blobs_where(
+            &tx,
+            "f.account_id = ?1 AND f.mailbox_source_id <> ?2 AND f.origin = 'remote'",
+            params![account_id, mailbox_source_id],
+            "replace_folders_source",
+            synced_at,
+        )?;
         tx.execute(
-            "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id <> ?2",
+            "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id <> ?2 AND origin = 'remote'",
             [account_id, mailbox_source_id],
         )?;
         {
             let mut existing = tx.prepare(
-                "SELECT remote_name FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2",
+                "SELECT remote_name FROM folders
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
             )?;
             let stale: Vec<String> = existing
                 .query_map([account_id, mailbox_source_id], |row| row.get(0))?
@@ -88,16 +99,23 @@ impl Storage {
                 .filter(|name| !records.iter().any(|record| &record.remote_name == name))
                 .collect();
             for name in stale {
+                super::bodies::retire_folder_blobs_where(
+                    &tx,
+                    "f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.remote_name = ?3 AND f.origin = 'remote'",
+                    params![account_id, mailbox_source_id, name],
+                    "replace_folders_removed",
+                    synced_at,
+                )?;
                 tx.execute(
-                    "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND remote_name = ?3",
+                    "DELETE FROM folders WHERE account_id = ?1 AND mailbox_source_id = ?2 AND remote_name = ?3 AND origin = 'remote'",
                     params![account_id, mailbox_source_id, name],
                 )?;
             }
         }
 
         let mut upsert = tx.prepare(
-            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'remote')
              ON CONFLICT (account_id, mailbox_source_id, remote_name) DO UPDATE SET
                parent_id = excluded.parent_id, name = excluded.name, delimiter = excluded.delimiter, role = excluded.role,
                selectable = excluded.selectable, attributes = excluded.attributes,
@@ -105,7 +123,8 @@ impl Storage {
                total_count = CASE WHEN ?16 THEN excluded.total_count ELSE folders.total_count END,
                uid_next = CASE WHEN ?16 THEN excluded.uid_next ELSE folders.uid_next END,
                uid_validity = CASE WHEN ?16 THEN excluded.uid_validity ELSE folders.uid_validity END,
-               synced_at = CASE WHEN ?16 THEN excluded.synced_at ELSE folders.synced_at END",
+               synced_at = CASE WHEN ?16 THEN excluded.synced_at ELSE folders.synced_at END
+             WHERE folders.origin = 'remote'",
         )?;
         for record in records {
             let status = record.status.filter(|_| record.selectable);
@@ -144,7 +163,7 @@ impl Storage {
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
         let mut query = self.db.prepare(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
-             (f.selectable = 1 AND f.synced_at <> ''),
+             (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
              (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'
                 AND m.remote_state = 'present' AND {archived} {live}),
              (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'

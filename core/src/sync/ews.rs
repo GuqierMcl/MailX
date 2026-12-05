@@ -339,11 +339,13 @@ fn store_snapshot(
         )?)? > 0;
     }
     let cached = service.cached_uids(target)?;
-    let cached_ids: HashSet<_> = cached.iter().map(|(uid, _, _)| *uid).collect();
+    let cached_ids: HashSet<_> = cached.iter().map(|item| item.uid).collect();
     let keys: Vec<_> = items
         .iter()
         .map(|item| (item.id.clone(), item.change_key.clone()))
         .collect();
+    let previous_highest =
+        service.folder_seq_highest_uid(&target.folder_id, crate::mail::PROXY_GENERATION)?;
     let assigned = service
         .ews_assign(target, &keys)?
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
@@ -352,12 +354,12 @@ fn store_snapshot(
     if !capped {
         let remote: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
         let mut deleted = Vec::new();
-        for (uid, received, _) in &cached {
-            if received.as_str() >= cursor.window_start.as_str()
-                && let Some(item) = service.ews_item(target, *uid)?
+        for cached_item in &cached {
+            if cached_item.received_at.as_str() >= cursor.window_start.as_str()
+                && let Some(item) = service.ews_item(target, cached_item.uid)?
                 && !remote.contains(item.item_id.as_str())
             {
-                deleted.push(*uid);
+                deleted.push(cached_item.uid);
             }
         }
         round.changed |= checked(service.mark_deleted(target, &deleted)?)? > 0;
@@ -381,7 +383,7 @@ fn store_snapshot(
         .map(|item| item.uid)
         .max()
         .unwrap_or(0)
-        .max(cursor.highest_uid);
+        .max(previous_highest);
     checked(service.begin_backfill(target, capped)?)?;
     // Existing messages are refreshed through apply_flags, which preserves a
     // local pending change; store_message_batch is for new/revived records.
@@ -418,10 +420,10 @@ fn store_snapshot(
         &target.mailbox_source_id,
         &target.folder_id,
     )?)? > 0;
-    if !cursor.created && (cursor.backfill_done || cursor.highest_uid > 0) {
+    if !cursor.created && (cursor.backfill_done || previous_highest > 0) {
         let arrived: Vec<_> = new
             .iter()
-            .filter(|item| item.uid > cursor.highest_uid)
+            .filter(|item| item.uid > previous_highest)
             .map(|item| item.uid)
             .collect();
         round.arrivals = service.new_arrivals(

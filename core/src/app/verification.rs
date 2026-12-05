@@ -315,7 +315,7 @@ impl MailxCore {
         let (_registration, cancelled) =
             self.draft_verification
                 .start(DRAFT_SLOT, &request.verification_id, None)?;
-        let result = bounded(deadline, cancelled.clone(), async {
+        let result = Box::pin(bounded(deadline, cancelled.clone(), async {
             let prepare_control = cancelled.clone();
             let plan = tokio::task::spawn_blocking(move || {
                 check_active(&prepare_control, deadline)?;
@@ -327,8 +327,10 @@ impl MailxCore {
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
             match plan {
                 draft_connection::DraftConnectionPlan::ImapSmtp { route, imap, smtp } => {
-                    let (imap, smtp) =
-                        tokio::join!(verify_imap(&route, &imap), verify_smtp(&route, &smtp));
+                    let (imap, smtp) = tokio::join!(
+                        Box::pin(verify_imap(&route, &imap)),
+                        Box::pin(verify_smtp(&route, &smtp)),
+                    );
                     Ok::<_, AppError>((imap, smtp, None))
                 }
                 draft_connection::DraftConnectionPlan::Ews {
@@ -337,7 +339,7 @@ impl MailxCore {
                     user,
                     password,
                 } => {
-                    let outcome = verify_ews(&route, &endpoint, &user, &password).await;
+                    let outcome = Box::pin(verify_ews(&route, &endpoint, &user, &password)).await;
                     let unused = ProtocolVerification::failed(
                         ConnectionVerificationStage::Configuration,
                         ConnectionVerificationCode::Unsupported,
@@ -345,7 +347,7 @@ impl MailxCore {
                     Ok((unused.clone(), unused, Some(outcome)))
                 }
             }
-        })
+        }))
         .await;
         let (imap, smtp, ews) = match result {
             Ok(result) => result?,
@@ -386,7 +388,7 @@ impl MailxCore {
         // One budget covers store/credential preparation, both network probes,
         // and final version validation. Dropping this future closes its sockets;
         // blocking store work also checks the control signal after taking a lock.
-        let result = bounded(deadline, cancelled.clone(), async {
+        let result = Box::pin(bounded(deadline, cancelled.clone(), async {
             let service = self.service.clone();
             let account_id = request.account_id.clone();
             let prepare_control = cancelled.clone();
@@ -416,13 +418,13 @@ impl MailxCore {
                     let incoming = async {
                         match imap {
                             Err(error) => plan_failure(error),
-                            Ok(plan) => verify_imap(&plan.route, &plan.login).await,
+                            Ok(plan) => Box::pin(verify_imap(&plan.route, &plan.login)).await,
                         }
                     };
                     let outgoing = async {
                         match smtp {
                             Err(error) => plan_failure(error),
-                            Ok(plan) => verify_smtp(&plan.route, &plan.login).await,
+                            Ok(plan) => Box::pin(verify_smtp(&plan.route, &plan.login)).await,
                         }
                     };
                     let (imap, smtp) = tokio::join!(incoming, outgoing);
@@ -432,8 +434,13 @@ impl MailxCore {
                     let outcome = match plan {
                         Err(error) => plan_failure(error),
                         Ok(Some(plan)) => {
-                            verify_ews(&plan.route, &plan.endpoint, &plan.user, &plan.password)
-                                .await
+                            Box::pin(verify_ews(
+                                &plan.route,
+                                &plan.endpoint,
+                                &plan.user,
+                                &plan.password,
+                            ))
+                            .await
                         }
                         Ok(None) => ProtocolVerification::failed(
                             ConnectionVerificationStage::Configuration,
@@ -463,7 +470,7 @@ impl MailxCore {
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
             Ok::<_, AppError>((imap, smtp, ews))
-        })
+        }))
         .await;
         let (imap, smtp, ews) = match result {
             Ok(result) => result?,
@@ -509,7 +516,7 @@ impl MailxCore {
             Some(&request.identity_id),
         )?;
         let deadline = tokio::time::Instant::now() + BUDGET;
-        let result = bounded(deadline, control.clone(), async {
+        let result = Box::pin(bounded(deadline, control.clone(), async {
             let service = self.service.clone();
             let plan = tokio::task::spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
@@ -522,11 +529,11 @@ impl MailxCore {
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
             match plan {
-                Ok(Some(plan)) => Ok(verify_smtp(&plan.route, &plan.login).await),
+                Ok(Some(plan)) => Ok(Box::pin(verify_smtp(&plan.route, &plan.login)).await),
                 Ok(None) => Err(AppError::new(ErrorCode::NotFound)),
                 Err(error) => Ok(plan_failure(error)),
             }
-        })
+        }))
         .await;
         match result {
             Ok(report) => report,
@@ -557,8 +564,8 @@ async fn verify_imap(route: &NetRoute, login: &imap::ImapLogin) -> ProtocolVerif
 }
 
 async fn verify_authenticated_imap(mut session: imap::Session) -> ProtocolVerification {
-    let result = session.verify_noop().await;
-    let _ = session.logout().await;
+    let result = Box::pin(session.verify_noop()).await;
+    let _ = Box::pin(session.logout()).await;
     match result {
         Ok(()) => ProtocolVerification::verified(),
         Err(error) => imap_failure(error),

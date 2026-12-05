@@ -225,7 +225,7 @@ pub(crate) async fn accounts_oauth_begin(
     let result = async {
         let args = args?;
         let core = state.core()?;
-        let start = core.begin_oauth_account(args.request).await?;
+        let start = Box::pin(core.begin_oauth_account(args.request)).await?;
         if window
             .opener()
             .open_url(start.authorization_url, None::<&str>)
@@ -256,7 +256,7 @@ pub(crate) async fn accounts_oauth_reauthorize(
     let result = async {
         let args = args?;
         let core = state.core()?;
-        let start = core.begin_oauth_reauthorization(args.request).await?;
+        let start = Box::pin(core.begin_oauth_reauthorization(args.request)).await?;
         if window
             .opener()
             .open_url(start.authorization_url, None::<&str>)
@@ -287,7 +287,7 @@ pub(crate) async fn accounts_oauth_finish(
         .and_then(|_| parse::<WriteArgs<mailx_core::OAuthSessionRequest>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.finish_oauth_account(args.request).await,
+            Ok(core) => Box::pin(core.finish_oauth_account(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -305,7 +305,7 @@ pub(crate) async fn accounts_oauth_confirm_mailbox(
         .and_then(|_| parse::<WriteArgs<mailx_core::ConfirmOAuthMailbox>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.confirm_oauth_mailbox(args.request).await,
+            Ok(core) => Box::pin(core.confirm_oauth_mailbox(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -323,7 +323,7 @@ pub(crate) async fn accounts_oauth_create(
         .and_then(|_| parse::<WriteArgs<mailx_core::CreateOAuthAccount>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.create_oauth_account(args.request).await,
+            Ok(core) => Box::pin(core.create_oauth_account(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -341,7 +341,7 @@ pub(crate) async fn accounts_oauth_reauthorize_finish(
         .and_then(|_| parse::<WriteArgs<mailx_core::OAuthSessionRequest>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.finish_oauth_reauthorization(args.request).await,
+            Ok(core) => Box::pin(core.finish_oauth_reauthorization(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -372,7 +372,7 @@ pub(crate) async fn accounts_verify_connection(
         .and_then(|_| parse::<WriteArgs<VerifyAccountConnection>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.verify_account_connection(args.request).await,
+            Ok(core) => Box::pin(core.verify_account_connection(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -405,7 +405,7 @@ pub(crate) async fn accounts_verify_draft_connection(
         .and_then(|_| parse::<WriteArgs<VerifyDraftConnection>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.verify_draft_connection(args.request).await,
+            Ok(core) => Box::pin(core.verify_draft_connection(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -435,7 +435,7 @@ pub(crate) async fn accounts_discover_ews_settings(
         .and_then(|_| parse::<WriteArgs<DiscoverEwsSettings>>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.discover_ews_settings(args.request).await,
+            Ok(core) => Box::pin(core.discover_ews_settings(args.request)).await,
             Err(error) => Err(error),
         },
         Err(error) => Err(error),
@@ -2441,12 +2441,12 @@ pub(crate) async fn translation_test(
     let args =
         authorize(&window, "translation_test").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(
-        async {
+        Box::pin(async {
             args?;
             let (settings, _) = translation_inputs(&state).await?;
             let ai = translation_ai_target(&state, &settings).await?;
             state.core()?.test_translation(settings, ai).await
-        }
+        })
         .await,
     ))
 }
@@ -2655,10 +2655,10 @@ pub(crate) async fn ai_test(
 ) -> Result<ApiResult<mailx_core::AiTestResult>, ()> {
     let args = authorize(&window, "ai_test").and_then(|_| parse::<AiTestArgs>(request.body()));
     Ok(respond(
-        async {
+        Box::pin(async {
             let args = args?;
             state.ai()?.test(&args.connection_id, &args.model_id).await
-        }
+        })
         .await,
     ))
 }
@@ -2674,4 +2674,54 @@ pub(crate) async fn ai_provider_icon(
     Ok(respond(
         async { state.ai()?.provider_icon(&args?.provider_id).await }.await,
     ))
+}
+
+#[cfg(test)]
+mod future_size_tests {
+    use super::*;
+    use std::future::Future;
+
+    fn command_future_size<F: Future>(
+        _: fn(WebviewWindow, State<'static, DesktopState>, tauri::ipc::Request<'static>) -> F,
+    ) -> usize {
+        std::mem::size_of::<F>()
+    }
+
+    #[test]
+    fn verification_command_futures_stay_small_for_windows_ipc_stack() {
+        // Tauri's release IPC path passes async command futures by value into
+        // `respond_async_serialized` -> `async_runtime::spawn` on the UI thread.
+        // Keep the top-level command futures small so Windows's stack is never
+        // at risk even before the linker reserve guard.
+        const MAX_COMMAND_FUTURE_BYTES: usize = 8 * 1024;
+        for (name, size) in [
+            (
+                "accounts_verify_connection",
+                command_future_size(accounts_verify_connection),
+            ),
+            (
+                "accounts_verify_draft_connection",
+                command_future_size(accounts_verify_draft_connection),
+            ),
+            (
+                "accounts_discover_ews_settings",
+                command_future_size(accounts_discover_ews_settings),
+            ),
+            (
+                "emails_verification_code_status",
+                command_future_size(crate::verification_codes::emails_verification_code_status),
+            ),
+            (
+                "identities_verify_smtp",
+                command_future_size(crate::identities::identities_verify_smtp),
+            ),
+            ("translation_test", command_future_size(translation_test)),
+            ("ai_test", command_future_size(ai_test)),
+        ] {
+            assert!(
+                size <= MAX_COMMAND_FUTURE_BYTES,
+                "{name} future is {size} bytes (limit {MAX_COMMAND_FUTURE_BYTES})"
+            );
+        }
+    }
 }

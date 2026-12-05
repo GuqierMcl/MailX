@@ -111,6 +111,7 @@ fn suggestions_rank_visible_sent_senders_after_exclusions_with_a_per_account_lim
         .remove(crate::RemoveAccountRequest {
             account_id: first,
             expected_revision: 1,
+            confirm_authoritative_destroy: false,
         })
         .unwrap();
     assert_eq!(count(&f.db, "identity_suggestion_dismissals"), 0);

@@ -123,7 +123,7 @@ export function TitleBar({ host, title, children }: TitleBarProps) {
       )}
       <div ref={leadingSlot} data-slot="title-bar-leading" className="flex shrink-0 items-center gap-1 px-2 empty:px-0" />
       <div className="flex min-w-0 flex-1 items-center gap-2 px-3">
-        {title && platform !== 'macos' && (
+        {title && (
           <span
             data-slot="title-bar-title"
             className={cn(

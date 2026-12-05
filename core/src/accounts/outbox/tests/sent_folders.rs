@@ -260,13 +260,27 @@ fn ews_send_plan_uses_remote_id_of_frozen_folder_and_refuses_a_lost_target() {
         matches!(s.submit_plan(&a,&chosen.sender_email_address,&chosen.id), Err(PlanError::Account(e)) if e == AppError::validation("sentFolder"))
     );
 
+    // Trusting a rejected certificate is not a mailbox switch.
     let before = s.get(&a).unwrap();
-    let updated = s.update_connection(serde_json::from_value(json!({
+    let trusted = s.update_connection(serde_json::from_value(json!({
         "accountId":a, "expectedRevision":before.revision, "connection":{
             "emailAddress":"me@example.test","providerId":"exchange-self-hosted","backend":"ews",
             "ews":{"url":"https://mail.example.com/EWS/Exchange.asmx","username":"me",
                    "trustedCertificate":"ab".repeat(32)},
             "authentication":{"kind":"password","mode":"shared","password":{"action":"keep"}},
+            "route":{"kind":"direct"}
+        }
+    })).unwrap()).unwrap();
+    assert_eq!(trusted.mailbox_source_id, before.mailbox_source_id);
+
+    // A different server is a mailbox switch: the frozen folder token no longer applies.
+    let before = s.get(&a).unwrap();
+    let updated = s.update_connection(serde_json::from_value(json!({
+        "accountId":a, "expectedRevision":before.revision, "connection":{
+            "emailAddress":"me@example.test","providerId":"exchange-self-hosted","backend":"ews",
+            "ews":{"url":"https://mail2.example.com/EWS/Exchange.asmx","username":"me",
+                   "trustedCertificate":"ab".repeat(32)},
+            "authentication":{"kind":"password","mode":"shared","password":{"action":"replace","value":"secret2"}},
             "route":{"kind":"direct"}
         }
     })).unwrap()).unwrap();

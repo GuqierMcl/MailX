@@ -338,10 +338,32 @@ impl MailxCore {
         .map_err(|_| internal())?
     }
 
-    /// Loads only a renderer-created image index from a current document. The
-    /// trusted host must check its image policy/document grant before calling.
-    /// Validated bytes are cached in this binding and in an account/revision
-    /// scoped disk cache. Cache hits never authorize an otherwise invalid read.
+    /// Serve a part referenced by its stable index instead of a Content-ID. Used
+    /// for messages that name a related part by file name or Content-Location.
+    pub async fn body_part_at(
+        &self,
+        binding: BodyBinding,
+        part_index: usize,
+    ) -> Result<InlineImage, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let (blobs, raw, part) = {
+                let service = core.accounts()?;
+                check(&service, &binding)?;
+                let (raw, part) = service
+                    .body_attachment(&binding.identity, part_index)?
+                    .ok_or_else(missing)?;
+                (service.body_blobs(), raw, part)
+            };
+            let raw = blobs.read(&raw)?;
+            let image = render::inline_image_at(&raw, part.part_index).map_err(|_| missing())?;
+            check(&*core.accounts()?, &binding)?;
+            Ok(image)
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
     pub async fn body_remote_image(
         &self,
         binding: BodyBinding,

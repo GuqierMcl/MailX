@@ -33,10 +33,11 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 | 表 | 实际字段与结构 | 关键约束 |
 | --- | --- | --- |
 | `folders`（v2） | id、account_id、mailbox_source_id、remote_name、parent_id、name、delimiter、role、selectable、attributes、unread_count、total_count、uid_next、uid_validity、synced_at | `UNIQUE(account_id, mailbox_source_id, remote_name)`；v3 增加 `folders_identity(id, account_id, mailbox_source_id)` 唯一索引 |
-| `folder_sync_cursors`（v3） | folder_id、uid_validity、window_start、window_capped、backfill_done、highest_uid、updated_at | folder_id 是主键，外键引用 folders 并级联删除；邮件批次和 highest_uid 在同一事务推进 |
-| `messages`（v3，v24 增加已发送身份） | id、account_id、mailbox_source_id、folder_id、uid_validity、uid、message_id_header、original_message_id、sent_identity_policy、subject、from_name、from_address、to_addresses、cc_addresses、reply_to_addresses、received_at、sent_at、size、is_read、is_flagged、flags、has_attachment、remote_state、updated_at | `UNIQUE(folder_id, uid_validity, uid)`；复合外键引用 folders 的 id / account_id / mailbox_source_id 并级联删除；补充标识不替换原生 `message_id_header` |
+| `folder_sync_cursors`（v3） | folder_id、uid_validity、window_start、window_capped、backfill_done、highest_uid、updated_at | folder_id 是主键，外键引用 folders 并级联删除；`highest_uid` 为 IMAP 专用水位，非 UID 协议改由 `folder_seq` 维护 |
+| `folder_seq`（v54） | folder_id、generation、highest_uid | folder_id 外键引用 folders 并级联删除；非 UID 协议（如 EWS）与本机文件夹的唯一单调本地铸号器，`highest_uid` 只增不减 |
+| `messages`（v3，v24 增加已发送身份，v54 增加链接与留存维度） | id、account_id、mailbox_source_id、folder_id、uid_validity、uid、message_id_header、original_message_id、sent_identity_policy、subject、from_name、from_address、to_addresses、cc_addresses、reply_to_addresses、received_at、sent_at、size、is_read、is_flagged、flags、has_attachment、remote_state、sync_link_state、body_retention、updated_at | `UNIQUE(folder_id, uid_validity, uid)`；复合外键引用 folders 的 id / account_id / mailbox_source_id 并级联删除；`sync_link_state` 区分 `linked` / `detached` / `local_only`，`body_retention` 区分 `cache` / `pinned` / `authoritative` |
 
-`folders.synced_at` 记录最后一次成功 STATUS 计数观测的时间；新发现且尚无计数的目录使用空串。LIST-only 更新保留旧计数和此时间，`Folder.countsKnown` 由可选目录且该时间非空派生，未知计数不能当成服务器真实零值。此调整不改写已应用迁移；既有版本存储可选目录前已完成 STATUS。
+`folders.origin`（v54）区分远端镜像目录（`remote`）与本机目录（`local`）；同步枚举、历史回填与 `replace_folders` 仅作用于 `origin = 'remote'` 目录。`folders.synced_at` 记录最后一次成功 STATUS 计数观测的时间；新发现且尚无计数的远端目录使用空串。LIST-only 更新保留旧计数和此时间，`Folder.countsKnown` 由可选目录且（`origin = 'local'` 或 `synced_at` 非空）派生，未知计数不能当成服务器真实零值。
 
 以上为 `STRICT` 表；布尔字段使用 0 / 1 CHECK，`remote_state` 限定为三种值：
 
@@ -53,7 +54,7 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 ### 正文缓存（v4）
 
 `messages` 追加 body_state（missing / fetching / ready / failed）、body_failure 和 preview。
-`message_bodies` 以 message_id 为主键，保存 raw_sha256、raw_size、plain_text、sanitized_html、sanitizer_version、links、remote_images_blocked、truncated、fetched_at；`message_parts` 以 (message_id, part_index) 为主键，保存 content_id、filename、mime_type、size、is_inline，另有 CID 索引。两表随 messages 级联删除。净化版本由 [SANITIZER_VERSION](../../core/src/mail/render.rs) 定义，版本落后的结果可从本地 blob 按需重建；重建同样验证当前身份，不触发网络下载。没有 text/plain 部分的邮件，plain_text 由净化后的 HTML 按块级元素分行生成（段落、`<br>`、表格行断行，列表项带 `- `，`<pre>` 保留换行，空行最多一个）；列表预览与 `partial_text` 仍折叠为单行。旧缓存按净化版本在读取时重建，不主动全量回填。
+`message_bodies` 以 message_id 为主键，保存 raw_sha256（v54 建索引）、raw_size、plain_text、sanitized_html、sanitizer_version、links、remote_images_blocked、truncated、fetched_at；`message_parts` 以 (message_id, part_index) 为主键，保存 content_id、filename、mime_type、size、is_inline，另有 CID 索引。两表随 messages 级联删除。`body_retention = 'authoritative'` 表示本地唯一真源副本：一旦落盘就绪后若底层 blob 缺失或校验失败，直接标记为永久失败 `body_failure = 'corrupt'`（`offline_state = 'bodyUnavailable'`）并记录诊断事件，绝不回退 `missing` 触发联网重拉。净化版本由 [SANITIZER_VERSION](../../core/src/mail/render.rs) 定义，版本落后的结果可从本地 blob 按需重建；重建同样验证当前身份，不触发网络下载。没有 text/plain 部分的邮件，plain_text 由净化后的 HTML 按块级元素分行生成（段落、`<br>`、表格行断行，列表项带 `- `，`<pre>` 保留换行，空行最多一个）；列表预览与 `partial_text` 仍折叠为单行。旧缓存按净化版本在读取时重建，不主动全量回填。
 
 ### 邮件译文缓存
 
@@ -98,13 +99,13 @@ Web 在 M5 增加单管理员认证、Session 与 TOTP 恢复码表；不为未�
 
 - 当前连接设置外键校验和 `busy_timeout`，启用 WAL、`synchronous=FULL`，账号、草稿与发送状态共用该持久化边界。性能调整需基准与 ADR。
 - 网络、MIME 大文件解析和模型请求不能占用数据库事务；当前 `rusqlite` 调用隔离到宿主阻塞执行器，未来连接池与事务调度必须继续避免阻塞异步任务。
-- 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。启动持目录独占锁、后台任务开始前恢复 fetching 并清理未引用的严格哈希文件 / 本程序临时文件，不跟随符号链接。运行期 GC、配额与 LRU 尚未实现。
+- 当前 blob 先写临时文件、同步并原子重命名，文件持久化后短事务写入正文、parts、preview 与 ready；已存在哈希复用。正常业务删除（移除账号、删除目录、本地永久删除、草稿/模板/签名与已发送快照释放）在同一事务内将待回收哈希记入 `blob_retirements`（v54）。启动持目录独占锁、后台任务开始前执行 `recover_bodies()`：清理 `.mailx-blob-*.tmp` 临时文件；对未引用且命中 `blob_retirements` 的哈希直接删除并清除退役票据（容忍文件已不存在，并同步结算仍被其他记录共享引用的退役票据）；对未登记退役记录的孤儿哈希文件不直接删除，而是原子移入 `blobs/orphans/<YYYYMMDD>/` 隔离区并记录诊断事件，满 30 天后再清理（若 `message_bodies` 与分片目录同时为空则跳过隔离区清理）；全程不跟随符号链接。运行期自动淘汰、配额与 LRU 仍保持关闭。
 - 正文提交与对应全文索引在同一事务更新；已有数据的索引由后台分批补建。索引是派生数据，可以重建。
 - 后续 GC 不删除被草稿、outbox 或备份引用的 blob；写信附件落地后，启动 GC 把 `draft_attachments` 与尚未释放的 outbox 快照算作存活引用（内嵌图片的记录同样算，包括暂未被正文引用、尚待清理的）。已发送快照在服务器对上后只清空引用，文件由下次启动 GC 回收。磁盘满时不清理用户未发送草稿来给邮件缓存腾空间。
 
 ## 4. 缓存边界
 
-当前每轮从固定窗口内选 UID 最大的 1,000 封补齐头部，每批最多 200 封；之前已缓存的头部不会因为退出最新 1,000 封集合而淘汰，因此总缓存可能超过 1,000。删除对账检查窗口内完整 SEARCH 结果，flags 对账只检查当轮选定集合；窗口外旧缓存保留，不参与删除或 flags 对账，可能保留服务端后来删除的旧邮件。更早历史回填、显式清理与缓存设置尚未实现。
+当前每轮从固定窗口内选 UID 最大的 1,000 封补齐头部，并额外按 UID 倒序补抓有界的窗口外星标邮件（最多 500 封）与收件箱 / 归档 / 自定义目录的窗口外未读邮件（最多 500 封），每批最多 200 封；之前已缓存的头部不会因为退出最新 1,000 封集合而淘汰，因此总缓存可能超过 1,000。删除对账检查窗口内完整 SEARCH 结果，flags 对账覆盖当轮选定集合以及已缓存的窗口外星标与（上述目录最多 500 封）未读邮件（FLAGS 抓取缺失并经 UID 搜索确认消失时同步标记删除）；其余普通窗口外旧缓存保留，不参与自动删除或 flags 对账，可能保留服务端后来删除的旧邮件。显式清理与缓存配额设置尚未实现。
 
 后续正文和接收附件拟使用 LRU 配额，初始合计 2 GiB，可配置。草稿（含写信附件）、待发送与尚未对上服务器的已发送 MIME 快照、用户固定的离线内容不参与自动淘汰，单独显示占用。缓存被淘汰后 `bodyState=missing`，同步状态不能仍宣称可离线阅读。
 

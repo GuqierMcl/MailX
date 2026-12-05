@@ -9,6 +9,16 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const files = collectWorkspaceRustFiles(repoRoot);
 const result = checkBackendGuardrails(files);
 
+if (TEMPORARY_MAIL_BACKEND_ALLOWLIST.size > 0) {
+  console.error(
+    "TEMPORARY_MAIL_BACKEND_ALLOWLIST must remain empty after Phase 2:",
+  );
+  for (const entry of TEMPORARY_MAIL_BACKEND_ALLOWLIST) {
+    console.error(`  ${entry}`);
+  }
+  process.exit(1);
+}
+
 if (!result.ok) {
   if (result.violations.length > 0) {
     console.error("Backend / generation guardrail violations found:");
@@ -26,5 +36,5 @@ if (!result.ok) {
 }
 
 console.log(
-  `Backend guardrails OK (${files.length} files checked; ${TEMPORARY_MAIL_BACKEND_ALLOWLIST.size} temporary Phase 0 mail_backend allowlist entries remaining for Phase 2).`,
+  `Backend guardrails OK (${files.length} files checked; 0 temporary mail_backend allowlist entries).`,
 );

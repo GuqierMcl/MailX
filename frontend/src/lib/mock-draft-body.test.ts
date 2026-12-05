@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAIL_COLORS, MAIL_HIGHLIGHTS } from '@/features/composer/mail-body-format'
+import { MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS } from '@/features/composer/mail-body-format'
 import { mockDraftBody } from './mock-draft-body'
 
 describe('mock draft rich formatting', () => {
@@ -20,6 +20,18 @@ describe('mock draft rich formatting', () => {
       const html = `<p><mark data-highlight="${name}">Text</mark></p>`
       expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
     }
+    for (const { name } of MAIL_FONTS) {
+      const html = `<p><span data-font="${name}">Text</span></p>`
+      expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
+    }
+    for (const { name } of MAIL_FONT_SIZES) {
+      const html = `<p><span data-size="${name}">Text</span></p>`
+      expect(mockDraftBody(html)).toEqual({ bodyHtml: html, bodyText: 'Text' })
+    }
+    expect(mockDraftBody('<p><span data-font="comic" data-size="99">Drop</span><span data-font="serif" data-size="20">Keep</span></p>'))
+      .toEqual({ bodyHtml: '<p>Drop<span data-font="serif" data-size="20">Keep</span></p>', bodyText: 'DropKeep' })
+    expect(mockDraftBody('<p>Run <code class="lang-sh" style="color:red">test</code></p><hr class="bad"><pre class="lang-js"><code>a\nb</code></pre>'))
+      .toEqual({ bodyHtml: '<p>Run <code>test</code></p><hr><pre><code>a\nb</code></pre>', bodyText: 'Run test\n---\na\nb' })
   })
 
   it('unwraps invalid color and highlight marks and strips mis-scoped or arbitrary attributes', () => {

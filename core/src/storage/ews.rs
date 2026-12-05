@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Storage, messages::SyncTarget};
+use super::{Storage, folder_seq, messages::SyncTarget};
 use crate::{AppError, ErrorCode};
 
 pub(crate) const UID_VALIDITY: u32 = crate::mail::PROXY_GENERATION.get();
@@ -47,14 +47,8 @@ impl Storage {
         if !current(&tx, target)? {
             return Ok(None);
         }
-        let stored: u32 = tx
-            .query_row(
-                "SELECT highest_uid FROM ews_folder_state WHERE folder_id=?1",
-                [&target.folder_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
+        let stored =
+            folder_seq::read_highest(&tx, &target.folder_id, crate::mail::PROXY_GENERATION)?;
         let mut highest = stored;
         let mut assigned = Vec::with_capacity(items.len());
         {
@@ -109,10 +103,11 @@ impl Storage {
             }
         }
         if highest != stored {
-            tx.execute(
-                "INSERT INTO ews_folder_state(folder_id,highest_uid) VALUES (?1,?2)
-                 ON CONFLICT(folder_id) DO UPDATE SET highest_uid=excluded.highest_uid",
-                params![target.folder_id, highest],
+            folder_seq::write_highest(
+                &tx,
+                &target.folder_id,
+                crate::mail::PROXY_GENERATION,
+                highest,
             )?;
         }
         tx.commit()?;

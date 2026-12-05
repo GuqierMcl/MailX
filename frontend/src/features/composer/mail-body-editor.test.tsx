@@ -50,7 +50,7 @@ describe('mail editor schema and clipboard', () => {
     expect(html).toContain('<ol start="3"><li><p>third</p></li></ol>')
     expect(html).toContain('<a href="https://example.com">safe</a>')
     expect(html).not.toMatch(/style=|onclick=|class=|target=|rel=|title=|javascript:|img|secret|SVG|iframe/)
-    expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'doc', 'hardBreak', 'heading', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'templateVariable', 'text'].sort())
+    expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'codeBlock', 'doc', 'hardBreak', 'heading', 'horizontalRule', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'templateVariable', 'text'].sort())
   })
 
   it('explicitly pastes as plain text with separate paragraphs and no Markdown formatting', () => {
@@ -439,6 +439,125 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector('h2')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
     expect(body.querySelector('h2')?.lastChild?.textContent).toBe(' plain')
     expect(body.querySelector('strong')).toHaveTextContent('Text')
+  })
+
+  it('applies font family and font size, handles mixed selections, and clears them cleanly', async () => {
+    const { onChange, editorRef } = renderEditor('<p>Hello World</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const first = { from: 1, to: 6 }
+    act(() => editorRef.current?.setSelection(first))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="serif">Hello</span> World</p>')
+    expect(body).toHaveFocus()
+    expect(editorRef.current?.getSelection()).toEqual(first)
+    expect(screen.getByRole('button', { name: '字体：衬线（宋体）' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '20px' }))
+    expect(body.querySelector('span[data-font="serif"]')).not.toBeNull()
+    expect(body.querySelector('span[data-size="20"]')).toHaveTextContent('Hello')
+    expect(body.querySelector('[style]')).toBeNull()
+    expect(screen.getByRole('button', { name: '字号：20px' })).toBeInTheDocument()
+
+    // Selecting across formatted and default text reports mixed state with nothing checked.
+    act(() => editorRef.current?.setSelection({ from: 1, to: 12 }))
+    expect(screen.getByRole('button', { name: '字体：多种字体' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '字号：多种字号' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '字号：多种字号' }))
+    expect(screen.queryByRole('menuitemradio', { checked: true })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(body).toHaveFocus()
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
+    expect(screen.getByRole('button', { name: '字体：默认' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '字号：默认' })).toBeInTheDocument()
+  })
+
+  it('keeps pending font and size on an empty caret and clears them via clear formatting', async () => {
+    const { editorRef } = renderEditor('<p></p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    act(() => editorRef.current?.setSelection({ from: 1, to: 1 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '等宽' }))
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '18px' }))
+    act(() => typeText((body as HTMLElement & { editor: Editor }).editor, 'Code'))
+    expect(body.querySelector('span[data-font="mono"]')).toHaveTextContent('Code')
+    expect(body.querySelector('span[data-size="18"]')).toHaveTextContent('Code')
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    act(() => typeText((body as HTMLElement & { editor: Editor }).editor, ' plain'))
+    expect(body.querySelector('p')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
+    expect(body.querySelector('p')?.lastChild?.textContent).toBe(' plain')
+  })
+
+  it('supports inline code, attribute-free code blocks, dividers, and list indent/outdent', async () => {
+    const { onChange, editorRef } = renderEditor('<p>run test</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Inline code via toolbar, and Mod+Alt+C must stay untouched for the composer Cc shortcut.
+    act(() => editorRef.current?.setSelection({ from: 1, to: 9 }))
+    expect(key(editor, 'c', { ctrlKey: true, altKey: true }).defaultPrevented).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: '行内代码' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><code>run test</code></p>')
+    expect(screen.getByRole('button', { name: '行内代码' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Code block toggle produces clean <pre><code> without language classes.
+    await userEvent.click(screen.getByRole('button', { name: '代码块' }))
+    expect(onChange).toHaveBeenLastCalledWith('<pre><code>run test</code></pre>')
+    expect(body.querySelector('pre code')?.attributes.length).toBe(0)
+    await userEvent.click(screen.getByRole('button', { name: '代码块' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>run test</p>')
+
+    // Horizontal rule insertion.
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(body.querySelector('hr')).not.toBeNull()
+
+    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
+    act(() => {
+      editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
+      editor.commands.setTextSelection(editor.state.doc.content.size - 2)
+    })
+    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
+
+    act(() => editor.commands.setTextSelection(10))
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    await userEvent.click(screen.getByRole('button', { name: '增加缩进' }))
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p><ul><li><p>two</p></li></ul></li></ul>')
+    await userEvent.click(screen.getByRole('button', { name: '减少缩进' }))
+    expect(editor.getHTML()).toContain('<ul><li><p>one</p></li><li><p>two</p></li></ul>')
+
+    // Code block keyboard ergonomics: ArrowUp inserts paragraph above a leading code block,
+    // ArrowDown exits after the last code block, and Mod+E toggles inline code.
+    act(() => {
+      editor.commands.setContent('<pre><code>abc</code></pre>')
+      editor.commands.setTextSelection(1)
+    })
+    expect(key(editor, 'ArrowUp').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p></p><pre><code>abc</code></pre>')
+    act(() => editor.commands.setTextSelection(editor.state.doc.content.size - 1))
+    expect(key(editor, 'ArrowDown').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p></p><pre><code>abc</code></pre><p></p>')
+    act(() => {
+      editor.commands.setContent('<p>inline</p>')
+      editor.commands.setTextSelection({ from: 1, to: 7 })
+    })
+    expect(key(editor, 'e', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p><code>inline</code></p>')
   })
 
 })

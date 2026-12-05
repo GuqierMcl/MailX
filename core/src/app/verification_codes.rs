@@ -593,17 +593,16 @@ impl MailxCore {
 
     async fn notification_raw(&self, identity: &BodyIdentity, plan: &SyncPlan) -> Option<Vec<u8>> {
         let session = self.notification_connection(plan).await.ok()?;
-        session
-            .examine_and_fetch_limited(
-                &identity.remote_name,
-                identity.uid_validity,
-                identity.uid,
-                identity.size,
-                MAX_EML_BYTES,
-            )
-            .await
-            .ok()
-            .flatten()
+        Box::pin(session.examine_and_fetch_limited(
+            &identity.remote_name,
+            identity.uid_validity,
+            identity.uid,
+            identity.size,
+            MAX_EML_BYTES,
+        ))
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn notification_connection(

@@ -18,7 +18,7 @@ import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGr
 import { formatListTime } from './format'
 import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
-import { EmailCard, type RowClick } from './email-card'
+import { EmailCard, type RowClick, type RowHoverController } from './email-card'
 import { AccountTag } from '@/features/accounts/account-mark'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
@@ -415,10 +415,27 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
   const minuteNow = useMinuteClock()
   const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLParagraphElement>(null)
+  const hoveredRowRef = useRef<string | null>(null)
+  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const hoverControllers = useRef<Map<string, RowHoverController>>(new Map())
   const dateLayout = groupByDate ? `${weekStartsOn}:${dates.today}` : ''
   const scrollAnchor = useRef<{ layout: string; id: string; index: number; position: number } | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const registerHover = useCallback((emailId: string, controller: RowHoverController | null) => {
+    if (controller) hoverControllers.current.set(emailId, controller)
+    else hoverControllers.current.delete(emailId)
+  }, [])
+  const onPointerHoverStart = useCallback((emailId: string, point: { x: number; y: number }) => {
+    pointerRef.current = point
+    const previous = hoveredRowRef.current
+    if (previous && previous !== emailId) hoverControllers.current.get(previous)?.leaveFromShift()
+    hoveredRowRef.current = emailId
+  }, [])
+  const onPointerHoverEnd = useCallback((emailId: string) => {
+    if (hoveredRowRef.current === emailId) hoveredRowRef.current = null
+  }, [])
   // One right-click menu serves the whole list. The snapshot outlives the open
   // state so the closing animation keeps its content.
   const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean } | null>(null)
@@ -510,11 +527,40 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     if (index !== undefined) virtualizer.scrollToIndex(index, { align: 'auto' })
   }, [reveal, virtualizer])
 
+  // When a hovered row leaves or moves in the list (delete, archive, mark read in Unread,
+  // sync), hand hover to whichever email row shifted under the stationary pointer.
+  const selectionActive = Boolean(selection?.active)
+  useLayoutEffect(() => {
+    const previous = hoveredRowRef.current
+    if (!previous) return
+    if (stale || selectionActive || menuOpenId !== null) {
+      hoverControllers.current.get(previous)?.leaveFromShift()
+      hoveredRowRef.current = null
+      return
+    }
+    const point = pointerRef.current
+    const list = listRef.current
+    if (!point || !list) return
+    const next = emailAtPoint(list, point, rows)
+    if (next === undefined) {
+      if (!rowIndexes.has(previous)) hoveredRowRef.current = null
+      return
+    }
+    if (next === previous) return
+    hoverControllers.current.get(previous)?.leaveFromShift()
+    hoveredRowRef.current = next
+    if (next !== null) hoverControllers.current.get(next)?.enterFromShift()
+  }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
+
   // Report the scroll offset so the caller can come back to it later.
   useEffect(() => {
     const viewport = viewportRef.current
-    if (!viewport || !onScrollOffset) return
-    const onScroll = () => onScrollOffset(viewport.scrollTop)
+    if (!viewport) return
+    const onScroll = () => {
+      onScrollOffset?.(viewport.scrollTop)
+      const hovered = hoveredRowRef.current
+      if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
+    }
     viewport.addEventListener('scroll', onScroll, { passive: true })
     return () => viewport.removeEventListener('scroll', onScroll)
   }, [onScrollOffset])
@@ -604,6 +650,7 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
         onOpenChange={(open) => setMenu((current) => current && { ...current, open })}
       >
         <ContextMenuPrimitive.Trigger
+          ref={listRef}
           role="list"
           aria-label={t('mail:messageList')}
           aria-busy={stale || undefined}
@@ -612,6 +659,18 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
             'relative px-3 transition-opacity duration-150',
             stale && 'pointer-events-none opacity-50',
           )}
+          onMouseMove={(event) => {
+            pointerRef.current = { x: event.clientX, y: event.clientY }
+          }}
+          onMouseDownCapture={(event) => {
+            pointerRef.current = { x: event.clientX, y: event.clientY }
+          }}
+          onMouseLeave={() => {
+            pointerRef.current = null
+            const previous = hoveredRowRef.current
+            hoveredRowRef.current = null
+            if (previous) hoverControllers.current.get(previous)?.leaveFromShift()
+          }}
           onFocus={(event) => {
             const element = (event.target as HTMLElement).closest<HTMLElement>('[data-index]')
             const row = element ? rows[Number(element.dataset.index)] : undefined
@@ -683,6 +742,9 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
                 picked={selection?.isSelected(email.id) ?? false}
                 swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
                 menuOpen={email.id === menuOpenId}
+                registerHover={registerHover}
+                onPointerHoverStart={onPointerHoverStart}
+                onPointerHoverEnd={onPointerHoverEnd}
                 onSelect={(intent) => clickRow(email, intent)}
               />
             )
@@ -729,6 +791,15 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
       )}
     </ScrollArea>
   )
+}
+
+function emailAtPoint(list: HTMLElement, point: { x: number; y: number }, rows: ListRow[]): string | null | undefined {
+  if (typeof document.elementFromPoint !== 'function') return undefined
+  const hit = document.elementFromPoint(point.x, point.y)
+  if (!hit || !list.contains(hit)) return null
+  const item = hit.closest<HTMLElement>('[data-index]')
+  const row = item ? rows[Number(item.dataset.index)] : undefined
+  return row && 'email' in row ? row.email.id : null
 }
 
 function HistoryCoveragePrompt({ dateSearch, ...historyCoverage }: HistoryCoveragePrompt & { dateSearch?: boolean }) {

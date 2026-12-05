@@ -13,7 +13,7 @@ const FOLDER = '9a8b7c6d-1111-4222-8333-444455556666'
 
 const summary = (over: Partial<EmailSummary> = {}): EmailSummary => ({
   senderGroup: null, id: MAIL, accountId: account.id, folderId: FOLDER, subject: '第三季度账单', from: { name: '王五', address: 'wang@example.com' }, preview: '',
-  receivedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready',
+  receivedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady',
   pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...over,
 })
 const detail = (over: Partial<EmailSummary> = {}): EmailDetail => ({ summary: summary(over), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })
@@ -77,6 +77,28 @@ describe('mail and folder references in a reply', () => {
     expect(card).toHaveTextContent('4')
     await userEvent.click(card)
     expect(env.onOpenFolder).toHaveBeenCalledWith(folder())
+  })
+
+  it('omits unread counts on trash, drafts, sent and junk folder cards while showing archive and custom folder counts', async () => {
+    const roles = [
+      folder({ id: '11111111-1111-4111-8111-111111111111', name: 'Trash', role: 'trash', unreadCount: 9 }),
+      folder({ id: '22222222-2222-4222-8222-222222222222', name: '草稿箱', role: 'drafts', unreadCount: 5 }),
+      folder({ id: '33333333-3333-4333-8333-333333333333', name: 'Sent', role: 'sent', unreadCount: 4 }),
+      folder({ id: '44444444-4444-4444-8444-444444444444', name: 'Junk', role: 'junk', unreadCount: 7 }),
+      folder({ id: '55555555-5555-4555-8555-555555555555', name: '归档', role: 'archive', unreadCount: 3 }),
+      folder({ id: '66666666-6666-4666-8666-666666666666', name: '项目', role: 'other', unreadCount: 6 }),
+      folder({ id: '77777777-7777-4777-8777-777777777777', name: '待同步', role: 'other', unreadCount: 8, countsKnown: false }),
+    ]
+    const markdown = roles.map((item) => `[x](mailx://folder/${item.id})`).join('\n\n')
+    setup(markdown, { folders: roles })
+
+    for (const [label, unwanted] of [['已删除', '9'], ['草稿箱', '5'], ['已发送', '4'], ['垃圾邮件', '7'], ['待同步', '8']] as const) {
+      const card = await screen.findByRole('button', { name: `打开文件夹：${label}` })
+      expect(card).not.toHaveTextContent(unwanted)
+      expect(card).not.toHaveTextContent('—')
+    }
+    expect(await screen.findByRole('button', { name: '打开文件夹：归档' })).toHaveTextContent('3')
+    expect(await screen.findByRole('button', { name: '打开文件夹：项目' })).toHaveTextContent('6')
   })
 
   it('draws a folder chip inside a sentence', async () => {

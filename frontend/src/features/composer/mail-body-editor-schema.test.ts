@@ -4,9 +4,10 @@ import type { DraftAttachmentSummary } from '@/generated/accounts'
 import { mailEditorOptions } from './mail-body-editor-schema'
 import { InlineImageController } from './inline-image'
 import {
-  MAIL_COLORS, MAIL_HIGHLIGHTS,
-  type MailColor, type MailHighlight, type MailTextAlign,
+  MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
+  type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
+import { selectionMarkState } from './mail-body-format-extensions'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -155,9 +156,49 @@ describe('heading, alignment and palette mail schema', () => {
 
   it('strips external CSS and forged palette attributes on paste while retaining valid supported alignment', () => {
     const editor = engine()
-    editor.view.pasteHTML('<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2><p data-align="right"><span data-color="red" style="color:blue">Red</span><mark data-highlight="yellow">Yellow</mark></p><p data-align="justify" align="right">No alignment</p><div data-align="center">Container</div><blockquote data-align="right"><p>Quote</p></blockquote><p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>', new Event('paste') as ClipboardEvent)
+    editor.view.pasteHTML('<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2><p data-align="right"><span data-color="red" data-font="serif" data-size="20" style="color:blue;font-family:Georgia;font-size:20px">Red</span><mark data-highlight="yellow">Yellow</mark></p><p data-align="justify" align="right">No alignment</p><div data-align="center">Container</div><blockquote data-align="right"><p>Quote</p></blockquote><p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>', new Event('paste') as ClipboardEvent)
     expect(editor.getHTML()).toBe('<h2 data-align="center">Title</h2><p data-align="right">RedYellow</p><p>No alignment</p><p>Container</p><blockquote><p>Quote</p></blockquote><p>No attributes</p>')
-    expect(editor.getHTML()).not.toMatch(/style=|class=|data-color=|data-highlight=|<span|<mark/)
+    expect(editor.getHTML()).not.toMatch(/style=|class=|data-color=|data-highlight=|data-font=|data-size=|<span|<mark/)
+  })
+
+  it('round-trips every safe font family and discrete font size without inline styles', () => {
+    const editor = engine('<p>Text</p>')
+    editor.commands.selectAll()
+    for (const { name } of MAIL_FONTS) {
+      expect(editor.commands.setMailFont(name)).toBe(true)
+      const html = `<p><span data-font="${name}">Text</span></p>`
+      expect(editor.getHTML()).toBe(html)
+      expect(engine(html).getHTML()).toBe(html)
+    }
+    editor.commands.unsetMailFont()
+    for (const { name } of MAIL_FONT_SIZES) {
+      expect(editor.commands.setMailSize(name)).toBe(true)
+      const html = `<p><span data-size="${name}">Text</span></p>`
+      expect(editor.getHTML()).toBe(html)
+      expect(engine(html).getHTML()).toBe(html)
+    }
+    expect(editor.commands.setMailFont('Comic Sans' as MailFont)).toBe(false)
+    expect(editor.commands.setMailSize('99' as MailFontSize)).toBe(false)
+    const rejected = engine('<p><span data-font="PingFang SC" data-size="99">Safe</span><span data-font="serif" data-size="18" data-color="blue">Styled</span></p>')
+    expect(rejected.getHTML()).toContain('Safe')
+    expect(rejected.getHTML()).not.toContain('PingFang')
+    expect(rejected.getHTML()).not.toContain('99')
+    expect(rejected.getHTML()).toContain('data-font="serif"')
+    expect(rejected.getHTML()).toContain('data-size="18"')
+    expect(rejected.getHTML()).toContain('data-color="blue"')
+  })
+
+  it('reports uniform vs mixed font and size across selections', () => {
+    const editor = engine('<p><span data-font="serif" data-size="12">One</span><span data-font="mono" data-size="20">Two</span></p>')
+    editor.commands.setTextSelection({ from: 1, to: 4 })
+    expect(selectionMarkState(editor, 'mailFont', 'font')).toEqual({ value: 'serif', mixed: false })
+    expect(selectionMarkState(editor, 'mailSize', 'size')).toEqual({ value: '12', mixed: false })
+    editor.commands.setTextSelection({ from: 1, to: 7 })
+    expect(selectionMarkState(editor, 'mailFont', 'font')).toEqual({ value: '', mixed: true })
+    expect(selectionMarkState(editor, 'mailSize', 'size')).toEqual({ value: '', mixed: true })
+    editor.commands.setTextSelection({ from: 5, to: 7 })
+    expect(selectionMarkState(editor, 'mailFont', 'font')).toEqual({ value: 'mono', mixed: false })
+    expect(selectionMarkState(editor, 'mailSize', 'size')).toEqual({ value: '20', mixed: false })
   })
 })
 

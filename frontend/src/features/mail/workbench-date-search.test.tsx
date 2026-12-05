@@ -19,7 +19,7 @@ function email(id: string, date: Date): EmailSummary {
     id, folderId: inbox.id, accountId: account.id, senderGroup: null, subject: '发票 ' + id,
     from: { name: 'Alice', address: 'alice@example.com' }, to: { addresses: [], total: 0 },
     receivedAt: date.toISOString(), isRead: false, isStarred: false, archived: false, localOnly: false,
-    preview: '', matchSnippet: null, previewState: 'ready', bodyState: 'ready', hasAttachment: false, pendingChanges: false,
+    preview: '', matchSnippet: null, previewState: 'ready', bodyState: 'ready', offlineState: 'offlineReady', hasAttachment: false, pendingChanges: false,
   }
 }
 

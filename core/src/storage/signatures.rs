@@ -280,6 +280,18 @@ impl Storage {
             if updated == 0 {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
+            let hashes: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT blob_hash FROM signature_images WHERE signature_id = ?1")?;
+                stmt.query_map([row.id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_blob_hashes(
+                &tx,
+                hashes.iter().map(String::as_str),
+                "update_signature",
+                row.now,
+            )?;
             tx.execute(
                 "DELETE FROM signature_images WHERE signature_id = ?1",
                 [row.id],
@@ -309,12 +321,25 @@ impl Storage {
     }
 
     pub(crate) fn delete_signature(&mut self, id: &str) -> Result<(), AppError> {
-        let deleted = self
-            .db
-            .execute("DELETE FROM signatures WHERE id = ?1", [id])?;
+        let tx = self.db.transaction()?;
+        let hashes: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT blob_hash FROM signature_images WHERE signature_id = ?1")?;
+            stmt.query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let deleted = tx.execute("DELETE FROM signatures WHERE id = ?1", [id])?;
         if deleted == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        super::bodies::retire_blob_hashes(
+            &tx,
+            hashes.iter().map(String::as_str),
+            "delete_signature",
+            &retired_at,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

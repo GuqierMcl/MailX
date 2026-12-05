@@ -5,6 +5,7 @@ import { t } from '@/i18n'
 import type { Account, EmailSummary, Folder } from '@/generated/accounts'
 import { AccountTag } from '@/features/accounts/account-mark'
 import { displayName } from '@/features/mail/format'
+import { countedUnread } from '@/features/mail/folder-tree'
 import { folderLabel } from '@/features/mail/mailbox'
 import { SenderAvatar } from '@/features/mail/sender-avatar'
 import { ROLE_ICONS } from '@/features/mail/sidebar-shared'
@@ -53,7 +54,7 @@ function FolderRef({ env, id, label, block }: RefProps & { env: ChatEnv }) {
   if (!folder) return <Plain label={label} block={block} />
   const account: Account | undefined = env.accounts.find((item) => item.id === folder.accountId)
   const name = folderLabel(folder)
-  const unread = folder.role === 'junk' ? 0 : folder.unreadCount
+  const unread = countedUnread(folder)
   const open = () => env.onOpenFolder(folder)
   const aria = t('ai:chat.openFolderNamed', { name })
   if (block) {

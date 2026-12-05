@@ -139,7 +139,32 @@
     "linkShortcut": "Link ({{mod}}+K)",
     "paragraphShortcut": "Paragraph style (headings: {{mod}}+Alt+1/2/3)",
     "heading": "Heading {{level}}",
-    "paragraphCurrent": "Paragraph style: {{style}}"
+    "paragraphCurrent": "Paragraph style: {{style}}",
+    "font": "Font",
+    "fontDefault": "Default",
+    "fontMixed": "Mixed fonts",
+    "fontCurrent": "Font: {{font}}",
+    "fontSize": "Font size",
+    "fontSizeDefault": "Default",
+    "fontSizeMixed": "Mixed sizes",
+    "fontSizeCurrent": "Font size: {{size}}",
+    "inlineCode": "Inline code",
+    "codeBlock": "Code block",
+    "horizontalRule": "Divider",
+    "indent": "Increase indent",
+    "outdent": "Decrease indent",
+    "indentShortcut": "Increase indent (Tab)",
+    "outdentShortcut": "Decrease indent (Shift+Tab)"
+  },
+  "font": {
+    "sans": "Sans Serif",
+    "serif": "Serif",
+    "kai": "KaiTi",
+    "mono": "Monospace",
+    "arial": "Arial",
+    "georgia": "Georgia",
+    "times": "Times New Roman",
+    "verdana": "Verdana"
   },
   "color": {
     "gray": "Gray",

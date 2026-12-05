@@ -299,6 +299,14 @@ pub(crate) struct MailboxInfo {
     pub exists: Option<u32>,
 }
 
+/// Selection and `UID SEARCH UNSEEN` results already read when `STATUS` fell
+/// back to `EXAMINE`, so folder sync can reuse both without repeating commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExaminedMailbox {
+    pub mailbox: MailboxInfo,
+    pub unseen_uids: Vec<u32>,
+}
+
 /// A folder opened for writing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WritableMailbox {
@@ -965,11 +973,11 @@ impl Session {
     /// Some servers return lossy names such as `???` in STATUS while LIST and
     /// EXAMINE still accept the original modified UTF-7 name. Never guess which
     /// folder that row belongs to: read counts from the explicitly opened folder.
-    /// Return its selection so a full sync can reuse EXAMINE.
+    /// Return its selection and unread UIDs so a full sync can reuse both.
     pub(crate) async fn status_or_examine(
         &mut self,
         name: &str,
-    ) -> Result<(FolderStatus, Option<MailboxInfo>), ImapError> {
+    ) -> Result<(FolderStatus, Option<ExaminedMailbox>), ImapError> {
         match self.status(name).await {
             Ok(status) => return Ok((status, None)),
             // Only completed OK with unusable data is eligible. Rejections and
@@ -983,17 +991,16 @@ impl Session {
             .ok_or_else(|| ImapError::Mailbox("EXAMINE did not return a message count".into()))?;
         // This is the whole folder, not the fixed header window. EXAMINE's
         // [UNSEEN n] is a sequence number, not an unread count.
-        let unseen = u32::try_from(
-            self.search(
+        let unseen_uids = self
+            .search(
                 "UID SEARCH UNSEEN",
                 Some(&mut mailbox),
                 None,
                 ImapSearchKind::Unseen,
             )
-            .await?
-            .len(),
-        )
-        .map_err(|_| ImapError::Mailbox("unread count exceeds the supported range".into()))?;
+            .await?;
+        let unseen = u32::try_from(unseen_uids.len())
+            .map_err(|_| ImapError::Mailbox("unread count exceeds the supported range".into()))?;
         Ok((
             FolderStatus {
                 messages,
@@ -1001,7 +1008,10 @@ impl Session {
                 uid_next: mailbox.uid_next,
                 uid_validity: Some(mailbox.uid_validity),
             },
-            Some(mailbox),
+            Some(ExaminedMailbox {
+                mailbox,
+                unseen_uids,
+            }),
         ))
     }
 
@@ -1144,6 +1154,19 @@ impl Session {
             Some(&mut mailbox),
             None,
             ImapSearchKind::Flagged,
+        )
+        .await
+    }
+
+    pub(crate) async fn search_unseen(
+        &mut self,
+        mut mailbox: MailboxInfo,
+    ) -> Result<Vec<u32>, ImapError> {
+        self.search(
+            "UID SEARCH UNSEEN",
+            Some(&mut mailbox),
+            None,
+            ImapSearchKind::Unseen,
         )
         .await
     }
@@ -2454,6 +2477,10 @@ mod tests {
                 "UID SEARCH FLAGGED".into(),
                 "{tag} OK SEARCH completed\r\n".into(),
             ),
+            (
+                "UID SEARCH UNSEEN".into(),
+                "{tag} OK SEARCH completed\r\n".into(),
+            ),
             ("UID SEARCH UID 7".into(), "{tag} OK\r\n".into()),
         ])
         .await;
@@ -2472,6 +2499,7 @@ mod tests {
                 .is_empty()
         );
         assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
+        assert!(session.search_unseen(nonempty).await.unwrap().is_empty());
         assert!(session.search_uids(&[7]).await.unwrap().is_empty());
         server.await.unwrap();
     }
@@ -2757,7 +2785,9 @@ mod tests {
                 uid_validity: Some(9),
             }
         );
-        assert_eq!(examined.unwrap().uid_validity, 9);
+        let examined = examined.unwrap();
+        assert_eq!(examined.mailbox.uid_validity, 9);
+        assert_eq!(examined.unseen_uids, vec![7, 19]);
         let (drafts, examined) = session.status_or_examine("&g0l6P3ux-").await.unwrap();
         assert_eq!(
             drafts,
@@ -2768,7 +2798,9 @@ mod tests {
                 uid_validity: Some(10),
             }
         );
-        assert_eq!(examined.unwrap().uid_validity, 10);
+        let examined = examined.unwrap();
+        assert_eq!(examined.mailbox.uid_validity, 10);
+        assert!(examined.unseen_uids.is_empty());
         server.await.unwrap();
     }
 

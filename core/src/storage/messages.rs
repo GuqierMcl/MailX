@@ -9,9 +9,10 @@ use crate::{
     AppError, ErrorCode,
     events::NewMailMessage,
     mail::{
-        ArchiveScope, AttachmentSummary, BodyState, ConversationPage, Coverage, EmailBody,
-        EmailDetail, EmailListQuery, EmailPage, EmailRecipients, EmailSelection, EmailSummary,
-        LOCAL_SENT_PREFIX, MailAddress, PreviewState, SelectedEmail, SenderGroup,
+        ArchiveScope, AttachmentSummary, BodyFailureCode, BodyRetention, BodyState,
+        ConversationPage, Coverage, EmailBody, EmailDetail, EmailListQuery, EmailPage,
+        EmailRecipients, EmailSelection, EmailSummary, FolderOrigin, FolderRole, LOCAL_SENT_PREFIX,
+        MailAddress, OfflineState, PreviewState, SelectedEmail, SenderGroup, SyncLinkState,
     },
     sync::headers::MessageRecord,
 };
@@ -52,6 +53,15 @@ pub(crate) struct FolderSyncCursor {
     pub history_failure_code: Option<String>,
 }
 
+/// Present cached row metadata used to plan header fetches and flag refreshes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CachedMessage {
+    pub uid: u32,
+    pub received_at: String,
+    pub is_read: bool,
+    pub is_flagged: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PageCursor {
@@ -88,7 +98,7 @@ fn current_folder(
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id
          WHERE f.id = ?1 AND f.account_id = ?2 AND f.mailbox_source_id = ?3
-         AND a.mailbox_source_id = ?3 AND f.selectable = 1)",
+         AND a.mailbox_source_id = ?3 AND f.selectable = 1 AND f.origin = 'remote')",
         params![folder_id, account_id, source],
         |row| row.get(0),
     )?)
@@ -148,16 +158,43 @@ impl Storage {
         account_id: &str,
         source: &str,
     ) -> Result<Vec<(String, String)>, AppError> {
+        let capabilities = match self.account_capabilities(account_id) {
+            Ok(capabilities) => capabilities,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        if !capabilities.supports_sync {
+            return Ok(Vec::new());
+        }
         let mut statement = self.db.prepare(
             "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
              WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
-             AND f.selectable = 1 ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id",
+             AND f.selectable = 1 AND f.origin = 'remote'
+             ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id",
         )?;
         Ok(statement
             .query_map(params![account_id, source], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn folder_role(
+        &self,
+        account_id: &str,
+        source: &str,
+        folder_id: &str,
+    ) -> Result<Option<FolderRole>, AppError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT f.role FROM folders f JOIN accounts a ON a.id = f.account_id
+                 WHERE f.id = ?1 AND f.account_id = ?2 AND f.mailbox_source_id = ?3
+                 AND a.mailbox_source_id = ?3 AND f.selectable = 1 AND f.origin = 'remote'",
+                params![folder_id, account_id, source],
+                |row| Ok(super::folders::role_from_text(&row.get::<_, String>(0)?)),
+            )
+            .optional()?)
     }
 
     pub(crate) fn update_folder_counts(
@@ -207,14 +244,32 @@ impl Storage {
         target: &SyncTarget,
         window_start: &str,
     ) -> Result<Option<FolderSyncCursor>, AppError> {
+        let supports_backfill = match self.account_capabilities(&target.account_id) {
+            Ok(capabilities) => capabilities.supports_backfill,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !supports_backfill {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
         let tx = self.db.transaction()?;
-        if !current_folder(
-            &tx,
-            &target.account_id,
-            &target.mailbox_source_id,
-            &target.folder_id,
-        )? {
-            return Ok(None);
+        let origin: Option<String> = tx
+            .query_row(
+                "SELECT f.origin FROM folders f JOIN accounts a ON a.id = f.account_id
+                 WHERE f.id = ?1 AND f.account_id = ?2 AND f.mailbox_source_id = ?3
+                   AND a.mailbox_source_id = ?3 AND f.selectable = 1",
+                params![
+                    target.folder_id,
+                    target.account_id,
+                    target.mailbox_source_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match origin.as_deref().and_then(FolderOrigin::from_db_str) {
+            Some(FolderOrigin::Local) => return Err(AppError::new(ErrorCode::Unsupported)),
+            Some(FolderOrigin::Remote) => {}
+            _ => return Ok(None),
         }
         let existing = read_cursor(&tx, &target.folder_id)?;
         if let Some(cursor) = existing.filter(|cursor| cursor.uid_validity == target.uid_validity) {
@@ -222,7 +277,11 @@ impl Storage {
         }
         let timestamp = now();
         super::search_index::remove_folder(&tx, &target.folder_id)?;
-        tx.execute("UPDATE messages SET remote_state = 'stale', updated_at = ?1 WHERE folder_id = ?2 AND remote_state = 'present'", params![timestamp, target.folder_id])?;
+        tx.execute(
+            "UPDATE messages SET remote_state = 'stale', updated_at = ?1
+             WHERE folder_id = ?2 AND remote_state = 'present' AND sync_link_state <> 'local_only'",
+            params![timestamp, target.folder_id],
+        )?;
         tx.execute(
             "INSERT INTO folder_sync_cursors (folder_id, uid_validity, window_start, window_capped, backfill_done, history_complete, highest_uid, updated_at)
              VALUES (?1, ?2, ?3, 0, 0, 0, 0, ?4)
@@ -241,20 +300,22 @@ impl Storage {
         Ok(cursor)
     }
 
-    pub(crate) fn cached_uids(
-        &self,
-        target: &SyncTarget,
-    ) -> Result<Vec<(u32, String, bool)>, AppError> {
+    pub(crate) fn cached_uids(&self, target: &SyncTarget) -> Result<Vec<CachedMessage>, AppError> {
         if !current_target(&self.db, target)? {
             return Ok(vec![]);
         }
         let mut statement = self.db.prepare(
-            "SELECT uid, received_at, is_flagged FROM messages
+            "SELECT uid, received_at, is_read, is_flagged FROM messages
              WHERE folder_id = ?1 AND uid_validity = ?2 AND remote_state = 'present' ORDER BY uid",
         )?;
         Ok(statement
             .query_map(params![target.folder_id, target.uid_validity], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok(CachedMessage {
+                    uid: row.get(0)?,
+                    received_at: row.get(1)?,
+                    is_read: row.get(2)?,
+                    is_flagged: row.get(3)?,
+                })
             })?
             .collect::<Result<_, _>>()?)
     }
@@ -265,6 +326,11 @@ impl Storage {
         records: &[MessageRecord],
         highest_uid: u32,
     ) -> Result<Option<usize>, AppError> {
+        let update_cursor_highest = match self.account_backend(&target.account_id) {
+            Ok(profile) => profile.backend == crate::accounts::backend::MailBackend::ImapSmtp,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
         let tx = self.db.transaction()?;
         if !current_target(&tx, target)? {
             return Ok(None);
@@ -333,7 +399,19 @@ impl Storage {
             Some(&target.folder_id),
             &timestamp,
         )?;
-        tx.execute("UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3", params![highest_uid, timestamp, target.folder_id])?;
+        if update_cursor_highest {
+            tx.execute(
+                "UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3",
+                params![highest_uid, timestamp, target.folder_id],
+            )?;
+        } else {
+            // Non-UID backends (such as EWS) maintain their sole local UID
+            // watermark in `folder_seq`, never `folder_sync_cursors.highest_uid`.
+            tx.execute(
+                "UPDATE folder_sync_cursors SET updated_at = ?1 WHERE folder_id = ?2",
+                params![timestamp, target.folder_id],
+            )?;
+        }
         tx.commit()?;
         let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
         self.thread_stored(&target.folder_id, target.uid_validity, &uids);
@@ -567,10 +645,18 @@ impl Storage {
             moving.sql()
         );
         let mut statement = self.db.prepare(&sql)?;
-        let mut items = statement
+        let mapped = statement
             .query_map(params_from_iter(values), list_summary)?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(statement);
+        let mut items = Vec::with_capacity(mapped.len());
+        for entry in mapped {
+            let (item, anomaly) = entry?;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
+            items.push(item);
+        }
         let next_cursor = if items.len() > validated.limit as usize {
             items.truncate(validated.limit as usize);
             items
@@ -648,12 +734,20 @@ impl Storage {
         let filter = ScopeFilter::new(query)?;
         let backends = self.account_backend_map()?;
         let sql = format!(
-            "SELECT f.account_id, c.folder_id IS NOT NULL,
+            "SELECT f.account_id, f.origin, c.folder_id IS NOT NULL,
                     COALESCE(c.backfill_done, 0), COALESCE(c.window_capped, 0),
                     c.history_covered_since, c.window_start
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id WHERE {}", filter.sql());
-        type FolderCoverageRow = (String, bool, bool, bool, Option<String>, Option<String>);
+        type FolderCoverageRow = (
+            String,
+            String,
+            bool,
+            bool,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
         let rows: Vec<FolderCoverageRow> = self
             .db
             .prepare(&sql)?
@@ -665,6 +759,7 @@ impl Storage {
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
@@ -673,14 +768,18 @@ impl Storage {
         let mut reached_end_count = 0i64;
         let mut window_capped = false;
         let mut synced_after: Option<String> = None;
-        for (account_id, has_cursor, backfill_done, capped, covered_since, window_start) in rows {
+        for (account_id, origin, has_cursor, backfill_done, capped, covered_since, window_start) in
+            rows
+        {
             total += 1;
+            let origin = FolderOrigin::from_db_str(&origin)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
             let supports_backfill = backends
                 .get(&account_id)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
                 .capabilities
                 .supports_backfill;
-            if !supports_backfill {
+            if origin == FolderOrigin::Local || !supports_backfill {
                 // A backend that never backfills has no remote history to
                 // miss: every local folder is inherently complete.
                 complete += 1;
@@ -745,13 +844,20 @@ impl Storage {
         }
         let sql =
             format!("SELECT {SUMMARY_COLUMNS}, m.conversation_id {VISIBLE_MESSAGES} AND m.id = ?1");
-        let (own, conversation_id) = self
+        let (own_checked, conversation_id) = self
             .db
             .query_row(&sql, [email_id], |row| {
-                Ok((summary(row)?, row.get::<_, Option<String>>(19)?))
+                Ok((
+                    summary_with_anomaly(row)?,
+                    row.get::<_, Option<String>>(SUMMARY_LEN)?,
+                ))
             })
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let (own, own_anomaly) = own_checked?;
+        if own_anomaly {
+            self.emit_local_body_unavailable(&own.id);
+        }
         let Some(conversation_id) = conversation_id else {
             return Ok(ConversationPage {
                 messages: vec![own],
@@ -764,17 +870,25 @@ impl Storage {
              AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
              ORDER BY m.received_at ASC, m.id ASC"
         );
-        let rows = self
+        let raw_rows = self
             .db
             .prepare(&sql)?
             .query_map(params![own.account_id, conversation_id, email_id], |row| {
                 Ok((
-                    summary(row)?,
-                    row.get::<_, Option<String>>(19)?,
-                    row.get::<_, bool>(20)?,
+                    summary_with_anomaly(row)?,
+                    row.get::<_, Option<String>>(SUMMARY_LEN)?,
+                    row.get::<_, bool>(SUMMARY_LEN + 1)?,
                 ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut rows = Vec::with_capacity(raw_rows.len());
+        for (checked, header, is_sent) in raw_rows {
+            let (item, anomaly) = checked?;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
+            rows.push((item, header, is_sent));
+        }
         let messages = collapse_copies(rows, email_id);
         // A backend that never backfills has no remote history to miss:
         // cursorless folders there are complete by definition.
@@ -788,7 +902,8 @@ impl Storage {
                 "SELECT EXISTS(
                    SELECT 1 FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
                    LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-                   WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                   WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
+                     AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                      AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
                 [&own.account_id],
                 |row| row.get(0),
@@ -840,7 +955,7 @@ impl Storage {
                AND (?4 IS NULL OR cursor_at > ?4 OR (cursor_at = ?4 AND cursor_id > ?5))
              ORDER BY cursor_at ASC, cursor_id ASC LIMIT ?6"
         );
-        let messages = self
+        let raw_messages = self
             .db
             .prepare(&sql)?
             .query_map(
@@ -852,9 +967,17 @@ impl Storage {
                     after.map(|p| p.1),
                     limit
                 ],
-                summary,
+                summary_with_anomaly,
             )?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut messages = Vec::with_capacity(raw_messages.len());
+        for checked in raw_messages {
+            let (item, anomaly) = checked?;
+            if anomaly {
+                self.emit_local_body_unavailable(&item.id);
+            }
+            messages.push(item);
+        }
         let possibly_incomplete = if !self
             .account_capabilities(&own.account_id)?
             .supports_backfill
@@ -865,7 +988,8 @@ impl Storage {
                 "SELECT EXISTS(SELECT 1 FROM folders f
                    JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
                    LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
-                   WHERE f.account_id = ?1 AND f.selectable = 1 AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
+                   WHERE f.account_id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
+                     AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                      AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
                 [&own.account_id], |row| row.get(0))?
         };
@@ -886,10 +1010,16 @@ impl Storage {
                 id,
             ),
         };
-        self.db
-            .query_row(&sql, [key], summary)
+        let checked = self
+            .db
+            .query_row(&sql, [key], summary_with_anomaly)
             .optional()?
-            .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let (item, anomaly) = checked?;
+        if anomaly {
+            self.emit_local_body_unavailable(&item.id);
+        }
+        Ok(item)
     }
 
     pub(crate) fn get_email(&self, id: &str) -> Result<EmailDetail, AppError> {
@@ -897,57 +1027,104 @@ impl Storage {
             return self.local_email(outbox_id);
         }
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure {VISIBLE_MESSAGES} AND m.id = ?1"
+            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention {VISIBLE_MESSAGES} AND m.id = ?1"
         );
         let result = self
             .db
             .query_row(&sql, [id], |row| {
                 Ok((
-                    summary(row)?,
-                    row.get::<_, String>(19)?,
-                    row.get::<_, String>(20)?,
-                    row.get::<_, String>(21)?,
-                    row.get::<_, Option<String>>(22)?,
+                    summary_with_anomaly(row)?,
+                    row.get::<_, String>(SUMMARY_LEN)?,
+                    row.get::<_, String>(SUMMARY_LEN + 1)?,
+                    row.get::<_, String>(SUMMARY_LEN + 2)?,
+                    row.get::<_, Option<String>>(SUMMARY_LEN + 3)?,
+                    row.get::<_, String>(SUMMARY_LEN + 4)?,
                 ))
             })
             .optional()?;
-        let (summary, to, cc, reply_to, body_failure) =
+        let (checked_summary, to, cc, reply_to, body_failure, retention_raw) =
             result.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        let body_failure = body_failure
+        let (mut summary, anomaly) = checked_summary?;
+        if anomaly {
+            self.emit_local_body_unavailable(&summary.id);
+        }
+        let retention = BodyRetention::from_db_str(&retention_raw)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let mut body_failure: Option<BodyFailureCode> = body_failure
             .map(|failure| serde_json::from_value(serde_json::Value::String(failure)))
             .transpose()
             .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
         let (body, attachments) = if summary.body_state == BodyState::Ready {
             // Do not select HTML even internally on the ordinary IPC read path.
-            let body = self.db.query_row(
-                "SELECT plain_text, sanitized_html IS NOT NULL, truncated, remote_images_blocked
+            let stored = self.db.query_row(
+                "SELECT plain_text, sanitized_html IS NOT NULL, truncated, remote_images_blocked,
+                        raw_sha256, raw_size
                  FROM message_bodies WHERE message_id = ?1", [id], |row| {
-                    Ok(EmailBody {
-                        text: row.get(0)?, has_html: row.get(1)?, truncated: row.get(2)?,
-                        remote_images_blocked: row.get(3)?,
-                    })
+                    Ok((
+                        EmailBody {
+                            text: row.get(0)?, has_html: row.get(1)?, truncated: row.get(2)?,
+                            remote_images_blocked: row.get(3)?,
+                        },
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
                 },
-            ).optional()?.ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
-            let mut statement = self.db.prepare(
-                "SELECT part_index, filename, mime_type, size, is_inline FROM message_parts
-                 WHERE message_id = ?1 ORDER BY part_index",
-            )?;
-            let attachments = statement
-                .query_map([id], |row| {
-                    let index: i64 = row.get(0)?;
-                    let size: i64 = row.get(3)?;
-                    let size = u64::try_from(size)
-                        .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
-                    Ok(AttachmentSummary {
-                        id: format!("{id}:{index}"),
-                        filename: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                        mime_type: row.get(2)?,
-                        size,
-                        is_inline: row.get(4)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            (Some(body), attachments)
+            ).optional()?;
+            let authoritative_corrupt = if retention == BodyRetention::Authoritative {
+                match &stored {
+                    None => true,
+                    Some((_, sha256, raw_size)) => match u64::try_from(*raw_size) {
+                        Ok(size) => self
+                            .blobs
+                            .read(&super::bodies::StoredBlob {
+                                sha256: sha256.clone(),
+                                size,
+                            })
+                            .is_err(),
+                        Err(_) => true,
+                    },
+                }
+            } else {
+                false
+            };
+            if authoritative_corrupt {
+                // An authoritative local copy has no server truth to fall back to:
+                // transition directly to permanent `corrupt` (`bodyUnavailable`),
+                // never back to `missing`.
+                self.db.execute(
+                    "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt'
+                     WHERE id = ?1 AND body_retention = 'authoritative'",
+                    [id],
+                )?;
+                self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt);
+                summary.body_state = BodyState::Failed;
+                summary.offline_state = OfflineState::BodyUnavailable;
+                body_failure = Some(BodyFailureCode::Corrupt);
+                (None, vec![])
+            } else {
+                let (body, _, _) =
+                    stored.ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let mut statement = self.db.prepare(
+                    "SELECT part_index, filename, mime_type, size, is_inline FROM message_parts
+                     WHERE message_id = ?1 ORDER BY part_index",
+                )?;
+                let attachments = statement
+                    .query_map([id], |row| {
+                        let index: i64 = row.get(0)?;
+                        let size: i64 = row.get(3)?;
+                        let size = u64::try_from(size)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
+                        Ok(AttachmentSummary {
+                            id: format!("{id}:{index}"),
+                            filename: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                            mime_type: row.get(2)?,
+                            size,
+                            is_inline: row.get(4)?,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                (Some(body), attachments)
+            }
         } else {
             (None, vec![])
         };
@@ -979,7 +1156,7 @@ impl Storage {
                 summary,
             )
             .optional()?
-            .ok_or_else(not_found)?;
+            .ok_or_else(not_found)??;
         let identity = super::bodies::read_identity(&self.db, &id)?.ok_or_else(not_found)?;
         let (_, rendered) = self.local_rendered(&identity)?;
         let raw = self
@@ -1060,11 +1237,12 @@ const SUMMARY_COLUMNS: &str = concat!(
     shown_folder!(),
     ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!(),
-    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
+    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id), m.body_failure, m.sync_link_state"
 );
-/// Same 19 columns for a local Sent copy; `to` is the stored recipient preview
+const SUMMARY_LEN: usize = 21;
+/// Same 21 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
-const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0";
+const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only'";
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -1157,53 +1335,76 @@ fn body_state(value: &str) -> rusqlite::Result<BodyState> {
     }
 }
 
-fn summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
-    Ok(EmailSummary {
-        id: row.get(0)?,
-        account_id: row.get(1)?,
-        folder_id: row.get(2)?,
-        subject: row.get(3)?,
-        from: MailAddress {
-            name: row.get(4)?,
-            address: row.get(5)?,
-        },
-        to: recipients(row)?,
-        received_at: row.get(6)?,
-        is_read: row.get(7)?,
-        is_starred: row.get(8)?,
-        has_attachment: row.get(9)?,
-        preview: row.get(10)?,
-        body_state: body_state(&row.get::<_, String>(11)?)?,
-        pending_changes: row.get(12)?,
-        preview_state: match row.get::<_, String>(13)?.as_str() {
-            "missing" => PreviewState::Missing,
-            "ready" => PreviewState::Ready,
-            "failed" => PreviewState::Failed,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        },
-        local_only: row.get(16)?,
-        archived: row.get(17)?,
-        pending_move: row.get(18)?,
-        match_snippet: None,
-        sender_group: None,
-    })
+pub(super) fn summary(row: &Row<'_>) -> rusqlite::Result<Result<EmailSummary, AppError>> {
+    Ok(summary_with_anomaly(row)?.map(|(item, _)| item))
 }
 
-/// A summary row of `list_emails`: columns 19 to 21 carry the sender group
+fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary, bool), AppError>> {
+    let state = body_state(&row.get::<_, String>(11)?)?;
+    let failure = match row.get::<_, Option<String>>(19)? {
+        Some(raw) => match BodyFailureCode::from_db_str(&raw) {
+            Some(code) => Some(code),
+            None => return Ok(Err(AppError::new(ErrorCode::StorageIncompatible))),
+        },
+        None => None,
+    };
+    let Some(sync_link_state) = SyncLinkState::from_db_str(&row.get::<_, String>(20)?) else {
+        return Ok(Err(AppError::new(ErrorCode::StorageIncompatible)));
+    };
+    let (offline_state, anomaly) = OfflineState::derive(state, failure, sync_link_state);
+    Ok(Ok((
+        EmailSummary {
+            id: row.get(0)?,
+            account_id: row.get(1)?,
+            folder_id: row.get(2)?,
+            subject: row.get(3)?,
+            from: MailAddress {
+                name: row.get(4)?,
+                address: row.get(5)?,
+            },
+            to: recipients(row)?,
+            received_at: row.get(6)?,
+            is_read: row.get(7)?,
+            is_starred: row.get(8)?,
+            has_attachment: row.get(9)?,
+            preview: row.get(10)?,
+            body_state: state,
+            pending_changes: row.get(12)?,
+            preview_state: match row.get::<_, String>(13)?.as_str() {
+                "missing" => PreviewState::Missing,
+                "ready" => PreviewState::Ready,
+                "failed" => PreviewState::Failed,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            },
+            offline_state,
+            local_only: row.get(16)?,
+            archived: row.get(17)?,
+            pending_move: row.get(18)?,
+            match_snippet: None,
+            sender_group: None,
+        },
+        anomaly,
+    )))
+}
+
+/// A summary row of `list_emails`: trailing columns carry the sender group
 /// (address, total, unread), all NULL for an ordinary row.
-fn list_summary(row: &Row<'_>) -> rusqlite::Result<EmailSummary> {
-    let mut item = summary(row)?;
-    if let Some(address) = row.get::<_, Option<String>>(19)? {
+fn list_summary(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary, bool), AppError>> {
+    let (mut item, anomaly) = match summary_with_anomaly(row)? {
+        Ok(pair) => pair,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Some(address) = row.get::<_, Option<String>>(SUMMARY_LEN)? {
         let count = |index| -> rusqlite::Result<u32> {
             Ok(u32::try_from(row.get::<_, i64>(index)?).unwrap_or(u32::MAX))
         };
         item.sender_group = Some(SenderGroup {
             address,
-            total: count(20)?,
-            unread: count(21)?,
+            total: count(SUMMARY_LEN + 1)?,
+            unread: count(SUMMARY_LEN + 2)?,
         });
     }
-    Ok(item)
+    Ok(Ok((item, anomaly)))
 }
 
 /// Columns 14 to 16 of a summary row: stored recipients, their count, and

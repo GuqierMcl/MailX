@@ -52,6 +52,10 @@ impl AccountService {
         self.storage.body_begin(identity)
     }
 
+    pub(crate) fn body_can_fetch_remote(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        self.storage.body_can_fetch_remote(identity)
+    }
+
     pub(crate) fn body_rebuild(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
         self.storage.body_rebuild(identity)
     }

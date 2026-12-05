@@ -8,7 +8,7 @@ import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import { isMailTextAlign } from './mail-body-format'
-import { MailTextAlignment, MailTextColor, MailTextHighlight } from './mail-body-format-extensions'
+import { MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
 
@@ -245,8 +245,8 @@ export function filterClipboardHtml(html: string): string {
       const cleaned = cleanFallback(fallback ?? '')
       if (cleaned) element.setAttribute('data-fallback', cleaned)
     }
-    // Even valid palette names in external HTML are discarded. Color/highlight
-    // only return through core-owned saved content or our formatting commands.
+    // Even valid palette/font/size names in external HTML are discarded. Formatting
+    // marks only return through core-owned saved content or our formatting commands.
   }
   return template.innerHTML
 }
@@ -288,9 +288,9 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
-        code: false,
+        code: {},
         codeBlock: false,
-        horizontalRule: false,
+        horizontalRule: {},
         hardBreak: false,
         link: false,
         // These add no useful behavior to our text-only schema and the drop
@@ -300,18 +300,24 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
         trailingNode: false,
       }),
       MailHardBreak,
+      MailCodeBlock,
+      MailListIndent,
       MailLink,
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),
       SignatureBlock,
       InlineImageNode.configure({ controller: images }),
+      // Non-consuming span marks precede variable nodes/marks so a single span
+      // carrying both formatting and variable attributes keeps every mark.
+      MailTextAlignment,
+      MailTextColor,
+      MailTextHighlight,
+      MailTextFont,
+      MailTextSize,
       TemplateVariableNode.configure({ host: variables }),
       FilledVariableMark,
       LinkedVariableMark,
       MailMarkdown,
-      MailTextAlignment,
-      MailTextColor,
-      MailTextHighlight,
     ],
     // Markdown has already been parsed. Don't reapply mark paste rules to its
     // output (for example, interpreting escaped emphasis a second time).

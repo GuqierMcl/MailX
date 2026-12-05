@@ -208,7 +208,7 @@ impl MailxCore {
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
         let mut service = AccountService::open(path, secrets)?;
-        service.diagnostics = events.diagnostics();
+        service.set_diagnostics(events.diagnostics());
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
@@ -1563,6 +1563,7 @@ mod tests {
             core.remove_account(RemoveAccountRequest {
                 account_id: account.id.clone(),
                 expected_revision: account.revision + 1,
+                confirm_authoritative_destroy: false,
             })
             .unwrap_err()
             .code,
@@ -1585,6 +1586,7 @@ mod tests {
             .remove_account(RemoveAccountRequest {
                 account_id: account.id.clone(),
                 expected_revision: account.revision,
+                confirm_authoritative_destroy: false,
             })
             .unwrap();
         assert_eq!(removed.draft_ids, vec![draft.id.clone()]);

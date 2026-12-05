@@ -54,6 +54,17 @@ impl MailBackend {
         }
     }
 
+    /// Value written to the legacy `accounts.mail_backend` column, whose SQLite
+    /// `CHECK` constraint only accepts `'imapSmtp'` and `'ews'`. New backends
+    /// store `'imapSmtp'` as a legacy placeholder while writing their authoritative
+    /// kind to `accounts.protocol_kind`.
+    pub const fn legacy_db_str(self) -> &'static str {
+        match self {
+            Self::Ews => "ews",
+            Self::ImapSmtp | Self::Pop3 | Self::Local => "imapSmtp",
+        }
+    }
+
     pub fn from_db_str(value: &str) -> Option<Self> {
         match value {
             "imapSmtp" => Some(Self::ImapSmtp),

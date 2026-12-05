@@ -153,12 +153,12 @@ html[data-translucent] body {
   background-color: transparent;
 }
 html[data-translucent] .app-canvas {
-  --sidebar: transparent;
+  --sidebar: oklch(0.95 0 0 / 10%);
   --sidebar-accent: oklch(0 0 0 / 7%);
   --sidebar-border: oklch(0 0 0 / 10%);
 }
 html[data-translucent].dark .app-canvas {
-  --sidebar: transparent;
+  --sidebar: oklch(0.115 0 0 / 10%);
   --sidebar-accent: oklch(1 0 0 / 10%);
   --sidebar-border: oklch(1 0 0 / 8%);
 }

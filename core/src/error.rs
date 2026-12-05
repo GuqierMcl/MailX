@@ -19,6 +19,9 @@ pub enum ErrorCode {
     AlreadySending,
     /// Deleting for good needs the user's explicit confirmation first.
     ConfirmationRequired,
+    /// Removing an account or switching its mailbox source would destroy
+    /// authoritative local-only mail without explicit confirmation.
+    AuthoritativeDestroyConfirmationRequired,
     /// The deletion already reached the server; it can no longer be undone.
     AlreadyDeleting,
     /// The move to another folder already reached the server; it can no
@@ -117,6 +120,10 @@ pub struct AppError {
     pub code: ErrorCode,
     pub message: String,
     pub field: Option<String>,
+    /// Affected item count for confirmation guards (such as authoritative mail count).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub affected_count: Option<u32>,
 }
 
 impl AppError {
@@ -131,6 +138,9 @@ impl AppError {
             ErrorCode::Forbidden => "当前调用方无权执行此操作。",
             ErrorCode::AlreadySending => "已开始发送，无法撤销。",
             ErrorCode::ConfirmationRequired => "永久删除前需要确认。",
+            ErrorCode::AuthoritativeDestroyConfirmationRequired => {
+                "此操作将永久删除仅保存在本机的邮件副本，请先迁移到本机文件夹或明确确认。"
+            }
             ErrorCode::AlreadyDeleting => "已开始删除，无法撤销。",
             ErrorCode::AlreadyMoving => "已开始移动，无法撤销。",
             ErrorCode::BodyNotCached => "邮件正文尚未下载，请先打开这封邮件。",
@@ -201,12 +211,19 @@ impl AppError {
             code,
             message: message.to_owned(),
             field: None,
+            affected_count: None,
         }
     }
     pub fn validation(field: &str) -> Self {
         Self {
             field: Some(field.to_owned()),
             ..Self::new(ErrorCode::Validation)
+        }
+    }
+    pub fn authoritative_destroy_confirmation_required(count: u32) -> Self {
+        Self {
+            affected_count: Some(count),
+            ..Self::new(ErrorCode::AuthoritativeDestroyConfirmationRequired)
         }
     }
 }

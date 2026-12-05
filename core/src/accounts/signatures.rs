@@ -18,7 +18,7 @@ use crate::{
         },
         validate::{self, DraftContent},
     },
-    mail::render::validate_image,
+    mail::render::validate_upload,
     smtp::message::new_content_id,
     storage::{
         attachments::NewAttachment,
@@ -82,7 +82,7 @@ impl AccountService {
         let file_name =
             sanitize_file_name(file_name).ok_or_else(|| AppError::validation("fileName"))?;
         let media_type = sniff_image_type(bytes)?;
-        let validated = validate_image(bytes, media_type)
+        let validated = validate_upload(bytes, media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         let blob = self.storage.blobs.put(bytes)?;
         let staged = StagedSignatureImage {
@@ -110,7 +110,7 @@ impl AccountService {
             .find(|item| item.summary.id == image_id)
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let bytes = self.storage.blobs.read(&row.blob)?;
-        let validated = validate_image(&bytes, &row.summary.media_type)
+        let validated = validate_upload(&bytes, &row.summary.media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         Ok((validated.mime_type, validated.bytes))
     }
@@ -169,7 +169,7 @@ impl AccountService {
             // Verify the blob exists and is a valid image before recording it.
             let raw = self.storage.blobs.read(&blob)?;
             let media_type = sniff_image_type(&raw)?;
-            validate_image(&raw, media_type)
+            validate_upload(&raw, media_type)
                 .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
             by_cid.insert(
                 staged.content_id,

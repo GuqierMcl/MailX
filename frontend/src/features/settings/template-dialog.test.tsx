@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor, within } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -73,5 +73,40 @@ describe('template dialog', () => {
       keptAttachments: [],
       stagedAttachments: [expect.objectContaining({ id: 'b2' })],
     })))
+  })
+
+  it('supports font family, font size and paragraph styles in the template editor', async () => {
+    const client = testClient([])
+    const simple: Template = { ...existing, bodyHtml: '<p>每周总结</p>', attachments: [], variables: [] }
+    render(<TemplateDialog client={client} editing={simple} onClose={() => undefined} />)
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    await userEvent.click(body)
+    await userEvent.keyboard('{Control>}a{/Control}')
+
+    await userEvent.click(screen.getByRole('button', { name: '段落样式：正文' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '标题 2' }))
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '楷体' }))
+    await userEvent.click(screen.getByRole('button', { name: '字号：默认' }))
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '18px' }))
+
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveTemplate).toHaveBeenCalled())
+    const savedHtml = client.saveTemplate.mock.calls[0][0].bodyHtml
+    expect(savedHtml).toContain('<h2>')
+    expect(savedHtml).toContain('data-font="kai"')
+    expect(savedHtml).toContain('data-size="18"')
+  })
+
+  it('closes only the format menu on Escape without dismissing the template dialog', async () => {
+    const client = testClient([])
+    const onClose = vi.fn()
+    render(<TemplateDialog client={client} editing={null} onClose={onClose} />)
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    expect(screen.getByRole('menu', { name: '字体' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('menu', { name: '字体' })).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

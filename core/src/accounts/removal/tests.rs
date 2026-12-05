@@ -71,6 +71,7 @@ fn request(account: &Account) -> RemoveAccountRequest {
     RemoveAccountRequest {
         account_id: account.id.clone(),
         expected_revision: account.revision,
+        confirm_authoritative_destroy: false,
     }
 }
 fn create_request(request_id: &str, value: Value) -> CreateAccountRequest {

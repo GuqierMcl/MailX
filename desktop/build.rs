@@ -1,10 +1,30 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Adds the foreground-presentation callback to the notification
+        // delegate mac-notification-sys installs; see the file's header.
+        let source = "src/notifications/foreground.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new()
+            .file(source)
+            // The whole backend is deprecated by macOS but still the one the
+            // dependency uses; MailX only adds a callback to its delegate.
+            .flag("-Wno-deprecated-declarations")
+            .compile("mailx_foreground");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let source = "src/trackpad/contacts.c";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new().file(source).compile("mailx_touchpad");
         for lib in ["hid", "comctl32", "user32"] {
             println!("cargo:rustc-link-lib={lib}");
+        }
+        // Match macOS and Linux (8 MB) so the main UI thread never runs on
+        // Windows's 1 MB default stack reserve.
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-bin=mailx-desktop=/STACK:8388608"),
+            Ok("gnu") => println!("cargo:rustc-link-arg-bin=mailx-desktop=-Wl,--stack,8388608"),
+            _ => {}
         }
     }
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(

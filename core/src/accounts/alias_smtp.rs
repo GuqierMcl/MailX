@@ -1,6 +1,6 @@
 use super::{
-    AccountService, model::*, new_id, types::*, validate_mail_endpoint, validate_secret,
-    validate_uuid,
+    AccountService, backend::MailBackend, model::*, new_id, types::*, validate_mail_endpoint,
+    validate_secret, validate_uuid,
 };
 use crate::{AppError, ErrorCode, IdentitySmtpTarget, SaveIdentitySmtpRequest, SenderIdentity};
 use rusqlite::{OptionalExtension, params};
@@ -16,21 +16,22 @@ impl AccountService {
         if identity_id == account_id {
             return Err(AppError::validation("identityId"));
         }
-        let (backend, address): (String, Option<String>) = self
+        let profile = self.storage.account_backend(account_id)?;
+        if profile.backend != MailBackend::ImapSmtp {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let address: Option<String> = self
             .storage
             .db
             .query_row(
-                "SELECT a.mail_backend, i.address FROM accounts a
+                "SELECT i.address FROM accounts a
              LEFT JOIN sender_identities i ON i.account_id=a.id AND i.id=?2
              AND lower(i.address)<>lower(a.email_address) WHERE a.id=?1",
                 params![account_id, identity_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-        if backend != "imapSmtp" {
-            return Err(AppError::new(ErrorCode::Unsupported));
-        }
         address.ok_or_else(|| AppError::new(ErrorCode::NotFound))
     }
 

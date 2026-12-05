@@ -8,7 +8,7 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
     id, accountId: 'account', folderId: 'inbox', subject: id,
     from: { name: '王芳', address: 'wang@example.com' }, preview: `预览 ${id}`,
     receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null,
     to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }

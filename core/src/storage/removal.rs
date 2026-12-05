@@ -60,6 +60,45 @@ impl Storage {
         if sending {
             return Err(AppError::new(ErrorCode::AlreadySending));
         }
+        let authoritative_count: u32 = tx.query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE account_id = ?1 AND body_retention = 'authoritative' AND remote_state <> 'deleted'",
+            [id],
+            |row| row.get(0),
+        )?;
+        if authoritative_count > 0 && !request.confirm_authoritative_destroy {
+            return Err(AppError::authoritative_destroy_confirmation_required(
+                authoritative_count,
+            ));
+        }
+        let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        {
+            let hashes: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT DISTINCT b.raw_sha256
+                     FROM message_bodies b
+                     JOIN messages m ON m.id = b.message_id
+                     WHERE m.account_id = ?1
+                     UNION
+                     SELECT DISTINCT da.blob_hash
+                     FROM draft_attachments da
+                     JOIN drafts d ON d.id = da.draft_id
+                     WHERE d.account_id = ?1
+                     UNION
+                     SELECT DISTINCT snapshot_hash
+                     FROM outbox
+                     WHERE account_id = ?1 AND snapshot_hash IS NOT NULL",
+                )?;
+                stmt.query_map([id], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_blob_hashes(
+                &tx,
+                hashes.iter().map(String::as_str),
+                "remove_account",
+                &retired_at,
+            )?;
+        }
         let draft_ids = {
             let mut statement =
                 tx.prepare("SELECT id FROM drafts WHERE account_id = ?1 ORDER BY id")?;

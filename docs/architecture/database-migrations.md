@@ -187,6 +187,18 @@ frontend/src/features/startup/
 
 `0053_signature_editor_mode.sql` 为 `signatures` 增加 `editor_mode TEXT NOT NULL DEFAULT 'visual'`（`visual` / `source`），记录签名由可视化编辑器还是 HTML 源码编辑器保存。已有签名都记为 `visual`，继续按写信区白名单清洗；旧版本忽略这一列，能正常读取，保存时按可视化签名处理。保存请求省略该字段时，更新保留库中原值，新建记为 `visual`。
 
+### 本地优先所有权、统一本地铸号器与退役日志
+
+`0054_local_first_ownership.sql` 在不重建 `accounts` 与 `messages` 根表的前提下增量扩展本地优先字段与侧表：
+
+- 为 `accounts` 增加 `protocol_kind TEXT` 并以既有 `mail_backend` 回填；读路径统一经 `COALESCE(protocol_kind, mail_backend)` 解析，后续新增协议或本机容器时在旧列 `mail_backend` 写 `'imapSmtp'` 占位。
+- 为 `folders` 增加 `origin TEXT NOT NULL DEFAULT 'remote'`（`remote` / `local`），同步枚举、历史回填与 `replace_folders` 仅处理 `origin = 'remote'` 文件夹。
+- 新建 `folder_seq(folder_id, generation, highest_uid)` 作为非 UID 协议与本机文件夹的唯一单调铸号器；将 `ews_folder_state` 中已有的 EWS 水位迁入 `folder_seq`（`generation = 1`），并清空保留 `ews_folder_state` 为空表（不 `DROP`），保证每次启动的 `verify_required_tables` 对历史迁移 `0034` 持续通过。
+- 为 `messages` 增加 `sync_link_state`（`linked` / `detached` / `local_only`，默认 `linked`）与 `body_retention`（`cache` / `pinned` / `authoritative`，默认 `cache`），并为 `message_bodies(raw_sha256)` 建立索引。
+- 新建 `blob_retirements(raw_sha256, reason, retired_at)` 记录正常业务删除产生的待回收哈希，供启动时 `recover_bodies()` 区分确认退役文件与需移入 `blobs/orphans/<YYYYMMDD>/` 隔离区的异常孤儿文件。
+
+该迁移只加列、加表与加索引，已有账号、邮件与缓存保持原义；旧版应用按 `user_version` 前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

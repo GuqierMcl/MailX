@@ -734,22 +734,6 @@ impl AuthStore {
         Ok(client)
     }
 
-    pub fn consume_mcp_oauth_code(
-        &self,
-        raw_code: &str,
-        client_id: &str,
-        redirect_uri: &str,
-        code_verifier: Option<&str>,
-    ) -> Result<IssuedOAuthTokenResponse, OAuthTokenError> {
-        self.consume_mcp_oauth_code_with_resource(
-            raw_code,
-            client_id,
-            redirect_uri,
-            code_verifier,
-            None,
-        )
-    }
-
     pub fn consume_mcp_oauth_code_with_resource(
         &self,
         raw_code: &str,
@@ -1322,11 +1306,12 @@ mod tests {
         let wrong_verifier = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         assert_eq!(
             store
-                .consume_mcp_oauth_code(
+                .consume_mcp_oauth_code_with_resource(
                     &code,
                     &reg.client_id,
                     &reg.redirect_uris[0],
-                    Some(wrong_verifier)
+                    Some(wrong_verifier),
+                    Some("https://mail.example.test/mcp"),
                 )
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
@@ -1355,11 +1340,12 @@ mod tests {
         // Second exchange of same authorization code must fail.
         assert_eq!(
             store
-                .consume_mcp_oauth_code(
+                .consume_mcp_oauth_code_with_resource(
                     &code,
                     &reg.client_id,
                     &reg.redirect_uris[0],
-                    Some(verifier)
+                    Some(verifier),
+                    Some("https://mail.example.test/mcp"),
                 )
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
@@ -1451,10 +1437,11 @@ mod tests {
             )
             .unwrap();
         let issued = store
-            .consume_mcp_oauth_code(
+            .consume_mcp_oauth_code_with_resource(
                 &code,
                 &created.client_id,
                 "https://oauth-redirect.googleusercontent.com/r/u1",
+                None,
                 None,
             )
             .unwrap();

@@ -282,6 +282,14 @@ fn register(
         drop(tx);
         return Ok(rx);
     }
+    if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
+        // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
+        // messages (`detached`, `local_only`), and backends without on-demand
+        // body downloads never trigger a network retry.
+        let (tx, rx) = watch::channel(Some(Ok(())));
+        drop(tx);
+        return Ok(rx);
+    }
     if cached.is_some() && !service.body_rebuild(&identity)? {
         return Err(stale());
     }
@@ -395,12 +403,22 @@ async fn run(
     store(&shared, &token, |_, _| Ok(())).await?;
     if let Some(cached) = cached {
         let message_id = token.identity.message_id.clone();
+        let authoritative = cached.authoritative;
         let updated = tokio::task::spawn_blocking(move || {
-            let raw = blobs
-                .read(&cached.raw)
-                .map_err(|_| BodyFailureCode::Storage)?;
-            let rendered =
-                render::render(&raw, &message_id).map_err(|_| BodyFailureCode::Protocol)?;
+            let raw = blobs.read(&cached.raw).map_err(|_| {
+                if authoritative {
+                    BodyFailureCode::Corrupt
+                } else {
+                    BodyFailureCode::Storage
+                }
+            })?;
+            let rendered = render::render(&raw, &message_id).map_err(|_| {
+                if authoritative {
+                    BodyFailureCode::Corrupt
+                } else {
+                    BodyFailureCode::Protocol
+                }
+            })?;
             Ok::<_, BodyFailureCode>((cached.raw, rendered))
         })
         .await

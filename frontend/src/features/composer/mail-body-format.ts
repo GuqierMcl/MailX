@@ -19,8 +19,33 @@ export const MAIL_HIGHLIGHTS = [
   { name: 'blue', get label() { return t('composer:color.blue') } },
 ] as const
 
+/** Cross-platform email-safe font stacks; storage keeps the short key only. */
+export const MAIL_FONTS = [
+  { name: 'sans', get label() { return t('composer:font.sans') } },
+  { name: 'serif', get label() { return t('composer:font.serif') } },
+  { name: 'kai', get label() { return t('composer:font.kai') } },
+  { name: 'mono', get label() { return t('composer:font.mono') } },
+  { name: 'arial', get label() { return t('composer:font.arial') } },
+  { name: 'georgia', get label() { return t('composer:font.georgia') } },
+  { name: 'times', get label() { return t('composer:font.times') } },
+  { name: 'verdana', get label() { return t('composer:font.verdana') } },
+] as const
+
+/** Fixed pixel sizes for inline runs; default body (14px) has no stored attribute. */
+export const MAIL_FONT_SIZES = [
+  { name: '12', label: '12px' },
+  { name: '14', label: '14px' },
+  { name: '16', label: '16px' },
+  { name: '18', label: '18px' },
+  { name: '20', label: '20px' },
+  { name: '24', label: '24px' },
+  { name: '28', label: '28px' },
+] as const
+
 export type MailColor = (typeof MAIL_COLORS)[number]['name']
 export type MailHighlight = (typeof MAIL_HIGHLIGHTS)[number]['name']
+export type MailFont = (typeof MAIL_FONTS)[number]['name']
+export type MailFontSize = (typeof MAIL_FONT_SIZES)[number]['name']
 export type MailTextAlign = 'left' | 'center' | 'right'
 export type MailStoredTextAlign = Exclude<MailTextAlign, 'left'>
 
@@ -30,6 +55,14 @@ export function isMailColor(value: unknown): value is MailColor {
 
 export function isMailHighlight(value: unknown): value is MailHighlight {
   return MAIL_HIGHLIGHTS.some((color) => color.name === value)
+}
+
+export function isMailFont(value: unknown): value is MailFont {
+  return MAIL_FONTS.some((font) => font.name === value)
+}
+
+export function isMailFontSize(value: unknown): value is MailFontSize {
+  return MAIL_FONT_SIZES.some((size) => size.name === value)
 }
 
 /** Left alignment is represented by the absence of a stored attribute. */

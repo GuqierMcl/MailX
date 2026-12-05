@@ -16,7 +16,7 @@ const inbox: Folder = { id: 'inbox', accountId: account.id, parentId: null, name
 const mail: EmailSummary = {
   senderGroup: null,
   id: 'mail-1', accountId: account.id, folderId: 'inbox', subject: '季度计划', from: { name: '陈晓', address: 'chen@example.com' }, preview: '',
-  receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
+  receivedAt: '2026-10-18T08:00:00.000Z', isRead: true, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false,
 }
 const detail: EmailDetail = { summary: mail, to: [], cc: [], replyTo: [], body: { text: '正文', hasHtml: false, truncated: false, remoteImagesBlocked: 0 }, receivedAs: null, bodyFailure: null, attachments: [] }
 

@@ -41,7 +41,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
@@ -569,14 +569,14 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderI
   const hasChildren = children.length > 0
   const open = hasChildren && !collapsed.has(folder.id)
   // A collapsed parent carries its children's unread mail so nothing is hidden,
-  // except junk, which never adds to a number.
+  // except junk, trash, drafts, and sent, which never add to a number.
   const isJunk = folder.role === 'junk'
   const own = open || !hasChildren
   const unread = own ? countedUnread(folder) : node.unreadWithChildren
-  const countsKnown = own ? !folder.selectable || folder.countsKnown : node.countsKnown
+  const countsKnown = own ? !countsUnread(folder) || folder.countsKnown : node.countsKnown
   // Junk shows a dot, not a number. A collapsed parent shows one when junk below it
   // has unread mail, so the signal is not hidden by folding the tree.
-  const junkDot = own ? isJunk && folder.selectable && folder.unreadCount > 0 : node.junkUnread
+  const junkDot = own ? isJunk && folder.selectable && folder.countsKnown && folder.unreadCount > 0 : node.junkUnread
   const label = (
     <>
       <HugeiconsIcon icon={ROLE_ICONS[folder.role]} />
@@ -602,7 +602,7 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect }: FolderI
         <SidebarMenuBadge aria-label={t('mail:hasUnread')} className={cn(hasChildren && 'right-7')}>
           <span className="size-1.5 rounded-full bg-current" />
         </SidebarMenuBadge>
-      ) : (!countsKnown || unread > 0) && !(isJunk && own) && (
+      ) : (!countsKnown || unread > 0) && (!own || countsUnread(folder)) && (
         <SidebarMenuBadge aria-label={!countsKnown ? t('mail:unreadCountUnknown') : undefined} className={cn(hasChildren && 'right-7')}>{countsKnown ? unread : '—'}</SidebarMenuBadge>
       )}
       {hasChildren && (

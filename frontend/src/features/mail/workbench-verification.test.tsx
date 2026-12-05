@@ -14,7 +14,7 @@ const mail: EmailSummary = {
   id: 'otp', accountId: account.id, folderId: inbox.id, subject: 'Your verification code',
   from: { name: 'Example', address: 'login@example.test' }, to: { addresses: [], total: 0 },
   receivedAt: '2025-01-01T00:00:00Z', preview: 'Your code is 001234', isRead: false, isStarred: false,
-  hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false,
+  hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false,
   localOnly: false, archived: false, matchSnippet: null, senderGroup: null,
 }
 

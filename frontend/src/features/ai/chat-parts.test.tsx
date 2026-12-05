@@ -16,7 +16,7 @@ import { ToolRow } from './tool-parts'
 const account = exampleAccount({ displayName: '工作邮箱' })
 const summary = (id: string, over: Partial<EmailSummary> = {}): EmailSummary => ({
   senderGroup: null, id, accountId: account.id, folderId: 'inbox', subject: `邮件 ${id}`, from: { name: '王五', address: 'wang@example.com' }, preview: '',
-  receivedAt: '2026-11-16T08:00:00Z', isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
+  receivedAt: '2026-11-16T08:00:00Z', isRead: false, isStarred: false, hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null,
   to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...over,
 })
 const detail = (id: string): EmailDetail => ({ summary: summary(id), to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] })

@@ -6,8 +6,7 @@ import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
 /** The workbench with its sidebar folded to the rail, as saved from an earlier session. */
-async function renderRail() {
-  const client = createMockClient()
+async function renderRail(client = createMockClient()) {
   await client.updateSettings({ layout: { navCollapsed: true } })
   render(withTitleBar(<Workbench client={client} />))
   await screen.findByRole('list', { name: '邮件列表' })
@@ -59,5 +58,60 @@ describe('mail rail', () => {
     await userEvent.click(within(menu).getByRole('menuitem', { name: /^MailX/ }))
     expect(await screen.findByRole('heading', { name: 'MailX' })).toBeInTheDocument()
     expect(rail.getByRole('button', { name: /^工作邮箱/ })).toHaveAttribute('data-active')
+  })
+
+  it('ignores unread mail in trash, drafts, sent and junk for account dots and folder menu counts', async () => {
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => {
+      if (folder.role === 'trash') return { ...folder, unreadCount: 9, countsKnown: false }
+      if (folder.role === 'drafts') return { ...folder, unreadCount: 5, countsKnown: false }
+      if (folder.role === 'sent') return { ...folder, unreadCount: 4, countsKnown: false }
+      if (folder.role === 'junk') return { ...folder, unreadCount: 7, countsKnown: false }
+      return { ...folder, unreadCount: 0, countsKnown: true }
+    })
+
+    const rail = await renderRail(client)
+    const workButton = rail.getByRole('button', { name: '工作邮箱' })
+    expect(workButton.querySelector('.bg-primary')).not.toBeInTheDocument()
+
+    openMenu(workButton)
+    const menu = await screen.findByRole('menu')
+    for (const name of ['草稿', '已发送', '已删除', '垃圾邮件']) {
+      const item = within(menu).getByRole('menuitem', { name })
+      expect(within(item).queryByText(/^\d+$/)).not.toBeInTheDocument()
+      expect(within(item).queryByLabelText(/未读/)).not.toBeInTheDocument()
+    }
+  })
+
+  it('rolls up inbox, archive and custom folder unread counts in rail tooltip and menu while keeping junk as a dot only', async () => {
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => {
+      if (folder.role === 'inbox') return { ...folder, unreadCount: 2, countsKnown: true }
+      if (folder.role === 'archive') return { ...folder, unreadCount: 3, countsKnown: true }
+      if (folder.role === 'other') return { ...folder, unreadCount: folder.name === 'MailX' ? 1 : 0, countsKnown: true }
+      if (folder.role === 'junk') return { ...folder, unreadCount: 6, countsKnown: true }
+      if (folder.role === 'trash' || folder.role === 'drafts' || folder.role === 'sent') return { ...folder, unreadCount: 5, countsKnown: true }
+      return folder
+    })
+
+    const rail = await renderRail(client)
+    const workButton = rail.getByRole('button', { name: '工作邮箱 · 6 封未读' })
+    expect(workButton.querySelector('.bg-primary')).toBeInTheDocument()
+
+    openMenu(workButton)
+    const menu = await screen.findByRole('menu')
+    expect(within(within(menu).getByRole('menuitem', { name: /^收件箱/ })).getByText('2')).toBeInTheDocument()
+    expect(within(within(menu).getByRole('menuitem', { name: /^归档/ })).getByText('3')).toBeInTheDocument()
+    expect(within(within(menu).getByRole('menuitem', { name: /^MailX/ })).getByText('1')).toBeInTheDocument()
+
+    const junkItem = within(menu).getByRole('menuitem', { name: /^垃圾邮件/ })
+    expect(within(junkItem).queryByText(/^\d+$/)).not.toBeInTheDocument()
+    expect(within(junkItem).getByLabelText(/未读/)).toBeInTheDocument()
+
+    for (const name of ['草稿', '已发送', '已删除']) {
+      expect(within(within(menu).getByRole('menuitem', { name })).queryByText(/^\d+$/)).not.toBeInTheDocument()
+    }
   })
 })

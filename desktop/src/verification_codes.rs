@@ -272,8 +272,7 @@ pub(crate) async fn emails_verification_code_status(
     Ok(respond(match args {
         Ok(args) => match state.core() {
             Ok(core) => {
-                core.verification_code_status(args.email_id, args.allow_fetch)
-                    .await
+                Box::pin(core.verification_code_status(args.email_id, args.allow_fetch)).await
             }
             Err(error) => Err(error),
         },

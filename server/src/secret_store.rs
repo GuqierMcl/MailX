@@ -5,7 +5,7 @@
 //! `AAD = user_id`). Corrupt or tampered vaults fail closed (`SecretStoreError::Failed`) and are never overwritten.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -39,7 +39,7 @@ pub fn read_trimmed_first_line(path: &Path) -> Result<String, String> {
 struct VaultLockGuard<'a> {
     _mutex: MutexGuard<'a, ()>,
     #[cfg(unix)]
-    _flock_file: File,
+    _flock_file: fs::File,
 }
 
 #[cfg(unix)]

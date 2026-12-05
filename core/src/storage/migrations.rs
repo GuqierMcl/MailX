@@ -354,6 +354,18 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["signatures"],
         sql: include_str!("migrations/0053_signature_editor_mode.sql"),
     },
+    Migration {
+        version: 54,
+        description: "local-first ownership columns, folder sequence allocator and blob retirements",
+        required_tables: &[
+            "accounts",
+            "folders",
+            "folder_seq",
+            "messages",
+            "blob_retirements",
+        ],
+        sql: include_str!("migrations/0054_local_first_ownership.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -943,7 +955,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 53);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 54);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1859,7 +1871,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            53
+            54
         );
     }
 
@@ -2019,6 +2031,49 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn local_first_ownership_migration_preserves_ews_table_and_passes_repeated_open() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(53)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at, mail_backend)
+             VALUES ('a1', 1, 'Work', 'work@example.test', 's1', 't', 't', 'ews');
+             INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, name, role, selectable, attributes, unread_count, total_count, synced_at)
+             VALUES ('f1', 'a1', 's1', 'inbox-id', 'Inbox', 'inbox', 1, '[]', 0, 0, '');
+             INSERT INTO ews_folder_state(folder_id, highest_uid) VALUES ('f1', 42);",
+        )
+        .unwrap();
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        // Second consecutive open/apply check (`verify_required_tables` on all 54 migrations).
+        apply(&mut db, MIGRATIONS).unwrap();
+
+        let protocol_kind: String = db
+            .query_row(
+                "SELECT protocol_kind FROM accounts WHERE id = 'a1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(protocol_kind, "ews");
+
+        let (generation, highest_uid): (u32, u32) = db
+            .query_row(
+                "SELECT generation, highest_uid FROM folder_seq WHERE folder_id = 'f1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((generation, highest_uid), (1, 42));
+
+        let retired_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM ews_folder_state", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(retired_count, 0);
     }
 
     #[test]

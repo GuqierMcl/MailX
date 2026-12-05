@@ -29,6 +29,7 @@ const TAGS: &[&str] = &[
     "div",
     "p",
     "br",
+    "hr",
     "strong",
     "b",
     "em",
@@ -37,6 +38,8 @@ const TAGS: &[&str] = &[
     "s",
     "strike",
     "del",
+    "code",
+    "pre",
     "a",
     "ul",
     "ol",
@@ -76,10 +79,55 @@ const HIGHLIGHT_COLORS: &[(&str, &str)] = &[
     ("blue", "#bfdbfe"),
 ];
 
+// Cross-platform email-safe font stacks. Stored HTML keeps the short key only;
+// outgoing email expands it to a fallback stack so recipients across OSes see
+// a consistent style without embedding or referencing remote fonts.
+const FONT_FAMILIES: &[(&str, &str)] = &[
+    (
+        "sans",
+        "-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif",
+    ),
+    (
+        "serif",
+        "'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif",
+    ),
+    (
+        "kai",
+        "'Kaiti SC','STKaiti','KaiTi','Noto Serif CJK SC',serif",
+    ),
+    ("mono", "'SF Mono',Menlo,Consolas,'Courier New',monospace"),
+    ("arial", "Arial,'Helvetica Neue',Helvetica,sans-serif"),
+    ("georgia", "Georgia,'Songti SC','SimSun',serif"),
+    (
+        "times",
+        "'Times New Roman',Times,'Songti SC','SimSun',serif",
+    ),
+    ("verdana", "Verdana,Geneva,sans-serif"),
+];
+
+const FONT_SIZES: &[&str] = &["12", "14", "16", "18", "20", "24", "28"];
+
 fn palette_color<'a>(palette: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
     palette
         .iter()
         .find_map(|(key, color)| (*key == name).then_some(*color))
+}
+
+fn font_family(name: &str) -> Option<&'static str> {
+    FONT_FAMILIES
+        .iter()
+        .find_map(|(key, stack)| (*key == name).then_some(*stack))
+}
+
+fn font_size(value: &str) -> Option<&'static str> {
+    FONT_SIZES.iter().copied().find(|size| *size == value)
+}
+
+fn push_style(style: &mut String, declaration: &str) {
+    if !style.is_empty() {
+        style.push(';');
+    }
+    style.push_str(declaration);
 }
 
 fn alignment(value: &str) -> Option<&str> {
@@ -669,6 +717,8 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             "span",
             HashSet::from([
                 "data-color",
+                "data-font",
+                "data-size",
                 "data-mailx-var",
                 "data-mailx-value",
                 "data-fallback",
@@ -711,6 +761,8 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("span", "data-color") if palette_color(TEXT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
+            ("span", "data-font") if font_family(value).is_some() => Some(Cow::Borrowed(value)),
+            ("span", "data-size") if font_size(value).is_some() => Some(Cow::Borrowed(value)),
             ("span", "data-mailx-var") if TemplateVariable::parse(value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
@@ -935,6 +987,8 @@ fn has_block_children(element: ElementRef<'_>) -> bool {
                 | "ul"
                 | "ol"
                 | "table"
+                | "pre"
+                | "hr"
                 | "h1"
                 | "h2"
                 | "h3"
@@ -964,6 +1018,7 @@ fn block_tag(tag: &str) -> bool {
             | "th"
             | "center"
             | "pre"
+            | "hr"
             | "h1"
             | "h2"
             | "h3"
@@ -1133,6 +1188,14 @@ fn serialize_nodes(
                 .then(|| element.value().attr("data-color"))
                 .flatten()
                 .filter(|name| palette_color(TEXT_COLORS, name).is_some());
+            let font = (!quoting && tag == "span")
+                .then(|| element.value().attr("data-font"))
+                .flatten()
+                .filter(|name| font_family(name).is_some());
+            let size = (!quoting && tag == "span")
+                .then(|| element.value().attr("data-size"))
+                .flatten()
+                .and_then(font_size);
             let highlight = (!quoting && tag == "mark")
                 .then(|| element.value().attr("data-highlight"))
                 .flatten()
@@ -1155,7 +1218,35 @@ fn serialize_nodes(
             {
                 // A value that never arrived: its fallback, or nothing.
                 if let Some(fallback) = fallback {
-                    full = !escape_into(fallback, &mut output, limit.saturating_sub(reserved));
+                    let mut style = String::new();
+                    if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
+                        push_style(&mut style, &format!("color:{color}"));
+                    }
+                    if let Some(stack) = font.and_then(font_family) {
+                        push_style(&mut style, &format!("font-family:{stack}"));
+                    }
+                    if let Some(size) = size {
+                        push_style(&mut style, &format!("font-size:{size}px"));
+                    }
+                    if style.is_empty() {
+                        full = !escape_into(fallback, &mut output, limit.saturating_sub(reserved));
+                    } else {
+                        let span_open = format!("<span style=\"{style}\">");
+                        let span_close = "</span>";
+                        if span_open.len() + span_close.len()
+                            <= limit.saturating_sub(output.len()).saturating_sub(reserved)
+                        {
+                            output.push_str(&span_open);
+                            full = !escape_into(
+                                fallback,
+                                &mut output,
+                                limit.saturating_sub(reserved + span_close.len()),
+                            );
+                            output.push_str(span_close);
+                        } else {
+                            full = true;
+                        }
+                    }
                 }
                 continue;
             }
@@ -1163,14 +1254,15 @@ fn serialize_nodes(
                 .then(|| element.value().attr("data-mailx-signature"))
                 .flatten()
                 .and_then(|value| signature_id_attr(value).map(Cow::into_owned));
-            if quoting && matches!(tag, "div" | "td" | "th" | "pre") && !has_block_children(element)
-            {
+            if quoting && matches!(tag, "div" | "td" | "th") && !has_block_children(element) {
                 open.push_str("<p>");
                 close.push_str("</p>");
             } else if TAGS.contains(&tag)
                 && (tag != "div" || signature_attr.is_some())
                 && (tag != "span"
                     || color.is_some()
+                    || font.is_some()
+                    || size.is_some()
                     || pending.is_some()
                     || (mode == Mode::Draft && (filled_value.is_some() || legacy_filled)))
                 && (tag != "mark" || highlight.is_some())
@@ -1275,6 +1367,8 @@ fn serialize_nodes(
                     for (attribute, value) in [
                         ("data-align", align),
                         ("data-color", color),
+                        ("data-font", font),
+                        ("data-size", size),
                         ("data-highlight", highlight),
                     ] {
                         if let Some(value) = value {
@@ -1283,11 +1377,23 @@ fn serialize_nodes(
                     }
                 }
                 if mode == Mode::Email {
+                    let inside_pre = tag == "code"
+                        && element
+                            .ancestors()
+                            .filter_map(ElementRef::wrap)
+                            .any(|ancestor| ancestor.value().name() == "pre");
                     let mut style = match tag {
                         "p" => "margin:0",
+                        "hr" => "border:none;border-top:1px solid #d1d5db;margin:12px 0",
                         "h1" => "margin:0;font-size:20px;font-weight:bold",
                         "h2" => "margin:0;font-size:18px;font-weight:bold",
                         "h3" => "margin:0;font-size:16px;font-weight:bold",
+                        "code" if !inside_pre => {
+                            "font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:0.9em;background-color:#f3f4f6;padding:1px 4px;border-radius:3px"
+                        }
+                        "pre" => {
+                            "margin:6px 0;padding:10px 12px;background-color:#f3f4f6;border-radius:6px;font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap"
+                        }
                         "blockquote" => {
                             "margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex"
                         }
@@ -1297,15 +1403,24 @@ fn serialize_nodes(
                     }
                     .to_owned();
                     if let Some(align) = align {
-                        style.push_str(&format!(";text-align:{align}"));
+                        push_style(&mut style, &format!("text-align:{align}"));
                     }
                     if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
-                        style = format!("color:{color}");
+                        push_style(&mut style, &format!("color:{color}"));
+                    }
+                    if let Some(stack) = font.and_then(font_family) {
+                        push_style(&mut style, &format!("font-family:{stack}"));
+                    }
+                    if let Some(size) = size {
+                        push_style(&mut style, &format!("font-size:{size}px"));
                     }
                     if let Some(color) =
                         highlight.and_then(|name| palette_color(HIGHLIGHT_COLORS, name))
                     {
-                        style = format!("background-color:{color};color:inherit");
+                        push_style(
+                            &mut style,
+                            &format!("background-color:{color};color:inherit"),
+                        );
                     }
                     if !style.is_empty() {
                         open.push_str(&format!(" style=\"{style}\""));
@@ -1320,7 +1435,7 @@ fn serialize_nodes(
                     // clients, unlike the editor's visible empty paragraph.
                     open.push_str("<br>");
                 }
-                if !matches!(tag, "br" | "img") {
+                if !matches!(tag, "br" | "img" | "hr") {
                     close = format!("</{tag}>");
                 }
             }
@@ -1784,6 +1899,7 @@ fn plain_text(
         if exiting {
             match tag {
                 "p" | "h1" | "h2" | "h3" => writer.flush(true)?,
+                "pre" => writer.flush(false)?,
                 // Table text: cells on one line, one row per line.
                 "td" | "th" => writer.space(),
                 "tr" => writer.flush(false)?,
@@ -1826,7 +1942,13 @@ fn plain_text(
             continue;
         }
         match tag {
-            "p" | "h1" | "h2" | "h3" => writer.flush(false)?,
+            "p" | "h1" | "h2" | "h3" | "pre" => writer.flush(false)?,
+            "hr" => {
+                writer.flush(false)?;
+                writer.text("---")?;
+                writer.flush(true)?;
+                continue;
+            }
             "table" | "caption" => writer.flush(false)?,
             "br" => writer.flush(true)?,
             "img" if element.value().attr("src").and_then(cid_of).is_some() => {
@@ -2308,6 +2430,201 @@ mod tests {
             assert_eq!(body.html, "<h2>Title</h2><p>Body</p>", "{value}");
         }
         assert_eq!(normalize("<p data-color='red' align='right' style='text-align:right'>Text<span data-highlight='yellow'>A</span><mark data-color='red'>B</mark><mark data-highlight='orange'>C</mark></p><ul data-align='center'><li data-align='right'>Item</li></ul>").unwrap().html, "<p>TextABC</p><ul><li>Item</li></ul>");
+    }
+
+    #[test]
+    fn font_family_and_size_round_trip_and_project_to_email_and_preview() {
+        for &(name, expected_stack) in FONT_FAMILIES {
+            let body = normalize(&format!(
+                "<p><span data-font='{name}' style='font-family:Comic Sans MS'>Font</span></p>"
+            ))
+            .unwrap();
+            assert_eq!(
+                body.html,
+                format!("<p><span data-font=\"{name}\">Font</span></p>")
+            );
+            assert_eq!(body.text, "Font");
+            let email = email_document(&body.html);
+            assert!(
+                email.contains(&format!(
+                    "<span style=\"font-family:{expected_stack}\">Font</span>"
+                )),
+                "{name}: {email}"
+            );
+            assert!(!email.contains("data-"));
+            let preview = crate::mail::render::sanitize_document(&email);
+            assert!(
+                preview.html.contains("font-family:"),
+                "preview dropped font-family for {name}: {}",
+                preview.html
+            );
+        }
+
+        for &size in FONT_SIZES {
+            let body = normalize(&format!(
+                "<p><span data-size='{size}' style='font-size:99px'>Size</span></p>"
+            ))
+            .unwrap();
+            assert_eq!(
+                body.html,
+                format!("<p><span data-size=\"{size}\">Size</span></p>")
+            );
+            assert_eq!(body.text, "Size");
+            let email = email_document(&body.html);
+            assert!(
+                email.contains(&format!("<span style=\"font-size:{size}px\">Size</span>")),
+                "{size}: {email}"
+            );
+            let preview = crate::mail::render::sanitize_document(&email);
+            assert!(
+                preview.html.contains(&format!("font-size:{size}px")),
+                "preview dropped font-size for {size}: {}",
+                preview.html
+            );
+        }
+
+        // Combined attributes on one span and nested spans both emit every declaration.
+        let combined = normalize(
+            "<p><span data-color='blue' data-font='serif' data-size='20'>Combined</span></p>",
+        )
+        .unwrap();
+        assert_eq!(
+            combined.html,
+            "<p><span data-color=\"blue\" data-font=\"serif\" data-size=\"20\">Combined</span></p>"
+        );
+        let combined_email = email_document(&combined.html);
+        assert!(combined_email.contains(
+            "<span style=\"color:#2563eb;font-family:'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif;font-size:20px\">Combined</span>"
+        ));
+
+        let nested = normalize(
+            "<p><span data-font='mono'><span data-size='16'><span data-color='red'>Nested</span></span></span></p>",
+        )
+        .unwrap();
+        let nested_email = email_document(&nested.html);
+        assert!(nested_email.contains(
+            "<span style=\"font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace\"><span style=\"font-size:16px\"><span style=\"color:#dc2626\">Nested</span></span></span>"
+        ));
+
+        // Templates and visual signatures share the exact same whitelist, including around variables.
+        let template = normalize_template(
+            "<p><span data-font='kai'><span data-size='18'><span data-mailx-var='recipientName' data-fallback='各位'>收件人</span></span></span></p>",
+        )
+        .unwrap();
+        assert_eq!(
+            template.html,
+            "<p><span data-font=\"kai\"><span data-size=\"18\"><span data-mailx-var=\"recipientName\" data-fallback=\"各位\">收件人</span></span></span></p>"
+        );
+        let template_email = email_document(&template.html);
+        assert!(template_email.contains(
+            "<span style=\"font-family:'Kaiti SC','STKaiti','KaiTi','Noto Serif CJK SC',serif\"><span style=\"font-size:18px\">各位</span></span>"
+        ));
+
+        // Even a single span carrying both a pending variable and formatting preserves styles on its fallback.
+        let combined_pending = normalize_template(
+            "<p><span data-mailx-var='recipientName' data-fallback='各位' data-color='blue' data-font='kai' data-size='18'>收件人</span></p>",
+        )
+        .unwrap();
+        let combined_pending_email = email_document(&combined_pending.html);
+        assert!(combined_pending_email.contains(
+            "<span style=\"color:#2563eb;font-family:'Kaiti SC','STKaiti','KaiTi','Noto Serif CJK SC',serif;font-size:18px\">各位</span>"
+        ));
+
+        let visual_sig = normalize_signature(
+            "<p><span data-font='georgia'><span data-size='12'>Signed</span></span></p>",
+            SignatureEditorMode::Visual,
+        )
+        .unwrap();
+        assert_eq!(
+            visual_sig.html,
+            "<p><span data-font=\"georgia\"><span data-size=\"12\">Signed</span></span></p>"
+        );
+    }
+
+    #[test]
+    fn invalid_font_and_size_attributes_are_stripped() {
+        for value in [
+            "",
+            "SERIF",
+            "serif ",
+            "PingFang SC",
+            "url(https://evil.invalid)",
+            "serif;color:red",
+        ] {
+            let body = normalize(&format!("<p><span data-font='{value}'>Keep</span></p>")).unwrap();
+            assert_eq!(body.html, "<p>Keep</p>", "{value}");
+        }
+        for value in ["", "12px", "10", "13", "32", "999", " 14", "16;color:red"] {
+            let body = normalize(&format!("<p><span data-size='{value}'>Keep</span></p>")).unwrap();
+            assert_eq!(body.html, "<p>Keep</p>", "{value}");
+        }
+        let wrong_tags =
+            normalize("<p data-font='serif' data-size='18'><mark data-font='mono' data-size='12'>Text</mark></p>")
+                .unwrap();
+        assert_eq!(wrong_tags.html, "<p>Text</p>");
+
+        let quoted = quote_source(
+            Some(
+                "<p><span data-font='serif' data-size='20' style='font-family:Georgia;font-size:20px'>Quoted</span></p>",
+            ),
+            "",
+        );
+        assert_eq!(quoted, "<p>Quoted</p>");
+    }
+
+    #[test]
+    fn horizontal_rule_inline_code_and_code_blocks_round_trip_and_project_to_email() {
+        let raw = "<p>Run <code class='lang-sh' style='color:red'>cargo test</code> now</p><hr class='bad' style='height:9px'><pre class='lang-rust'><code class='lang-rust'>fn main() {\n    println!(\"hi\");\n}</code></pre><p>Done</p>";
+        let body = normalize(raw).unwrap();
+        assert_eq!(
+            body.html,
+            "<p>Run <code>cargo test</code> now</p><hr><pre><code>fn main() {\n    println!(&quot;hi&quot;);\n}</code></pre><p>Done</p>"
+        );
+        assert_eq!(
+            body.text,
+            "Run cargo test now\n---\nfn main() {\n    println!(\"hi\");\n}\nDone"
+        );
+        assert_eq!(normalize(&body.html).unwrap(), body);
+
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<hr style=\"border:none;border-top:1px solid #d1d5db;margin:12px 0\">")
+        );
+        assert!(!email.contains("</hr>"));
+        assert!(email.contains(
+            "<code style=\"font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:0.9em;background-color:#f3f4f6;padding:1px 4px;border-radius:3px\">cargo test</code>"
+        ));
+        assert!(email.contains(
+            "<pre style=\"margin:6px 0;padding:10px 12px;background-color:#f3f4f6;border-radius:6px;font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap\"><code>fn main() {"
+        ));
+        // Draft preview sanitization preserves hr, code and pre styles.
+        let preview = crate::mail::render::sanitize_document(&email);
+        assert!(preview.html.contains("<hr"), "{}", preview.html);
+        assert!(preview.html.contains("<pre"), "{}", preview.html);
+        assert!(preview.html.contains("<code>fn main()"), "{}", preview.html);
+
+        // Quoted mail preserves code, pre and hr structurally while dropping attributes/styles.
+        let quoted = quote_source(Some(raw), "");
+        assert_eq!(normalize(&quoted).unwrap(), body);
+        assert!(!quoted.contains("class=") && !quoted.contains("style="));
+
+        // Edge cases: empty <pre>, trailing newline in <pre>, and leading/trailing/consecutive <hr>.
+        assert_eq!(
+            normalize("<p>a</p><pre><code></code></pre><p>b</p>")
+                .unwrap()
+                .text,
+            "a\nb"
+        );
+        assert_eq!(
+            normalize("<pre><code>line1\nline2\n</code></pre><p>next</p>")
+                .unwrap()
+                .text,
+            "line1\nline2\nnext"
+        );
+        assert_eq!(
+            normalize("<hr><p>mid</p><hr><hr>").unwrap().text,
+            "---\nmid\n---\n---"
+        );
     }
 
     #[test]

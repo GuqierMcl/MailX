@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { MailxClientError } from '@/lib/mailx-client'
+import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
 import { createBodyDownloadQueue } from './body-download-queue'
 import { Workbench } from './workbench'
@@ -20,7 +21,7 @@ function email(id: string, hour: number, overrides: Partial<EmailSummary> = {}):
     id, accountId: account.id, folderId: inbox.id, subject: id === 'm1' ? '团建地点' : `回复：团建地点`,
     from: { name: '王芳', address: 'wang@example.com' }, preview: `预览 ${id}`,
     receivedAt: `2026-10-18T${String(hour).padStart(2, '0')}:00:00.000Z`, isRead: true, isStarred: false,
-    hasAttachment: false, bodyState: 'ready', previewState: 'ready', pendingChanges: false, matchSnippet: null,
+    hasAttachment: false, bodyState: 'ready', previewState: 'ready', offlineState: 'offlineReady', pendingChanges: false, matchSnippet: null,
     to: { addresses: [], total: 0 }, localOnly: false, archived: false, ...overrides,
   }
 }
@@ -53,7 +54,7 @@ function setup(thread: EmailSummary[], listed: EmailSummary, options: { possibly
 }
 
 async function open(client: ReturnType<typeof setup>) {
-  render(withTitleBar(<Workbench client={client} />))
+  render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
   const list = await screen.findByRole('list', { name: '邮件列表' })
   await userEvent.click(within(list).getAllByRole('listitem')[0])
 }
@@ -91,10 +92,10 @@ function mockThreadLayout(boxes: Record<string, [top: number, bottom: number]>) 
 
 async function setThreadOrder(client: ReturnType<typeof setup>, threadOrder: 'oldestFirst' | 'newestFirst') {
   const snapshot = await client.getSettings()
-  client.getSettings.mockResolvedValue({
-    ...snapshot,
-    settings: { ...snapshot.settings, appearance: { ...snapshot.settings.appearance, threadOrder } },
+  await client.updateSettings({
+    appearance: { ...snapshot.settings.appearance, threadOrder },
   })
+  client.updateSettings.mockClear()
 }
 
 const threeMessages = () => [
@@ -405,6 +406,61 @@ describe('conversation reader', () => {
     await screen.findByText('正文 m3')
     expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
       .toEqual(['m3', 'm2', 'm1'])
+  })
+
+  it('toggles conversation order from the toolbar icon button, updates scroll position, and persists the setting', async () => {
+    const thread = threeMessages().map((message) => ({ ...message, isRead: true }))
+    mockCardLayout({ m1: [100, 600], m2: [612, 1000], m3: [1012, 1400] })
+    const client = setup(thread, thread[2])
+    await open(client)
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    await waitFor(() => expect(threadViewport().scrollTop).toBe(1004))
+    expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
+      .toEqual(['m1', 'm2', 'm3'])
+
+    const savedThreadOrders = () => client.updateSettings.mock.calls
+      .map(([patch]) => patch.appearance?.threadOrder)
+      .filter((order): order is 'oldestFirst' | 'newestFirst' => order !== undefined)
+
+    await userEvent.click(screen.getByRole('button', { name: '排序：最新在下，点击切换到最新在上' }))
+    await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
+      .toEqual(['m3', 'm2', 'm1']))
+    expect(threadViewport().scrollTop).toBe(0)
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst']))
+
+    await userEvent.click(screen.getByRole('button', { name: '排序：最新在上，点击切换到最新在下' }))
+    await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
+      .toEqual(['m1', 'm2', 'm3']))
+    expect(threadViewport().scrollTop).toBe(1004)
+    await waitFor(() => expect(savedThreadOrders()).toEqual(['newestFirst', 'oldestFirst']))
+  })
+
+  it('shows the sort order icon button even for a two-message thread while hiding expand/collapse all', async () => {
+    const thread = [email('m1', 8), email('m2', 9)]
+    await open(setup(thread, thread[1]))
+    await screen.findByText('正文 m2')
+    expect(screen.getByRole('button', { name: '排序：最新在下，点击切换到最新在上' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部折叠' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部展开' })).not.toBeInTheDocument()
+  })
+
+  it('rolls back conversation order and reports an error when saving the toggled order fails', async () => {
+    const thread = threeMessages()
+    const client = setup(thread, thread[2])
+    const originalUpdate = client.updateSettings.getMockImplementation()!
+    client.updateSettings.mockImplementation(async (patch) => {
+      if (patch.appearance) {
+        throw new MailxClientError({ code: 'storageUnavailable', message: '写入失败', field: null })
+      }
+      return originalUpdate(patch)
+    })
+    await open(client)
+    await screen.findByText('正文 m3')
+
+    await userEvent.click(screen.getByRole('button', { name: '排序：最新在下，点击切换到最新在上' }))
+    await waitFor(() => expect(screen.getAllByRole('article').map((article) => article.getAttribute('data-message-id')))
+      .toEqual(['m1', 'm2', 'm3']))
+    expect((await screen.findAllByText('未能保存设置')).length).toBeGreaterThan(0)
   })
 
   it('keeps a newest-on-top conversation at the top when opening', async () => {

@@ -15,6 +15,7 @@ describe("backend guardrails", () => {
     expect(result.violations).toEqual([]);
     expect(result.staleAllowlist).toEqual([]);
     expect(result.ok).toBe(true);
+    expect(TEMPORARY_MAIL_BACKEND_ALLOWLIST.size).toBe(0);
     expect(files.some((file) => file.path.startsWith("desktop/src/"))).toBe(true);
     expect(files.some((file) => file.path.startsWith("mcp-server/src/"))).toBe(true);
   });
@@ -147,7 +148,7 @@ describe("backend guardrails", () => {
     expect(result.ok).toBe(false);
     expect(result.violations).toEqual([]);
     expect(result.staleAllowlist).toEqual(["core/src/accounts/cleaned.rs"]);
-    expect(TEMPORARY_MAIL_BACKEND_ALLOWLIST.size).toBeGreaterThan(0);
+    expect(TEMPORARY_MAIL_BACKEND_ALLOWLIST.size).toBe(0);
   });
 
   test("does not skip production code after top-level #[cfg(test)] mod tests;", () => {

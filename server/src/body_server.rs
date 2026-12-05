@@ -1,5 +1,5 @@
 //! Dedicated isolated origin HTTP server (`body_server.rs`) for email HTML bodies,
-//! inline CID parts, and proxied remote images (`MAILX_BODY_BIND` / `MAILX_BODY_ORIGIN`).
+//! inline MIME parts, and proxied remote images (`MAILX_BODY_BIND` / `MAILX_BODY_ORIGIN`).
 //!
 //! Security invariants:
 //! - Never reads or sets `mailx_web_session` or any other Cookie.
@@ -113,6 +113,13 @@ impl BodySource {
         match self {
             Self::Email(b) => core.body_part(b.clone(), cid).await,
             Self::Draft(b) => core.draft_body_part(b.clone(), cid).await,
+        }
+    }
+
+    async fn part_index(&self, core: &MailxCore, index: usize) -> Result<InlineImage, AppError> {
+        match self {
+            Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
+            Self::Draft(_) => Err(missing()),
         }
     }
 }
@@ -665,12 +672,13 @@ impl BodyTokenStore {
                     );
                     format!("{prefix}/part/{cid}")
                 }
+                ResourceBinding::PartIndex { index } => format!("{prefix}/partindex/{index}"),
                 ResourceBinding::Link { index } => format!("{prefix}/link/{index}"),
                 ResourceBinding::Action { index } => format!("{prefix}/action/{index}"),
             })
         };
 
-        let html = render::bind_resources(&html, resolve);
+        let html = render::bind_resources_with_prefix(&html, &prefix, resolve);
         let lang = document
             .translation
             .as_ref()
@@ -698,6 +706,25 @@ impl BodyTokenStore {
     ) -> Result<Response, AppError> {
         let doc = self.resolve(email_id, token)?;
         let image = doc.binding.part(core, cid.to_owned()).await?;
+        self.resolve(email_id, token)?;
+        Ok(sandbox_response(
+            StatusCode::OK,
+            &image.mime_type,
+            image.bytes,
+            public_origin,
+        ))
+    }
+
+    pub async fn serve_part_index(
+        &self,
+        core: &MailxCore,
+        email_id: &str,
+        token: &str,
+        index: usize,
+        public_origin: &str,
+    ) -> Result<Response, AppError> {
+        let doc = self.resolve(email_id, token)?;
+        let image = doc.binding.part_index(core, index).await?;
         self.resolve(email_id, token)?;
         Ok(sandbox_response(
             StatusCode::OK,
@@ -821,6 +848,10 @@ pub fn router(tenants: Arc<TenantManager>) -> Router {
         .route("/body/{email_id}/{token}/document", get(handle_document))
         .route("/body/{email_id}/{token}/part/{cid}", get(handle_part))
         .route(
+            "/body/{email_id}/{token}/partindex/{index}",
+            get(handle_part_index),
+        )
+        .route(
             "/body/{email_id}/{token}/remote/{index}",
             get(handle_remote),
         )
@@ -930,6 +961,29 @@ async fn handle_part(
     }
 }
 
+async fn handle_part_index(
+    State(tenants): State<Arc<TenantManager>>,
+    AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
+) -> Response {
+    let public_origin = &tenants.config().public_origin;
+    if let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) {
+        runtime.touch();
+        if let Ok(response) = runtime
+            .body_store
+            .serve_part_index(&runtime.core, &email_id, &token, index, public_origin)
+            .await
+        {
+            return response;
+        }
+    }
+    sandbox_response(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        Vec::new(),
+        public_origin,
+    )
+}
+
 async fn handle_remote(
     State(tenants): State<Arc<TenantManager>>,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
@@ -1034,5 +1088,93 @@ async fn handle_action(
             Vec::new(),
             &public_origin,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn document_binds_and_serves_a_relative_mime_image_by_part_index() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+             --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <img src=\"photo.png\"><a href=\"https://sender.example/\">Link</a>\r\n\
+             --rel\r\nContent-Type: application/octet-stream\r\n\
+             Content-Location: photo.png\r\n\
+             Content-Disposition: inline; filename=\"photo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--rel--\r\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[raw.as_bytes(), raw.as_bytes()],
+        )
+        .unwrap();
+        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let email_id = &ids[0];
+        let prepared = store
+            .prepare_email(&core, email_id.clone(), false, false, None)
+            .await
+            .unwrap();
+        let token = &prepared.document_token;
+        let public_origin = "https://mail.example";
+        for origin in ["http://127.0.0.1:8081", "https://body.mail.example"] {
+            let response = store
+                .serve_document(
+                    &core,
+                    ServeDocumentOptions {
+                        email_id,
+                        token,
+                        dark: false,
+                        base_css: "",
+                        locale: SupportedLocale::default(),
+                        detect_action_items: false,
+                        body_origin: origin,
+                        public_origin,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = response.into_body().collect().await.unwrap().to_bytes();
+            let html = std::str::from_utf8(&html).unwrap();
+            let (_, rest) = html.split_once(r#"src=""#).unwrap();
+            let (url, _) = rest.split_once('"').unwrap();
+            let path = url
+                .strip_prefix(origin)
+                .expect("image uses the body origin");
+            let (prefix, index) = path.split_once("/partindex/").expect("indexed MIME part");
+            assert!(
+                html.contains(&format!(r#"href="{origin}{prefix}/link/0""#)),
+                "{html}"
+            );
+            let index = index.parse::<usize>().unwrap();
+
+            let image = store
+                .serve_part_index(&core, email_id, token, index, public_origin)
+                .await
+                .unwrap();
+            assert_eq!(image.status(), StatusCode::OK);
+            assert_eq!(image.headers()[header::CONTENT_TYPE], "image/png");
+            assert_eq!(image.headers()[header::CACHE_CONTROL], "private, no-store");
+            let bytes = image.into_body().collect().await.unwrap().to_bytes();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+            let other_document = store
+                .serve_part_index(&core, &ids[1], token, index, public_origin)
+                .await
+                .unwrap_err();
+            assert_eq!(other_document.code, ErrorCode::NotFound);
+            let unknown_index = store
+                .serve_part_index(&core, email_id, token, 999, public_origin)
+                .await
+                .unwrap_err();
+            assert_eq!(unknown_index.code, ErrorCode::NotFound);
+        }
     }
 }

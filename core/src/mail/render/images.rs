@@ -10,74 +10,66 @@ const MAX_DECODED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REMOTE_IMAGE_INPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REMOTE_IMAGE_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
-/// PNG/JPEG are fully decoded; GIF/WebP become a static PNG first frame. Other declared
-/// image/* types, animated PNG, oversized dimensions and decode bombs fail closed.
-/// The decode allocation budget is 64 MiB, independent of the 50 MiB input limit.
+/// Inline (`cid:`/`data:`) images are recognized from their bytes, never from
+/// the declared type alone. Every format is fully decoded under the same limits
+/// as a remote raster; JPEG keeps its validated compressed form and everything
+/// else is re-encoded as a bounded static PNG. The decode allocation budget is
+/// 64 MiB, independent of the 50 MiB input limit.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InlineImage {
     pub bytes: Vec<u8>,
     pub mime_type: String,
 }
 
+/// Providers label MIME parts loosely: a PNG arrives as
+/// `application/octet-stream`, as `image/jpg`, or with no type at all. A generic
+/// or image-family label leaves the bytes to decide; a clearly different type
+/// (`text/html`, `application/pdf`) still fails closed.
+fn declared_allows_raster(declared: &str) -> bool {
+    let declared = declared.trim();
+    declared.is_empty()
+        || declared.eq_ignore_ascii_case("application/octet-stream")
+        || declared.eq_ignore_ascii_case("binary/octet-stream")
+        || declared.eq_ignore_ascii_case("application/binary")
+        || declared.eq_ignore_ascii_case("application/unknown")
+        || declared.eq_ignore_ascii_case("application/x-unknown")
+        || declared.eq_ignore_ascii_case("application/x-binary")
+        || declared
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+}
+
 pub fn validate(bytes: &[u8], declared: &str) -> Result<InlineImage, RenderError> {
+    if bytes.len() > MAX_INLINE_IMAGE_BYTES || !declared_allows_raster(declared) {
+        return Err(RenderError::InvalidImage);
+    }
+    decode_raster(bytes, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGE_BYTES)
+}
+
+/// The composition policy: what a user may insert into an outgoing message.
+/// Deliberately narrower than reading, because the original bytes are sent to
+/// every recipient. Only a PNG/JPEG/GIF/WebP whose declared type matches the
+/// bytes passes, and an animated PNG is refused rather than merely flattened.
+pub fn validate_upload(bytes: &[u8], declared: &str) -> Result<InlineImage, RenderError> {
     if bytes.len() > MAX_INLINE_IMAGE_BYTES {
         return Err(RenderError::InvalidImage);
     }
-    let (format, mime) = match image::guess_format(bytes) {
-        Ok(ImageFormat::Png) if declared.eq_ignore_ascii_case("image/png") => {
-            check_png_container(bytes, false)?;
-            (ImageFormat::Png, "image/png")
-        }
-        Ok(ImageFormat::Jpeg) if declared.eq_ignore_ascii_case("image/jpeg") => {
-            if !bytes.ends_with(&[0xff, 0xd9]) {
-                return Err(RenderError::InvalidImage);
-            }
-            (ImageFormat::Jpeg, "image/jpeg")
-        }
-        Ok(ImageFormat::Gif) if declared.eq_ignore_ascii_case("image/gif") => {
-            (ImageFormat::Gif, "image/gif")
-        }
-        Ok(ImageFormat::WebP) if declared.eq_ignore_ascii_case("image/webp") => {
-            (ImageFormat::WebP, "image/webp")
-        }
-        // Favicons. The decoder picks the largest embedded entry; the result is
-        // re-encoded as PNG below, like every other non-static format.
-        Ok(ImageFormat::Ico)
-            if ["image/x-icon", "image/vnd.microsoft.icon", "image/ico"]
-                .iter()
-                .any(|mime| declared.eq_ignore_ascii_case(mime)) =>
-        {
-            (ImageFormat::Ico, "image/png")
-        }
-        _ => return Err(RenderError::InvalidImage),
+    let format = image::guess_format(bytes).map_err(|_| RenderError::InvalidImage)?;
+    let matches = match format {
+        ImageFormat::Png => declared.eq_ignore_ascii_case("image/png"),
+        ImageFormat::Jpeg => declared.eq_ignore_ascii_case("image/jpeg"),
+        ImageFormat::Gif => declared.eq_ignore_ascii_case("image/gif"),
+        ImageFormat::WebP => declared.eq_ignore_ascii_case("image/webp"),
+        _ => false,
     };
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
-    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
-    // A magic-number match alone is insufficient. Decode under explicit limits.
-    let decoded = reader.decode().map_err(|_| RenderError::InvalidImage)?;
-    // Render a bounded first frame for animation-capable formats. Serving the
-    // original would expose frames that were never decoded under our budget.
-    if matches!(
-        format,
-        ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Ico
-    ) {
-        let mut png = Cursor::new(Vec::new());
-        decoded
-            .write_to(&mut png, ImageFormat::Png)
-            .map_err(|_| RenderError::InvalidImage)?;
-        return Ok(InlineImage {
-            bytes: png.into_inner(),
-            mime_type: "image/png".into(),
-        });
+    if !matches {
+        return Err(RenderError::InvalidImage);
     }
-    Ok(InlineImage {
-        bytes: bytes.to_vec(),
-        mime_type: mime.to_owned(),
-    })
+    if format == ImageFormat::Png {
+        // Composition refuses animation outright instead of flattening it.
+        check_png_container(bytes, false)?;
+    }
+    decode_raster(bytes, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGE_BYTES)
 }
 
 /// Recognize formats from bytes, never the URL suffix or an upstream MIME label.
@@ -108,16 +100,32 @@ pub(crate) fn remote_raster_format(bytes: &[u8]) -> Option<ImageFormat> {
 /// Decode a remote raster under explicit input, dimension and allocation limits.
 /// JPEG retains its validated compressed representation; all other formats are
 /// re-encoded as a bounded static PNG, including the default image of an APNG.
-/// CID/data inputs deliberately retain their separate declared-type policy.
 pub fn decode_remote_raster(bytes: &[u8]) -> Result<InlineImage, RenderError> {
-    if bytes.len() > MAX_REMOTE_IMAGE_INPUT_BYTES {
+    decode_raster(
+        bytes,
+        MAX_REMOTE_IMAGE_INPUT_BYTES,
+        MAX_REMOTE_IMAGE_OUTPUT_BYTES,
+    )
+}
+
+/// Shared decode path for every image the reader may serve: sniff the format,
+/// reject unsupported or oversized payloads, then re-encode anything that is
+/// not already a validated static PNG/JPEG. Animation frames never pass through.
+fn decode_raster(
+    bytes: &[u8],
+    input_limit: usize,
+    output_limit: usize,
+) -> Result<InlineImage, RenderError> {
+    if bytes.len() > input_limit {
         return Err(RenderError::TooLarge);
     }
     let format = remote_raster_format(bytes).ok_or(RenderError::InvalidImage)?;
-    if format == ImageFormat::Png {
+    let animated = if format == ImageFormat::Png {
         // A PNG decoder may finish after IDAT, before noticing a missing IEND.
-        check_png_container(bytes, true)?;
-    }
+        check_png_container(bytes, true)?
+    } else {
+        false
+    };
     if format == ImageFormat::Jpeg && !bytes.ends_with(&[0xff, 0xd9]) {
         return Err(RenderError::InvalidImage);
     }
@@ -137,16 +145,22 @@ pub fn decode_remote_raster(bytes: &[u8]) -> Result<InlineImage, RenderError> {
     limits.reserve(decoder.total_bytes()).map_err(image_error)?;
     decoder.set_limits(limits).map_err(image_error)?;
     let decoded = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
-    if format == ImageFormat::Jpeg {
+    if format == ImageFormat::Jpeg || (format == ImageFormat::Png && !animated) {
+        // A validated static image keeps its exact bytes; only formats whose
+        // served frames could differ from the decoded frame are re-encoded.
         return Ok(InlineImage {
             bytes: bytes.to_vec(),
-            mime_type: "image/jpeg".into(),
+            mime_type: if format == ImageFormat::Jpeg {
+                "image/jpeg".into()
+            } else {
+                "image/png".into()
+            },
         });
     }
     // Consume rather than clone the decoded image. Eight-bit RGBA also makes
     // float HDR and high-bit-depth sources displayable with one output format.
     let rgba = decoded.into_rgba8();
-    let mut output = BoundedOutput::new(MAX_REMOTE_IMAGE_OUTPUT_BYTES);
+    let mut output = BoundedOutput::new(output_limit);
     image::codecs::png::PngEncoder::new(&mut output)
         .write_image(
             rgba.as_raw(),
@@ -205,8 +219,11 @@ impl Write for BoundedOutput {
     }
 }
 
-fn check_png_container(bytes: &[u8], allow_animation: bool) -> Result<(), RenderError> {
+/// Returns whether the container carries animation chunks. The caller decides
+/// whether that is allowed; an animated source is re-encoded from its default frame.
+fn check_png_container(bytes: &[u8], allow_animation: bool) -> Result<bool, RenderError> {
     let mut offset = 8usize;
+    let mut animated = false;
     while let Some(header) = bytes.get(offset..offset.saturating_add(8)) {
         let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
         let end = offset
@@ -215,12 +232,15 @@ fn check_png_container(bytes: &[u8], allow_animation: bool) -> Result<(), Render
             .filter(|end| *end <= bytes.len())
             .ok_or(RenderError::InvalidImage)?;
         let kind = &header[4..];
-        if !allow_animation && matches!(kind, b"acTL" | b"fcTL" | b"fdAT") {
-            return Err(RenderError::InvalidImage);
+        if matches!(kind, b"acTL" | b"fcTL" | b"fdAT") {
+            if !allow_animation {
+                return Err(RenderError::InvalidImage);
+            }
+            animated = true;
         }
         if kind == b"IEND" {
             return if size == 0 && end == bytes.len() {
-                Ok(())
+                Ok(animated)
             } else {
                 Err(RenderError::InvalidImage)
             };
@@ -398,7 +418,10 @@ mod remote_tests {
         let image = decode_remote_raster(&apng).unwrap();
         assert_eq!(image.mime_type, "image/png");
         assert!(!image.bytes.windows(4).any(|part| part == b"acTL"));
-        assert!(validate(&apng, "image/png").is_err());
+        // CID references decode through the same path and also lose the animation.
+        let inline = validate(&apng, "image/png").unwrap();
+        assert_eq!(inline.mime_type, "image/png");
+        assert!(!inline.bytes.windows(4).any(|part| part == b"acTL"));
         assert_eq!(
             image::load_from_memory(&image.bytes).unwrap().to_rgb8(),
             image::load_from_memory(&png).unwrap().to_rgb8()

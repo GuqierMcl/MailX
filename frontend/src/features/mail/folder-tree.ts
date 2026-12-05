@@ -5,8 +5,8 @@ export type FolderNode = {
   children: FolderNode[]
   /**
    * Unread count of this folder and every descendant, shown when it is collapsed.
-   * Junk mail is left out: spam arriving is not mail waiting for the user, so it
-   * never inflates a parent's or an account's number.
+   * Junk, trash, drafts, and sent mail are left out so they never inflate a
+   * parent's or an account's number.
    */
   unreadWithChildren: number
   /** Whether junk mail inside this folder or below it is unread, for a dot. */
@@ -14,9 +14,16 @@ export type FolderNode = {
   countsKnown: boolean
 }
 
-/** The unread number a folder contributes to totals above it. Junk contributes none. */
+const UNCOUNTED_ROLES: ReadonlySet<FolderRole> = new Set(['junk', 'trash', 'drafts', 'sent'])
+
+/** Whether a folder displays its own unread count and contributes to totals above it. */
+export function countsUnread(folder: Folder): boolean {
+  return folder.selectable && !UNCOUNTED_ROLES.has(folder.role)
+}
+
+/** The unread number a folder contributes to totals above it. */
 export function countedUnread(folder: Folder) {
-  return folder.selectable && folder.role !== 'junk' ? folder.unreadCount : 0
+  return countsUnread(folder) ? folder.unreadCount : 0
 }
 
 const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash', 'other']
@@ -46,8 +53,8 @@ export function buildFolderTree(folders: Folder[]): FolderNode[] {
         folder,
         children,
         unreadWithChildren: countedUnread(folder) + children.reduce((total, child) => total + child.unreadWithChildren, 0),
-        junkUnread: (folder.role === 'junk' && folder.selectable && folder.unreadCount > 0) || children.some((child) => child.junkUnread),
-        countsKnown: (!folder.selectable || folder.countsKnown) && children.every((child) => child.countsKnown),
+        junkUnread: (folder.role === 'junk' && folder.selectable && folder.countsKnown && folder.unreadCount > 0) || children.some((child) => child.junkUnread),
+        countsKnown: (!countsUnread(folder) || folder.countsKnown) && children.every((child) => child.countsKnown),
       }
     })
   return build(null)

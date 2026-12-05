@@ -96,7 +96,9 @@ impl Storage {
         ))?;
         let items = statement
             .query_map(params![since, latest], summary)?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
         Ok((counts, items))
     }
 
@@ -262,7 +264,9 @@ impl Storage {
         ))?;
         let items = statement
             .query_map(params![after, limit], summary)?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
         drop(statement);
         let mut names = self.db.prepare_cached(
             "SELECT filename FROM message_parts
@@ -362,7 +366,7 @@ impl Storage {
             let has_inbox: bool = self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM folders f
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
-                   AND f.selectable = 1 AND f.role = 'inbox')",
+                   AND f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox')",
                 params![account_id, source],
                 |row| row.get(0),
             )?;
@@ -374,7 +378,7 @@ impl Storage {
                    SELECT 1 FROM folders f
                    LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
                    WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
-                     AND f.selectable = 1 AND f.role IN ('inbox', 'sent')
+                     AND f.selectable = 1 AND f.origin = 'remote' AND f.role IN ('inbox', 'sent')
                      AND (c.folder_id IS NULL OR c.history_complete = 0 OR c.window_capped = 1
                           OR c.window_start > ?3))",
                 params![account_id, source, window_start_by],

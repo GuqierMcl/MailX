@@ -6,8 +6,8 @@ import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 
-/** Clicks this soon after the confirm state appears are ignored, so a double click cannot skip the confirmation. */
-export const CONFIRM_GUARD_MS = 400
+/** Anti-misclick guard aligned with the 200ms confirm-state transition: clicks this soon after entering confirm are ignored so a double click or accidental second press cannot skip confirmation. */
+export const CONFIRM_GUARD_MS = 200
 /** The confirm state falls back to "发送" after this long without a second press. */
 export const CONFIRM_TIMEOUT_MS = 4000
 

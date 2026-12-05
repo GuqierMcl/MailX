@@ -335,6 +335,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
 
 const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get tooLarge() { return t('mail:messageTooLarge') },
+  get corrupt() { return t('mail:bodyCorrupt') },
   get stale() { return t('mail:messageMovedOrDeleted') },
   get network() { return t('mail:mailConnectionFailed') },
   get authentication() { return t('mail:mailAuthenticationFailed') },
@@ -346,10 +347,13 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
 function Body({ email, providerId, client, downloading, onDownload, translation, actionItems }: ContentProps) {
   useTranslation()
   const { body, summary, bodyFailure } = email
-  if (downloading || (!body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
+  // A body that can never arrive (`bodyUnavailable`) must not wait on a download:
+  // nothing would ever move it out of `missing`, so the skeleton would stay forever.
+  const canRetry = summary.offlineState !== 'bodyUnavailable'
+  if (downloading || (canRetry && !body && (summary.bodyState === 'missing' || summary.bodyState === 'fetching'))) return <BodySkeleton />
   if (!body) return (
     <ErrorNotice layout="centered" message={bodyFailure ? BODY_FAILURE[bodyFailure] : t('mail:bodyFetchFailed')}
-      actionLabel={t('mail:retry')} onAction={onDownload}>
+      actionLabel={canRetry ? t('mail:retry') : undefined} onAction={canRetry ? onDownload : undefined}>
       {bodyFailure === 'providerPolicy' && <FailureBoundary area="providerHelp" onFailure={reportFailureTo(client)}><ProviderAuthHelp className="max-w-sm shrink-0 items-center" client={client} providerId={providerId ?? null} reason="providerPolicy" /></FailureBoundary>}
     </ErrorNotice>
   )

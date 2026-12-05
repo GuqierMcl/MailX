@@ -13,8 +13,8 @@ use cssparser::{
 
 /// Tags a source signature may use on top of the composer's own allowlist.
 pub(crate) const EXTRA_TAGS: &[&str] = &[
-    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col", "hr",
-    "small", "font", "center", "big", "sub", "sup", "pre",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col", "small",
+    "font", "center", "big", "sub", "sup",
 ];
 
 /// Tags written without a closing tag.
