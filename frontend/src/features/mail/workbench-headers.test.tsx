@@ -216,6 +216,8 @@ describe('synced inbox headers', () => {
     await screen.findByRole('list', { name: '邮件列表' })
     await userEvent.click(rows()[0])
     await screen.findByRole('heading', { name: selected.subject })
+    // Opening an unread message marks it read and refreshes folder counts.
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2))
     const refreshed = deferred<EmailPage>()
     client.listEmails.mockReturnValueOnce(refreshed.promise)
     idle()
@@ -228,7 +230,7 @@ describe('synced inbox headers', () => {
     expect(within(rows()[1]).queryByLabelText('未读')).not.toBeInTheDocument()
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null, limit: 100 }))
     // Folder reloads are coalesced, so they land shortly after the event.
-    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2), { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(3), { timeout: 3000 })
     expect(client.getEmail).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('正文暂时无法加载。')).toBeInTheDocument()
   })
@@ -379,9 +381,10 @@ describe('synced inbox headers', () => {
     await userEvent.click(rows()[102])
     // Opening the row loads its detail and its conversation; allow a slow runner.
     await screen.findByRole('heading', { name: items[102].subject }, { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2))
     const calls = client.listEmails.mock.calls.length
     emit(exampleSyncState({ sequence: 2, folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent', { dataRevision: 1 })] }))
-    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(2), { timeout: 3000 })
+    await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(3), { timeout: 3000 })
     expect(client.listEmails).toHaveBeenCalledTimes(calls)
     expect(rows()).toHaveLength(103)
     expect(rows()[102]).toHaveAttribute('aria-current', 'true')
