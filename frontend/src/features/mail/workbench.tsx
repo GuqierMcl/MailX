@@ -1411,7 +1411,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               weekStartsOn={weekStartsOn}
               onFilterChange={setFilter}
               onSelect={openEmail}
-              swipe={inboxView && settingsQuery.data ? {
+              swipe={settingsQuery.data ? {
                 swipeLeft: settingsQuery.data.settings.mail.swipeLeft,
                 swipeRight: settingsQuery.data.settings.mail.swipeRight,
                 onReaderAction: (email, action) => {

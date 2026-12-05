@@ -1,12 +1,14 @@
-import { act, render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { expandAccount } from '@/test/sidebar'
 import { searchFor } from '@/test/search'
 import { withTitleBar } from '@/test/title-bar'
 import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { createPreviewLifecycleClient } from '@/features/lifecycle/lifecycle-client'
+import { emailQuery } from './format'
 import { Workbench } from './workbench'
 import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 
@@ -103,6 +105,60 @@ describe('workbench', () => {
     expect(roadmap).toHaveAttribute('aria-current', 'true')
     expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '附件' })).toHaveTextContent('Q3 路线图草稿.pdf')
+  })
+
+  it('uses the saved swipe actions in an account folder and the Starred list', async () => {
+    const client = createMockClient()
+    const { settings } = await client.getSettings()
+    await client.updateSettings({ mail: { ...settings.mail, swipeLeft: 'star', swipeRight: 'none' } })
+    const setFlag = vi.spyOn(client, 'setFlag')
+    render(withTitleBar(<Workbench client={client} />))
+    await expandAccount('个人邮箱')
+    await userEvent.click(screen.getByRole('button', { name: '旅行' }))
+    const subject = '您的行程单：北京 — 上海 11月2日'
+    const row = (await screen.findByText(subject)).closest<HTMLElement>('[role="listitem"]')!
+    expect(row).not.toHaveAttribute('data-swipe-right')
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'begin' } }))
+    fireEvent.wheel(row, { deltaX: 160, cancelable: true })
+    expect(row).toHaveAttribute('data-swipe-armed')
+    expect(setFlag).not.toHaveBeenCalled()
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'end' } }))
+    const id = row.getAttribute('data-swipe-id')
+    await waitFor(() => expect(setFlag).toHaveBeenCalledWith(id, 'starred', true))
+
+    await userEvent.click(screen.getByRole('button', { name: '星标' }))
+    await screen.findByRole('heading', { name: '星标' })
+    const starred = (await screen.findByText(subject)).closest<HTMLElement>('[role="listitem"]')!
+    await waitFor(() => expect(starred).toHaveAttribute('data-swipe-left', 'mail:unstar'))
+    fireEvent.wheel(starred, { deltaX: 160, cancelable: true })
+    const unstar = await within(starred).findByRole('button', { name: '取消星标' })
+    await waitFor(() => expect(unstar).not.toHaveAttribute('inert'))
+    expect(setFlag).toHaveBeenCalledTimes(1)
+    await userEvent.click(unstar)
+    await waitFor(() => expect(setFlag).toHaveBeenCalledWith(id, 'starred', false))
+  })
+
+  it('keeps permanent deletion behind the Trash confirmation when swiping', async () => {
+    const client = createMockClient()
+    const { settings } = await client.getSettings()
+    await client.updateSettings({ mail: { ...settings.mail, swipeRight: 'delete' } })
+    const [message] = (await client.listEmails(emailQuery({ folderRole: 'inbox', limit: 1 }))).items
+    const trash = (await client.listFolders(message.accountId)).find((folder) => folder.role === 'trash')!
+    await client.moveEmails([message.id], trash.id)
+    const remove = vi.spyOn(client, 'deleteEmails')
+    render(withTitleBar(<Workbench client={client} />))
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '已删除' }))
+    await screen.findByRole('heading', { name: '全部已删除' })
+    const row = (await screen.findByText(message.subject)).closest<HTMLElement>('[role="listitem"]')!
+    expect(row).not.toHaveAttribute('data-swipe-left') // local archive is inbox-only
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'begin' } }))
+    fireEvent.wheel(row, { deltaX: -160, cancelable: true })
+    fireEvent(window, new CustomEvent('mailx:trackpad-phase', { detail: { phase: 'end' } }))
+    const confirmation = await screen.findByRole('alertdialog')
+    expect(remove).not.toHaveBeenCalled()
+    await userEvent.click(within(confirmation).getByRole('button', { name: '取消' }))
+    expect(remove).not.toHaveBeenCalled()
   })
 
   it('narrows to one folder, filters unread and searches', async () => {

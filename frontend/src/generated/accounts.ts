@@ -930,11 +930,11 @@ syncWindow: SyncWindow,
  */
 detectActionItems: boolean,
 /**
- * Action for a left swipe on an inbox message. Defaults to archive.
+ * Action for a left swipe on a message in the mail list. Defaults to archive.
  */
 swipeLeft: SwipeAction,
 /**
- * Action for a right swipe on an inbox message. Defaults to toggling read status.
+ * Action for a right swipe on a message in the mail list. Defaults to toggling read status.
  */
 swipeRight: SwipeAction,
 /**
