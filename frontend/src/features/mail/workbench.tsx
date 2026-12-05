@@ -617,10 +617,13 @@ export function Workbench({ client }: { client: MailxClient }) {
       accounts: currentAccounts,
     } = threadStateRef.current
     const inThread = Boolean(currentPage?.messages.some((message) => message.id === email.id))
+    const isOpened = openedRef.current?.id === email.id
+    const follow = advanceAfter.current?.id === email.id ? advanceAfter.current : null
+    if (!inThread && !isOpened && !follow) return
     // When a background sync deletes the active card, the conversation query may
     // refresh and drop that ID BEFORE the active card's detail reports `notFound`.
     // Still migrate focus to a surviving sibling instead of closing the thread.
-    const backgroundLossOfActive = lostInSession.current.has(email.id) && openedRef.current?.id === email.id && !entryLocalOnly
+    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened && !entryLocalOnly
     if (currentMode === 'thread' && currentPage && currentSession && ((isThreaded && inThread) || backgroundLossOfActive)) {
       const remaining = currentPage.messages.filter(
         (message) => message.id !== email.id && !lostInSession.current.has(message.id),
@@ -645,16 +648,15 @@ export function Workbench({ client }: { client: MailxClient }) {
         } else {
           queryClient.setQueryData(mailKeys.conversation(currentSession.anchorId), nextPage)
         }
-        if (openedRef.current?.id === email.id) {
+        if (isOpened) {
           const nextSource = currentAccounts.find((account) => account.id === neighbor.accountId)?.mailboxSourceId ?? null
           setOpened({ id: neighbor.id, accountId: neighbor.accountId, source: nextSource })
         }
         return
       }
     }
-    const follow = advanceAfter.current?.id === email.id ? advanceAfter.current : null
     if (follow) advanceAfter.current = null
-    if (follow?.next && openedRef.current?.id === email.id) openRef.current(follow.next)
+    if (follow?.next && isOpened) openRef.current(follow.next)
     else {
       setOpened((current) => current?.id === email.id ? null : current)
       setThreadSession((current) => current && openedRef.current?.id === email.id ? null : current)
@@ -714,7 +716,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   }), [canMoveItems, folders, isEws, moveEmail])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
-    setOpened((current) => current?.id === email.id ? null : current)
+    if (openedRef.current?.id === email.id) {
+      setOpened((current) => current?.id === email.id ? null : current)
+    }
   }, [])
   const archiveEmails = useArchiveEmails(client, hideOpened)
   const selectionActions = useSelectionActions({

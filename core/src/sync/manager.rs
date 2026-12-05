@@ -647,8 +647,9 @@ impl SyncManager {
                             failures = 0;
                             oauth_rejections = 0;
                             // Read / starred changes made while a message was
-                            // moving wait for it to land; send them now.
-                            if report.moved > 0 {
+                            // moving wait for it to land, and a backlog larger
+                            // than one write-back batch continues right away.
+                            if report.moved > 0 || report.has_more {
                                 continue;
                             }
                             // A deletion still in its undo window wakes the

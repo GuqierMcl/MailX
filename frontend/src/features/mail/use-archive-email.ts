@@ -24,24 +24,33 @@ function useArchiveChange(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])
 
+  const invalidateDetails = useCallback((emailIds: string[]) => {
+    if (emailIds.length === 0) return
+    const targets = new Set(emailIds)
+    void queryClient.invalidateQueries({
+      queryKey: mailKeys.emailDetails(),
+      predicate: (query) => typeof query.queryKey[2] === 'string' && targets.has(query.queryKey[2]),
+    })
+  }, [queryClient])
+
   const change = useCallback(async (emailIds: string[], archive: boolean, partial?: boolean) => {
     const receipt = await (partial
       ? archive ? client.archiveEmails(emailIds, true) : client.unarchiveEmails(emailIds, true)
       : archive ? client.archiveEmails(emailIds) : client.unarchiveEmails(emailIds))
     // An opened copy carries the archived mark.
-    for (const id of emailIds) void queryClient.invalidateQueries({ queryKey: mailKeys.email(id) })
+    invalidateDetails(emailIds)
     refresh()
     return receipt
-  }, [client, queryClient, refresh])
+  }, [client, invalidateDetails, refresh])
 
   const undo = useCallback((undoToken: string, emailIds: string[]) => {
     void client.undoArchive(undoToken).then(() => {
-      for (const id of emailIds) void queryClient.invalidateQueries({ queryKey: mailKeys.email(id) })
+      invalidateDetails(emailIds)
       refresh()
     }).catch((error: unknown) => {
       toast.error(t('mail:undoArchiveFailed'), { description: errorText(error) })
     })
-  }, [client, queryClient, refresh])
+  }, [client, invalidateDetails, refresh])
 
   return { change, undo }
 }
@@ -90,7 +99,8 @@ export function useArchiveEmails(client: MailxClient, onHidden: (email: { id: st
 
   return useCallback(async (items: SelectedEmail[], archive: boolean, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => {
     const ids = items.filter(applicable).map((item) => item.id).slice(0, SELECTION_LIMIT)
-    const left = items.map((item) => item.id).filter((id) => !ids.includes(id))
+    const idSet = new Set(ids)
+    const left = items.map((item) => item.id).filter((id) => !idSet.has(id))
     if (ids.length === 0) {
       settle({ done: [], failed: left })
       return
