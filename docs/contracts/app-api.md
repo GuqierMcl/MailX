@@ -122,7 +122,9 @@ type EmailPage = {
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
 | `requestLink(identity)` | `links_request`，`{ emailId, index, documentToken }` | null；旧编号兼容入口，生产模式拒绝 |
 | `openLink(grant)` | `links_open`，`{ emailId, index, documentToken, requestId }` | null |
-| `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` |
+| `copyLink(identity)` | `links_copy`，`{ emailId, index, documentToken }` | null；仅主窗口可调用，按活跃文档令牌解析真实 http / https / mailto 地址并写入系统剪贴板 |
+| `openContextLink(identity)` | `links_open_context`，`{ emailId, index, documentToken }` | null；仅主窗口可调用，右键菜单点击“打开链接”时按活跃文档令牌解析真实 http / https / mailto 地址并交给系统打开 |
+| `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` / `links_open_context` |
 
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
 `bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
@@ -133,15 +135,15 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 下载使用独立的账号路由连接、EXAMINE 和 UID BODY.PEEK[]，不改变服务端已读状态。同一邮件共享 flight，每账号正文串行，账号之间无全局限额。已缓存正文只读本地数据；失败通常以 bodyState=failed 的成功详情返回，前端不能仅靠 Promise rejection 判断失败。邮件不可见时返回 notFound，存储不可写时返回受控错误，不假称已保存失败状态。
 
-每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。空 sandbox 的 iframe 只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。WebView 在 iframe 中显示自身错误页时同样触发 `load`，所以正文 iframe 首次 `load` 后前端调用 `bodyDelivered` 核对文档是否真的返回：未返回时释放旧令牌、重新 prepare 一次；再次未返回则以居中提示替换 iframe，提供重试。协议响应的 `frame-ancestors` 固定为本构建的应用来源（`tauri://localhost`、`http://tauri.localhost`，调试构建另含 `http://localhost:5173`），不随请求读取窗口地址。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
+每次 HTML 阅读先 prepare，随后用 `new URL(convertFileSrc('', 'mailx-body'))` 设置 pathname `/document/<emailId>` 和 token 查询参数。带静态脚本哈希白名单的 opaque sandbox iframe（`sandbox="allow-scripts"`，无 `allow-same-origin`）只访问该文档；协议 GET 不创建或重绑令牌。离开本次阅读时调用 release，删除令牌、待处理链接授权并释放远程图片内存；迟到的 prepare 结果同样释放，重复 release 无副作用。WebView 在 iframe 中显示自身错误页时同样触发 `load`，所以正文 iframe 首次 `load` 后前端调用 `bodyDelivered` 核对文档是否真的返回：未返回时释放旧令牌、重新 prepare 一次；再次未返回则以居中提示替换 iframe，提供重试。协议响应的 `frame-ancestors` 固定为本构建的应用来源（`tauri://localhost`、`http://tauri.localhost`，调试构建另含 `http://localhost:5173`），不随请求读取窗口地址。令牌有效期 30 分钟、最多 128 个，作为清理后备，各自独立；来源、revision、目录、UIDVALIDITY、present 和净化版本变化会令旧绑定失效。桌面保存账号连接成功后还会主动撤销该账号的文档和待处理链接授权，并取消旧阅读的排队/网络图片请求。
 
 **引用折叠**：邮件（非草稿）的 HTML 文档在提供时，会把回复末尾的被引用邮件折叠到原生 `<details class="mailx-quote">` 中，`<summary>` 为宿主按界面语言生成的“显示引用内容 / Show quoted text”；该处理只在显示时进行，在资源绑定之前完成，不改写缓存的净化结果，回复 / 转发草稿与草稿预览不受影响。识别为尽力而为，无法识别、转发邮件、插入式回复或整封都是引用时原样显示（规则见 `docs/architecture/mail-sync.md`）。接口、令牌、CSP 与链接拦截均无变化。
 
 草稿预览先调用 `prepareDraftBody`，再以草稿 UUID 作为正文身份加载 `/document/<draftId>?token=…`；`releaseBody` 和链接事件里的 `emailId` 字段在这条路径上同样传草稿 UUID。令牌内部区分邮件与草稿来源，并绑定草稿所属账号、账号连接 revision 和已保存的草稿 `revision`，不能靠同形 UUID 在两类来源间切换。准备时版本不匹配返回 `conflict`；后续正文、内嵌图片和链接读取均复核草稿存在性与版本，草稿保存、删除或账号连接版本变化 / 移除后旧绑定失效，并返回 `notFound`。主窗口收到草稿变更事件后重新获取草稿，并按新版本准备和释放预览；切换草稿、隐藏和意外重载沿用邮件正文的生命周期规则。
 
-草稿 HTML 由核心把已有受限格式转换为发信 HTML，再经过阅读端净化与资源绑定；正文在空 sandbox 内显示，不进入具有 IPC 权限的 DOM。预览保留标题、强调、列表、引用、对齐、固定色板和本地 `cid:` 图片，按正文主题设置显示；不加载远程图片。内嵌图片通过同一令牌下的图片资源读取，`inline_image_preview` 仍仅向写信窗口开放。普通附件在正文外只显示元数据，继续编辑和删除仍由主窗口工具栏提供；此读取流程不修改草稿或触发发送。
+草稿 HTML 由核心把已有受限格式转换为发信 HTML，再经过阅读端净化与资源绑定；正文在 opaque sandbox 内显示，不进入具有 IPC 权限的 DOM。预览保留标题、强调、列表、引用、对齐、固定色板和本地 `cid:` 图片，按正文主题设置显示；不加载远程图片。内嵌图片通过同一令牌下的图片资源读取，`inline_image_preview` 仍仅向写信窗口开放。普通附件在正文外只显示元数据，继续编辑和删除仍由主窗口工具栏提供；此读取流程不修改草稿或触发发送。
 
-`mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。宿主重新读取链接并限制 http / https / mailto，由系统浏览器或邮件应用打开；悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
+`mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。右键正文链接（或对聚焦链接按上下文菜单键）时，正文静态宿主脚本阻止 WebView 原生菜单并通知主窗口在点击位置弹出“打开链接 / 复制链接”（存在文本选区时附带“复制”）；主窗口仅提交 `{ emailId, index, documentToken }` 给 `links_copy` 或 `links_open_context`，由宿主重新核验活跃绑定并限制 http / https / mailto 后写入系统剪贴板或交由系统打开，不把内部 `mailx-body` 地址与文档令牌写入剪贴板。右键命中 L1 识别高亮（`/action/`）时不提供链接操作。悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
 
 远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`。ask 在 HTML 正文上方显示单行提示；“加载图片”只授权当前打开，“不再提示”单独勾选不生效，勾选后加载须先成功保存 automatic；关闭仅隐藏本次提示。重新打开重新询问，never 不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，收紧设置还会撤销已有授权。
 

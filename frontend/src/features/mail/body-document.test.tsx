@@ -1,4 +1,5 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
+import { toast } from '@/components/ui/toast'
 import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -235,12 +236,12 @@ describe('isolated body, inline links and image policy', () => {
     }
   })
 
-  it('keeps the empty sandbox and opens a current inline link once without a list or dialog', async () => {
+  it('keeps an opaque sandbox and opens a current inline link once without a list or dialog', async () => {
     const { client, emit } = setup()
     render(<BodyDocument client={client} emailId="one" />)
     const iframe = await frame()
     expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1')
-    expect(iframe).toHaveAttribute('sandbox', '')
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
     expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
     expect(iframe).not.toHaveAttribute('srcdoc')
     emit('token-1')
@@ -531,13 +532,239 @@ describe('auto-height body document and feedback guard', () => {
     expect(iframe.style.height).toBe('260px')
   })
 
-  it('falls back to zero-script sandbox="" when the autosize kill-switch is set', async () => {
+  it('falls back to a fixed-height non-autosize frame when the autosize kill-switch is set', async () => {
     window.localStorage.setItem('mailx.disableBodyAutosize', '1')
     const { client } = setup()
     render(<BodyDocument client={client} emailId="one" autoHeight />)
     const iframe = await frame()
-    expect(iframe).toHaveAttribute('sandbox', '')
+    expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
+    expect(iframe).not.toHaveAttribute('scrolling', 'no')
     expect(iframe).toHaveAttribute('src', 'mailx-body://localhost/document/one?token=token-1')
+  })
+
+  it('opens a trusted link menu to copy or open the real URL without exposing mailx-body addresses', async () => {
+    const { client } = setup()
+    render(<BodyDocument client={client} emailId="one" />)
+    const iframe = await frame() as HTMLIFrameElement
+
+    // Wrong origin, wrong source, or invalid index is ignored.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 2, x: 40, y: 20, selection: '' },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: window,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 2, x: 40, y: 20, selection: '' },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: -1, x: 40, y: 20, selection: '' },
+      }))
+    })
+    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+
+    // Valid opaque-sandbox message opens the menu with Open link and Copy link.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 2, x: 40, y: 20, selection: '' },
+      }))
+    })
+    const copyItem = await screen.findByRole('menuitem', { name: '复制链接' })
+    expect(screen.getByRole('menuitem', { name: '打开链接' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制' })).not.toBeInTheDocument()
+
+    fireEvent.click(copyItem)
+    await waitFor(() => expect(client.copyLink).toHaveBeenCalledExactlyOnceWith({
+      emailId: 'one',
+      index: 2,
+      documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+
+    // Opening from the menu invokes openContextLink with the active document token.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 1, x: 10, y: 10, selection: 'selected phrase' },
+      }))
+    })
+    expect(await screen.findByRole('menuitem', { name: '复制' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('menuitem', { name: '打开链接' }))
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledExactlyOnceWith({
+      emailId: 'one',
+      index: 1,
+      documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+
+    // Detected action links never offer Copy link or Open link; empty selection stays closed.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'action', index: 0, x: 10, y: 10, selection: '' },
+      }))
+    })
+    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
+
+    // Detected action links with selection only offer Copy, and iframe dismiss closes it.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'action', index: 0, x: 10, y: 10, selection: 'tomorrow at 3pm' },
+      }))
+    })
+    expect(await screen.findByRole('menuitem', { name: '复制' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-dismiss-menu' },
+      }))
+    })
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+  })
+
+  it('opens the link menu before iframe load finishes, reports copy/open failures, and copies selection text', async () => {
+    const { client } = setup()
+    const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      render(<BodyDocument client={client} emailId="one" />)
+      // Do NOT fire iframe load yet (simulating slow remote images still loading).
+      const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: 'hello link' },
+        }))
+      })
+      fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('hello link'))
+
+      // Clipboard failure on selection copy reports a toast error.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: 'second' },
+        }))
+      })
+      fireEvent.click(await screen.findByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(errorToast).toHaveBeenCalledWith('无法复制所选文本。'))
+
+      // copyLink failure reports a toast error.
+      client.copyLink.mockRejectedValueOnce(new Error('clipboard busy'))
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: '' },
+        }))
+      })
+      fireEvent.click(await screen.findByRole('menuitem', { name: '复制链接' }))
+      await waitFor(() => expect(errorToast).toHaveBeenCalledWith('无法复制此链接。', expect.objectContaining({ description: expect.any(String) })))
+
+      // openContextLink failure displays the inline link error notice.
+      client.openContextLink.mockRejectedValueOnce(new Error('opener failed'))
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: '' },
+        }))
+      })
+      fireEvent.click(await screen.findByRole('menuitem', { name: '打开链接' }))
+      expect(await screen.findByText('无法打开此链接。')).toBeInTheDocument()
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
+  it('dismisses an open link menu across sibling body iframes and clears it across translation switches', async () => {
+    const { client } = setup()
+    const { rerender } = render(
+      <>
+        <BodyDocument
+          client={client}
+          emailId="one"
+          translated={{ target: 'zh-CN', version: 1, showing: false, onFailed: () => undefined }}
+        />
+        <BodyDocument client={client} emailId="two" />
+      </>,
+    )
+    const frames = await screen.findAllByTitle('邮件 HTML 正文') as HTMLIFrameElement[]
+    expect(frames).toHaveLength(2)
+
+    // Open menu in first iframe.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: frames[0].contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 10, y: 10, selection: '' },
+      }))
+    })
+    expect(await screen.findByRole('menuitem', { name: '复制链接' })).toBeInTheDocument()
+
+    // Dismiss event from the second iframe closes the first iframe's menu.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: frames[1].contentWindow,
+        data: { type: 'mailx:body-dismiss-menu' },
+      }))
+    })
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+
+    // Reopen in first iframe, toggle showing false -> true: menu must NOT resurrect.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: frames[0].contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 10, y: 10, selection: '' },
+      }))
+    })
+    expect(await screen.findByRole('menuitem', { name: '复制链接' })).toBeInTheDocument()
+
+    rerender(
+      <>
+        <BodyDocument
+          client={client}
+          emailId="one"
+          translated={{ target: 'zh-CN', version: 1, showing: true, onFailed: () => undefined }}
+        />
+        <BodyDocument client={client} emailId="two" />
+      </>,
+    )
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+
+    rerender(
+      <>
+        <BodyDocument
+          client={client}
+          emailId="one"
+          translated={{ target: 'zh-CN', version: 1, showing: false, onFailed: () => undefined }}
+        />
+        <BodyDocument client={client} emailId="two" />
+      </>,
+    )
+    expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument()
   })
 
   it('keeps hidden translation out of flow in auto-height mode so it never stretches the card', async () => {
