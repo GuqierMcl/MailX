@@ -3,8 +3,8 @@
 //! Supports:
 //! - RFC 7591 Dynamic Client Registration (DCR) for zero-config MCP clients.
 //! - User self-service confidential OAuth client creation, listing, and revocation.
-//! - Single-use authorization codes with PKCE S256 (mandatory for public clients;
-//!   enforced when supplied for confidential clients).
+//! - Single-use authorization codes with PKCE S256 (mandatory for public and
+//!   dynamic clients; enforced when supplied for confidential clients).
 //! - Rotating refresh tokens with replay detection (revoking the entire token family).
 //! - Isolated per-user tenant execution backed by `users` status enforcement.
 
@@ -741,6 +741,23 @@ impl AuthStore {
         redirect_uri: &str,
         code_verifier: Option<&str>,
     ) -> Result<IssuedOAuthTokenResponse, OAuthTokenError> {
+        self.consume_mcp_oauth_code_with_resource(
+            raw_code,
+            client_id,
+            redirect_uri,
+            code_verifier,
+            None,
+        )
+    }
+
+    pub fn consume_mcp_oauth_code_with_resource(
+        &self,
+        raw_code: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        code_verifier: Option<&str>,
+        requested_resource: Option<&str>,
+    ) -> Result<IssuedOAuthTokenResponse, OAuthTokenError> {
         let code_hash = sha256_hex(raw_code.trim());
         let now = Utc::now().timestamp();
 
@@ -759,11 +776,12 @@ impl AuthStore {
             String,
             Option<String>,
             Option<String>,
+            Option<String>,
             i64,
             Option<i64>,
         )> = tx
             .query_row(
-                "SELECT client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, expires_at, consumed_at
+                "SELECT client_id, user_id, redirect_uri, scope, code_challenge, code_challenge_method, resource, expires_at, consumed_at
                  FROM mcp_oauth_codes
                  WHERE code_hash = ?1",
                 params![code_hash],
@@ -777,6 +795,7 @@ impl AuthStore {
                         r.get(5)?,
                         r.get(6)?,
                         r.get(7)?,
+                        r.get(8)?,
                     ))
                 },
             )
@@ -790,6 +809,7 @@ impl AuthStore {
             scope,
             code_challenge,
             _challenge_method,
+            stored_resource,
             expires_at,
             consumed_at,
         )) = code_row
@@ -801,6 +821,13 @@ impl AuthStore {
             || expires_at <= now
             || stored_cid != client_id
             || stored_redirect != redirect_uri
+        {
+            return Err(OAuthTokenError::InvalidGrant);
+        }
+        if let Some(bound_res) = stored_resource.as_deref()
+            && requested_resource.is_none_or(|req_res| {
+                bound_res.trim_end_matches('/') != req_res.trim().trim_end_matches('/')
+            })
         {
             return Err(OAuthTokenError::InvalidGrant);
         }
@@ -1306,7 +1333,13 @@ mod tests {
         );
 
         let issued = store
-            .consume_mcp_oauth_code(&code, &reg.client_id, &reg.redirect_uris[0], Some(verifier))
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                Some("https://mail.example.test/mcp"),
+            )
             .unwrap();
         assert!(
             issued

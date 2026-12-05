@@ -393,9 +393,11 @@ fn validate_authorize_request(
             ));
         }
         (None, None) => {
-            if client.is_public() {
+            let dcr_client =
+                client.registration_source == "dcr" && client.client_secret_hash.is_none();
+            if client.is_public() || dcr_client {
                 return Err(AuthError::Validation(
-                    "Public OAuth clients must provide PKCE S256 code_challenge".to_owned(),
+                    "Public and dynamically registered OAuth clients must provide PKCE S256 code_challenge".to_owned(),
                 ));
             }
             (None, None)
@@ -406,12 +408,18 @@ fn validate_authorize_request(
         .resource
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    if let Some(res) = resource.as_deref()
-        && (res.len() > 512 || res.chars().any(char::is_control))
-    {
-        return Err(AuthError::Validation(
-            "Invalid resource parameter".to_owned(),
-        ));
+    if let Some(res) = resource.as_deref() {
+        let trimmed_res = res.trim_end_matches('/');
+        let expected_origin = state.config.public_origin.trim_end_matches('/');
+        let expected_mcp = format!("{expected_origin}/mcp");
+        if res.len() > 512
+            || res.chars().any(char::is_control)
+            || (trimmed_res != expected_origin && trimmed_res != expected_mcp)
+        {
+            return Err(AuthError::Validation(
+                "Invalid or unsupported resource indicator".to_owned(),
+            ));
+        }
     }
 
     Ok(ValidatedAuthorize {
@@ -791,16 +799,30 @@ pub async fn handle_token(
             let code = form.get("code").map(String::as_str).unwrap_or("").trim();
             let redirect_uri = form.get("redirect_uri").map(String::as_str).unwrap_or("");
             let code_verifier = form.get("code_verifier").map(String::as_str);
-            if code.is_empty() || redirect_uri.is_empty() {
+            let resource = form
+                .get("resource")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            let expected_origin = state.config.public_origin.trim_end_matches('/');
+            let expected_mcp = format!("{expected_origin}/mcp");
+            if let Some(res) = resource
+                && res.trim_end_matches('/') != expected_origin
+                && res.trim_end_matches('/') != expected_mcp
+            {
+                Err(OAuthTokenError::InvalidRequest(
+                    "Unsupported resource indicator".to_owned(),
+                ))
+            } else if code.is_empty() || redirect_uri.is_empty() {
                 Err(OAuthTokenError::InvalidRequest(
                     "code and redirect_uri are required".to_owned(),
                 ))
             } else {
-                state.auth.consume_mcp_oauth_code(
+                state.auth.consume_mcp_oauth_code_with_resource(
                     code,
                     &client.client_id,
                     redirect_uri,
                     code_verifier,
+                    resource,
                 )
             }
         }
@@ -1318,6 +1340,183 @@ mod tests {
 
         let revoked_mcp = app.clone().oneshot(mcp_init(&access_2)).await.unwrap();
         assert_eq!(revoked_mcp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn public_oauth_clients_require_s256_pkce_and_resource_binding() {
+        let dir = TempDir::new().unwrap();
+        let state = builtin_state(dir.path());
+        let (_uid, session) = create_session_for(&state, "pkce-sub", "pkce@example.test").await;
+        let app = api::router(Arc::clone(&state));
+        let redirect_uri = "https://oauth-redirect.googleusercontent.com/r/pkce-test";
+
+        let reg_resp = app
+            .clone()
+            .oneshot(json_req(
+                Method::POST,
+                "/api/v1/mcp/oauth/register",
+                None,
+                Some(json!({
+                    "client_name": "PKCE Test",
+                    "redirect_uris": [redirect_uri],
+                    "token_endpoint_auth_method": "none"
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(reg_resp.status(), StatusCode::CREATED);
+        let client_id = body_json(reg_resp).await["client_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let missing_pkce = app
+            .clone()
+            .oneshot(json_req(
+                Method::GET,
+                &format!(
+                    "/api/v1/mcp/oauth/authorize-context?client_id={}&redirect_uri={}&response_type=code",
+                    url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
+                    url::form_urlencoded::byte_serialize(redirect_uri.as_bytes())
+                        .collect::<String>(),
+                ),
+                Some(&session),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing_pkce.status(), StatusCode::BAD_REQUEST);
+
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let resource = format!("{PUBLIC_ORIGIN}/mcp");
+        let mut qs = url::form_urlencoded::Serializer::new(String::new());
+        qs.append_pair("client_id", &client_id);
+        qs.append_pair("redirect_uri", redirect_uri);
+        qs.append_pair("response_type", "code");
+        qs.append_pair("scope", "mcp:tools");
+        qs.append_pair("code_challenge", &challenge);
+        qs.append_pair("code_challenge_method", "S256");
+        qs.append_pair("resource", &resource);
+        assert_eq!(
+            app.clone()
+                .oneshot(json_req(
+                    Method::GET,
+                    &format!("/api/v1/mcp/oauth/authorize-context?{}", qs.finish()),
+                    Some(&session),
+                    None,
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        let wrong_resource = app
+            .clone()
+            .oneshot(json_req(
+                Method::GET,
+                &format!(
+                    "/api/v1/mcp/oauth/authorize-context?client_id={}&redirect_uri={}&response_type=code&code_challenge={}&code_challenge_method=S256&resource={}",
+                    url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>(),
+                    url::form_urlencoded::byte_serialize(redirect_uri.as_bytes())
+                        .collect::<String>(),
+                    challenge,
+                    url::form_urlencoded::byte_serialize(b"https://other.example/mcp")
+                        .collect::<String>(),
+                ),
+                Some(&session),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong_resource.status(), StatusCode::BAD_REQUEST);
+
+        let decision = app
+            .clone()
+            .oneshot(json_req(
+                Method::POST,
+                "/api/v1/mcp/oauth/authorize-decision",
+                Some(&session),
+                Some(json!({
+                    "approve": true,
+                    "enableMcp": true,
+                    "clientId": client_id,
+                    "redirectUri": redirect_uri,
+                    "responseType": "code",
+                    "scope": "mcp:tools",
+                    "codeChallenge": challenge,
+                    "codeChallengeMethod": "S256",
+                    "resource": resource
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(decision.status(), StatusCode::OK);
+        let redirect_to = body_json(decision).await["data"]["redirectTo"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let code = Url::parse(&redirect_to)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .unwrap()
+            .1
+            .into_owned();
+
+        let missing_resource = app
+            .clone()
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                None,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client_id),
+                    ("redirect_uri", redirect_uri),
+                    ("code_verifier", verifier),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(missing_resource.status(), StatusCode::BAD_REQUEST);
+
+        let mismatched_resource = app
+            .clone()
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                None,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client_id),
+                    ("redirect_uri", redirect_uri),
+                    ("code_verifier", verifier),
+                    ("resource", "https://other.example/mcp"),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(mismatched_resource.status(), StatusCode::BAD_REQUEST);
+
+        let exchanged = app
+            .clone()
+            .oneshot(form_req(
+                "/api/v1/mcp/oauth/token",
+                None,
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client_id),
+                    ("redirect_uri", redirect_uri),
+                    ("code_verifier", verifier),
+                    ("resource", &resource),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(exchanged.status(), StatusCode::OK);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
