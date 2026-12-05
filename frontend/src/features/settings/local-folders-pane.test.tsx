@@ -68,6 +68,15 @@ describe('local folders settings', () => {
     await waitFor(() => expect(client.deleteLocalFolder).toHaveBeenCalledWith('local-1'))
   })
 
+  it('imports and exports through the host dialogs', async () => {
+    const { client } = setup([trash, archive])
+    client.importLocalMessages.mockResolvedValue({ batchId: 'batch', folderId: 'local-1', imported: 2, duplicates: 0, failed: 0 })
+    await userEvent.click(await screen.findByRole('button', { name: '导入到「资料」' }))
+    await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1'))
+    await userEvent.click(screen.getByRole('button', { name: '导出「资料」' }))
+    await waitFor(() => expect(client.exportLocalFolder).toHaveBeenCalledWith('local-1'))
+  })
+
   it('leaves the structural Trash alone', async () => {
     setup([trash, archive])
     const row = (await screen.findByText('已删除')).closest('li') as HTMLElement

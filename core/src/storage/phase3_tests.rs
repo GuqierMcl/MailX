@@ -6,7 +6,10 @@ use uuid::Uuid;
 use super::Storage;
 use crate::accounts::types::{AccountAuthenticationSummary, MailConnection};
 use crate::error::ErrorCode;
+use crate::mail::render::render;
 use crate::mail::{FolderOrigin, FolderRole};
+use crate::storage::import_export::LocalImportOutcome;
+use crate::sync::headers::parse_file_header;
 
 #[test]
 fn local_container_is_created_on_demand_without_credentials_or_server_rows() {
@@ -550,6 +553,136 @@ fn saving_to_a_local_folder_copies_the_whole_message_without_touching_the_origin
             .unwrap_err()
             .code,
         ErrorCode::Unsupported
+    );
+}
+
+#[test]
+fn importing_an_eml_stores_the_whole_mime_and_undo_removes_it() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    let folder = storage.create_local_folder("Imported", None).unwrap();
+    let raw = b"From: Alice <alice@example.test>\r\nTo: bob@example.test\r\nSubject: Hello\r\nDate: Wed, 01 Oct 2025 10:00:00 +0000\r\nMessage-ID: <x@example.test>\r\nContent-Type: multipart/mixed; boundary=\"BB\"\r\n\r\n--BB\r\nContent-Type: text/plain\r\n\r\nbody\r\n--BB\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n\r\nPDF\r\n--BB--\r\n";
+    let (batch, _account_id, _source_id) = storage.start_local_import(&folder.id).unwrap();
+    let message_id = Uuid::new_v4().to_string();
+    let rendered = render(raw, &message_id).unwrap();
+    let record = parse_file_header(raw, chrono::Utc::now());
+    let blob = storage.put_blob(raw).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch, &folder.id, &blob, &message_id, &record, &rendered)
+            .unwrap(),
+        LocalImportOutcome::Imported
+    );
+    storage.finish_local_import(&batch, 1, 1, 0, 0).unwrap();
+
+    let (subject, from, link, retention, batch_id, body_state): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = storage
+        .db
+        .query_row(
+            "SELECT subject, from_address, sync_link_state, body_retention,
+                    import_batch_id, body_state
+             FROM messages WHERE id = ?1",
+            [&message_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(subject, "Hello");
+    assert_eq!(from, "alice@example.test");
+    assert_eq!(link, "local_only");
+    assert_eq!(retention, "authoritative");
+    assert_eq!(batch_id, batch);
+    assert_eq!(body_state, "ready");
+
+    let parts: u32 = storage
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM message_parts WHERE message_id = ?1",
+            [&message_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(parts, 1, "the attachment is part of the stored message");
+    let indexed: bool = storage
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM search_docs WHERE email_id = ?1)",
+            [&message_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(indexed);
+
+    let exported = storage.export_message_blob(&message_id).unwrap();
+    assert_eq!(exported.sha256, blob.sha256);
+    assert_eq!(storage.read_blob(&exported).unwrap(), raw);
+    let rows = storage.export_local_folder_rows(&folder.id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].blob.sha256, blob.sha256);
+
+    // Importing the same bytes again is a duplicate, never a second row.
+    let second_id = Uuid::new_v4().to_string();
+    let second = render(raw, &second_id).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(
+                &batch,
+                &folder.id,
+                &blob,
+                &second_id,
+                &parse_file_header(raw, chrono::Utc::now()),
+                &second,
+            )
+            .unwrap(),
+        LocalImportOutcome::Duplicate
+    );
+    let total: u32 = storage
+        .db
+        .query_row(
+            "SELECT total_count FROM folders WHERE id = ?1",
+            [&folder.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 1);
+
+    assert_eq!(storage.undo_import_batch(&batch).unwrap(), 1);
+    let remaining: u32 = storage
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE folder_id = ?1",
+            [&folder.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let retired: bool = storage
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256 = ?1)",
+            [&blob.sha256],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(retired, "the blob is retired when nothing else uses it");
+    assert_eq!(
+        storage.undo_import_batch(&batch).unwrap_err().code,
+        ErrorCode::Validation,
+        "a batch cannot be undone twice"
     );
 }
 

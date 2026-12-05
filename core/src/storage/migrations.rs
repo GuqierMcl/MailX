@@ -366,6 +366,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0054_local_first_ownership.sql"),
     },
+    Migration {
+        version: 55,
+        description: "local import batches and their messages",
+        required_tables: &["import_batches", "messages"],
+        sql: include_str!("migrations/0055_import_batches.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -955,7 +961,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 54);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 55);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1871,7 +1877,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            54
+            55
         );
     }
 
@@ -2047,7 +2053,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        // Second consecutive open/apply check (`verify_required_tables` on all 54 migrations).
+        // Second consecutive open/apply check (`verify_required_tables` on all 55 migrations).
         apply(&mut db, MIGRATIONS).unwrap();
 
         let protocol_kind: String = db

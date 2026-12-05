@@ -169,6 +169,7 @@ fn main() {
         EmailDeletion,
         LocalFolderDeletion,
         LocalFolderSave,
+        LocalImportReport,
         MessagesMoved,
         EmailMove,
         ArchiveScope,

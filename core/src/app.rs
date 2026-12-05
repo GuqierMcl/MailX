@@ -52,6 +52,7 @@ mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
+mod local_files;
 mod oauth;
 mod organize;
 mod overview;

@@ -3,9 +3,10 @@ use mailx_core::{
     ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
     CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
     DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, LocalFolderDeletion, LocalFolderSave, MailOverview,
-    MailOverviewQuery, RemoveAccountRequest, SettingsPatch, SettingsSnapshot, SystemFont,
-    UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
+    EwsSettingsDiscovery, Folder, LocalFolderDeletion, LocalFolderSave, LocalImportReport,
+    MailOverview, MailOverviewQuery, RemoveAccountRequest, SettingsPatch, SettingsSnapshot,
+    SystemFont, UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection,
+    VerifyDraftConnection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
@@ -624,6 +625,178 @@ pub(crate) async fn emails_save_to_local(
         },
         Err(error) => Err(error),
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalFolderArgs {
+    folder_id: String,
+}
+
+/// Picks `.eml` / mbox files in the native dialog and imports them into a local
+/// folder. The request names the folder only; no path crosses the IPC boundary.
+#[tauri::command]
+pub(crate) async fn local_import(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<LocalImportReport>>, ()> {
+    use tauri_plugin_dialog::DialogExt;
+    let args =
+        authorize(&window, "local_import").and_then(|_| parse::<LocalFolderArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
+            .pick_files(move |paths| {
+                let _ = reply.send(paths);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let paths: Vec<std::path::PathBuf> = picked
+            .into_iter()
+            .filter_map(|path| path.into_path().ok())
+            .collect();
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        state
+            .run(move |core| core.import_local_messages(&args.folder_id, &paths))
+            .await
+            .map(Some)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BatchIdArgs {
+    batch_id: String,
+}
+
+#[tauri::command]
+pub(crate) async fn local_import_undo(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<u32>, ()> {
+    let args =
+        authorize(&window, "local_import_undo").and_then(|_| parse::<BatchIdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.undo_local_import(&args.batch_id))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+fn save_dialog_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "mail.eml".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Saves one message's exact stored MIME as `.eml`.
+#[tauri::command]
+pub(crate) async fn local_export_message(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_message")
+        .and_then(|_| parse::<EmailGetArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (name, bytes) = match state.core() {
+            Ok(core) => core.export_local_message(&args.email_id)?,
+            Err(error) => return Err(error),
+        };
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(save_dialog_name(&name))
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Saves every complete message of a local folder as one mboxrd file.
+#[tauri::command]
+pub(crate) async fn local_export_folder(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_folder")
+        .and_then(|_| parse::<LocalFolderArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let (name, bytes) = match state.core() {
+            Ok(core) => core.export_local_folder(&args.folder_id)?,
+            Err(error) => return Err(error),
+        };
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(save_dialog_name(&name))
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(SaveOutcome::Cancelled);
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[tauri::command]

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Folder01Icon, FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
+import { File01Icon, Folder01Icon, FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { t } from '@/i18n'
@@ -15,7 +15,8 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
   useTranslation()
   const canMove = Boolean(moving?.onMove && summary && !summary.localOnly)
   const canSave = Boolean(summary && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
-  if (!canMove && !canSave) return null
+  const canExport = Boolean(summary && moving?.onExportLocal && moving.canExportLocal?.(summary))
+  if (!canMove && !canSave && !canExport) return null
   const toInbox = summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary)
   return (
     <>
@@ -36,6 +37,11 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
       {canSave && (
         <IconButton label={t('mail:saveToLocal')} onClick={() => summary && moving?.onSaveToLocal?.(summary)}>
           <HugeiconsIcon icon={Folder01Icon} />
+        </IconButton>
+      )}
+      {canExport && (
+        <IconButton label={t('mail:exportEml')} onClick={() => summary && moving?.onExportLocal?.(summary)}>
+          <HugeiconsIcon icon={File01Icon} />
         </IconButton>
       )}
     </>

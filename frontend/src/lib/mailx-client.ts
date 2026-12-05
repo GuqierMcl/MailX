@@ -96,6 +96,7 @@ import type {
   Folder,
   LocalFolderDeletion,
   LocalFolderSave,
+  LocalImportReport,
   SettingsSnapshot,
   SettingsPatch,
   SystemFont,
@@ -147,6 +148,9 @@ export interface NativeCalendarCapabilities {
 }
 
 export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'unsupported'
+
+/** The host's native save dialog for an exported file. */
+export type LocalSaveOutcome = 'saved' | 'cancelled'
 
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
@@ -235,6 +239,17 @@ export interface MailxClient {
    * (five-second undo); `deletion` carries the batch to undo.
    */
   saveEmailsToLocal(emailIds: string[], targetFolderId: string, deleteOriginal: boolean): Promise<LocalFolderSave>
+  /**
+   * Opens the host's file picker and imports `.eml` / mbox files into a local
+   * folder. `null` means the picker was cancelled; the batch can be undone.
+   */
+  importLocalMessages(folderId: string): Promise<LocalImportReport | null>
+  /** Removes every message an import batch created. */
+  undoLocalImport(batchId: string): Promise<number>
+  /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
+  exportLocalMessage(emailId: string): Promise<LocalSaveOutcome>
+  /** Saves a local folder as one mboxrd file through the host dialog. */
+  exportLocalFolder(folderId: string): Promise<LocalSaveOutcome>
   listSyncStates(): Promise<AccountSyncState[]>
   /**
    * Changes read / starred in the local copy at once; writing it to the server
@@ -808,6 +823,10 @@ export function createDesktopClient(): MailxClient {
     renameLocalFolder: (folderId, name) => call<Folder>('folders_rename_local', { folderId, name }),
     deleteLocalFolder: (folderId) => call<LocalFolderDeletion>('folders_delete_local', { folderId }),
     saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) => call<LocalFolderSave>('emails_save_to_local', { emailIds, targetFolderId, deleteOriginal }),
+    importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
+    undoLocalImport: (batchId) => call<number>('local_import_undo', { batchId }),
+    exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
+    exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     listSyncStates: () => call<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => call('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack(listener) {

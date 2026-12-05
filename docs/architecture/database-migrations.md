@@ -199,6 +199,10 @@ frontend/src/features/startup/
 
 该迁移只加列、加表与加索引，已有账号、邮件与缓存保持原义；旧版应用按 `user_version` 前向迁移规则拒绝打开更高版本数据库。
 
+### 本地导入批次
+
+`0055_import_batches.sql` 新增 `import_batches(id, account_id, folder_id, created_at, finished_at, undone_at, total_count, imported_count, duplicate_count, failed_count)`，并为 `messages` 增加可空的 `import_batch_id`（`REFERENCES import_batches ON DELETE SET NULL`，删除批次历史不会删除邮件），建立 `messages(import_batch_id)` 部分索引。`.eml` / mbox 导入在同一本机容器内按 `raw_sha256` 去重；撤销批次删除该批次创建的全部邮件，并把不再被任何消息引用的正文哈希写入 `blob_retirements`，由启动清理统一回收。该迁移只加表与可空列，旧版应用按前向规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -200,6 +200,8 @@
   "localFolderSystem": "系统文件夹",
   "localFolderRenameLabel": "重命名「{{name}}」",
   "localFolderDeleteLabel": "删除「{{name}}」",
+  "localFolderImportLabel": "导入到「{{name}}」",
+  "localFolderExportLabel": "导出「{{name}}」",
   "verificationCodes": "验证码",
   "autoCopyVerificationCodes": "收到验证码后自动复制",
   "autoCopyVerificationCodesHint": "MailX 运行时自动复制新邮件中识别到的唯一验证码，覆盖当前剪贴板。独立于通知设置，不标为已读，也不删除邮件。已关联的跨设备剪贴板可继续同步，实际可用性取决于输入法和设备设置。",

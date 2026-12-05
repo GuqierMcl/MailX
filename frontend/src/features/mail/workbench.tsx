@@ -692,6 +692,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
   const saveLocal = useSaveToLocal(client)
+  // Export needs the complete original; the marker already says when it is on disk.
+  const exportLocal = useCallback(async (emailId: string) => {
+    try {
+      if (await client.exportLocalMessage(emailId) === 'saved') toast.success(t('mail:exported'))
+    } catch (error) {
+      toast.error(t('mail:exportFailed'), { description: errorText(error) })
+    }
+  }, [client])
   // Mail already in the local container moves between its folders; copying it
   // there would only make a duplicate.
   const canSaveToLocal = useCallback((email: Pick<EmailSummary, 'accountId'>) => {
@@ -716,7 +724,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       && Boolean(inboxOf(folders, email.accountId)),
     onSaveToLocal: (email) => saveLocal.choose([email.id]),
     canSaveToLocal,
-  }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal])
+    onExportLocal: (email) => void exportLocal(email.id),
+    canExportLocal: (email) => email.offlineState === 'offlineReady',
+  }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
     setOpened((current) => current?.id === email.id ? null : current)

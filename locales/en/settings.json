@@ -200,6 +200,8 @@
   "localFolderSystem": "System folder",
   "localFolderRenameLabel": "Rename “{{name}}”",
   "localFolderDeleteLabel": "Delete “{{name}}”",
+  "localFolderImportLabel": "Import into “{{name}}”",
+  "localFolderExportLabel": "Export “{{name}}”",
   "verificationCodes": "Verification codes",
   "autoCopyVerificationCodes": "Automatically copy incoming verification codes",
   "autoCopyVerificationCodesHint": "While MailX is running, copy the unique code recognized in a new email, replacing your current clipboard. Works independently of notifications and never marks mail as read or deletes it. Linked clipboard apps can sync the text; availability depends on your keyboard and device settings.",

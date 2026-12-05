@@ -1019,6 +1019,8 @@ copiedIds: Array<string>,
  */
 deletion: EmailDeletion | null, };
 
+export type LocalImportReport = { batchId: string, folderId: string, imported: number, duplicates: number, failed: number, };
+
 export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
 
 export type EmailMove = { batchId: string,

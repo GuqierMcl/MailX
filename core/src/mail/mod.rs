@@ -9,6 +9,7 @@ pub mod action_items;
 pub mod calendar;
 pub(crate) mod compatibility;
 pub mod filename;
+pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
 pub mod verification_code;
@@ -60,6 +61,20 @@ pub struct LocalFolderSave {
     pub copied_ids: Vec<String>,
     /// The scheduled deletion of the originals, when the user asked for it.
     pub deletion: Option<EmailDeletion>,
+}
+
+/// What an `.eml` / mbox import did. The batch can be undone as a whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportReport {
+    pub batch_id: String,
+    pub folder_id: String,
+    #[ts(type = "number")]
+    pub imported: u32,
+    #[ts(type = "number")]
+    pub duplicates: u32,
+    #[ts(type = "number")]
+    pub failed: u32,
 }
 
 /// What deleting a local folder left behind: its mail is recoverable from the

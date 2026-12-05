@@ -96,6 +96,19 @@ pub(crate) fn parse_header(
     }
 }
 
+/// Metadata of a message file imported from disk: its own headers are the only
+/// source, and there is no server flag or internal date to consult.
+pub(crate) fn parse_file_header(raw: &[u8], imported_at: DateTime<Utc>) -> MessageRecord {
+    let remote = RemoteHeader {
+        uid: 0,
+        flags: Vec::new(),
+        internal_date: None,
+        size: u32::try_from(raw.len()).ok(),
+        header: raw.to_vec(),
+    };
+    parse_header(&remote, imported_at, crate::providers::for_imap_host(""))
+}
+
 /// Message identifiers of a threading header: brackets removed, empty values
 /// and values over the 998-byte line limit skipped. Anything else that does not
 /// parse yields nothing rather than failing the message.

@@ -1064,6 +1064,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       void deleteOriginal
       return { copiedIds, deletion: null }
     },
+    // Native file dialogs and the local filesystem belong to the desktop host.
+    async importLocalMessages() { return null },
+    async undoLocalImport() { return 0 },
+    async exportLocalMessage() { return 'cancelled' as const },
+    async exportLocalFolder() { return 'cancelled' as const },
     listSyncStates: async () =>
       accounts.map((account) => ({
         accountId: account.id, mailboxSourceId: account.mailboxSourceId, generation: 1, sequence: 1, folderRevision: 1,

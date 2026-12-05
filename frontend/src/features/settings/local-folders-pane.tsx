@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Delete02Icon, Edit02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Delete02Icon, Edit02Icon, FolderExportIcon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
+import { toast } from '@/components/ui/toast'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -41,6 +42,7 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
   const [renaming, setRenaming] = useState<Folder | null>(null)
   const [removing, setRemoving] = useState<Folder | null>(null)
   const [busy, setBusy] = useState(false)
+  const [busyFolder, setBusyFolder] = useState<string | null>(null)
   const [problem, setProblem] = useState<unknown>(null)
   const tree = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client) })
   const refresh = () => queryClient.invalidateQueries({ queryKey: mailKeys.all })
@@ -86,6 +88,47 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
     }
   }
 
+  const undoImport = async (batchId: string) => {
+    try {
+      await client.undoLocalImport(batchId)
+      await refresh()
+    } catch (cause) {
+      toast.error(t('mail:undoImportFailed'), { description: errorText(cause) })
+    }
+  }
+
+  const importInto = async (folder: Folder) => {
+    setProblem(null)
+    setBusyFolder(folder.id)
+    try {
+      const report = await client.importLocalMessages(folder.id)
+      if (!report) return
+      await refresh()
+      const title = report.failed > 0
+        ? t('mail:importPartial', { count: report.imported, failed: report.failed })
+        : report.imported > 0 ? t('mail:imported', { count: report.imported }) : t('mail:importNothing')
+      toast.success(title, report.imported > 0 ? {
+        action: { label: t('mail:undo'), onClick: () => void undoImport(report.batchId) },
+      } : undefined)
+    } catch (cause) {
+      setProblem(cause)
+    } finally {
+      setBusyFolder(null)
+    }
+  }
+
+  const exportFolder = async (folder: Folder) => {
+    setProblem(null)
+    setBusyFolder(folder.id)
+    try {
+      if (await client.exportLocalFolder(folder.id) === 'saved') toast.success(t('mail:exported'))
+    } catch (cause) {
+      setProblem(cause)
+    } finally {
+      setBusyFolder(null)
+    }
+  }
+
   return (
     <SettingsPage>
       <SettingsGroup title={t('settings:localFoldersList')} description={t('settings:localFoldersDescription')}>
@@ -109,6 +152,22 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
                     <span className="text-xs text-muted-foreground">{t('settings:localFolderSystem')}</span>
                   ) : (
                     <>
+                      <Button
+                        variant="ghost" size="icon-sm"
+                        aria-label={t('settings:localFolderImportLabel', { name: folderLabel(folder) })}
+                        disabled={busyFolder === folder.id}
+                        onClick={() => void importInto(folder)}
+                      >
+                        <HugeiconsIcon icon={MailUpload01Icon} strokeWidth={2} />
+                      </Button>
+                      <Button
+                        variant="ghost" size="icon-sm"
+                        aria-label={t('settings:localFolderExportLabel', { name: folderLabel(folder) })}
+                        disabled={busyFolder === folder.id}
+                        onClick={() => void exportFolder(folder)}
+                      >
+                        <HugeiconsIcon icon={FolderExportIcon} strokeWidth={2} />
+                      </Button>
                       <Button
                         variant="ghost" size="icon-sm"
                         aria-label={t('settings:localFolderRenameLabel', { name: folderLabel(folder) })}
