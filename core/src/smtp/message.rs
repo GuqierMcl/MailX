@@ -13,7 +13,7 @@
 
 use std::str::FromStr;
 
-use chrono::{DateTime, FixedOffset, Local, Offset, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use lettre::address::Envelope;
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::message::{Mailbox, MultiPart, SinglePart};
@@ -103,10 +103,68 @@ pub(crate) fn new_content_id(sender_address: &str) -> Result<String, AppError> {
     Ok(format!("{}@{}", Uuid::new_v4().simple(), address.domain()))
 }
 
+/// Converts a UTC timestamp into the machine's local offset at that instant for the `Date` header.
+pub(crate) fn local_at(utc: DateTime<Utc>) -> DateTime<FixedOffset> {
+    utc.with_timezone(&Local).fixed_offset()
+}
+
 /// The current time in the machine's local offset, for the `Date` header.
+#[cfg(test)]
 pub(crate) fn local_now() -> DateTime<FixedOffset> {
-    let offset = Local::now().offset().fix();
-    Utc::now().with_timezone(&offset)
+    local_at(Utc::now())
+}
+
+/// Replaces the top-level `Date` header in a built MIME message while leaving
+/// every other header and the entire body untouched.
+pub(crate) fn replace_date_header(mime: &[u8], date: DateTime<FixedOffset>) -> Vec<u8> {
+    let (header_end, line_ending): (usize, &[u8]) =
+        if let Some(pos) = mime.windows(4).position(|window| window == b"\r\n\r\n") {
+            (pos + 2, b"\r\n")
+        } else if let Some(pos) = mime.windows(2).position(|window| window == b"\n\n") {
+            (pos + 1, b"\n")
+        } else {
+            return mime.to_vec();
+        };
+    let headers = &mime[..header_end];
+    let rest = &mime[header_end..];
+    let replacement = format!("Date: {}", date.to_rfc2822());
+    let mut out = Vec::with_capacity(mime.len() + 64);
+    let mut index = 0;
+    let mut replaced = false;
+    while index < headers.len() {
+        let end = headers[index..]
+            .windows(line_ending.len())
+            .position(|window| window == line_ending)
+            .map(|offset| index + offset + line_ending.len())
+            .unwrap_or(headers.len());
+        let line = &headers[index..end];
+        let is_date = line.len() >= 5 && line[..5].eq_ignore_ascii_case(b"date:");
+        if is_date {
+            if !replaced {
+                out.extend_from_slice(replacement.as_bytes());
+                out.extend_from_slice(line_ending);
+                replaced = true;
+            }
+            index = end;
+            // Skip any folded continuation lines belonging to the replaced Date header.
+            while index < headers.len() && matches!(headers[index], b' ' | b'\t') {
+                index = headers[index..]
+                    .windows(line_ending.len())
+                    .position(|window| window == line_ending)
+                    .map(|offset| index + offset + line_ending.len())
+                    .unwrap_or(headers.len());
+            }
+        } else {
+            out.extend_from_slice(line);
+            index = end;
+        }
+    }
+    if !replaced {
+        out.extend_from_slice(replacement.as_bytes());
+        out.extend_from_slice(line_ending);
+    }
+    out.extend_from_slice(rest);
+    out
 }
 
 fn plain(value: &str) -> bool {
@@ -792,5 +850,39 @@ mod tests {
         // An unreferenced inline image is not sent, so nothing becomes `related`.
         let unreferenced = build_with(&draft(), &[], &[image(A, "a.png")]);
         assert_eq!(outline(&unreferenced), outline(&plain));
+    }
+
+    #[test]
+    fn replace_date_header_updates_only_the_date_and_keeps_body_intact() {
+        let mut message = draft();
+        message.subject = "周报 Scheduled".into();
+        let files = [AttachmentData {
+            file_name: "报告.pdf".into(),
+            media_type: "application/pdf".into(),
+            bytes: b"%PDF-1.4\nDate: fake-body-line\r\n".to_vec(),
+        }];
+        let offset = FixedOffset::east_opt(8 * 3600).unwrap();
+        let original = offset.with_ymd_and_hms(2026, 12, 10, 9, 0, 0).unwrap();
+        let updated = offset.with_ymd_and_hms(2026, 12, 6, 15, 30, 0).unwrap();
+        let built = build(&OutgoingMessage {
+            sender_address: "me@example.com",
+            sender_name: Some("Me"),
+            reply_to: None,
+            draft: &message,
+            message_id: "<sched-1@example.com>",
+            date: original,
+            attachments: &files,
+            inline_images: &[],
+        })
+        .unwrap();
+
+        let rewritten = replace_date_header(&built.mime, updated);
+        let parsed = MessageParser::default().parse(&rewritten).unwrap();
+        assert_eq!(parsed.message_id(), Some("sched-1@example.com"));
+        assert_eq!(parsed.subject(), Some("周报 Scheduled"));
+        assert_eq!(parsed.date().unwrap().to_timestamp(), updated.timestamp());
+        let part = parsed.attachments().next().unwrap();
+        assert_eq!(part.attachment_name(), Some("报告.pdf"));
+        assert_eq!(part.contents(), b"%PDF-1.4\nDate: fake-body-line\r\n");
     }
 }

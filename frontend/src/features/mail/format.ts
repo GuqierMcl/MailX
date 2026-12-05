@@ -100,6 +100,22 @@ export function formatFullTime(value: string) {
   })
 }
 
+/** Compact label for a future scheduled send time ("今天 18:00", "明天 09:00", "12月10日 09:00"). */
+export function formatScheduledTime(value: string | Date, now = new Date()) {
+  const date = typeof value === 'string' ? new Date(value) : value
+  if (Number.isNaN(date.getTime())) return ''
+  const locale = activeLocale()
+  const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  if (sameDay(date, now)) return t('composer:schedule.todayAt', { time })
+  const tomorrow = new Date(now)
+  tomorrow.setDate(now.getDate() + 1)
+  if (sameDay(date, tomorrow)) return t('composer:schedule.tomorrowAt', { time })
+  const day = date.getFullYear() === now.getFullYear()
+    ? date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+    : date.toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+  return `${day} ${time}`
+}
+
 export function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`

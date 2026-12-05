@@ -566,6 +566,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     changed,
     restoreBaseline,
     markLocked: () => setLocked(true),
+    isLocked: () => lockedRef.current,
     revision: () => revision.current,
     isEmpty: () => (latest.current ? fieldsAreBlank(latest.current, stamp.current, kindRef.current, templateFileCount.current) && attachmentCount.current === 0 : false),
     latest: () => latest.current,

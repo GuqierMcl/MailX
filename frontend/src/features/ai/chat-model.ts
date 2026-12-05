@@ -106,7 +106,7 @@ export function turnFragments(turn: ChatTurn): Fragment[] {
   const callOrder = (callId: string) => 2 * (index.get(callId) ?? turn.tools.length) + 1
   const parts: Part[] = [
     ...(turn.reasoning ?? []).map((thought): Part => ({ at: thought.at, order: 2 * thought.toolsBefore, kind: 'thought', thought })),
-    ...turn.tools.filter((tool) => !confirmed.has(tool.callId)).map((tool): Part => ({ at: tool.at, order: callOrder(tool.callId), kind: 'tool', tool })),
+    ...turn.tools.filter((tool) => !confirmed.has(tool.callId) || tool.status === 'failed').map((tool): Part => ({ at: tool.at, order: callOrder(tool.callId), kind: 'tool', tool })),
     ...turn.confirms.map((confirm): Part => ({ at: confirm.at, order: callOrder(confirm.callId), kind: 'confirm', confirm })),
     ...outcomes.map((outcome): Part => ({ at: outcome.at, order: callOrder(outcome.callId), kind: 'outcome', outcome })),
   ].sort((a, b) => a.at - b.at || a.order - b.order)

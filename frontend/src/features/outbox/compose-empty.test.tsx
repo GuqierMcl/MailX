@@ -64,6 +64,7 @@ describe('compose lists follow list density', () => {
     recipientCount: 1,
     state: 'queued',
     notBefore: '2026-12-01T08:00:00Z',
+    scheduledAt: null,
     dataStartedAt: null,
     attempts: 0,
     nextAttemptAt: null,

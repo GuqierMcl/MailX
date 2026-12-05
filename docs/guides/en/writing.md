@@ -1,6 +1,6 @@
 ---
 title: Writing and sending
-description: Compose messages, manage drafts and attachments, set up undo send, and check the outbox.
+description: Compose messages, manage drafts and attachments, schedule sends, set up undo send, and check the outbox.
 ---
 
 Click **Compose** at the top of the sidebar — or click Reply, Reply all or Forward on a message — to start writing.
@@ -37,9 +37,21 @@ MailX adds two safeguards against sending by mistake:
 Undo only works while a message is still waiting in the local queue. Once your mail server accepts the message, it cannot be recalled.
 :::
 
+## Scheduling a send
+
+To have a message go out at a later time, click the clock button to the right of **Signature** in the bar at the bottom of the composer:
+
+- Choose a quick preset (such as later today, tomorrow morning, tomorrow afternoon, or next Monday morning), or pick a custom date and time up to a year ahead.
+- Once a time is chosen, the button on the right changes to **Schedule send**. Confirm on the second click to place the message in **Outbox** until it is due.
+- **Outbox** stays visible while scheduled messages are waiting. Open any scheduled message there to preview its content and attachments, or choose **Edit**, **Cancel schedule** (moving it back to Drafts), **Send now**, or **Delete**.
+
+:::note
+Scheduled sends run locally in MailX. Keep MailX running (or minimized to the background) so messages go out on time; if MailX is closed at the scheduled time, they are sent the next time you open the app.
+:::
+
 ## Outbox and Sent
 
-- **Outbox**: shows messages that are queued, failed or have an uncertain outcome.
+- **Outbox**: shows messages that are queued, scheduled to send later, failed or have an uncertain outcome.
 - A message that failed to send can be edited and sent again. If you no longer want to send it, choose **Delete**: the message and its draft are deleted together.
 - If a message shows an **uncertain outcome**, the connection dropped at a critical moment and your server may already have accepted it. MailX will not resend it on its own — check with the recipient or your provider's webmail Sent folder before retrying manually.
 - **Sent**: right after sending, MailX shows a local copy. Once your provider's saved copy syncs back, MailX merges them automatically so you don't see duplicates.

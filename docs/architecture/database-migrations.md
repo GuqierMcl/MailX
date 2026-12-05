@@ -207,6 +207,10 @@ frontend/src/features/startup/
 
 `0056_import_batches.sql` 新增 `import_batches(id, account_id, folder_id, created_at, finished_at, undone_at, total_count, imported_count, duplicate_count, failed_count)`，并为 `messages` 增加可空的 `import_batch_id`（`REFERENCES import_batches ON DELETE SET NULL`，删除批次历史不会删除邮件），建立 `messages(import_batch_id)` 部分索引。`.eml` / mbox 导入在同一本机容器内按 `raw_sha256` 去重；撤销批次删除该批次创建的全部邮件，并把不再被任何消息引用的正文哈希写入 `blob_retirements`，由启动清理统一回收。该迁移只加表与可空列，旧版应用按前向规则拒绝打开更高版本数据库。
 
+### 发件箱定时发送时间
+
+`0057_outbox_scheduled_at.sql` 为 `outbox` 增加可空的 `scheduled_at TEXT`，用于记录定时发送邮件的目标时间（RFC 3339 UTC），与撤销发送延迟及自动重试退避使用的 `not_before` 区分开来。已有发件箱行保持为 `NULL`，行为不变；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -100,8 +100,8 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_mail_move` | `accountId, sourceFolderId, targetFolderId, emailIds`（1–50 个不同 ID） | `batchId, undoUntil`，本地整批入队，后台按邮件写回服务器 | `mail:move` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
 | `mailx_show_in_app` | `emailId` 或 `draftId`（二选一，仅 MCP） | `opened`；邮件在主窗口打开，草稿只打开 / 聚焦写信窗口，不发送 | `mail:read` |
-| `mailx_outbox_send` | `action: send`：`draftId, expectedRevision, clientMutationId`；`action: retry`：`outboxId` | 发送任务；直接入队 / 唤醒已有 queued 项 | `mail:send` |
-| `mailx_outbox_read` | 带 `outboxId`：查询单个任务；不带：`accountId?, states?[], limit?, cursor?` | 带 `outboxId` 返回 `item`（状态、时间、尝试次数与稳定错误类别）；不带返回 `items[], nextCursor?`，默认 20 / 最大 100，按范围和状态在 SQL 中过滤 | `outbox:read` |
+| `mailx_outbox_send` | `action: send`：`draftId, expectedRevision, clientMutationId, scheduledAt?`；`action: retry`：`outboxId` | 发送任务；直接入队（可选定时发送） / 唤醒已有 queued 项 | `mail:send` |
+| `mailx_outbox_read` | 带 `outboxId`：查询单个任务；不带：`accountId?, states?[], limit?, cursor?` | 带 `outboxId` 返回 `item`（状态、时间含可选 `scheduledAt`、尝试次数与稳定错误类别）；不带返回 `items[], nextCursor?`，默认 20 / 最大 100，按范围和状态在 SQL 中过滤 | `outbox:read` |
 | `mailx_outbox_cancel` | `outboxId` | 取消 queued 后的任务；sending 报 alreadySending | `outbox:write` |
 | `mailx_draft_attachments` | `action: add`：`draftId, expectedRevision, filePath, fileName?, inline?`；`action: remove`：`draftId, expectedRevision, attachmentId` | add 返回 `draftId, revision, attachment{id,name,mediaType,size,inline,contentId（仅内嵌）,origin}`；`inline: true` 把图片存为内嵌图片并返回 `contentId`，非图片文件报 `unsupportedImage`；remove 返回 `draftId, revision, removed`，普通附件与内嵌图片行均可移除 | `draft:write`（add 另需 `files:read`） |
 | `mailx_mail_conversation` | `emailId, limit?, cursor?` | `emails[]`（同搜索摘要）、`possiblyIncomplete, nextCursor?`，旧到新 | `mail:read` |
@@ -139,7 +139,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mailx_outbox_read` 及其他返回发件箱项的工具提供 `copyStatus`（`notNeeded`、`pending`、`written`、`failed`）和可选的固定原因 `copyError`。待写或写入失败的已接受邮件也会出现在默认列表中，发送状态仍是 `accepted`。工具只能读取副本进度；重试由用户在主窗口发起。同名文件夹重建会返回 `folderUnavailable`。同步收到相同 Message-ID 的来信不会改变待写或失败的副本状态。
 
-直接发信统一使用 `mailx_outbox_send`，以 `action` 区分首次发送和已有任务重试。无需逐封 UI 确认，也不接受 `confirmed` 或调用方身份参数。首次发送必须带草稿版本与 UUID 幂等键，宿主提供撤销窗口；`unknown` 不自动重发。发件箱分页、附件路径与完整规则见[发送与附件工具](../architecture/mail-send-tools.md)。
+直接发信统一使用 `mailx_outbox_send`，以 `action` 区分首次发送和已有任务重试。无需逐封 UI 确认，也不接受 `confirmed` 或调用方身份参数。首次发送必须带草稿版本与 UUID 幂等键，并可带未来 366 天内的 RFC 3339 `scheduledAt` 安排定时发送（未带时由宿主提供撤销窗口）；`action: retry` 拒绝 `scheduledAt`；`unknown` 不自动重发。发件箱分页、附件路径与完整规则见[发送与附件工具](../architecture/mail-send-tools.md)。
 
 `mailx_get_latest_otp` 暂缓。若后续增加，单独定义账号、可信发件域、短时间窗、一次性授权与审计；验证码不写日志。现有 `mail:read` 仍可能读到验证码邮件，因此授权界面应说明正文读取的实际敏感范围。
 

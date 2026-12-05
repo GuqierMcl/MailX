@@ -1,14 +1,14 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { File01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
+import { Clock01Icon, File01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import type { Account, DraftSummary, ListDensity, MailboxLabel, OutboxItem } from '@/generated/accounts'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
-import { formatFullTime, formatListTime } from '@/features/mail/format'
+import { formatFullTime, formatListTime, formatScheduledTime } from '@/features/mail/format'
 import { useMinuteClock } from '@/features/now/visit'
 import { copyStatusText, recipientsPreview, STATE_LABELS } from './outbox-text'
 
@@ -189,6 +189,8 @@ const STATE_TONE: Record<string, string> = {
 
 export function OutboxList({ items, loading, error, accounts, selectedId, listDensity = 'default', listDividers = false, mailboxLabel = 'name', onSelect }: OutboxListProps) {
   useTranslation(['composer', 'mail'])
+  const minuteNow = useMinuteClock()
+  const now = new Date(minuteNow)
   if (error) return <EmptyShell title={t('composer:list.outbox')}><Empty><EmptyHeader><EmptyTitle>{t('composer:list.outboxFailed')}</EmptyTitle><EmptyDescription>{error}</EmptyDescription></EmptyHeader></Empty></EmptyShell>
   if (loading && !items) return <div className="min-h-0 flex-1" />
   if (!items || items.length === 0) {
@@ -211,14 +213,25 @@ export function OutboxList({ items, loading, error, accounts, selectedId, listDe
         const barTitle = account ? `${account.displayName} <${account.emailAddress}>` : undefined
         const showDivider = listDividers && index < items.length - 1
         const dividerHidden = showDivider && (item.id === selectedId || items[index + 1]?.id === selectedId)
+        const isScheduled = item.state === 'queued' && item.scheduledAt !== null && item.nextAttemptAt === null
         return (
           <Row key={item.id} selected={item.id === selectedId} listDensity={listDensity} showDivider={showDivider} dividerHidden={dividerHidden} barColor={mailboxLabel === 'bar' ? account?.color : null} barTitle={barTitle} onSelect={() => onSelect(item.id)}>
             <div className="flex w-full items-center gap-2">
               <span className="min-w-0 truncate font-semibold">{recipientsPreview(item) || t('composer:list.noRecipients')}</span>
               {account && <RowAccountMark account={account} mailboxLabel={mailboxLabel} />}
-              <span className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', STATE_TONE[item.state] ?? 'text-muted-foreground')}>
-                {STATE_LABELS[item.state]}{item.state === 'accepted' && ` · ${copyStatusText(item)}`}
-              </span>
+              {isScheduled ? (
+                <span
+                  title={formatFullTime(item.scheduledAt!)}
+                  className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs font-medium tabular-nums text-primary"
+                >
+                  <HugeiconsIcon icon={Clock01Icon} className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('composer:list.scheduledAt', { date: formatScheduledTime(item.scheduledAt!, now) })}</span>
+                </span>
+              ) : (
+                <span className={cn('ml-auto text-xs font-medium', item.state === 'accepted' ? 'min-w-0 truncate' : 'shrink-0', STATE_TONE[item.state] ?? 'text-muted-foreground')}>
+                  {STATE_LABELS[item.state]}{item.state === 'accepted' && ` · ${copyStatusText(item)}`}
+                </span>
+              )}
             </div>
             <span className="w-full truncate text-xs text-foreground/75">{item.subject || t('composer:list.noSubject')}</span>
           </Row>

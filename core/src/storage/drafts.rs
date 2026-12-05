@@ -247,6 +247,11 @@ impl Storage {
     ) -> Result<Vec<DraftSummary>, AppError> {
         let mut statement = self.db.prepare(&format!(
             "SELECT {COLUMNS} FROM drafts WHERE (?1 IS NULL OR account_id = ?1)
+               AND NOT EXISTS (
+                 SELECT 1 FROM outbox o
+                 WHERE o.draft_id = drafts.id
+                   AND (o.state IN ('queued', 'sending') OR (o.state = 'unknown' AND o.resolution IS NULL))
+               )
              ORDER BY updated_at DESC, id DESC"
         ))?;
         let rows = statement
