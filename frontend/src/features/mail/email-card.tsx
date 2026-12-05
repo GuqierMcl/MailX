@@ -1,7 +1,7 @@
 import type { SwipeActions } from './inbox-swipe'
 import { previewText } from './preview-text'
 import { t } from '@/i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -73,9 +73,16 @@ const ROW_DENSITY: Record<ListDensity, {
 }
 
 const ACTION_FADE_MS = 150
-/** Buttons of a freshly shown toolbar ignore the pointer this long, so a click aimed at the row is not caught by them. */
+/** Anti-misclick guard: buttons of a freshly shown toolbar ignore the pointer this long so a click aimed at the row still opens it. */
 const ACTION_ARM_MS = 200
+/** Anti-misclick guard when a row shifts under a stationary pointer (e.g. after deleting or archiving the row above), preventing accidental double-click actions on the next message. */
+export const SHIFT_ACTION_ARM_MS = 300
 const QUICK_ACTION_CLASS = 'size-6 min-h-[24px] min-w-[24px] bg-transparent transition-colors hover:bg-transparent dark:hover:bg-transparent active:not-aria-[haspopup]:translate-y-0 [&_svg]:size-3.5'
+
+export type RowHoverController = {
+  enterFromShift: () => void
+  leaveFromShift: () => void
+}
 
 type EmailCardProps = {
   email: EmailSummary
@@ -107,6 +114,12 @@ type EmailCardProps = {
   picked?: boolean
   /** The list's right-click menu is open for this row: keep the row lit while it is. */
   menuOpen?: boolean
+  /** Registers this row's hover controller with the list for shift-under-pointer handoff. */
+  registerHover?: (emailId: string, controller: RowHoverController | null) => void
+  /** Tells the list this row is now hovered by the pointer at viewport coordinates. */
+  onPointerHoverStart?: (emailId: string, point: { x: number; y: number }) => void
+  /** Tells the list the pointer left this row. */
+  onPointerHoverEnd?: (emailId: string) => void
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
   onSelect: (intent: RowClick) => void
 }
@@ -114,7 +127,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -134,40 +147,99 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const [actionsMounted, setActionsMounted] = useState(false)
   const [actionsVisible, setActionsVisible] = useState(false)
   const [actionsArmed, setActionsArmed] = useState(false)
+  const [hoverOrigin, setHoverOrigin] = useState<'enter' | 'shift'>('enter')
   // A result arriving under the pointer must not replace a button the user was
   // about to press. Adopt a new code only when a new toolbar session opens.
   const [actionCode, setActionCode] = useState<ReadyVerificationCode | null>(null)
   const wantsActionsVisible = useRef(false)
+  const actionsMountedRef = useRef(false)
+  const pointerHovered = useRef(false)
   const pointerDown = useRef(false)
   const keyboardFocus = useRef(false)
+  const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
+  const armTimer = useRef<number | null>(null)
+  const setRowNode = (node: HTMLDivElement | null) => {
+    rowRef.current = node
+    if (typeof ref === 'function') ref(node)
+    else if (ref) ref.current = node
+  }
   const clearHideTimer = () => {
     if (hideTimer.current !== null) {
       window.clearTimeout(hideTimer.current)
       hideTimer.current = null
     }
   }
-  const showActions = () => {
+  const clearArmTimer = () => {
+    if (armTimer.current !== null) {
+      window.clearTimeout(armTimer.current)
+      armTimer.current = null
+    }
+  }
+  const armAfter = (delayMs: number) => {
+    clearArmTimer()
+    setActionsArmed(false)
+    armTimer.current = window.setTimeout(() => {
+      armTimer.current = null
+      setActionsArmed(true)
+    }, delayMs)
+  }
+  const showActions = (origin: 'enter' | 'shift' = 'enter') => {
     if (!hasActions) return
     wantsActionsVisible.current = true
     clearHideTimer()
-    if (actionsMounted) setActionsVisible(true)
-    else {
+    if (actionsMountedRef.current) {
+      setActionsVisible(true)
+      // A row that just shifted under a stationary pointer must re-arm even if its
+      // previous fade-out had not finished yet, so a fast double click stays safe.
+      if (origin === 'shift') {
+        setHoverOrigin('shift')
+        armAfter(SHIFT_ACTION_ARM_MS)
+      }
+    } else {
+      actionsMountedRef.current = true
       setActionCode(proposedCode)
+      setHoverOrigin(origin)
       setActionsVisible(false)
       setActionsMounted(true)
+      armAfter(origin === 'shift' ? SHIFT_ACTION_ARM_MS : ACTION_ARM_MS)
     }
   }
   const hideActions = () => {
-    if (!hasActions) return
     wantsActionsVisible.current = false
     setActionsVisible(false)
     clearHideTimer()
+    if (!actionsMountedRef.current) return
     hideTimer.current = window.setTimeout(() => {
+      clearArmTimer()
+      actionsMountedRef.current = false
+      setActionsArmed(false)
       setActionsMounted(false)
       hideTimer.current = null
     }, ACTION_FADE_MS)
   }
+  const latestHover = useRef({ showActions, hideActions })
+  useLayoutEffect(() => {
+    latestHover.current = { showActions, hideActions }
+  })
+  useLayoutEffect(() => {
+    if (!registerHover) return
+    const controller: RowHoverController = {
+      enterFromShift: () => {
+        pointerHovered.current = true
+        latestHover.current.showActions('shift')
+      },
+      leaveFromShift: () => {
+        pointerHovered.current = false
+        pointerDown.current = false
+        if (!keyboardFocus.current || !rowRef.current?.contains(document.activeElement)) {
+          latestHover.current.hideActions()
+        }
+      },
+    }
+    registerHover(email.id, controller)
+    return () => { registerHover(email.id, null) }
+  }, [email.id, registerHover])
   useEffect(() => {
     if (!actionsMounted) return
     // Paint the transparent controls once before fading them in.
@@ -178,16 +250,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     })
     return () => window.cancelAnimationFrame(revealFrame)
   }, [actionsMounted])
-  useEffect(() => {
-    if (!actionsMounted) return
-    const armTimer = window.setTimeout(() => setActionsArmed(true), ACTION_ARM_MS)
-    return () => {
-      window.clearTimeout(armTimer)
-      setActionsArmed(false)
-    }
-  }, [actionsMounted])
   useEffect(() => () => {
-    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current)
+    clearHideTimer()
+    clearArmTimer()
   }, [])
   const actionVisibility = cn(
     'transition-opacity duration-150 ease-out motion-reduce:transition-none',
@@ -240,7 +305,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const hideTime = hasActions && actionsVisible
   return (
     <div
-      ref={ref}
+      ref={setRowNode}
       role="listitem"
       aria-setsize={count}
       aria-posinset={position + 1}
@@ -250,9 +315,22 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       data-swipe-left={swipes?.left?.label}
       data-swipe-right={swipes?.right?.label}
       style={style}
-      onMouseEnter={showActions}
+      onMouseEnter={(event) => {
+        pointerHovered.current = true
+        onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
+        showActions('enter')
+      }}
+      onMouseMove={(event) => {
+        if (!pointerHovered.current) {
+          pointerHovered.current = true
+          onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
+          showActions('enter')
+        }
+      }}
       onMouseLeave={(event) => {
+        pointerHovered.current = false
         pointerDown.current = false
+        onPointerHoverEnd?.(email.id)
         if (!keyboardFocus.current || !event.currentTarget.contains(document.activeElement)) hideActions()
       }}
       onPointerDownCapture={() => {
@@ -265,17 +343,17 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         // A pointer click leaves DOM focus behind, but only keyboard focus
         // should keep quick actions open once the pointer leaves the row.
         keyboardFocus.current = !pointerDown.current
-        showActions()
+        showActions('enter')
       }}
       onKeyDownCapture={() => {
         keyboardFocus.current = true
-        showActions()
+        showActions('enter')
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           keyboardFocus.current = false
           pointerDown.current = false
-          hideActions()
+          if (!pointerHovered.current) hideActions()
         }
       }}
       onMouseDown={(event) => {
@@ -420,11 +498,20 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           {hasActions && actionsMounted && (
             <div
               data-slot="email-quick-actions"
+              data-row-action={hoverOrigin === 'shift' && !actionsArmed ? '' : undefined}
               data-armed={actionsArmed ? '' : undefined}
+              onClickCapture={(event) => {
+                if (!actionsArmed && hoverOrigin === 'shift' && event.detail > 0) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }
+              }}
               className={cn(
                 'row-backing row-actions absolute right-0 flex h-7 items-center',
-                // Until armed, clicks fall through to the row instead of a button that is still fading in.
-                !actionsArmed && 'pointer-events-none',
+                // Until armed, an ordinary hover lets clicks fall through to the row; a row
+                // that shifted under a stationary pointer absorbs toolbar clicks instead so
+                // a double click neither acts on nor opens the next message.
+                !actionsArmed && (hoverOrigin === 'shift' ? '[&>*]:pointer-events-none' : 'pointer-events-none'),
                 actionVisibility,
               )}
             >
