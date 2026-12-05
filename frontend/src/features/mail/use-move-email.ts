@@ -110,7 +110,9 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
   const moveTo = useCallback(async (items: MoveItem[], target: Folder, settle?: BatchSettle) => {
     const local = items.filter((item) => item.localOnly).map((item) => item.id)
     const ids = items.filter((item) => !item.localOnly).map((item) => item.id).slice(0, SELECTION_LIMIT)
-    const left = items.map((item) => item.id).filter((id) => !ids.includes(id) && !local.includes(id))
+    const idSet = new Set(ids)
+    const localSet = new Set(local)
+    const left = items.map((item) => item.id).filter((id) => !idSet.has(id) && !localSet.has(id))
     if (ids.length === 0) {
       settle?.({ done: [], failed: items.map((item) => item.id) })
       return

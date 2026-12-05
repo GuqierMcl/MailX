@@ -199,6 +199,10 @@ frontend/src/features/startup/
 
 该迁移只加列、加表与加索引，已有账号、邮件与缓存保持原义；旧版应用按 `user_version` 前向迁移规则拒绝打开更高版本数据库。
 
+### 搜索正文覆盖统计部分索引
+
+`0055_search_docs_body_index.sql` 为 `search_docs` 建立部分索引 `search_docs_with_body`（`email_id`，仅 `has_body = 1` 的行），使邮件列表 `email_coverage` 统计已索引正文数量时直接读取有正文的索引项，避免在多文件夹视图下全扫 `messages` 或仅含信头的 `search_docs` 行；不新增表，不改已有数据。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

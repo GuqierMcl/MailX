@@ -2,9 +2,12 @@
 //! server later. The local copy is authoritative for as long as a change is
 //! waiting, so a sync round that still sees the old server value never makes a
 //! toggle snap back.
-use rusqlite::{OptionalExtension, params};
+use std::collections::{BTreeSet, HashSet};
+
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::Storage;
+use super::archives::ArchiveEffects;
 use crate::{AppError, ErrorCode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -14,13 +17,6 @@ pub(crate) enum Flag {
 }
 
 impl Flag {
-    fn column(self) -> &'static str {
-        match self {
-            Self::Seen => "is_read",
-            Self::Flagged => "is_flagged",
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Seen => "seen",
@@ -82,10 +78,124 @@ pub(crate) enum LocalChange {
     LocalOnly,
 }
 
+/// Per-message results for a batch flag change at the storage layer.
+#[derive(Clone, Debug)]
+pub(crate) struct BatchFlagItemResult {
+    pub email_id: String,
+    pub is_read: Option<Result<LocalChange, AppError>>,
+    pub is_starred: Option<Result<LocalChange, AppError>>,
+}
+
+/// Result of applying a batch of read / starred changes in a single transaction.
+#[derive(Clone, Debug)]
+pub(crate) struct BatchFlagOutcome {
+    pub results: Vec<BatchFlagItemResult>,
+    pub affected: ArchiveEffects,
+    pub wake: BTreeSet<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_flag_in_tx(
+    tx: &Transaction<'_>,
+    message_id: &str,
+    flag: Flag,
+    current: bool,
+    wanted: bool,
+    effective_folder_id: &str,
+    folder_can_flag: Option<bool>,
+    supports_writeback: bool,
+    owns_count: bool,
+    timestamp: &str,
+) -> Result<LocalChange, AppError> {
+    if current == wanted {
+        return Ok(LocalChange::Unchanged);
+    }
+    let update_sql = match flag {
+        Flag::Seen => "UPDATE messages SET is_read = ?2, updated_at = ?3 WHERE id = ?1",
+        Flag::Flagged => "UPDATE messages SET is_flagged = ?2, updated_at = ?3 WHERE id = ?1",
+    };
+    tx.prepare_cached(update_sql)?
+        .execute(params![message_id, wanted, timestamp])?;
+    // The folder's unread number follows at once, in the same transaction, so
+    // the sidebar and the list never disagree. Only a known count is touched:
+    // an unknown one stays unknown instead of being invented.
+    if flag == Flag::Seen {
+        tx.prepare_cached(
+            "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
+             WHERE id = ?1 AND (?3 OR synced_at <> '')",
+        )?
+        .execute(params![
+            effective_folder_id,
+            if wanted { -1 } else { 1 },
+            owns_count
+        ])?;
+    }
+    if !supports_writeback {
+        // The local row is the whole truth for this account. Any earlier
+        // queued change is obsolete rather than waiting forever.
+        tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
+            .execute([message_id])?;
+        return Ok(LocalChange::LocalOnly);
+    }
+    // The starred flag on a folder known not to keep it is final right away.
+    let local_only = flag == Flag::Flagged && folder_can_flag == Some(false);
+    tx.prepare_cached(
+        "INSERT INTO flag_changes (message_id, flag, wanted, state, attempts, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)
+         ON CONFLICT (message_id, flag) DO UPDATE SET
+            wanted = excluded.wanted, state = excluded.state, attempts = 0,
+            updated_at = excluded.updated_at",
+    )?
+    .execute(params![
+        message_id,
+        flag.name(),
+        wanted,
+        if local_only { "local" } else { "pending" },
+        timestamp
+    ])?;
+    Ok(if local_only {
+        LocalChange::LocalOnly
+    } else {
+        LocalChange::Queued
+    })
+}
+
+const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flagged, f.can_flag, f.origin, m.sync_link_state,
+        COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+ FROM messages m
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+      AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+type VisibleFlagTargetRow = (String, bool, bool, Option<bool>, String, String, String);
+
+fn lookup_flag_target(
+    tx: &Transaction<'_>,
+    message_id: &str,
+) -> Result<Option<VisibleFlagTargetRow>, AppError> {
+    let mut stmt = tx.prepare_cached(VISIBLE_FLAG_TARGET_SQL)?;
+    stmt.query_row([message_id], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+        ))
+    })
+    .optional()
+    .map_err(AppError::from)
+}
+
 impl Storage {
     /// Sets a flag on a visible message and records the wish to write it back.
     /// A change that turns the flag back to what the server last confirmed
     /// cancels the earlier one instead of queueing a pointless round trip.
+    #[cfg(test)]
     pub(crate) fn set_message_flag(
         &mut self,
         message_id: &str,
@@ -96,32 +206,21 @@ impl Storage {
         let tx = self.db.transaction()?;
         // A message the user can no longer see (deleted, or from a replaced
         // server generation) is refused rather than silently edited.
-        let row: Option<(String, bool, Option<bool>, String, String)> = tx
-            .query_row(
-                &format!(
-                    "SELECT m.account_id, m.{column}, f.can_flag, f.origin, m.sync_link_state
-                     FROM messages m
-                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                          AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1",
-                    column = flag.column()
-                ),
-                [message_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((account_id, current, folder_can_flag, folder_origin, sync_link_state)) = row
+        let Some((
+            account_id,
+            cur_read,
+            cur_flagged,
+            folder_can_flag,
+            folder_origin,
+            sync_link_state,
+            effective_folder_id,
+        )) = lookup_flag_target(&tx, message_id)?
         else {
             return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let current = match flag {
+            Flag::Seen => cur_read,
+            Flag::Flagged => cur_flagged,
         };
         if current == wanted {
             return Ok(LocalChange::Unchanged);
@@ -143,70 +242,156 @@ impl Storage {
         let owns_count = folder_origin == crate::mail::FolderOrigin::Local
             || !capabilities.supports_flag_writeback;
         let timestamp = now();
-        tx.execute(
-            &format!(
-                "UPDATE messages SET {column} = ?2, updated_at = ?3 WHERE id = ?1",
-                column = flag.column()
-            ),
-            params![message_id, wanted, timestamp],
-        )?;
-        // The folder's unread number follows at once, in the same transaction, so
-        // the sidebar and the list never disagree. Only a known count is touched:
-        // an unknown one stays unknown instead of being invented.
-        if flag == Flag::Seen {
-            // A mirrored folder only moves a count the server has reported.
-            let known_counts = if owns_count {
-                ""
-            } else {
-                "AND synced_at <> ''"
-            };
-            tx.execute(
-                &format!(
-                    "UPDATE folders SET unread_count = MAX(0, unread_count + ?2)
-                 WHERE id = COALESCE(
-                     -- A moving message already counts in its target folder.
-                     (SELECT target_folder_id FROM message_moves WHERE message_id = ?1),
-                     (SELECT folder_id FROM messages WHERE id = ?1))
-                   {known_counts}"
-                ),
-                params![message_id, if wanted { -1 } else { 1 }],
-            )?;
-        }
-        if !supports_writeback {
-            // The local row is the whole truth for this account. Any earlier
-            // queued change is obsolete rather than waiting forever.
-            tx.execute(
-                "DELETE FROM flag_changes WHERE message_id = ?1",
-                [message_id],
-            )?;
-            tx.commit()?;
-            return Ok(LocalChange::LocalOnly);
-        }
-        // The starred flag on a folder known not to keep it is final right away.
-        let local_only = flag == Flag::Flagged && folder_can_flag == Some(false);
-        tx.execute(
-            "INSERT INTO flag_changes (message_id, flag, wanted, state, attempts, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)
-             ON CONFLICT (message_id, flag) DO UPDATE SET
-                wanted = excluded.wanted, state = excluded.state, attempts = 0,
-                updated_at = excluded.updated_at",
-            params![
-                message_id,
-                flag.name(),
-                wanted,
-                if local_only { "local" } else { "pending" },
-                timestamp
-            ],
+        let outcome = apply_flag_in_tx(
+            &tx,
+            message_id,
+            flag,
+            current,
+            wanted,
+            &effective_folder_id,
+            folder_can_flag,
+            supports_writeback,
+            owns_count,
+            &timestamp,
         )?;
         tx.commit()?;
-        Ok(if local_only {
-            LocalChange::LocalOnly
-        } else {
-            LocalChange::Queued
+        Ok(outcome)
+    }
+
+    /// Applies read / starred changes across a batch of messages in a single
+    /// transaction. Each item and field reports its own result; missing or
+    /// invalid items do not roll back healthy ones.
+    pub(crate) fn set_messages_flags(
+        &mut self,
+        message_ids: &[String],
+        is_read: Option<bool>,
+        is_starred: Option<bool>,
+    ) -> Result<BatchFlagOutcome, AppError> {
+        let backends = self.account_backend_map()?;
+        let tx = self.db.transaction()?;
+        let timestamp = now();
+        let mut results = Vec::with_capacity(message_ids.len());
+        let mut affected = ArchiveEffects::default();
+        let mut wake = BTreeSet::new();
+        let mut seen_accounts: HashSet<String> = HashSet::new();
+        let mut seen_emails: HashSet<String> = HashSet::new();
+
+        for id in message_ids {
+            if let Err(error) = crate::accounts::validate_email_id(id) {
+                results.push(BatchFlagItemResult {
+                    email_id: id.clone(),
+                    is_read: is_read.map(|_| Err(error.clone())),
+                    is_starred: is_starred.map(|_| Err(error)),
+                });
+                continue;
+            }
+            if id.starts_with(crate::mail::LOCAL_SENT_PREFIX) {
+                results.push(BatchFlagItemResult {
+                    email_id: id.clone(),
+                    is_read: is_read.map(|_| Err(AppError::new(ErrorCode::NotFound))),
+                    is_starred: is_starred.map(|_| Err(AppError::new(ErrorCode::NotFound))),
+                });
+                continue;
+            }
+            let Some((
+                account_id,
+                cur_read,
+                cur_flagged,
+                folder_can_flag,
+                folder_origin,
+                sync_link_state,
+                effective_folder_id,
+            )) = lookup_flag_target(&tx, id)?
+            else {
+                results.push(BatchFlagItemResult {
+                    email_id: id.clone(),
+                    is_read: is_read.map(|_| Err(AppError::new(ErrorCode::NotFound))),
+                    is_starred: is_starred.map(|_| Err(AppError::new(ErrorCode::NotFound))),
+                });
+                continue;
+            };
+            let resolved = (|| -> Result<(bool, bool), AppError> {
+                let folder_origin = crate::mail::FolderOrigin::from_db_str(&folder_origin)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let capabilities = backends
+                    .get(&account_id)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+                    .capabilities;
+                let supports_writeback = folder_origin == crate::mail::FolderOrigin::Remote
+                    && sync_link == crate::mail::SyncLinkState::Linked
+                    && capabilities.supports_flag_writeback;
+                let owns_count = folder_origin == crate::mail::FolderOrigin::Local
+                    || !capabilities.supports_flag_writeback;
+                Ok((supports_writeback, owns_count))
+            })();
+            let mut item_result = BatchFlagItemResult {
+                email_id: id.clone(),
+                is_read: None,
+                is_starred: None,
+            };
+            let mut changed = false;
+            for (wanted, flag, current, output) in [
+                (is_read, Flag::Seen, cur_read, &mut item_result.is_read),
+                (
+                    is_starred,
+                    Flag::Flagged,
+                    cur_flagged,
+                    &mut item_result.is_starred,
+                ),
+            ] {
+                let Some(wanted) = wanted else {
+                    continue;
+                };
+                let outcome = match &resolved {
+                    Ok((supports_writeback, owns_count)) => apply_flag_in_tx(
+                        &tx,
+                        id,
+                        flag,
+                        current,
+                        wanted,
+                        &effective_folder_id,
+                        folder_can_flag,
+                        *supports_writeback,
+                        *owns_count,
+                        &timestamp,
+                    ),
+                    Err(error) => Err(error.clone()),
+                };
+                if let Ok(change) = outcome {
+                    if change == LocalChange::Queued {
+                        wake.insert(account_id.clone());
+                    }
+                    if change != LocalChange::Unchanged {
+                        changed = true;
+                    }
+                }
+                *output = Some(outcome);
+            }
+            if changed {
+                if seen_accounts.insert(account_id.clone()) {
+                    affected.account_ids.push(account_id);
+                }
+                if seen_emails.insert(id.clone()) {
+                    affected.email_ids.push(id.clone());
+                    affected.changed_count += 1;
+                }
+            }
+            results.push(item_result);
+        }
+
+        tx.commit()?;
+        Ok(BatchFlagOutcome {
+            results,
+            affected,
+            wake,
         })
     }
 
     /// Changes still waiting for the server, oldest first, for one account.
+    /// Exhausted rows (`attempts >= MAX_ATTEMPTS`) are skipped in SQL so they
+    /// never starve newer pending changes behind `LIMIT`.
     pub(crate) fn pending_changes(
         &self,
         account_id: &str,
@@ -221,15 +406,15 @@ impl Storage {
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              JOIN folder_sync_cursors s ON s.folder_id = m.folder_id AND s.uid_validity = m.uid_validity
-             WHERE m.account_id = ?1 AND c.state = 'pending' AND m.remote_state = 'present'
+             WHERE m.account_id = ?1 AND c.state = 'pending' AND c.attempts < ?2 AND m.remote_state = 'present'
                -- A message on its way to another folder gets its flags at
                -- the new place once the move lands.
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
              ORDER BY c.updated_at, c.message_id
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
         let rows = statement
-            .query_map(params![account_id, limit as i64], |row| {
+            .query_map(params![account_id, MAX_ATTEMPTS, limit as i64], |row| {
                 let flag: String = row.get(7)?;
                 Ok((
                     PendingChange {
@@ -273,6 +458,30 @@ impl Storage {
         Ok(removed > 0)
     }
 
+    /// Confirms a batch of server-applied flag changes in a single transaction.
+    pub(crate) fn finish_changes(&mut self, changes: &[PendingChange]) -> Result<usize, AppError> {
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.db.transaction()?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM flag_changes
+                 WHERE message_id = ?1 AND flag = ?2 AND wanted = ?3 AND state = 'pending'",
+            )?;
+            for change in changes {
+                removed += stmt.execute(params![
+                    change.message_id,
+                    change.flag.name(),
+                    change.wanted
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// A transient failure: keep the change and count the attempt.
     pub(crate) fn retry_change(&mut self, message_id: &str, flag: Flag) -> Result<(), AppError> {
         self.db.execute(
@@ -280,6 +489,26 @@ impl Storage {
              WHERE message_id = ?1 AND flag = ?2 AND state = 'pending'",
             params![message_id, flag.name(), now()],
         )?;
+        Ok(())
+    }
+
+    /// Records a transient failure for a batch of changes in a single transaction.
+    pub(crate) fn retry_changes(&mut self, changes: &[PendingChange]) -> Result<(), AppError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        let timestamp = now();
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE flag_changes SET attempts = attempts + 1, updated_at = ?3
+                 WHERE message_id = ?1 AND flag = ?2 AND state = 'pending'",
+            )?;
+            for change in changes {
+                stmt.execute(params![change.message_id, change.flag.name(), timestamp])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -29,9 +29,16 @@ enum WritePlan {
     Ews(crate::accounts::sync_plan::EwsPlan),
 }
 
-/// Changes taken from the queue per round, so one huge backlog cannot hold the
-/// connection forever.
-const BATCH: usize = 200;
+/// Changes taken from the queue per round, matching the maximum UI batch
+/// selection size while still bounding how long one connection is held.
+const BATCH: usize = 500;
+/// Maximum UIDs per `UID STORE` / `UID FETCH` command, keeping command lines
+/// comfortably under RFC 2683's ~1000-octet recommendation even for
+/// non-contiguous 8–10 digit UIDs.
+const STORE_CHUNK: usize = 100;
+/// How many individual star rejections are needed on a folder without
+/// `PERMANENTFLAGS` before deciding the folder cannot keep `\Flagged`.
+const STAR_PROBE_LIMIT: usize = 2;
 /// Waits before the first and later retries of a failed round.
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const RETRY_CAP: Duration = Duration::from_secs(10 * 60);
@@ -59,6 +66,9 @@ pub struct WriteBackReport {
     /// When the next scheduled deletion or move falls due, counted from the
     /// end of this round. The worker wakes for it without a new user action.
     pub next_deletion_in: Option<Duration>,
+    /// More eligible flag changes remain queued beyond this round's `BATCH`, so
+    /// the worker should start another round immediately instead of sleeping.
+    pub has_more: bool,
 }
 
 /// How a round ended, for the retry schedule.
@@ -88,11 +98,24 @@ fn backoff(failures: u32) -> Duration {
 pub(crate) trait Queue: Send + Sync {
     fn finish(&self, change: &PendingChange) -> Result<(), AppError>;
     fn retry(&self, change: &PendingChange) -> Result<(), AppError>;
+    fn finish_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+        for change in changes {
+            self.finish(change)?;
+        }
+        Ok(())
+    }
+    fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+        for change in changes {
+            self.retry(change)?;
+        }
+        Ok(())
+    }
     fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError>;
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError>;
 }
 
-/// Sends `changes` over `session`, one folder at a time.
+/// Sends `changes` over `session`, one folder at a time, batching same-flag
+/// operations into a single `UID STORE` per `(flag, wanted)` group.
 pub(crate) async fn push_changes(
     session: &mut Session,
     queue: &dyn Queue,
@@ -112,10 +135,8 @@ pub(crate) async fn push_changes(
             Err(error) if error.session_usable() => {
                 // This folder answered no (gone, not permitted): leave its changes
                 // queued and carry on with the others.
-                for change in &folder_changes {
-                    queue.retry(change).ok();
-                    report.waiting += 1;
-                }
+                queue.retry_many(&folder_changes).ok();
+                report.waiting += folder_changes.len();
                 continue;
             }
             Err(error) => return Err(error),
@@ -124,10 +145,8 @@ pub(crate) async fn push_changes(
         // The server reused the folder name for different mail: UIDs no longer
         // mean what they did, so nothing may be written here.
         if mailbox.uid_validity != uid_validity {
-            for change in &folder_changes {
-                queue.retry(change).ok();
-                report.waiting += 1;
-            }
+            queue.retry_many(&folder_changes).ok();
+            report.waiting += folder_changes.len();
             continue;
         }
         let can_flag = mailbox.keeps(Flag::Flagged.imap());
@@ -138,35 +157,141 @@ pub(crate) async fn push_changes(
             }
             None => {}
         }
-        for change in folder_changes {
-            let flag = change.flag;
-            if flag == Flag::Flagged && can_flag == Some(false) {
-                // Already moved to local-only above; never sent.
+        let remaining: Vec<PendingChange> = folder_changes
+            .into_iter()
+            .filter(|change| !(change.flag == Flag::Flagged && can_flag == Some(false)))
+            .collect();
+        if remaining.is_empty() {
+            continue;
+        }
+        if mailbox.read_only {
+            queue.retry_many(&remaining).ok();
+            report.waiting += remaining.len();
+            continue;
+        }
+        // Group by (flag, wanted) while preserving first-seen order.
+        let mut groups: Vec<((Flag, bool), Vec<PendingChange>)> = Vec::new();
+        for change in remaining {
+            let key = (change.flag, change.wanted);
+            if let Some((_, bucket)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
+                bucket.push(change);
+            } else {
+                groups.push((key, vec![change]));
+            }
+        }
+        let mut star_supported = can_flag == Some(true);
+        let mut folder_unflaggable = can_flag == Some(false);
+        for ((flag, wanted), group) in groups {
+            if flag == Flag::Flagged && folder_unflaggable {
                 continue;
             }
-            if mailbox.read_only {
-                queue.retry(&change).ok();
-                report.waiting += 1;
-                continue;
+            let mut group_done: Vec<PendingChange> = Vec::new();
+            let mut group_unconfirmed: Vec<PendingChange> = Vec::new();
+            for chunk in group.chunks(STORE_CHUNK) {
+                if flag == Flag::Flagged && folder_unflaggable {
+                    break;
+                }
+                let uids: Vec<u32> = chunk.iter().map(|c| c.uid).collect();
+                match session.store_flags(&uids, flag.imap(), wanted).await {
+                    Ok(confirmed) => {
+                        if flag == Flag::Flagged && !confirmed.is_empty() && !star_supported {
+                            star_supported = true;
+                            queue.flaggable(&folder_id).ok();
+                        }
+                        for change in chunk {
+                            if confirmed.contains(&change.uid) {
+                                group_done.push(change.clone());
+                            } else {
+                                group_unconfirmed.push(change.clone());
+                            }
+                        }
+                    }
+                    Err(ImapError::Rejected)
+                        if chunk.len() == 1
+                            && flag == Flag::Flagged
+                            && can_flag.is_none()
+                            && !star_supported =>
+                    {
+                        // The server never said whether it keeps stars and now refuses
+                        // one: treat that as "cannot", once, instead of retrying forever.
+                        folder_unflaggable = true;
+                        report.local_only_stars += queue.unflaggable(&folder_id).unwrap_or(0);
+                    }
+                    Err(ImapError::Rejected) if chunk.len() > 1 => {
+                        // One UID in the batch may have been rejected while others
+                        // can still succeed: fall back to per-UID STORE. When the
+                        // folder's star support is unknown, probe up to
+                        // `STAR_PROBE_LIMIT` UIDs before deciding it is unflaggable.
+                        let mut chunk_unconfirmed: Vec<PendingChange> = Vec::new();
+                        let mut rejected_star_probes = 0usize;
+                        for change in chunk {
+                            match session
+                                .store_flag(change.uid, flag.imap(), change.wanted)
+                                .await
+                            {
+                                Ok(_) => {
+                                    if flag == Flag::Flagged && !star_supported {
+                                        star_supported = true;
+                                        queue.flaggable(&folder_id).ok();
+                                    }
+                                    group_done.push(change.clone());
+                                }
+                                Err(ImapError::Rejected)
+                                    if flag == Flag::Flagged
+                                        && can_flag.is_none()
+                                        && !star_supported =>
+                                {
+                                    rejected_star_probes += 1;
+                                    chunk_unconfirmed.push(change.clone());
+                                    if rejected_star_probes >= STAR_PROBE_LIMIT.min(chunk.len()) {
+                                        folder_unflaggable = true;
+                                        chunk_unconfirmed.clear();
+                                        report.local_only_stars +=
+                                            queue.unflaggable(&folder_id).unwrap_or(0);
+                                        break;
+                                    }
+                                }
+                                Err(error) if error.session_usable() => {
+                                    chunk_unconfirmed.push(change.clone());
+                                }
+                                Err(error) => {
+                                    if !group_done.is_empty() {
+                                        queue.finish_many(&group_done).ok();
+                                    }
+                                    group_unconfirmed.extend(chunk_unconfirmed);
+                                    if !group_unconfirmed.is_empty() {
+                                        queue.retry_many(&group_unconfirmed).ok();
+                                    }
+                                    return Err(error);
+                                }
+                            }
+                        }
+                        if !(flag == Flag::Flagged && folder_unflaggable) {
+                            group_unconfirmed.extend(chunk_unconfirmed);
+                        }
+                    }
+                    Err(error) if error.session_usable() => {
+                        group_unconfirmed.extend_from_slice(chunk);
+                    }
+                    Err(error) => {
+                        if !group_done.is_empty() {
+                            queue.finish_many(&group_done).ok();
+                        }
+                        if !group_unconfirmed.is_empty() {
+                            queue.retry_many(&group_unconfirmed).ok();
+                        }
+                        return Err(error);
+                    }
+                }
             }
-            match session
-                .store_flag(change.uid, flag.imap(), change.wanted)
-                .await
-            {
-                Ok(_) => {
-                    queue.finish(&change).ok();
-                    report.sent += 1;
-                }
-                Err(ImapError::Rejected) if flag == Flag::Flagged && can_flag.is_none() => {
-                    // The server never said whether it keeps stars and now refuses
-                    // one: treat that as "cannot", once, instead of retrying forever.
-                    report.local_only_stars += queue.unflaggable(&folder_id).unwrap_or(0);
-                }
-                Err(error) if error.session_usable() => {
-                    queue.retry(&change).ok();
-                    report.waiting += 1;
-                }
-                Err(error) => return Err(error),
+            if !group_done.is_empty() {
+                queue.finish_many(&group_done).ok();
+                report.sent += group_done.len();
+            }
+            let retry_stars_abandoned = flag == Flag::Flagged && folder_unflaggable;
+            if !group_unconfirmed.is_empty() && !retry_stars_abandoned {
+                queue.retry_many(&group_unconfirmed).ok();
+                report.waiting += group_unconfirmed.len();
             }
         }
     }
@@ -182,6 +307,16 @@ impl Queue for Mutex<AccountService> {
 
     fn retry(&self, change: &PendingChange) -> Result<(), AppError> {
         crate::accounts::lock_service(self).retry_flag_change(&change.message_id, change.flag)
+    }
+
+    fn finish_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+        crate::accounts::lock_service(self)
+            .finish_flag_changes(changes)
+            .map(|_| ())
+    }
+
+    fn retry_many(&self, changes: &[PendingChange]) -> Result<(), AppError> {
+        crate::accounts::lock_service(self).retry_flag_changes(changes)
     }
 
     fn unflaggable(&self, folder_id: &str) -> Result<usize, AppError> {
@@ -352,15 +487,13 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         let now = Utc::now();
         let capabilities = service.account_capabilities(&id)?;
         let local = service.execute_local_deletions(&id, now)?;
-        let changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
-            service
-                .pending_flag_changes(&id, BATCH)?
-                .into_iter()
-                .filter(|change| change.attempts < crate::storage::MAX_FLAG_ATTEMPTS)
-                .collect()
+        let mut changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
+            service.pending_flag_changes(&id, BATCH + 1)?
         } else {
             Vec::new()
         };
+        let has_more = changes.len() > BATCH;
+        changes.truncate(BATCH);
         let (moves, moves_given_back) = if capabilities.supports_sync {
             service.claim_due_moves(&id, now)?
         } else {
@@ -379,6 +512,7 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         });
         Ok::<_, AppError>((
             changes,
+            has_more,
             (moves, moves_given_back),
             deletions,
             given_back,
@@ -387,15 +521,17 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         ))
     })
     .await;
-    let (changes, (moves, moves_given_back), deletions, given_back, local, plan) = match prepared {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked,
-        _ => return RoundEnd::Retry(WriteBackReport::default()),
-    };
+    let (changes, has_more, (moves, moves_given_back), deletions, given_back, local, plan) =
+        match prepared {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) if error.code == ErrorCode::NotFound => return RoundEnd::Blocked,
+            _ => return RoundEnd::Retry(WriteBackReport::default()),
+        };
     let mut report = WriteBackReport {
         deleted: (local.deleted + local.moved_to_trash) as usize,
         deletions_given_back: given_back as usize + local.abandoned as usize,
         moves_given_back: moves_given_back as usize,
+        has_more,
         ..WriteBackReport::default()
     };
     let Some(plan) = plan else {
@@ -683,9 +819,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batches_same_flag_changes_into_one_uid_store_and_fetches_only_silent_uids() {
+        let (mut session, server) = test_writable_session(vec![
+            select("\\Seen \\Flagged", 9, "READ-WRITE"),
+            (
+                "UID STORE 1:3 +FLAGS (\\Seen)".into(),
+                "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n{tag} OK stored\r\n".into(),
+            ),
+            (
+                "UID FETCH 2:3 (UID FLAGS)".into(),
+                "* 2 FETCH (UID 2 FLAGS (\\Seen))\r\n{tag} OK fetched\r\n".into(),
+            ),
+        ])
+        .await;
+        let queue = Recorder::default();
+        let report = push_changes(
+            &mut session,
+            &queue,
+            vec![
+                change(1, Flag::Seen, true),
+                change(2, Flag::Seen, true),
+                change(3, Flag::Seen, true),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            WriteBackReport {
+                sent: 2,
+                local_only_stars: 0,
+                waiting: 1,
+                ..WriteBackReport::default()
+            }
+        );
+        assert_eq!(
+            queue.calls(),
+            [
+                "flaggable folder",
+                "finish 1 Seen",
+                "finish 2 Seen",
+                "retry 3 Seen"
+            ]
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_refusal_or_unconfirmed_store_stays_queued_and_the_next_change_still_goes_out() {
         let (mut session, server) = test_writable_session(vec![
             select("\\Seen \\Flagged", 9, "READ-WRITE"),
+            (
+                "UID STORE 1:3 +FLAGS (\\Seen)".into(),
+                "{tag} NO [CANNOT] nope\r\n".into(),
+            ),
             ("UID STORE 1".into(), "{tag} NO [CANNOT] nope\r\n".into()),
             ("UID STORE 2".into(), "{tag} OK done\r\n".into()),
             // Asked what it holds, the server shows nothing: the message is gone.
@@ -718,9 +905,9 @@ mod tests {
             queue.calls(),
             [
                 "flaggable folder",
+                "finish 3 Seen",
                 "retry 1 Seen",
                 "retry 2 Seen",
-                "finish 3 Seen"
             ]
         );
         server.await.unwrap();
@@ -746,6 +933,80 @@ mod tests {
             .unwrap();
         assert_eq!(report.local_only_stars, 1);
         assert_eq!(report.waiting, 0);
+        assert_eq!(queue.calls(), ["unflaggable folder"]);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_uid_star_rejection_without_permanentflags_does_not_mark_folder_unflaggable() {
+        let (mut session, server) = test_writable_session(vec![
+            (
+                "SELECT".into(),
+                "* OK [UIDVALIDITY 9] x\r\n{tag} OK [READ-WRITE] done\r\n".into(),
+            ),
+            (
+                "UID STORE 1:2 +FLAGS (\\Flagged)".into(),
+                "{tag} NO nope\r\n".into(),
+            ),
+            ("UID STORE 1".into(), "{tag} NO nope\r\n".into()),
+            stored(2, "+", "\\Flagged", "\\Flagged"),
+        ])
+        .await;
+        let queue = Recorder::default();
+        let report = push_changes(
+            &mut session,
+            &queue,
+            vec![
+                change(1, Flag::Flagged, true),
+                change(2, Flag::Flagged, true),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.sent, 1);
+        assert_eq!(report.waiting, 1);
+        assert_eq!(report.local_only_stars, 0);
+        assert_eq!(
+            queue.calls(),
+            ["flaggable folder", "finish 2 Flagged", "retry 1 Flagged"]
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn repeated_star_refusals_without_permanentflags_stop_probing_and_mark_unflaggable() {
+        // 3 stars in batch: batch fails, probe 1 fails, probe 2 fails -> stops before UID 3.
+        let (mut session, server) = test_writable_session(vec![
+            (
+                "SELECT".into(),
+                "* OK [UIDVALIDITY 9] x\r\n{tag} OK [READ-WRITE] done\r\n".into(),
+            ),
+            (
+                "UID STORE 1:3 +FLAGS (\\Flagged)".into(),
+                "{tag} NO nope\r\n".into(),
+            ),
+            ("UID STORE 1".into(), "{tag} NO nope\r\n".into()),
+            ("UID STORE 2".into(), "{tag} NO nope\r\n".into()),
+        ])
+        .await;
+        let queue = Recorder {
+            unflaggable_moves: 3,
+            ..Recorder::default()
+        };
+        let report = push_changes(
+            &mut session,
+            &queue,
+            vec![
+                change(1, Flag::Flagged, true),
+                change(2, Flag::Flagged, true),
+                change(3, Flag::Flagged, true),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.sent, 0);
+        assert_eq!(report.waiting, 0);
+        assert_eq!(report.local_only_stars, 3);
         assert_eq!(queue.calls(), ["unflaggable folder"]);
         server.await.unwrap();
     }

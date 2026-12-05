@@ -32,7 +32,7 @@ pub(crate) mod identities;
 mod identity_suggestions;
 pub(crate) mod image_cache;
 pub(crate) use flag_changes::{
-    Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
+    BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
 pub(crate) mod messages;
 mod migrations;

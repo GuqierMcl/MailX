@@ -50,6 +50,25 @@ async fn push(
             .or_default()
             .push(change);
     }
+    let mut finished_changes: Vec<PendingChange> = Vec::new();
+    let mut retried_changes: Vec<PendingChange> = Vec::new();
+    let flush_flags = |finished: &mut Vec<PendingChange>,
+                       retried: &mut Vec<PendingChange>,
+                       report: &mut WriteBackReport| {
+        if !finished.is_empty() {
+            if service.finish_many(finished).is_ok() {
+                report.sent += finished.len();
+            } else {
+                report.waiting += finished.len();
+            }
+            finished.clear();
+        }
+        if !retried.is_empty() {
+            let _ = service.retry_many(retried);
+            report.waiting += retried.len();
+            retried.clear();
+        }
+    };
     for (_, changes) in groups {
         unsettled -= changes.len();
         let first = &changes[0];
@@ -63,10 +82,7 @@ async fn push(
             Ok(Some(item)) => item,
             // A stale/missing mapping must never become a write against an IMAP uid.
             _ => {
-                for change in &changes {
-                    let _ = service.retry(change);
-                }
-                report.waiting += changes.len();
+                retried_changes.extend(changes);
                 continue;
             }
         };
@@ -83,30 +99,37 @@ async fn push(
             .await
         {
             Ok(()) => {
-                for change in &changes {
-                    // Queue::finish confirms the exact value sent; a newer
-                    // toggle made during this request stays queued.
-                    if service.finish(change).is_ok() {
-                        report.sent += 1;
-                    } else {
-                        report.waiting += 1;
-                    }
-                }
+                // Queue::finish_many confirms the exact value sent; a newer
+                // toggle made during this request stays queued.
+                finished_changes.extend(changes);
             }
-            Err(EwsError::Authentication | EwsError::AuthUnsupported) => return RoundEnd::Blocked,
+            Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
+                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
+                return RoundEnd::Blocked;
+            }
             Err(error) if unavailable(&error) => {
+                flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
                 report.waiting += changes.len() + unsettled;
                 return stopped(service, account, report).await;
             }
             Err(_) => {
-                for change in &changes {
-                    let _ = service.retry(change);
-                }
-                report.waiting += changes.len();
+                retried_changes.extend(changes);
             }
         }
     }
+    flush_flags(&mut finished_changes, &mut retried_changes, &mut report);
     // Keep the shared undo deadline, claims, retry cap and tombstone cleanup.
+    let mut deleted_ids: Vec<String> = Vec::new();
+    let flush_deletions = |ids: &mut Vec<String>, report: &mut WriteBackReport| {
+        if ids.is_empty() {
+            return;
+        }
+        match service.deleted(ids) {
+            Ok(()) => report.deleted += ids.len(),
+            Err(_) => report.waiting += ids.len(),
+        }
+        ids.clear();
+    };
     for deletion in deletions {
         unsettled -= 1;
         let ids = vec![deletion.message_id.clone()];
@@ -135,19 +158,21 @@ async fn push(
             )
             .await
         {
-            Ok(()) | Err(EwsError::NotFound) => match service.deleted(&ids) {
-                Ok(()) => report.deleted += 1,
-                Err(_) => report.waiting += 1,
-            },
-            Err(EwsError::Authentication | EwsError::AuthUnsupported) => return RoundEnd::Blocked,
+            Ok(()) | Err(EwsError::NotFound) => deleted_ids.push(deletion.message_id),
+            Err(EwsError::Authentication | EwsError::AuthUnsupported) => {
+                flush_deletions(&mut deleted_ids, &mut report);
+                return RoundEnd::Blocked;
+            }
             // Claimed rows come back next round; the attempt cap is not spent.
             Err(error) if unavailable(&error) => {
+                flush_deletions(&mut deleted_ids, &mut report);
                 report.waiting += 1 + unsettled;
                 return stopped(service, account, report).await;
             }
             Err(_) => deletion_refused(service.as_ref(), &ids, &mut report),
         }
     }
+    flush_deletions(&mut deleted_ids, &mut report);
     report.next_deletion_in = next_deletion_in(service, account).await;
     if report.waiting > 0 {
         RoundEnd::Retry(report)
