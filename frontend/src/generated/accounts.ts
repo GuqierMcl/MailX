@@ -936,7 +936,11 @@ swipeLeft: SwipeAction,
 /**
  * Action for a right swipe on an inbox message. Defaults to toggling read status.
  */
-swipeRight: SwipeAction, };
+swipeRight: SwipeAction,
+/**
+ * Automatically mark unread messages as read when opened in the reader.
+ */
+autoMarkAsRead: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 

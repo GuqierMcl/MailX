@@ -593,6 +593,37 @@ describe('synced inbox headers', () => {
     expect(screen.getByRole('heading', { name: unread.subject })).toBeInTheDocument()
   })
 
+  it('waits for settings and keeps an opened unread message unread when auto-mark-as-read is off', async () => {
+    const unread = email('unread-keep', { isRead: false })
+    const { client } = setup([unread])
+    const baseSettings = await client.getSettings()
+    let resolveSettings: (value: typeof baseSettings) => void = () => undefined
+    client.getSettings.mockImplementation(() => new Promise((resolve) => { resolveSettings = resolve }))
+    let openNotification: (request: { kind: 'message'; accountId: string; emailId: string }) => void = () => undefined
+    client.onNotificationOpen.mockImplementation((listener) => { openNotification = listener; return () => undefined })
+    render(withTitleBar(<Workbench client={client} />))
+    // Even if a notification opens an unread message before settings finish loading,
+    // nothing marks it read until the preference is known.
+    act(() => openNotification({ kind: 'message', accountId: unread.accountId, emailId: unread.id }))
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledWith(unread.id))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(client.setFlag).not.toHaveBeenCalled()
+    await act(async () => {
+      resolveSettings({
+        ...baseSettings,
+        settings: { ...baseSettings.settings, mail: { ...baseSettings.settings.mail, autoMarkAsRead: false } },
+      })
+    })
+    await screen.findByRole('heading', { name: unread.subject })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(client.setFlag).not.toHaveBeenCalled()
+    const toolbarMarkRead = screen.getAllByRole('button', { name: '标为已读' })
+      .filter((button) => !button.closest('[aria-label="邮件列表"]'))
+    expect(toolbarMarkRead).toHaveLength(1)
+    await userEvent.click(toolbarMarkRead[0])
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith(unread.id, 'read', true))
+  })
+
   it('closes the reader when the message turns out to be gone for good', async () => {
     const gone = email('gone')
     const { client } = setup([gone])

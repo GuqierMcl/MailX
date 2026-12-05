@@ -1,6 +1,6 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, SelectedEmail } from '@/generated/accounts'
@@ -181,24 +181,41 @@ export function useMessageFlags(client: MailxClient) {
 
 /**
  * Marks the open message read, once per opening. It waits until the message is
- * actually shown (detail loaded, tab visible) so a quick pass through the list
- * with the arrow keys does not mark everything, and it never touches a message
- * that is already read or whose change is still waiting.
+ * actually shown (detail loaded, tab visible) and the preference has loaded so
+ * a quick pass through the list with the arrow keys or an in-flight settings
+ * read does not mark messages unexpectedly, and it never touches a message that
+ * is already read, whose change is still waiting, or that was already decided
+ * for this opening.
  */
 export function useMarkOpenedAsRead(
   email: EmailSummary | null | undefined,
   shown: boolean,
   onFlag: (email: EmailSummary, flag: 'read', wanted: boolean) => void,
   delayMs = 0,
+  enabled: boolean | null = true,
 ) {
   const id = email?.id
   const unread = email ? !email.isRead : false
   const waiting = email?.pendingChanges ?? false
+  const decidedIdRef = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!id || !unread || !shown || waiting) return
-    const timer = setTimeout(() => { if (email) onFlag(email, 'read', true) }, delayMs)
+    if (!id) {
+      decidedIdRef.current = undefined
+      return
+    }
+    if (decidedIdRef.current !== id) decidedIdRef.current = undefined
+    if (!shown || enabled === null) return
+    if (decidedIdRef.current === id) return
+    if (!enabled || !unread || waiting) {
+      decidedIdRef.current = id
+      return
+    }
+    const timer = setTimeout(() => {
+      decidedIdRef.current = id
+      if (email) onFlag(email, 'read', true)
+    }, delayMs)
     return () => clearTimeout(timer)
-    // Once per opened message: only its identity and whether it is shown decide.
+    // Once per opened message: only identity, visibility and setting readiness decide.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, shown])
+  }, [id, shown, enabled])
 }

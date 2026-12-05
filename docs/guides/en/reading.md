@@ -45,7 +45,7 @@ A Chinese month or day without a year uses the current year. If it falls later i
 
 Hover over a message (or right-click it) for quick actions:
 
-- **Star / Mark read or unread**: syncs back to your mail server.
+- **Star / Mark read or unread**: syncs back to your mail server. Unread messages are marked read automatically when opened; to keep them unread until you mark them manually, turn off **Automatically mark messages as read when opened** under **Settings → Mail → Enhancements**.
 - **Archive**: clears the message from your inbox; find it later under **More → Archive**.
 - **Delete**: gives you a brief chance to undo, then moves the message to Trash on the server. Deleting from Trash asks to confirm and removes it permanently.
 - **Move to a folder**: choose **Move to…** from the right-click menu or the reading pane toolbar, or press `V`, to move messages to any folder of the same account; folders you used recently come first. The message shows in the new folder right away, you can undo for a few seconds, and then it moves on the server. In Trash, **Move to Inbox** brings a deleted message back. Moving between accounts, and moving in Exchange accounts, are not supported yet.
