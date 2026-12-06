@@ -201,11 +201,17 @@ async fn run(
         let wait = match outcome {
             Round::Synced => {
                 failures = 0;
-                if *activity.borrow_and_update() == crate::sync::cadence::Activity::Background {
+                let cadence = if *activity.borrow_and_update()
+                    == crate::sync::cadence::Activity::Background
+                {
                     BACKGROUND_INTERVAL
                 } else {
                     ACTIVE_INTERVAL
-                }
+                };
+                // A user deletion is due in seconds; it must not wait out a
+                // full polling interval. The next round executes it offline
+                // before it reaches for the server.
+                deletion_wait(&service, &account_id).map_or(cadence, |wait| wait.min(cadence))
             }
             Round::Retry => {
                 failures = failures.saturating_add(1);
@@ -236,10 +242,18 @@ async fn run(
 /// the outcome, so an account never holds its maildrop across a wait.
 async fn round(service: &Arc<Mutex<AccountService>>, account_id: &str, events: &Events) -> Round {
     let plan = {
-        let service = lock_service(service);
+        let mut service = lock_service(service);
         match service.account_backend(account_id) {
             Ok(MailBackend::Pop3) => {}
             Ok(_) | Err(_) => return Round::Stop,
+        }
+        // Deleting locally is device work, not server work: it runs before the
+        // connection so a due deletion lands even when the server cannot be
+        // reached, and on the undo window's clock rather than the poll's.
+        match service.execute_local_deletions(account_id, Utc::now()) {
+            Ok(_) => {}
+            Err(error) if error.code == crate::ErrorCode::NotFound => return Round::Stop,
+            Err(_) => return Round::Retry,
         }
         match service.pop3_plan(account_id) {
             Ok(Some(plan)) => plan,
@@ -356,6 +370,9 @@ async fn sync_maildrop(
     };
 
     let uidl_kind = if uidl_mode { "uidl" } else { "fingerprint" };
+    // A message number means something only inside the session that listed it.
+    // Deletions are issued from this map and never from a remembered number.
+    let (numbers, ambiguous) = session_numbers(&candidates);
     let known: HashSet<&str> = state
         .ledger
         .iter()
@@ -410,6 +427,19 @@ async fn sync_maildrop(
     }
 
     let arrivals = fetch(service, account_id, &state, &mut session, uidl_kind, fresh).await?;
+
+    // Only after this round's new mail is durably stored: `deleteAfterFetch`
+    // may reach the messages just fetched, and nothing may be deleted that
+    // this device has not fully stored.
+    delete_due(
+        service,
+        account_id,
+        &state,
+        &mut session,
+        &numbers,
+        &ambiguous,
+    )
+    .await?;
 
     {
         let now = now();
@@ -536,12 +566,95 @@ async fn merge_drift(
     Ok(())
 }
 
+/// The identities this session listed, with the message number each one has
+/// in this session. An identity two messages claim is ambiguous: nothing is
+/// ever deleted by it, because there is no way to be sure which one a `DELE`
+/// would reach.
+fn session_numbers(candidates: &[Candidate]) -> (HashMap<String, u32>, HashSet<String>) {
+    let mut numbers = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for candidate in candidates {
+        if numbers
+            .insert(candidate.uidl.clone(), candidate.number)
+            .is_some()
+        {
+            ambiguous.insert(candidate.uidl.clone());
+        }
+    }
+    (numbers, ambiguous)
+}
+
+/// Issues `DELE` for the messages the account's policy, or the user's local
+/// deletion, has released. Every number comes from this session's listing.
+///
+/// `DELE` is only a request: RFC 1939 applies it at `QUIT`. The rows move to
+/// `delete_issued`, and the next round's listing — not this reply — decides
+/// whether they are gone (confirmed) or were rolled back (still listed). A
+/// message whose identity is not listed this session is left alone; the next
+/// round tries again rather than guessing a number.
+async fn delete_due(
+    service: &Arc<Mutex<AccountService>>,
+    account_id: &str,
+    state: &Pop3State,
+    session: &mut Session,
+    numbers: &HashMap<String, u32>,
+    ambiguous: &HashSet<String>,
+) -> Result<(), Pop3Error> {
+    let due = {
+        let now = now();
+        let mut service = lock_service(service);
+        service
+            .claim_due_pop3_deletions(account_id, &state.source_id, &now)
+            .map_err(|_| Pop3Error::Io)?
+    };
+    let mut issued = Vec::new();
+    for deletion in due {
+        if ambiguous.contains(&deletion.uidl) {
+            continue;
+        }
+        let Some(number) = numbers.get(&deletion.uidl) else {
+            continue;
+        };
+        match session.delete(*number).await {
+            Ok(()) => issued.push(deletion.ledger_id),
+            // The server refused this one message. It stays `delete_pending`
+            // and is tried again next round.
+            Err(Pop3Error::Refused) => continue,
+            // A dead session discards every `DELE` it accepted, since none was
+            // committed by `QUIT`: record nothing, and the rows stay pending.
+            Err(error) => return Err(error),
+        }
+    }
+    if !issued.is_empty() {
+        let now = now();
+        let mut service = lock_service(service);
+        service
+            .pop3_mark_delete_issued(&issued, &now)
+            .map_err(|_| Pop3Error::Io)?;
+    }
+    Ok(())
+}
+
+/// How long until the account's next scheduled local deletion is due, if one
+/// is waiting. Used to shorten the wait between rounds so the undo window
+/// lands on time. A deletion already due wakes the worker almost at once.
+fn deletion_wait(service: &Arc<Mutex<AccountService>>, account_id: &str) -> Option<Duration> {
+    let due = {
+        let service = lock_service(service);
+        service.next_deletion_due(account_id).ok()??
+    };
+    let wait = (due - Utc::now())
+        .to_std()
+        .unwrap_or(Duration::ZERO)
+        .max(Duration::from_secs(1));
+    Some(wait)
+}
+
 /// What rendering one message produced.
 enum Prepared {
     Ready(SequencedBody),
     Failed(BodyFailureCode),
 }
-
 /// Reads and stores every new message. A failure that belongs to one message
 /// never blocks the rest; a failure that belongs to the session ends the
 /// round.
@@ -821,12 +934,22 @@ mod tests {
     }
 
     fn request(port: u16, leave_on_server: &str, days: Option<u16>) -> CreateAccountRequest {
+        request_with_policy(port, leave_on_server, days, false)
+    }
+
+    fn request_with_policy(
+        port: u16,
+        leave_on_server: &str,
+        days: Option<u16>,
+        delete_locally: bool,
+    ) -> CreateAccountRequest {
         let mut pop3 = json!({
             "host": "127.0.0.1",
             "port": port,
             "tls": "none",
             "username": "alice",
             "leaveOnServer": leave_on_server,
+            "deleteOnServerWhenDeletedLocally": delete_locally,
         });
         if let Some(days) = days {
             pop3["leaveOnServerDays"] = json!(days);
@@ -960,6 +1083,57 @@ mod tests {
             .unwrap()
             .unwrap()
             .ledger
+    }
+
+    fn folder_messages(harness: &Harness, role: crate::mail::FolderRole) -> Vec<String> {
+        lock_service(&harness.service)
+            .list_emails(&EmailListQuery {
+                folder_role: Some(role),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|mail| mail.subject)
+            .collect()
+    }
+
+    fn database(harness: &Harness) -> rusqlite::Connection {
+        let db =
+            rusqlite::Connection::open(harness._directory.path().join("mailx.sqlite3")).unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        db
+    }
+
+    fn link_state(harness: &Harness, message_id: &str) -> String {
+        database(harness)
+            .query_row(
+                "SELECT sync_link_state FROM messages WHERE id = ?1",
+                [message_id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Schedules a deletion that is due at once, as the 5 second undo window
+    /// would after it elapsed.
+    fn delete_now(harness: &Harness, message_ids: &[String], permanent: bool) {
+        lock_service(&harness.service)
+            .schedule_deletion_with(
+                message_ids,
+                permanent,
+                false,
+                Utc::now(),
+                chrono::Duration::zero(),
+            )
+            .unwrap();
+    }
+
+    fn dele_count(seen: &Seen) -> usize {
+        seen.commands()
+            .iter()
+            .filter(|line| line == &"DELE 1" || line.starts_with("DELE "))
+            .count()
     }
 
     #[test]
@@ -1153,5 +1327,394 @@ mod tests {
                 .leave_on_server,
             crate::accounts::types::LeaveOnServerPolicy::DeleteAfterFetch
         );
+    }
+
+    #[test]
+    fn keep_forever_never_deletes_on_the_server_even_when_the_user_deletes() {
+        // `keepForever` with no local-delete linkage: the user keeps every
+        // server copy, so deleting here must never send `DELE`.
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
+            |port| request_with_policy(port, "keepForever", None, false),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        assert_eq!(stored.len(), 1);
+
+        // Deleting moves it into the local Trash and detaches it from the
+        // server; nothing is ever sent to the server for it.
+        delete_now(&harness, &[stored[0].id.clone()], false);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            ["First"]
+        );
+        assert_eq!(link_state(&harness, &stored[0].id), "detached");
+        let trashed = lock_service(&harness.service)
+            .list_emails(&EmailListQuery {
+                folder_role: Some(crate::mail::FolderRole::Trash),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(trashed.len(), 1);
+        let ledger_rows = ledger(&harness);
+        assert_eq!(ledger_rows.len(), 1);
+        assert_eq!(
+            ledger_rows[0].state,
+            crate::storage::pop3::Pop3LedgerState::Fetched
+        );
+        assert!(ledger_rows[0].deleted_locally_at.is_some());
+        assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
+
+        // So it is not fetched back into Inbox on any later round.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            ["First"]
+        );
+
+        // Emptying Trash for good deletes the local copy only: the server
+        // keeps its message, because the user asked it to.
+        delete_now(&harness, &[trashed[0].id.clone()], true);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Trash).is_empty());
+        assert_eq!(dele_count(&seen), 0);
+        assert_eq!(
+            seen.maildrop_len(),
+            1,
+            "the server copy must survive emptying Trash"
+        );
+    }
+
+    #[test]
+    fn a_message_that_was_never_fully_stored_is_never_deleted_on_the_server() {
+        // The policy would delete after a fetch, but this message only ever
+        // arrived as a header. Deleting it there would destroy the only
+        // complete copy; the server must keep it.
+        let big = message("big", "Huge").reported_as(render::MAX_MESSAGE_BYTES + 1);
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![big]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(
+            dele_count(&seen),
+            0,
+            "an unstored body must never be deleted"
+        );
+        assert_eq!(seen.maildrop_len(), 1);
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::BodySkipped
+        );
+
+        // Later rounds keep it that way; nothing drifts into a deletion.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(dele_count(&seen), 0);
+        assert_eq!(seen.maildrop_len(), 1);
+        assert_eq!(messages(&harness).len(), 1);
+    }
+
+    #[test]
+    fn delete_after_fetch_removes_the_server_copy_once_the_body_is_stored() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .with_messages(vec![message("m1", "First"), message("m2", "Second")]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        assert_eq!(
+            dele_count(&seen),
+            0,
+            "nothing may be deleted before a round"
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        // The bodies landed first; only then were the DELEs issued, in the
+        // same session, and only then did QUIT commit them.
+        let commands = seen.commands();
+        let first_dele = commands.iter().position(|line| line.starts_with("DELE "));
+        let last_retr = commands.iter().rposition(|line| line.starts_with("RETR "));
+        assert!(
+            first_dele
+                .zip(last_retr)
+                .is_some_and(|(dele, retr)| dele > retr),
+            "a message must be stored before it is deleted: {commands:?}"
+        );
+        assert_eq!(dele_count(&seen), 2);
+        let quit = commands.iter().rposition(|line| line == "QUIT").unwrap();
+        assert!(first_dele.unwrap() < quit);
+        assert_eq!(seen.maildrop_len(), 0, "QUIT committed both deletions");
+
+        // Both messages stay readable locally. Detaching waits for the next
+        // listing: a `DELE` this round is not a deletion yet.
+        let stored = messages(&harness);
+        assert_eq!(stored.len(), 2);
+        assert!(
+            stored
+                .iter()
+                .all(|mail| mail.offline_state == OfflineState::OfflineReady)
+        );
+        assert!(
+            ledger(&harness)
+                .iter()
+                .all(|row| row.state == crate::storage::pop3::Pop3LedgerState::DeleteIssued),
+            "a DELE is not a deletion until the next listing confirms it"
+        );
+        assert!(
+            stored
+                .iter()
+                .all(|mail| link_state(&harness, &mail.id) == "linked")
+        );
+
+        // The next listing no longer has them: that is what confirms it.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert!(
+            ledger(&harness)
+                .iter()
+                .all(|row| row.state == crate::storage::pop3::Pop3LedgerState::Deleted)
+        );
+        assert!(
+            stored
+                .iter()
+                .all(|mail| link_state(&harness, &mail.id) == "detached")
+        );
+        assert_eq!(messages(&harness).len(), 2);
+    }
+
+    #[test]
+    fn delete_after_days_waits_for_the_clock() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
+            |port| request(port, "deleteAfterDays", Some(7)),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(messages(&harness).len(), 1);
+        assert_eq!(dele_count(&seen), 0, "a fresh message is not due yet");
+
+        // A second round later in the day still must not delete it.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(dele_count(&seen), 0);
+
+        // Age the fetch past the policy. The clock is the complete fetch
+        // (`fetched_at`), which is the provisional anchor of Phase 4 §5 Q3.
+        database(&harness)
+            .execute(
+                "UPDATE pop3_uidl_state SET fetched_at = '2000-01-01T00:00:00.000Z'",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(dele_count(&seen), 1);
+        assert_eq!(seen.maildrop_len(), 0);
+
+        // The next round confirms the deletion and keeps the local copy.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::Deleted
+        );
+        let stored = messages(&harness);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(link_state(&harness, &stored[0].id), "detached");
+        assert_eq!(stored[0].offline_state, OfflineState::OfflineReady);
+    }
+
+    #[test]
+    fn a_local_delete_advances_the_server_copy_when_the_user_asked_for_it() {
+        // `keepForever` plus the linkage: the fetch policy alone never deletes,
+        // but the user's separate "delete there when I delete here" switch
+        // does, because they asked for exactly that.
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
+            |port| request_with_policy(port, "keepForever", None, true),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        delete_now(&harness, &[stored[0].id.clone()], false);
+        // `execute_local_deletions` ran offline and queued the server copy.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        let rows = ledger(&harness);
+        assert_eq!(
+            rows[0].state,
+            crate::storage::pop3::Pop3LedgerState::DeleteIssued,
+            "a local delete with the linkage on must reach the server"
+        );
+        assert!(rows[0].deleted_locally_at.is_some());
+        assert_eq!(dele_count(&seen), 1);
+        assert_eq!(seen.maildrop_len(), 0);
+        assert_eq!(link_state(&harness, &stored[0].id), "detached");
+
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::Deleted
+        );
+    }
+
+    #[test]
+    fn a_server_without_uidl_is_never_deleted_by_a_local_delete() {
+        // Without stable identities a cross-round delete cannot be confirmed,
+        // so the linkage does not queue one; the user still gets the fetch
+        // policy they chose, which does not need the ledger to agree.
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .without_uidl()
+                .with_messages(vec![message("m1", "First")]),
+            |port| request_with_policy(port, "keepForever", None, true),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        delete_now(&harness, &[stored[0].id.clone()], false);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        let rows = ledger(&harness);
+        assert!(rows[0].deleted_locally_at.is_some());
+        assert_ne!(
+            rows[0].state,
+            crate::storage::pop3::Pop3LedgerState::DeletePending,
+            "a fingerprint identity must not be queued for a cross-round delete"
+        );
+        assert_eq!(dele_count(&seen), 0);
+        assert_eq!(seen.maildrop_len(), 1);
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            ["First"]
+        );
+    }
+
+    #[test]
+    fn delete_after_fetch_still_deletes_when_the_server_has_no_uidl() {
+        // The user asked for it, and the policy does not need a cross-round
+        // identity: the DELE is issued in the session that fetched the body.
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .without_uidl()
+                .with_messages(vec![message("m1", "First")]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(seen.maildrop_len(), 0);
+        assert_eq!(messages(&harness).len(), 1);
+    }
+
+    #[test]
+    fn a_dropped_connection_rolls_back_and_the_next_round_deletes() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .dropping_after_dele()
+                .with_messages(vec![message("m1", "First")]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        // The connection dies right after DELE: QUIT never commits it and the
+        // server still holds the message.
+        assert!(matches!(sync(&harness, &runtime), Round::Retry));
+        assert_eq!(dele_count(&seen), 1);
+        assert_eq!(seen.maildrop_len(), 1, "a dropped session rolls DELE back");
+        assert_eq!(messages(&harness).len(), 1, "the body is still stored");
+        let rows = ledger(&harness);
+        assert_eq!(
+            rows[0].state,
+            crate::storage::pop3::Pop3LedgerState::DeleteIssued,
+            "the attempt is recorded, not the deletion"
+        );
+
+        // The next round sees it still listed and reverts it before retrying.
+        seen.stop_dropping();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(seen.maildrop_len(), 0);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::Deleted
+        );
+    }
+
+    #[test]
+    fn a_refused_quit_never_marks_a_message_deleted() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .refusing_quit()
+                .with_messages(vec![message("m1", "First")]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Retry));
+        assert_eq!(dele_count(&seen), 1);
+        assert_eq!(seen.maildrop_len(), 1, "a refused QUIT commits nothing");
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::DeleteIssued
+        );
+        // Never `deleted` while the server still lists it.
+        assert_eq!(messages(&harness).len(), 1);
+
+        seen.allow_quit();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(seen.maildrop_len(), 0);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(
+            ledger(&harness)[0].state,
+            crate::storage::pop3::Pop3LedgerState::Deleted
+        );
+    }
+
+    #[test]
+    fn a_local_delete_lands_even_when_the_server_cannot_be_reached() {
+        let (harness, seen, runtime) =
+            harness(Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]));
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+
+        // The server goes away; the account keeps its endpoint and its trust.
+        seen.stop();
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+
+        delete_now(&harness, &[stored[0].id.clone()], false);
+        // The round cannot reach the server, but the device deletion is done.
+        assert!(matches!(sync(&harness, &runtime), Round::Retry));
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            ["First"]
+        );
+        // And the local copy is not routed to the server as an IMAP deletion
+        // by the write-back either.
+        let end = runtime.block_on(crate::sync::writeback::run_round(
+            &harness.service,
+            &harness.account_id,
+        ));
+        assert!(matches!(end, crate::sync::writeback::RoundEnd::Done(_)));
+    }
+
+    #[test]
+    fn a_pop3_account_never_enters_the_imap_write_back() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
+            |port| request(port, "deleteAfterFetch", None),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        delete_now(&harness, &[stored[0].id.clone()], false);
+
+        // The write-back round is the IMAP/EWS path; for POP3 it must only run
+        // the device deletion and then stop, never open a connection.
+        let commands_before = seen.commands().len();
+        let end = runtime.block_on(crate::sync::writeback::run_round(
+            &harness.service,
+            &harness.account_id,
+        ));
+        assert!(matches!(end, crate::sync::writeback::RoundEnd::Done(_)));
+        assert_eq!(
+            seen.commands().len(),
+            commands_before,
+            "write-back must not reach a POP3 endpoint"
+        );
+        assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
     }
 }

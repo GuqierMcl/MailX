@@ -514,8 +514,24 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
         // deletion queue here, before any server claim can abandon a
         // cursorless row.
         let now = Utc::now();
+        let backend = service.account_backend(&id)?;
         let capabilities = service.account_capabilities(&id)?;
         let local = service.execute_local_deletions(&id, now)?;
+        // POP3 owns its own serial round: its deletions are issued there, in
+        // the one session that can resolve a UIDL to a message number. It
+        // must never reach for an IMAP plan, claim a move a POP3 server cannot
+        // do, or hold a second connection beside the sync worker.
+        if backend == crate::accounts::backend::MailBackend::Pop3 {
+            return Ok::<_, AppError>((
+                Vec::new(),
+                false,
+                (Vec::new(), 0),
+                Vec::new(),
+                0,
+                local,
+                None,
+            ));
+        }
         let mut changes: Vec<PendingChange> = if capabilities.supports_flag_writeback {
             service.pending_flag_changes(&id, BATCH + 1)?
         } else {
