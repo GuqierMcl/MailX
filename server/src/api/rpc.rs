@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use mailx_core::AppError;
 use mailx_core::secrets::SecretValue;
-use mailx_core::tools::Audience;
+use mailx_core::tools::{Audience, Grant};
 use mailx_core::{
     ActionItemExportInput, ActionItemStatus, AiModelRef, AiModelSource, ApplyDraftSignatureRequest,
     ApplyDraftTemplateRequest, BackfillControlAction, BeginOAuthAccount, BeginOAuthReauthorization,
@@ -445,6 +445,31 @@ struct InlineComposerArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EnabledArgs {
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AllowTrashArgs {
+    allow_trash: bool,
+}
+
+fn emit_mcp_settings_and_status(
+    state: &AppState,
+    runtime: &Arc<UserRuntime>,
+    snap: &SettingsSnapshot,
+) -> Value {
+    if let Ok(val) = serde_json::to_value(SettingsChanged {
+        revision: snap.revision,
+    }) {
+        runtime.emit_sse("mailx://settings-changed", val);
+    }
+    let status = if state.config.remote_mcp_enabled && snap.settings.mcp.enabled {
+        json!({ "state": "running", "clients": [] })
+    } else {
+        json!({ "state": "off" })
+    };
+    runtime.emit_sse("mailx://mcp-status-changed", status.clone());
+    status
 }
 
 pub async fn apply_settings_patch(
@@ -1893,18 +1918,15 @@ pub async fn dispatch(
             let snap = runtime
                 .run_settings(move |store| store.set_mcp_enabled(enabled))
                 .await?;
-            if let Ok(val) = serde_json::to_value(SettingsChanged {
-                revision: snap.revision,
-            }) {
-                runtime.emit_sse("mailx://settings-changed", val);
-            }
-            let status = if state.config.remote_mcp_enabled && snap.settings.mcp.enabled {
-                json!({ "state": "running", "clients": [] })
-            } else {
-                json!({ "state": "off" })
-            };
-            runtime.emit_sse("mailx://mcp-status-changed", status.clone());
-            Ok(status)
+            Ok(emit_mcp_settings_and_status(state, runtime, &snap))
+        }
+        "mcp_set_allow_trash" => {
+            let args: AllowTrashArgs = parse_args(payload)?;
+            let allow_trash = args.allow_trash;
+            let snap = runtime
+                .run_settings(move |store| store.set_mcp_allow_trash(allow_trash))
+                .await?;
+            Ok(emit_mcp_settings_and_status(state, runtime, &snap))
         }
         "mcp_client_config" => {
             let endpoint = format!("{}/mcp", state.config.public_origin);
@@ -1923,7 +1945,13 @@ pub async fn dispatch(
             if !enabled {
                 return to_json(json!({ "ok": false, "code": "disabled" }));
             }
-            let tool_count = runtime.tools.list(Audience::Mcp).len();
+            let grant = Grant::remote_mcp_for(runtime.mcp_allow_trash());
+            let tool_count = runtime
+                .tools
+                .list(Audience::Mcp)
+                .into_iter()
+                .filter(|d| d.required_actions.iter().all(|a| grant.allows(*a)))
+                .count();
             to_json(json!({
                 "ok": true,
                 "code": "ready",

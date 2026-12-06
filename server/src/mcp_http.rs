@@ -735,7 +735,7 @@ async fn process_single_rpc(
                     None,
                 ));
             }
-            let tools = build_catalog(&runtime.tools);
+            let tools = build_catalog(&runtime.tools, runtime.mcp_allow_trash());
             let result = ListToolsResult {
                 tools,
                 ..Default::default()
@@ -820,7 +820,7 @@ async fn process_single_rpc(
                     connection_id: conn_id.clone(),
                     client_name: client_from_session,
                 },
-                Grant::remote_mcp_default(),
+                Grant::remote_mcp_for(runtime.mcp_allow_trash()),
                 format!("{conn_id}:{req_id}"),
             );
             let tools = Arc::clone(&runtime.tools);
@@ -885,8 +885,8 @@ async fn process_single_rpc(
     }
 }
 
-fn build_catalog(tools: &Tools) -> Vec<Tool> {
-    let grant = Grant::remote_mcp_default();
+fn build_catalog(tools: &Tools, allow_trash: bool) -> Vec<Tool> {
+    let grant = Grant::remote_mcp_for(allow_trash);
     tools
         .list(Audience::Mcp)
         .into_iter()

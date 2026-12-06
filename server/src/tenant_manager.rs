@@ -203,6 +203,12 @@ impl UserRuntime {
             .is_ok_and(|snap| snap.settings.mcp.enabled)
     }
 
+    pub fn mcp_allow_trash(&self) -> bool {
+        self.settings
+            .get()
+            .is_ok_and(|snap| snap.settings.mcp.enabled && snap.settings.mcp.allow_trash)
+    }
+
     pub fn set_inline_draft(&self, draft_id: Option<Uuid>) {
         if let Ok(mut guard) = self.inline_draft.lock() {
             *guard = draft_id;
