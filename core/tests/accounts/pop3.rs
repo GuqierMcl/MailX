@@ -301,6 +301,40 @@ fn changing_the_pop3_endpoint_creates_a_new_mailbox_source() {
 }
 
 #[test]
+fn removing_a_pop3_account_leaves_no_rows_behind() {
+    let (directory, _, mut service) = setup();
+    let account = create_value(&mut service, with_smtp());
+    let database = db(directory.path());
+    assert_eq!(count(&database, "pop3_connections"), 1);
+    // A UIDL ledger row would only be written by the message work, so seed one
+    // to prove the removal path clears it too.
+    database
+        .execute(
+            "INSERT INTO pop3_uidl_state(id,account_id,mailbox_source_id,uidl,uidl_kind,state,
+                first_seen_at,last_seen_at)
+             VALUES (?1,?2,?3,'uidl-1','uidl','seen','t','t')",
+            params![
+                Uuid::new_v4().to_string(),
+                account.id,
+                account.mailbox_source_id
+            ],
+        )
+        .unwrap();
+    assert_eq!(count(&database, "pop3_uidl_state"), 1);
+
+    service
+        .remove(RemoveAccountRequest {
+            account_id: account.id.clone(),
+            expected_revision: account.revision,
+            confirm_authoritative_destroy: false,
+        })
+        .unwrap();
+    for table in ["pop3_connections", "pop3_uidl_state", "mail_connections"] {
+        assert_eq!(count(&database, table), 0, "{table} kept a row");
+    }
+}
+
+#[test]
 fn pop3_username_defaults_to_the_address_and_is_trimmed() {
     let (_, _, mut service) = setup();
     let mut value = receive_only();
