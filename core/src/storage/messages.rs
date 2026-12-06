@@ -624,18 +624,35 @@ impl Storage {
         Ok(Some(changed))
     }
 
-    fn scoped_folders(&self, query: &EmailListQuery) -> Result<Vec<(String, String)>, AppError> {
+    /// The folders a list query covers, with the sync-coverage columns the
+    /// coverage report needs. The page query and the coverage share this one
+    /// read instead of each joining folders.
+    fn scoped_folders(&self, query: &EmailListQuery) -> Result<Vec<ScopedFolder>, AppError> {
         let scope = ScopeFilter::new(query)?;
         let sql = format!(
-            "SELECT f.id, f.role FROM folders f
+            "SELECT f.id, f.role, f.account_id, f.origin, c.folder_id IS NOT NULL,
+                    COALESCE(c.backfill_done, 0), COALESCE(c.window_capped, 0),
+                    c.history_covered_since, c.window_start
+             FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id
              WHERE {}",
             scope.sql()
         );
-        let mut stmt = self.db.prepare(&sql)?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let folders = stmt
             .query_map(params_from_iter(scope.values), |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok(ScopedFolder {
+                    id: row.get(0)?,
+                    role: row.get(1)?,
+                    account_id: row.get(2)?,
+                    origin: row.get(3)?,
+                    has_cursor: row.get(4)?,
+                    backfill_done: row.get(5)?,
+                    window_capped: row.get(6)?,
+                    history_covered_since: row.get(7)?,
+                    window_start: row.get(8)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(folders)
@@ -672,7 +689,7 @@ impl Storage {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query)?,
+                coverage: self.email_coverage(query, &scoped_folders)?,
             });
         }
         if snooze_scope == SnoozeScope::Only {
@@ -687,10 +704,10 @@ impl Storage {
             String::new()
         };
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
-            && scoped_folders.iter().any(|(_, role)| role == "inbox")
+            && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
         let page_limit = i64::from(validated.limit) + 1;
-        let include_local = scoped_folders.iter().any(|(_, role)| role == "sent")
+        let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
             && !matches!(query.archive, Some(ArchiveScope::Only));
@@ -753,15 +770,7 @@ impl Storage {
             msg_extra_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
         }
 
-        // Fan out per folder when scanning chronologically by `messages_by_folder`
-        // avoids a full-mailbox scan and temp B-tree sort across folders, while
-        // keeping total SQL variables well below SQLite's 32,766 limit.
-        const MAX_PER_FOLDER_ARMS: usize = 64;
-        const MAX_PER_FOLDER_PARAMS: usize = 16_000;
-        let per_folder = query.text.is_none()
-            && query.from_address.is_none()
-            && scoped_folders.len() <= MAX_PER_FOLDER_ARMS
-            && scoped_folders.len() * (msg_extra_values.len() + 2) <= MAX_PER_FOLDER_PARAMS;
+        let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
         let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
         if per_folder {
             let extra_sql = if msg_extra_clauses.is_empty() {
@@ -769,14 +778,14 @@ impl Storage {
             } else {
                 format!(" AND {}", msg_extra_clauses.join(" AND "))
             };
-            for (folder_id, role) in &scoped_folders {
-                if only_archived && role != "inbox" {
+            for folder in &scoped_folders {
+                if only_archived && folder.role != "inbox" {
                     continue;
                 }
                 arms.push(format!(
                     "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, m.received_at {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
                 ));
-                values.push(folder_id.clone().into());
+                values.push(folder.id.clone().into());
                 values.extend(msg_extra_values.iter().cloned());
                 values.push(page_limit.into());
             }
@@ -869,7 +878,7 @@ impl Storage {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query)?,
+                coverage: self.email_coverage(query, &scoped_folders)?,
             });
         }
         let sql = if arms.len() == 1 {
@@ -926,7 +935,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query)?,
+            coverage: self.email_coverage(query, &scoped_folders)?,
         })
     }
 
@@ -1012,7 +1021,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query)?,
+            coverage: self.email_coverage(query, &self.scoped_folders(query)?)?,
         })
     }
 
@@ -1096,9 +1105,9 @@ impl Storage {
         }
         let has_grouping = !self.aggregated_senders(query)?.is_empty();
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
-            && scoped_folders.iter().any(|(_, role)| role == "inbox")
+            && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
-        let include_local = scoped_folders.iter().any(|(_, role)| role == "sent")
+        let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
             && !matches!(query.archive, Some(ArchiveScope::Only));
@@ -1114,12 +1123,7 @@ impl Storage {
 
         let mut values: Vec<Value> = Vec::new();
         let mut arms: Vec<String> = Vec::new();
-        const MAX_PER_FOLDER_ARMS: usize = 64;
-        const MAX_PER_FOLDER_PARAMS: usize = 16_000;
-        let per_folder = query.text.is_none()
-            && query.from_address.is_none()
-            && scoped_folders.len() <= MAX_PER_FOLDER_ARMS
-            && scoped_folders.len() * (msg_extra_values.len() + 2) <= MAX_PER_FOLDER_PARAMS;
+        let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
         let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
         if per_folder {
             let extra_sql = if msg_extra_clauses.is_empty() {
@@ -1127,14 +1131,14 @@ impl Storage {
             } else {
                 format!(" AND {}", msg_extra_clauses.join(" AND "))
             };
-            for (folder_id, role) in &scoped_folders {
-                if only_archived && role != "inbox" {
+            for folder in &scoped_folders {
+                if only_archived && folder.role != "inbox" {
                     continue;
                 }
                 arms.push(format!(
                     "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
                 ));
-                values.push(folder_id.clone().into());
+                values.push(folder.id.clone().into());
                 values.extend(msg_extra_values.iter().cloned());
                 values.push(page_limit.into());
             }
@@ -1224,52 +1228,40 @@ impl Storage {
         Ok(EmailSelection { items, truncated })
     }
 
-    fn email_coverage(&self, query: &EmailListQuery) -> Result<Coverage, AppError> {
-        let filter = ScopeFilter::new(query)?;
+    fn email_coverage(
+        &self,
+        query: &EmailListQuery,
+        scoped: &[ScopedFolder],
+    ) -> Result<Coverage, AppError> {
         let backends = self.account_backend_map()?;
-        let sql = format!(
-            "SELECT f.account_id, f.origin, c.folder_id IS NOT NULL,
-                    COALESCE(c.backfill_done, 0), COALESCE(c.window_capped, 0),
-                    c.history_covered_since, c.window_start
-             FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-             LEFT JOIN folder_sync_cursors c ON c.folder_id = f.id WHERE {}", filter.sql());
-        type FolderCoverageRow = (
-            String,
-            String,
-            bool,
-            bool,
-            bool,
-            Option<String>,
-            Option<String>,
-        );
-        let rows: Vec<FolderCoverageRow> = self
-            .db
-            .prepare(&sql)?
-            .query_map(params_from_iter(filter.values), |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
         let mut total = 0i64;
         let mut complete = 0i64;
         let mut reached_end_count = 0i64;
         let mut window_capped = false;
         let mut synced_after: Option<String> = None;
-        for (account_id, origin, has_cursor, backfill_done, capped, covered_since, window_start) in
-            rows
-        {
+        for folder in scoped {
+            let (
+                account_id,
+                origin,
+                has_cursor,
+                backfill_done,
+                capped,
+                covered_since,
+                window_start,
+            ) = (
+                folder.account_id.as_str(),
+                folder.origin.as_str(),
+                folder.has_cursor,
+                folder.backfill_done,
+                folder.window_capped,
+                folder.history_covered_since.as_deref(),
+                folder.window_start.as_deref(),
+            );
             total += 1;
-            let origin = FolderOrigin::from_db_str(&origin)
+            let origin = FolderOrigin::from_db_str(origin)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
             let supports_backfill = backends
-                .get(&account_id)
+                .get(account_id)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
                 .capabilities
                 .supports_backfill;
@@ -1287,13 +1279,13 @@ impl Storage {
                 complete += 1;
             }
             window_capped |= capped;
-            match covered_since.as_deref() {
+            match covered_since {
                 Some("all") => reached_end_count += 1,
                 _ => {
                     if let Some(boundary) = covered_since.or(window_start) {
                         synced_after = Some(match synced_after {
-                            Some(current) => current.max(boundary),
-                            None => boundary,
+                            Some(current) => current.max(boundary.to_owned()),
+                            None => boundary.to_owned(),
                         });
                     }
                 }
@@ -1302,17 +1294,7 @@ impl Storage {
         let history_reached_end = total > 0 && total == reached_end_count;
         let indexed_filter = ScopeFilter::new(query)?;
         let indexed_bodies: i64 = self.db.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM search_docs s
-                 JOIN messages m ON m.id = s.email_id
-                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                      AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE s.has_body = 1 AND m.remote_state = 'present' AND f.selectable = 1
-                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                   AND {}",
-                indexed_filter.sql()
-            ),
+            &indexed_bodies_sql(&indexed_filter),
             params_from_iter(indexed_filter.values),
             |row| row.get(0),
         )?;
@@ -2006,6 +1988,53 @@ fn grouping(query: &EmailListQuery) -> bool {
 /// A sender with an aggregation rule; written NULL-safe so it works as `NOT`.
 const SENDER_GROUPED: &str =
     "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower(m.from_address))";
+
+/// A folder in a list query's scope, with the sync-coverage columns the
+/// coverage report needs. Read once per request and shared by the page query
+/// and the coverage, so a list request never joins folders twice.
+struct ScopedFolder {
+    id: String,
+    role: String,
+    account_id: String,
+    origin: String,
+    has_cursor: bool,
+    backfill_done: bool,
+    window_capped: bool,
+    history_covered_since: Option<String>,
+    window_start: Option<String>,
+}
+
+/// One arm per folder keeps every scan chronological on `messages_by_folder`
+/// instead of one full-mailbox scan plus a temp B-tree sort across folders.
+/// The parameter budget keeps the total variable count well below SQLite's
+/// 32,766 limit; the arm budget bounds how long a statement gets to build and
+/// prepare. Past it the single scoped arm still answers correctly, just slower.
+const MAX_PER_FOLDER_ARMS: usize = 128;
+const MAX_PER_FOLDER_PARAMS: usize = 16_000;
+
+fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
+    query.text.is_none()
+        && query.from_address.is_none()
+        && folders <= MAX_PER_FOLDER_ARMS
+        && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
+}
+
+/// How much of the scoped mail already has its body indexed. Written as a join
+/// from `search_docs` so the partial `search_docs_with_body` index can answer it
+/// without touching header-only index rows.
+fn indexed_bodies_sql(filter: &ScopeFilter) -> String {
+    format!(
+        "SELECT COUNT(*) FROM search_docs s
+         JOIN messages m ON m.id = s.email_id
+         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+              AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE s.has_body = 1 AND m.remote_state = 'present' AND f.selectable = 1
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+           AND {}",
+        filter.sql()
+    )
+}
 
 /// Content filters of a query (excluding account/folder scope, cursor, and
 /// sender grouping), built separately for server messages and local Sent copies.
