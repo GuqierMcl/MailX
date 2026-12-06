@@ -30,6 +30,8 @@ const MCP_OAUTH_REFRESH_TOKEN_PREFIX: &str = "mxort_";
 const MCP_OAUTH_CODE_TTL_SECS: i64 = 300;
 const MCP_OAUTH_ACCESS_TOKEN_TTL_SECS: i64 = 3600;
 const MCP_OAUTH_REFRESH_TOKEN_TTL_SECS: i64 = 30 * 86_400;
+/// Expired/revoked token rows are pruned once they are older than this.
+const MCP_OAUTH_TOKEN_RETENTION_SECS: i64 = 14 * 86_400;
 const DCR_STALE_CLIENT_TTL_SECS: i64 = 7 * 86_400;
 const MAX_ACTIVE_DCR_CLIENTS: i64 = 500;
 const MAX_USER_MANUAL_CLIENTS: i64 = 50;
@@ -37,6 +39,8 @@ const MAX_REDIRECT_URIS_PER_CLIENT: usize = 8;
 
 pub const DEFAULT_MCP_OAUTH_SCOPES: &str = "mcp:tools offline_access";
 pub const ADVERTISED_MCP_OAUTH_SCOPES: &[&str] = &["mcp:tools", "offline_access"];
+pub const MCP_TOOLS_SCOPE: &str = "mcp:tools";
+pub const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
 const ACCEPTED_MCP_OAUTH_SCOPES: &[&str] = &[
     "mcp:tools",
     "offline_access",
@@ -103,7 +107,7 @@ pub struct DcrClientRegistration {
 #[derive(Clone, Debug)]
 pub struct IssuedOAuthTokenResponse {
     pub access_token: String,
-    pub refresh_token: String,
+    pub refresh_token: Option<String>,
     pub expires_in: i64,
     pub scope: String,
     pub user_id: String,
@@ -121,7 +125,11 @@ pub enum OAuthTokenError {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum VerifyMcpOAuthTokenOutcome {
-    Valid { token_id: String, user_id: String },
+    Valid {
+        token_id: String,
+        user_id: String,
+        scope: String,
+    },
     Invalid,
     AccountDisabled,
 }
@@ -973,6 +981,7 @@ impl AuthStore {
             token_id: String,
             user_id: String,
             client_id: String,
+            scope: String,
             token_revoked: Option<i64>,
             client_revoked: Option<i64>,
             user_status: String,
@@ -987,7 +996,7 @@ impl AuthStore {
         let conn = self.lock_conn()?;
         let row: Option<VerifiedTokenRow> = conn
             .query_row(
-                "SELECT a.id, a.user_id, a.client_id, a.revoked_at, c.revoked_at, u.status
+                "SELECT a.id, a.user_id, a.client_id, a.scope, a.revoked_at, c.revoked_at, u.status
                  FROM mcp_oauth_access_tokens a
                  JOIN mcp_oauth_clients c ON c.client_id = a.client_id
                  JOIN users u ON u.id = a.user_id
@@ -998,9 +1007,10 @@ impl AuthStore {
                         token_id: r.get(0)?,
                         user_id: r.get(1)?,
                         client_id: r.get(2)?,
-                        token_revoked: r.get(3)?,
-                        client_revoked: r.get(4)?,
-                        user_status: r.get(5)?,
+                        scope: r.get(3)?,
+                        token_revoked: r.get(4)?,
+                        client_revoked: r.get(5)?,
+                        user_status: r.get(6)?,
                     })
                 },
             )
@@ -1028,6 +1038,7 @@ impl AuthStore {
         Ok(VerifyMcpOAuthTokenOutcome::Valid {
             token_id: row.token_id,
             user_id: row.user_id,
+            scope: row.scope,
         })
     }
 
@@ -1054,10 +1065,18 @@ impl AuthStore {
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
 
+        // RFC 7009: revoking one token of a grant revokes the grant. Access tokens
+        // and refresh tokens have distinct prefixes and hashes, so the family must
+        // be looked up in both tables; looking only at refresh tokens made the
+        // cascade dead for every access-token revocation.
         let refresh_family: Option<String> = tx
             .query_row(
                 "SELECT family_id FROM mcp_oauth_refresh_tokens
-                 WHERE token_hash = ?1 AND client_id = ?2",
+                 WHERE token_hash = ?1 AND client_id = ?2
+                 UNION ALL
+                 SELECT family_id FROM mcp_oauth_access_tokens
+                 WHERE token_hash = ?1 AND client_id = ?2
+                 LIMIT 1",
                 params![token_hash, client_id],
                 |r| r.get(0),
             )
@@ -1181,9 +1200,30 @@ fn issue_oauth_tokens_tx(
         "{MCP_OAUTH_REFRESH_TOKEN_PREFIX}{}",
         random_url_token(32).map_err(OAuthTokenError::Internal)?
     );
+    // Bound the token tables: expired and long-revoked rows are only kept long
+    // enough for an operator to look them up. Without this, every refresh cycle
+    // leaves two more rows behind forever.
+    tx.execute(
+        "DELETE FROM mcp_oauth_access_tokens
+         WHERE (expires_at < ?1) OR (revoked_at IS NOT NULL AND revoked_at < ?1)",
+        params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
+    )
+    .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+    tx.execute(
+        "DELETE FROM mcp_oauth_refresh_tokens
+         WHERE (expires_at < ?1) OR (revoked_at IS NOT NULL AND revoked_at < ?1)",
+        params![now - MCP_OAUTH_TOKEN_RETENTION_SECS],
+    )
+    .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+
     let access_id = Uuid::new_v4().hyphenated().to_string();
-    let refresh_id = Uuid::new_v4().hyphenated().to_string();
     let access_hash = sha256_hex(&access_token);
+    // RFC 6749 §3.3 / OIDC: a refresh token is only meaningful when the client was
+    // granted offline access. Without it the grant ends when the access token expires.
+    let issue_refresh = scope
+        .split_whitespace()
+        .any(|token| token == OFFLINE_ACCESS_SCOPE);
+    let refresh_id = Uuid::new_v4().hyphenated().to_string();
     let refresh_hash = sha256_hex(&refresh_token);
 
     tx.execute(
@@ -1203,22 +1243,24 @@ fn issue_oauth_tokens_tx(
     )
     .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
 
-    tx.execute(
-        "INSERT INTO mcp_oauth_refresh_tokens (
-            id, token_hash, family_id, client_id, user_id, scope, expires_at, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            refresh_id,
-            refresh_hash,
-            family_id,
-            client_id,
-            user_id,
-            scope,
-            now + MCP_OAUTH_REFRESH_TOKEN_TTL_SECS,
-            now
-        ],
-    )
-    .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+    if issue_refresh {
+        tx.execute(
+            "INSERT INTO mcp_oauth_refresh_tokens (
+                id, token_hash, family_id, client_id, user_id, scope, expires_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                refresh_id,
+                refresh_hash,
+                family_id,
+                client_id,
+                user_id,
+                scope,
+                now + MCP_OAUTH_REFRESH_TOKEN_TTL_SECS,
+                now
+            ],
+        )
+        .map_err(|e| OAuthTokenError::Internal(e.to_string()))?;
+    }
 
     tx.execute(
         "UPDATE mcp_oauth_clients SET last_used_at = ?1 WHERE client_id = ?2",
@@ -1228,7 +1270,7 @@ fn issue_oauth_tokens_tx(
 
     Ok(IssuedOAuthTokenResponse {
         access_token,
-        refresh_token,
+        refresh_token: issue_refresh.then_some(refresh_token),
         expires_in: MCP_OAUTH_ACCESS_TOKEN_TTL_SECS,
         scope: scope.to_owned(),
         user_id: user_id.to_owned(),
@@ -1334,7 +1376,8 @@ mod tests {
         assert!(
             issued
                 .refresh_token
-                .starts_with(MCP_OAUTH_REFRESH_TOKEN_PREFIX)
+                .as_deref()
+                .is_some_and(|token| token.starts_with(MCP_OAUTH_REFRESH_TOKEN_PREFIX))
         );
 
         // Second exchange of same authorization code must fail.
@@ -1356,15 +1399,16 @@ mod tests {
             VerifyMcpOAuthTokenOutcome::Valid { user_id, .. } if user_id == uid
         ));
 
-        // Scope-narrowed refresh rotation succeeds.
+        // Scope-narrowed refresh rotation succeeds. The narrowed grant keeps
+        // offline_access, so a rotated refresh token is still issued.
         let rotated = store
             .exchange_mcp_oauth_refresh_token(
-                &issued.refresh_token,
+                issued.refresh_token.as_deref().unwrap(),
                 &reg.client_id,
-                Some("mcp:tools"),
+                Some("offline_access"),
             )
             .unwrap();
-        assert_eq!(rotated.scope, "mcp:tools");
+        assert_eq!(rotated.scope, "offline_access");
         assert!(matches!(
             store.verify_mcp_oauth_access_token(&rotated.access_token).unwrap(),
             VerifyMcpOAuthTokenOutcome::Valid { user_id, .. } if user_id == uid
@@ -1373,13 +1417,21 @@ mod tests {
         // Replaying old refresh token fails and revokes the entire token family (including rotated tokens).
         assert_eq!(
             store
-                .exchange_mcp_oauth_refresh_token(&issued.refresh_token, &reg.client_id, None)
+                .exchange_mcp_oauth_refresh_token(
+                    issued.refresh_token.as_deref().unwrap(),
+                    &reg.client_id,
+                    None
+                )
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
         );
         assert_eq!(
             store
-                .exchange_mcp_oauth_refresh_token(&rotated.refresh_token, &reg.client_id, None)
+                .exchange_mcp_oauth_refresh_token(
+                    rotated.refresh_token.as_deref().unwrap(),
+                    &reg.client_id,
+                    None
+                )
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
         );
@@ -1475,7 +1527,11 @@ mod tests {
         );
         assert_eq!(
             store
-                .exchange_mcp_oauth_refresh_token(&issued.refresh_token, &created.client_id, None)
+                .exchange_mcp_oauth_refresh_token(
+                    issued.refresh_token.as_deref().unwrap(),
+                    &created.client_id,
+                    None
+                )
                 .unwrap_err(),
             OAuthTokenError::InvalidGrant
         );
@@ -1484,6 +1540,102 @@ mod tests {
                 .list_user_mcp_oauth_clients(&uid_a)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn scope_without_offline_access_issues_no_refresh_token_and_is_reported_back() {
+        let (_dir, store, uid) = test_store_with_user();
+        let reg = store
+            .register_dcr_oauth_client(
+                Some("Scope Test"),
+                &["https://oauth-redirect.googleusercontent.com/r/scope".to_owned()],
+                None,
+                &["oauth-redirect.googleusercontent.com".to_owned()],
+            )
+            .unwrap();
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let code = store
+            .create_mcp_oauth_code(
+                &reg.client_id,
+                &uid,
+                &reg.redirect_uris[0],
+                "openid",
+                Some(&challenge),
+                Some("S256"),
+                None,
+            )
+            .unwrap();
+        let issued = store
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                None,
+            )
+            .unwrap();
+        // RFC 6749 §3.3: offline access was never granted, so no refresh token.
+        assert!(issued.refresh_token.is_none());
+        assert_eq!(issued.scope, "openid");
+        // The granted scope is reported so the /mcp layer can enforce it.
+        assert!(matches!(
+            store.verify_mcp_oauth_access_token(&issued.access_token).unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { ref scope, .. } if scope == "openid"
+        ));
+    }
+
+    #[test]
+    fn revoking_an_access_token_also_revokes_its_refresh_token() {
+        let (_dir, store, uid) = test_store_with_user();
+        let reg = store
+            .register_dcr_oauth_client(
+                Some("Revoke Cascade"),
+                &["https://oauth-redirect.googleusercontent.com/r/revoke".to_owned()],
+                None,
+                &["oauth-redirect.googleusercontent.com".to_owned()],
+            )
+            .unwrap();
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = pkce_s256_challenge(verifier);
+        let code = store
+            .create_mcp_oauth_code(
+                &reg.client_id,
+                &uid,
+                &reg.redirect_uris[0],
+                "mcp:tools offline_access",
+                Some(&challenge),
+                Some("S256"),
+                None,
+            )
+            .unwrap();
+        let issued = store
+            .consume_mcp_oauth_code_with_resource(
+                &code,
+                &reg.client_id,
+                &reg.redirect_uris[0],
+                Some(verifier),
+                None,
+            )
+            .unwrap();
+        let refresh_token = issued.refresh_token.clone().unwrap();
+
+        // RFC 7009: revoking the access token revokes the whole grant.
+        store
+            .revoke_mcp_oauth_token(&issued.access_token, &reg.client_id)
+            .unwrap();
+        assert_eq!(
+            store
+                .verify_mcp_oauth_access_token(&issued.access_token)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Invalid
+        );
+        assert_eq!(
+            store
+                .exchange_mcp_oauth_refresh_token(&refresh_token, &reg.client_id, None)
+                .unwrap_err(),
+            OAuthTokenError::InvalidGrant
         );
     }
 

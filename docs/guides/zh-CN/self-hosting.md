@@ -33,7 +33,7 @@ docker compose -f compose.example.yaml ps
 docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.token
 ```
 
-开启本地登录时，在工作台初始化页输入一次性令牌，并保存 TOTP 恢复码。使用 OIDC 时，在身份提供商登记 `https://mail.example.com/api/v1/auth/oidc/callback`，配置签发者和客户端 ID。下列变量可添加到 `mailx` 服务的 `environment`，修改后重新创建容器。
+开启本地登录时，在工作台初始化页输入一次性令牌，并保存 TOTP 恢复码。本地模式只创建一个管理员账号：令牌用掉后无法再添加本地账号，多用户托管需要使用 OIDC。使用 OIDC 时，在身份提供商登记 `https://mail.example.com/api/v1/auth/oidc/callback`，配置签发者和客户端 ID。下列变量可添加到 `mailx` 服务的 `environment`，修改后重新创建容器。
 
 ## 环境变量
 
@@ -44,7 +44,7 @@ docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.tok
 | `MAILX_TRUSTED_PROXIES` | 允许提供 `X-Forwarded-For` 的对端 IP 或 CIDR，以逗号分隔，默认信任回环地址。采用最窄范围，并由公网代理覆盖传入的转发头。 |
 | `MAILX_DATA_DIR`、`MAILX_STATIC_DIR` | 持久数据和前端构建产物的路径。镜像分别使用 `/data` 和 `/app/static`。 |
 | `MAILX_MASTER_KEY_FILE` 或 `MAILX_MASTER_KEY` | 必填的 32 字节主密钥，支持十六进制、Base64 或 Base64url。文件方式从 `/data` 之外挂载的只读 secret 读取。 |
-| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。 |
+| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个管理员账号，之后无法再创建本地账号；多用户托管需要 OIDC。 |
 | `MAILX_OIDC_ISSUER`、`MAILX_OIDC_CLIENT_ID`、`MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS 签发者、客户端 ID 和可选的客户端密钥文件。也可用 `MAILX_OIDC_CLIENT_SECRET` 直接提供密钥。 |
 | `MAILX_OIDC_REDIRECT_URI`、`MAILX_OIDC_SCOPES` | 默认是主站源加 `/api/v1/auth/oidc/callback`，以及 `openid profile email`。 |
 | `MAILX_OIDC_PROVIDER_NAME`、`MAILX_OIDC_ROLE_CLAIM`、`MAILX_OIDC_ALLOWED_SUBS` | 界面显示名、可选角色声明及逗号分隔的 subject 允许名单。名单为空时准入该签发者的身份。 |
@@ -62,6 +62,12 @@ docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.tok
 动态客户端注册仅在内置模式下开启。设置 `MAILX_MCP_OAUTH_DCR_ENABLED=true` 并在 `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` 中逐一列出可信客户端的回调主机。每个回调必须使用 HTTPS 或回环 HTTP，主机精确匹配名单，不支持通配符或隐式子域。
 
 使用内网邮件、身份或 AI 服务时，优先在 `MAILX_ALLOWED_PRIVATE_HOSTS` 中逐一列出可信主机。只有允许所有实例用户访问其内网时才打开全局选项。自定义代理需单独开启。Web 账户与安全设置及 MCP 设置会显示实例当前配置。
+
+### 网络兼容
+
+本地 TUN 代理（Clash/Mihomo、sing-box 等）会把 IMAP、SMTP 和远程图片的主机名解析到自己的 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）。对这些目标，MailX 接受 fake-IP 地址，但只限以主机名给出的连接：TLS 仍按原主机名验证证书，地址映射不能把连接改到未经验证的对端。目标直接写成 fake-IP 字面地址时仍被拒绝，链路本地和云元数据地址始终拦截。
+
+代理提供 SOCKS5 或 HTTP CONNECT 入口时，推荐把它配置到相应账号或服务上，由代理解析域名，不必依赖 fake-IP 网段。
 
 ## 配置两个 HTTPS 源
 

@@ -776,7 +776,15 @@ impl OidcAuthProvider {
             Url::parse(raw_url).map_err(|e| format!("invalid OIDC URL '{raw_url}': {e}"))?;
         match parsed.scheme() {
             "https" => Ok(()),
-            "http" if self.config.allow_insecure_http => Ok(()),
+            // Plain HTTP is only accepted for a loopback endpoint, and only when the
+            // issuer itself is loopback. Otherwise a discovery document fetched over
+            // loopback could point the token request or JWKS at any plaintext host.
+            "http"
+                if self.config.allow_insecure_http
+                    && parsed.host_str().is_some_and(is_loopback_host) =>
+            {
+                Ok(())
+            }
             _ => Err(format!("disallowed non-HTTPS OIDC endpoint '{raw_url}'")),
         }
     }
@@ -886,6 +894,16 @@ fn verify_ed25519_jwk(key: &JwkKey, signing_input: &[u8], sig: &[u8]) -> Result<
 
 /// Encodes unsigned big-endian RSA `(n, e)` into ASN.1 DER `RSAPublicKey` (`SEQUENCE { INTEGER n, INTEGER e }`)
 /// as expected by `ring::signature::RSA_PKCS1_2048_8192_SHA256`.
+/// Loopback literals an operator may run locally for testing (`localhost` is
+/// resolved by the OS, so it is accepted as its own name).
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    matches!(bare.as_str(), "localhost" | "::1" | "127.0.0.1")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn encode_rsa_pkcs1_public_key_der(n: &[u8], e: &[u8]) -> Result<Vec<u8>, String> {
     let n_int = encode_asn1_uint(n)?;
     let e_int = encode_asn1_uint(e)?;

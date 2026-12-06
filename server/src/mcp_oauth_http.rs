@@ -36,21 +36,59 @@ const MAX_STATE_LEN: usize = 8192;
 const DCR_WINDOW: Duration = Duration::from_secs(600);
 const DCR_MAX_REQUESTS_PER_IP: usize = 20;
 const DCR_MAX_TRACKED_IPS: usize = 4096;
+/// The token and revocation endpoints take unauthenticated requests, so they are
+/// throttled per client IP as well: a refresh loop stays far below this, while a
+/// flood cannot serialize the whole auth database behind one mutex.
+const OAUTH_ENDPOINT_WINDOW: Duration = Duration::from_secs(60);
+const OAUTH_TOKEN_REQUESTS_PER_IP: usize = 120;
+const OAUTH_REVOKE_REQUESTS_PER_IP: usize = 30;
+const OAUTH_MAX_TRACKED_IPS: usize = 4096;
 
-#[derive(Default)]
-pub struct DcrRateLimiter {
+pub struct OAuthRateLimiter {
     buckets: Mutex<HashMap<String, VecDeque<Instant>>>,
+    window: Duration,
+    max_per_key: usize,
+    max_tracked: usize,
 }
 
-impl DcrRateLimiter {
+impl OAuthRateLimiter {
+    pub fn new(window: Duration, max_per_key: usize, max_tracked: usize) -> Self {
+        Self {
+            buckets: Mutex::new(HashMap::new()),
+            window,
+            max_per_key,
+            max_tracked,
+        }
+    }
+
+    pub fn dcr_default() -> Self {
+        Self::new(DCR_WINDOW, DCR_MAX_REQUESTS_PER_IP, DCR_MAX_TRACKED_IPS)
+    }
+
+    pub fn token_endpoint() -> Self {
+        Self::new(
+            OAUTH_ENDPOINT_WINDOW,
+            OAUTH_TOKEN_REQUESTS_PER_IP,
+            OAUTH_MAX_TRACKED_IPS,
+        )
+    }
+
+    pub fn revoke_endpoint() -> Self {
+        Self::new(
+            OAUTH_ENDPOINT_WINDOW,
+            OAUTH_REVOKE_REQUESTS_PER_IP,
+            OAUTH_MAX_TRACKED_IPS,
+        )
+    }
+
     fn check_and_record(&self, key: &str) -> Result<(), u64> {
         let Ok(mut guard) = self.buckets.lock() else {
             return Ok(());
         };
         let now = Instant::now();
-        let cutoff = now.checked_sub(DCR_WINDOW).unwrap_or(now);
+        let cutoff = now.checked_sub(self.window).unwrap_or(now);
 
-        if guard.len() >= DCR_MAX_TRACKED_IPS && !guard.contains_key(key) {
+        if guard.len() >= self.max_tracked && !guard.contains_key(key) {
             guard.retain(|_, q| q.back().is_some_and(|&t| t > cutoff));
         }
 
@@ -58,12 +96,12 @@ impl DcrRateLimiter {
         while bucket.front().is_some_and(|&t| t <= cutoff) {
             bucket.pop_front();
         }
-        if bucket.len() >= DCR_MAX_REQUESTS_PER_IP {
+        if bucket.len() >= self.max_per_key {
             let retry_after = bucket
                 .front()
                 .map(|&oldest| {
                     oldest
-                        .checked_add(DCR_WINDOW)
+                        .checked_add(self.window)
                         .and_then(|reset| reset.checked_duration_since(now))
                         .map_or(60, |d| d.as_secs().max(1))
                 })
@@ -77,6 +115,33 @@ impl DcrRateLimiter {
 
 fn builtin_oauth_enabled(state: &AppState) -> bool {
     state.config.remote_mcp_enabled && state.config.mcp_oauth_mode == McpOAuthMode::Builtin
+}
+
+/// Reads at most `limit` bytes, refusing the request as soon as the body exceeds
+/// it. These endpoints are reachable before authentication, so the advertised
+/// limit must be enforced while streaming, not after buffering the whole body.
+async fn read_oauth_body(body: Body, limit: usize) -> Result<Bytes, Box<Response>> {
+    use http_body_util::BodyExt;
+    match http_body_util::Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(_) => Err(Box::new(oauth_token_err_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Invalid OAuth request body size",
+        ))),
+    }
+}
+
+fn rate_limited_response(retry_after: u64) -> Response {
+    let mut resp = oauth_token_err_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        "temporarily_unavailable",
+        "Too many requests; try again later",
+    );
+    if let Ok(hv) = header::HeaderValue::from_str(&retry_after.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, hv);
+    }
+    resp
 }
 
 fn cors_json_response(status: StatusCode, cache_control: &str, body: Value) -> Response {
@@ -197,7 +262,7 @@ pub async fn handle_dcr_register(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     connect_info: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if !builtin_oauth_enabled(&state) || !state.config.mcp_oauth_dcr_enabled {
         return StatusCode::NOT_FOUND.into_response();
@@ -220,13 +285,23 @@ pub async fn handle_dcr_register(
         return resp;
     }
 
-    if body.is_empty() || body.len() > MAX_DCR_BODY_BYTES {
-        return oauth_token_err_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_client_metadata",
-            "Request body must be 1..=16384 bytes of JSON",
-        );
-    }
+    let body = match read_oauth_body(body, MAX_DCR_BODY_BYTES).await {
+        Ok(body) if !body.is_empty() => body,
+        Ok(_) => {
+            return oauth_token_err_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "Request body must be 1..=16384 bytes of JSON",
+            );
+        }
+        Err(_) => {
+            return oauth_token_err_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_client_metadata",
+                "Request body must be 1..=16384 bytes of JSON",
+            );
+        }
+    };
     let Ok(req) = serde_json::from_slice::<DcrRegisterRequest>(&body) else {
         return oauth_token_err_response(
             StatusCode::BAD_REQUEST,
@@ -762,11 +837,24 @@ fn map_oauth_token_error(err: OAuthTokenError) -> Response {
 pub async fn handle_token(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    body: Bytes,
+    connect_info: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    body: Body,
 ) -> Response {
     if !builtin_oauth_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let ip = extract_client_ip(
+        &headers,
+        connect_info.map(|axum::extract::Extension(c)| c.0),
+        &state.config,
+    );
+    if let Err(retry_after) = state.oauth_token_rate_limiter.check_and_record(&ip) {
+        return rate_limited_response(retry_after);
+    }
+    let body = match read_oauth_body(body, MAX_OAUTH_FORM_BYTES).await {
+        Ok(body) => body,
+        Err(resp) => return *resp,
+    };
     let ParsedOAuthForm {
         form,
         client_id,
@@ -860,17 +948,17 @@ pub async fn handle_token(
                 "[mailx-mcp-oauth] token grant={grant_type} client_id={} status=200 user_id={}",
                 client.client_id, issued.user_id
             );
-            let mut resp = cors_json_response(
-                StatusCode::OK,
-                "no-store",
-                json!({
-                    "access_token": issued.access_token,
-                    "token_type": "Bearer",
-                    "expires_in": issued.expires_in,
-                    "refresh_token": issued.refresh_token,
-                    "scope": issued.scope,
-                }),
-            );
+            let mut body = json!({
+                "access_token": issued.access_token,
+                "token_type": "Bearer",
+                "expires_in": issued.expires_in,
+                "scope": issued.scope,
+            });
+            // RFC 6749 §5.1: only include a refresh token when one was issued.
+            if let Some(refresh_token) = issued.refresh_token {
+                body["refresh_token"] = json!(refresh_token);
+            }
+            let mut resp = cors_json_response(StatusCode::OK, "no-store", body);
             resp.headers_mut()
                 .insert(header::PRAGMA, header::HeaderValue::from_static("no-cache"));
             resp
@@ -888,11 +976,24 @@ pub async fn handle_token(
 pub async fn handle_revoke(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    body: Bytes,
+    connect_info: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    body: Body,
 ) -> Response {
     if !builtin_oauth_enabled(&state) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let ip = extract_client_ip(
+        &headers,
+        connect_info.map(|axum::extract::Extension(c)| c.0),
+        &state.config,
+    );
+    if let Err(retry_after) = state.oauth_revoke_rate_limiter.check_and_record(&ip) {
+        return rate_limited_response(retry_after);
+    }
+    let body = match read_oauth_body(body, MAX_OAUTH_FORM_BYTES).await {
+        Ok(body) => body,
+        Err(resp) => return *resp,
+    };
     let ParsedOAuthForm {
         form,
         client_id,

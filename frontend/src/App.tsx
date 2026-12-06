@@ -27,6 +27,7 @@ import {
   createHttpClient,
   getWebComposerState,
   requestWebComposerClose,
+  setWebComposerState,
   subscribeWebComposer,
   type WebComposerModalState,
 } from '@/lib/http-client'
@@ -34,6 +35,7 @@ import { composerScheduledAt, windowRole } from '@/lib/composer-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { mockBackend, mockSeed, webBackend } from '@/lib/dev-mock'
 import { createQueryClient } from '@/lib/query-client'
+import { resetSettingsCache } from '@/lib/settings-cache'
 import { preloadMailBodyEditor } from '@/features/composer/mail-body-editor-loader'
 import { SettingsSync } from '@/i18n/settings-sync'
 import { createDesktopLifecycleClient, createPreviewLifecycleClient } from '@/features/lifecycle/lifecycle-client'
@@ -87,16 +89,24 @@ if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined
 
 function App() {
   if (webBackend) {
+    // Everything cached in this tab belongs to one session. Clearing it on both
+    // explicit logout and an expired session keeps a later login from seeing the
+    // previous user's mail, settings, or an open composer draft.
+    const discardSessionState = () => {
+      queryClient.clear()
+      resetSettingsCache(queryClient)
+      setWebComposerState(null)
+    }
     return (
       <QueryClientProvider client={queryClient}>
         <Toaster />
-        <WebAuthGate>
+        <WebAuthGate onSessionExpired={discardSessionState}>
           {(user, onLoggedOut, session) =>
             window.location.pathname === '/oauth/authorize' ? (
               <McpOAuthConsentPage
                 user={user}
                 onLoggedOut={() => {
-                  queryClient.clear()
+                  discardSessionState()
                   onLoggedOut()
                 }}
               />
@@ -106,7 +116,7 @@ function App() {
                 webUser={user}
                 oidcProviderName={session.oidcProviderName}
                 onWebLoggedOut={() => {
-                  queryClient.clear()
+                  discardSessionState()
                   onLoggedOut()
                 }}
               />

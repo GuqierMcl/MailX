@@ -326,8 +326,11 @@ export function WebRemoteMcpTokens() {
     try {
       const res = await listMcpTokens()
       setData(res)
-    } catch {
-      // Handled inline when null
+    } catch (err) {
+      // An expired session must reach the login screen, not read as "no tokens".
+      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
+        notifyWebSessionExpired()
+      }
     } finally {
       setLoading(false)
     }
@@ -339,7 +342,11 @@ export function WebRemoteMcpTokens() {
       .then((res) => {
         if (active) setData(res)
       })
-      .catch(() => undefined)
+      .catch((err: unknown) => {
+        if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
+          notifyWebSessionExpired()
+        }
+      })
       .finally(() => {
         if (active) setLoading(false)
       })

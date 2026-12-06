@@ -16,8 +16,11 @@ import {
 
 export function WebAuthGate({
   children,
+  onSessionExpired,
 }: {
   children: (user: WebAuthUser, onLoggedOut: () => void, session: AuthSessionResponse) => ReactNode
+  /** Runs when a request reports an expired session, before the login form shows. */
+  onSessionExpired?: () => void
 }) {
   const { t } = useTranslation('settings')
   const [session, setSession] = useState<AuthSessionResponse | null>(null)
@@ -78,6 +81,9 @@ export function WebAuthGate({
 
   useEffect(() => {
     return subscribeWebSessionExpired(() => {
+      // Cached mail and settings belong to the ended session; a later login in
+      // this tab must start from a clean client.
+      onSessionExpired?.()
       setSetupCompleted(null)
       setSession((prev) => (prev ? { ...prev, authenticated: false, user: null, csrfToken: null } : null))
     })

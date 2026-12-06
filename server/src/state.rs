@@ -6,7 +6,7 @@ use crate::auth::AuthStore;
 use crate::auth::oidc::OidcAuthProvider;
 use crate::config::ServerConfig;
 use crate::mcp_http::McpSessionRegistry;
-use crate::mcp_oauth_http::DcrRateLimiter;
+use crate::mcp_oauth_http::OAuthRateLimiter;
 use crate::tenant_manager::TenantManager;
 
 pub struct AppState {
@@ -15,7 +15,9 @@ pub struct AppState {
     pub oidc: Option<Arc<OidcAuthProvider>>,
     pub tenants: Arc<TenantManager>,
     pub mcp_sessions: McpSessionRegistry,
-    pub dcr_rate_limiter: DcrRateLimiter,
+    pub dcr_rate_limiter: OAuthRateLimiter,
+    pub oauth_token_rate_limiter: OAuthRateLimiter,
+    pub oauth_revoke_rate_limiter: OAuthRateLimiter,
 }
 
 impl AppState {
@@ -38,7 +40,9 @@ impl AppState {
             oidc,
             tenants,
             mcp_sessions: McpSessionRegistry::default(),
-            dcr_rate_limiter: DcrRateLimiter::default(),
+            dcr_rate_limiter: OAuthRateLimiter::dcr_default(),
+            oauth_token_rate_limiter: OAuthRateLimiter::token_endpoint(),
+            oauth_revoke_rate_limiter: OAuthRateLimiter::revoke_endpoint(),
         }))
     }
 }

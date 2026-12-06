@@ -6,6 +6,15 @@ type Edit = { section: keyof AppSettings; change: object }
 type State = { committed?: SettingsSnapshot; edits: Map<symbol, Edit> }
 const states = new WeakMap<QueryClient, State>()
 
+/**
+ * Drops the committed snapshot and pending edits. A new session (a different
+ * user, or the same user after logout) must never inherit the previous one:
+ * revision numbers start over, so a stale snapshot would otherwise win.
+ */
+export function resetSettingsCache(client: QueryClient): void {
+  states.delete(client)
+}
+
 function stateFor(client: QueryClient): State {
   let state = states.get(client)
   if (!state) {

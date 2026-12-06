@@ -73,27 +73,19 @@ pub(super) async fn target(route: &NetRoute, url: &Url) -> Result<Target, ImageF
     Ok(Target::Pinned(resolved_targets(url, &addresses)?))
 }
 
-fn fake_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => ip.octets()[0] == 198 && matches!(ip.octets()[1], 18 | 19),
-        IpAddr::V6(ip) => ip.segments()[..3] == [0x2001, 2, 0],
-    }
-}
+use crate::net::fake_ip;
 
 pub(super) fn resolved_targets(
     url: &Url,
     addresses: &[IpAddr],
 ) -> Result<Vec<IpAddr>, ImageFetchError> {
     let tls_domain = url.scheme() == "https" && matches!(url.host(), Some(url::Host::Domain(_)));
-    let desktop = matches!(
-        crate::net::outbound_policy(),
-        crate::net::OutboundPolicy::AllowAll
-    );
     let mut candidates = Vec::new();
     for &ip in addresses.iter().take(MAX_RESOLVED_ADDRESSES) {
         // The known TUN mapping exception requires a named HTTPS origin. TLS
-        // authenticates that origin, not the mapping's ultimate public address.
-        if (public_ip(ip) || (desktop && tls_domain && fake_ip(ip))) && !candidates.contains(&ip) {
+        // authenticates that origin, not the mapping's ultimate public address —
+        // which is equally true on a self-hosted server behind the same proxy.
+        if (public_ip(ip) || (tls_domain && fake_ip(ip))) && !candidates.contains(&ip) {
             candidates.push(ip);
             if candidates.len() == MAX_CANDIDATES {
                 break;

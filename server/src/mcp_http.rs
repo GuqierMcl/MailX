@@ -34,7 +34,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::auth::mcp_oauth::{
-    ADVERTISED_MCP_OAUTH_SCOPES, MCP_OAUTH_ACCESS_TOKEN_PREFIX, VerifyMcpOAuthTokenOutcome,
+    ADVERTISED_MCP_OAUTH_SCOPES, MCP_OAUTH_ACCESS_TOKEN_PREFIX, MCP_TOOLS_SCOPE,
+    VerifyMcpOAuthTokenOutcome,
 };
 use crate::auth::oidc::BearerVerifyError;
 use crate::auth::{AuthError, SESSION_COOKIE_NAME, extract_cookie};
@@ -235,10 +236,29 @@ pub async fn handle_oauth_protected_resource(State(state): State<Arc<AppState>>)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// What an authenticated `/mcp` request may do. Static `mxmcp_` tokens and
+/// external-OIDC bearers are operator/user granted in full. Built-in OAuth
+/// tokens carry the scope the user consented to and are enforced here
+/// (RFC 6749 §3.3): only `mcp:tools` may list or call mail tools.
+#[derive(Clone, Debug)]
+struct McpGrant {
+    token_id: String,
+    scope: Option<String>,
+}
+
+impl McpGrant {
+    fn allows_tools(&self) -> bool {
+        match &self.scope {
+            None => true,
+            Some(scope) => scope.split_whitespace().any(|s| s == MCP_TOOLS_SCOPE),
+        }
+    }
+}
+
 async fn authenticate_mcp(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(String, Arc<UserRuntime>), Response> {
+) -> Result<(McpGrant, Arc<UserRuntime>), Response> {
     if !state.config.remote_mcp_enabled {
         return Err((
             StatusCode::NOT_FOUND,
@@ -301,7 +321,13 @@ async fn authenticate_mcp(
             .get_or_open(&user_id)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
-        return Ok((token_id, runtime));
+        return Ok((
+            McpGrant {
+                token_id,
+                scope: None,
+            },
+            runtime,
+        ));
     }
 
     if state.config.mcp_oauth_mode == McpOAuthMode::Builtin
@@ -311,8 +337,12 @@ async fn authenticate_mcp(
             .auth
             .verify_mcp_oauth_access_token(raw_token)
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
-        let (token_id, user_id) = match outcome {
-            VerifyMcpOAuthTokenOutcome::Valid { token_id, user_id } => (token_id, user_id),
+        let (token_id, user_id, scope) = match outcome {
+            VerifyMcpOAuthTokenOutcome::Valid {
+                token_id,
+                user_id,
+                scope,
+            } => (token_id, user_id, scope),
             VerifyMcpOAuthTokenOutcome::AccountDisabled => {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -340,7 +370,13 @@ async fn authenticate_mcp(
             .get_or_open(&user_id)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
-        return Ok((token_id, runtime));
+        return Ok((
+            McpGrant {
+                token_id,
+                scope: Some(scope),
+            },
+            runtime,
+        ));
     }
 
     let Some(oidc) = state
@@ -416,7 +452,13 @@ async fn authenticate_mcp(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
 
-    Ok((token_id, runtime))
+    Ok((
+        McpGrant {
+            token_id,
+            scope: None,
+        },
+        runtime,
+    ))
 }
 
 fn with_mcp_cors(mut resp: Response) -> Response {
@@ -451,7 +493,7 @@ pub async fn handle_post(
 }
 
 async fn handle_post_inner(state: Arc<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (token_id, runtime) = match authenticate_mcp(&state, &headers).await {
+    let (grant, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -497,7 +539,7 @@ async fn handle_post_inner(state: Arc<AppState>, headers: HeaderMap, body: Bytes
             if let Some((resp, new_sid)) = process_single_rpc(
                 &state,
                 &runtime,
-                &token_id,
+                &grant,
                 supplied_session.as_deref(),
                 item.clone(),
             )
@@ -528,7 +570,7 @@ async fn handle_post_inner(state: Arc<AppState>, headers: HeaderMap, body: Bytes
     match process_single_rpc(
         &state,
         &runtime,
-        &token_id,
+        &grant,
         supplied_session.as_deref(),
         parsed_json,
     )
@@ -556,7 +598,7 @@ pub async fn handle_get(State(state): State<Arc<AppState>>, headers: HeaderMap) 
 }
 
 async fn handle_get_inner(state: Arc<AppState>, headers: HeaderMap) -> Response {
-    let (_token_id, runtime) = match authenticate_mcp(&state, &headers).await {
+    let (_grant, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -593,7 +635,7 @@ pub async fn handle_delete(State(state): State<Arc<AppState>>, headers: HeaderMa
 }
 
 async fn handle_delete_inner(state: Arc<AppState>, headers: HeaderMap) -> Response {
-    let (_token_id, runtime) = match authenticate_mcp(&state, &headers).await {
+    let (_grant, runtime) = match authenticate_mcp(&state, &headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
@@ -609,7 +651,7 @@ async fn handle_delete_inner(state: Arc<AppState>, headers: HeaderMap) -> Respon
 async fn process_single_rpc(
     state: &AppState,
     runtime: &Arc<UserRuntime>,
-    token_id: &str,
+    grant: &McpGrant,
     supplied_session: Option<&str>,
     raw: Value,
 ) -> Option<(JsonRpcResponse, Option<String>)> {
@@ -721,6 +763,21 @@ async fn process_single_rpc(
             None,
         )),
         "tools/list" => {
+            if !grant.allows_tools() {
+                return Some((
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id: req_id,
+                        result: None,
+                        error: Some(JsonRpcErrorObj {
+                            code: -32004,
+                            message: "This access token was not granted the mcp:tools scope"
+                                .to_owned(),
+                        }),
+                    },
+                    None,
+                ));
+            }
             if !runtime.mcp_enabled() {
                 return Some((
                     JsonRpcResponse {
@@ -751,6 +808,21 @@ async fn process_single_rpc(
             ))
         }
         "tools/call" => {
+            if !grant.allows_tools() {
+                return Some((
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id: req_id,
+                        result: None,
+                        error: Some(JsonRpcErrorObj {
+                            code: -32004,
+                            message: "This access token was not granted the mcp:tools scope"
+                                .to_owned(),
+                        }),
+                    },
+                    None,
+                ));
+            }
             if !runtime.mcp_enabled() {
                 return Some((
                     JsonRpcResponse {
@@ -814,7 +886,7 @@ async fn process_single_rpc(
                 .map(Value::Object)
                 .unwrap_or_else(|| Value::Object(Map::new()));
 
-            let conn_id = format!("remote-mcp:{token_id}");
+            let conn_id = format!("remote-mcp:{}", grant.token_id);
             let req_ctx = RequestContext::new(
                 Principal::LocalMcp {
                     connection_id: conn_id.clone(),
@@ -974,6 +1046,34 @@ mod tests {
     use crate::config::ServerConfig;
 
     const PUBLIC_ORIGIN: &str = "http://127.0.0.1:39080";
+
+    #[test]
+    fn builtin_oauth_grant_requires_mcp_tools_scope() {
+        let static_grant = McpGrant {
+            token_id: "mxmcp".to_owned(),
+            scope: None,
+        };
+        assert!(static_grant.allows_tools());
+
+        let full = McpGrant {
+            token_id: "mxoat".to_owned(),
+            scope: Some("mcp:tools offline_access".to_owned()),
+        };
+        assert!(full.allows_tools());
+
+        // A consent screen that only showed `openid` must not yield mail access.
+        let narrow = McpGrant {
+            token_id: "mxoat".to_owned(),
+            scope: Some("openid profile".to_owned()),
+        };
+        assert!(!narrow.allows_tools());
+
+        let offline_only = McpGrant {
+            token_id: "mxoat".to_owned(),
+            scope: Some("offline_access".to_owned()),
+        };
+        assert!(!offline_only.allows_tools());
+    }
 
     struct MockOidcState {
         issuer: String,

@@ -144,6 +144,16 @@ fn bare_host(host: &str) -> &str {
     host.trim_matches(['[', ']']).trim_end_matches('.')
 }
 
+/// Address ranges a local TUN proxy hands out for names it resolves itself
+/// (Clash/Mihomo and sing-box defaults). They are only meaningful together with
+/// a hostname the proxy maps; TLS then authenticates the name, not the address.
+pub(crate) fn fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.octets()[0] == 198 && matches!(ip.octets()[1], 18 | 19),
+        IpAddr::V6(ip) => ip.segments()[..3] == [0x2001, 2, 0],
+    }
+}
+
 impl OutboundPolicy {
     fn allows_address(&self, host: &str, ip: IpAddr) -> bool {
         let Self::Hosted {
@@ -156,6 +166,15 @@ impl OutboundPolicy {
         };
         let ip = ip.to_canonical();
         if images::public_ip(ip) {
+            return true;
+        }
+
+        // A TUN proxy maps every name it resolves to its fake-IP range. The
+        // connection is still authenticated by the hostname, so a named target is
+        // accepted here; a literal fake-IP address is not, because nothing would
+        // authenticate what it stands for. Unrelated to link-local/metadata
+        // addresses, which are never accepted as resolved targets.
+        if fake_ip(ip) && host.parse::<IpAddr>().is_err() {
             return true;
         }
 
@@ -725,6 +744,38 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
+    }
+
+    #[test]
+    fn hosted_policy_accepts_fake_ip_only_for_named_targets() {
+        // A local TUN proxy resolves names into its fake-IP range. A named target
+        // is authenticated by TLS, so it is allowed; a literal address is not.
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from([]),
+            allow_custom_proxies: false,
+        };
+        for name in ["imap.sina.com", "smtp.example.org", "IMAP.Example.COM."] {
+            for addr in ["198.18.0.61", "198.19.255.254", "2001:2::1"] {
+                assert!(
+                    policy.allows_address(name, addr.parse().unwrap()),
+                    "{name} -> {addr}"
+                );
+            }
+        }
+        for literal in ["198.18.0.61", "198.19.255.254", "2001:2::1"] {
+            assert!(
+                !policy.allows_address(literal, literal.parse().unwrap()),
+                "{literal}"
+            );
+        }
+        // Link-local and metadata ranges stay blocked even for named targets.
+        for blocked in ["169.254.169.254", "fe80::1", "fd00:ec2::254"] {
+            assert!(
+                !policy.allows_address("imap.example.com", blocked.parse().unwrap()),
+                "{blocked}"
+            );
+        }
     }
 
     #[tokio::test]

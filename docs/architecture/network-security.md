@@ -146,6 +146,6 @@ MCP 默认关闭，开启前确认授权范围。首版开启后不做逐客户�
 
 ## Web 宿主出站策略
 
-Web 宿主在实际连接前解析并检查目标地址，邮件、OIDC 和使用共享 HTTP 传输的服务遵循同一宿主策略。默认仅允许公网地址。用 `MAILX_ALLOWED_PRIVATE_HOSTS` 显式开放可信主机，或用 `MAILX_ALLOW_PRIVATE_OUTBOUND` 开放私有及回环地址。IPv4 / IPv6 链路本地及已知 EC2 IPv6 元数据地址不在例外范围内。
+Web 宿主在实际连接前解析并检查目标地址，邮件、OIDC 和使用共享 HTTP 传输的服务遵循同一宿主策略。默认仅允许公网地址；以主机名给出的目标若被本地 TUN 代理映射到 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）也予接受，TLS 仍按原主机名验证，字面地址不适用。用 `MAILX_ALLOWED_PRIVATE_HOSTS` 显式开放可信主机，或用 `MAILX_ALLOW_PRIVATE_OUTBOUND` 开放私有及回环地址。IPv4 / IPv6 链路本地及已知 EC2 IPv6 元数据地址不在例外范围内。
 
 `MAILX_ALLOW_CUSTOM_PROXIES` 默认关闭。开启后按账号或服务配置选择代理，出站策略同时校验代理端点和隧道目标，传递已校验的目标 IP，并按原主机名验证 TLS。代理失败不回退直连。邮件图片作为不可信输入使用独立的公网目标检查。实例安全设置显示开关和白名单。详见[Web 服务器宿主](web-server.md)。

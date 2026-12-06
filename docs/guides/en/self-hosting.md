@@ -33,7 +33,7 @@ docker compose -f compose.example.yaml ps
 docker compose -f compose.example.yaml exec mailx cat /data/auth/local-setup.token
 ```
 
-With local sign-in enabled, enter the one-time token on the workspace setup page and save your TOTP recovery codes. For OIDC, register `https://mail.example.com/api/v1/auth/oidc/callback` at the identity provider and configure its issuer and client ID. Set the following options on the `mailx` service under `environment` and recreate the container when you change them.
+With local sign-in enabled, enter the one-time token on the workspace setup page and save your TOTP recovery codes. Local mode creates a single administrator account: once the token is used, there is no way to add a local account, and multi-user hosting requires OIDC. For OIDC, register `https://mail.example.com/api/v1/auth/oidc/callback` at the identity provider and configure its issuer and client ID. Set the following options on the `mailx` service under `environment` and recreate the container when you change them.
 
 ## Environment variables
 
@@ -44,7 +44,7 @@ With local sign-in enabled, enter the one-time token on the workspace setup page
 | `MAILX_TRUSTED_PROXIES` | Comma-separated peer IPs or CIDRs trusted for `X-Forwarded-For`. Defaults to loopback. Use the narrowest range and overwrite incoming forwarding headers at the public proxy. |
 | `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. |
 | `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Required 32-byte key in hex, Base64 or Base64url. The file form reads a read-only secret mounted outside `/data`. |
-| `MAILX_AUTH_MODE` | `local`, `oidc` or `both`. Defaults to `local`, or `both` when OIDC is configured. |
+| `MAILX_AUTH_MODE` | `local`, `oidc` or `both`. Defaults to `local`, or `both` when OIDC is configured. `local` creates one administrator account and cannot add local users; multi-user hosting needs OIDC. |
 | `MAILX_OIDC_ISSUER`, `MAILX_OIDC_CLIENT_ID`, `MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS issuer, client ID and optional client secret file. `MAILX_OIDC_CLIENT_SECRET` also accepts the secret directly. |
 | `MAILX_OIDC_REDIRECT_URI`, `MAILX_OIDC_SCOPES` | Defaults to the main origin plus `/api/v1/auth/oidc/callback`, and `openid profile email`. |
 | `MAILX_OIDC_PROVIDER_NAME`, `MAILX_OIDC_ROLE_CLAIM`, `MAILX_OIDC_ALLOWED_SUBS` | Display name, optional role claim and comma-separated allowed subjects. An empty subject list admits identities from the configured issuer. |
@@ -62,6 +62,12 @@ To expose remote MCP, set `MAILX_REMOTE_MCP_ENABLED=true` and choose the OAuth m
 For dynamic registration, additionally set `MAILX_MCP_OAUTH_DCR_ENABLED=true` in built-in mode and set `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` to your clients' exact callback hostnames. Each callback must use HTTPS or loopback HTTP. The list uses exact host matching without wildcards or implicit subdomains.
 
 For private mail, identity or AI endpoints, set `MAILX_ALLOWED_PRIVATE_HOSTS` to just the trusted hosts. Use the broad setting only on an instance whose users you trust to reach its private network. Enable custom proxies separately. Web Account & Security and MCP Settings show the instance's current choices.
+
+### Network compatibility
+
+A local TUN proxy such as Clash/Mihomo or sing-box resolves IMAP, SMTP and remote-image hosts into its own fake-IP ranges (`198.18.0.0/15`, `2001:2::/48`). MailX accepts those addresses only when the target is given as a hostname: TLS still verifies the certificate for that name, so the mapping cannot redirect the connection to an unverified peer. A target written as a literal fake-IP address is still rejected, and link-local and cloud metadata addresses stay blocked.
+
+Where the proxy offers a SOCKS5 or HTTP CONNECT endpoint, configure it on the account or service instead and let the proxy resolve the name, rather than relying on the fake-IP range.
 
 ## Terminate TLS on two origins
 
