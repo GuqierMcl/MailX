@@ -34,6 +34,24 @@ function initial(scope: string, listed: EmailSummary[], session = 0): State {
   return { scope, active: false, enteredExplicitly: false, session, picked: EMPTY, anchor: null, all: false, truncated: false, listed }
 }
 
+/** Leaves an implicit (avatar / modifier-click) selection session once empty. */
+function leaveIfImplicitEmpty(s: State, picked: Map<string, SelectedEmail>, patch?: Partial<State>): State {
+  if (s.active && !s.enteredExplicitly && picked.size === 0) {
+    return {
+      ...s,
+      ...patch,
+      active: false,
+      enteredExplicitly: false,
+      session: s.session + 1,
+      picked: EMPTY,
+      anchor: null,
+      all: false,
+      truncated: false,
+    }
+  }
+  return { ...s, ...patch, picked }
+}
+
 /** Adds rows up to the cap; reports whether anything was left out. */
 function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | EmailSummary>) {
   const next = new Map(picked)
@@ -74,7 +92,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
       picked = new Map(picked)
       for (const email of gone) picked.delete(email.id)
     }
-    current = { ...state, listed: emails, picked }
+    current = leaveIfImplicitEmpty(state, picked, { listed: emails })
     setState(current)
   }
 
@@ -101,10 +119,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     if (s.picked.has(email.id)) {
       const picked = new Map(s.picked)
       picked.delete(email.id)
-      if (picked.size === 0 && !s.enteredExplicitly) {
-        return { ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false }
-      }
-      return { ...s, picked, anchor: email.id, all: false }
+      return leaveIfImplicitEmpty(s, picked, { anchor: email.id, all: false })
     }
     const { next, truncated } = add(s.picked, [email])
     return { ...s, picked: next, anchor: email.id, truncated: s.truncated || truncated }
@@ -119,7 +134,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     const { next, truncated } = add(s.picked, range)
     return { ...s, picked: next, anchor: from < 0 ? email.id : s.anchor, truncated: s.truncated || truncated }
   }), [])
-  const deselectAll = useCallback(() => setState((s) => ({ ...s, picked: EMPTY, all: false, truncated: false })), [])
+  const deselectAll = useCallback(() => setState((s) => ({ ...s, enteredExplicitly: true, picked: EMPTY, all: false, truncated: false })), [])
   /** Loads every message in scope (up to the cap) from the host; ignored if the scope or session changed meanwhile. */
   const { scope: currentScope, session } = current
   const selectAll = useCallback(async (load: () => Promise<EmailSelection>) => {
@@ -135,12 +150,13 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     if (!ids.some((id) => s.picked.has(id))) return s
     const picked = new Map(s.picked)
     for (const id of ids) picked.delete(id)
-    return { ...s, picked }
+    return leaveIfImplicitEmpty(s, picked)
   }), [])
   /** Keeps only these messages selected (the ones an action could not finish). */
   const keep = useCallback((ids: string[]) => setState((s) => {
     const wanted = new Set(ids)
-    return { ...s, picked: new Map([...s.picked].filter(([id]) => wanted.has(id))), all: false }
+    const picked = new Map([...s.picked].filter(([id]) => wanted.has(id)))
+    return leaveIfImplicitEmpty(s, picked, { all: false })
   }), [])
 
   const picked = current.picked

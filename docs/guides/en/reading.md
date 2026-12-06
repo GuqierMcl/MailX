@@ -54,7 +54,7 @@ Hover over a message (or right-click it) for quick actions:
 - **Move to a folder**: choose **Move to…** from the right-click menu or the reading pane toolbar, or press `V`, to move messages to any folder of the same account; folders you used recently come first. The message shows in the new folder right away, you can undo for a few seconds, and then it moves on the server. In Trash, **Move to Inbox** brings a deleted message back. Moving between accounts, and moving in Exchange accounts, are not supported yet.
 - **Save to a local folder**: **Save to local folder…** in the right-click menu or the reading pane toolbar copies the complete message into a local folder and leaves the original where it is. Tick **Delete from the original location after saving** to delete the original with a few seconds to undo. Mail already in a local folder moves between folders with **Move to…**.
 - **View or group by contact**: right-click a message and choose **Show mail from this contact** to see all mail from them, or **Group mail from this contact** to fold their messages into one row in your inbox (manage grouped contacts under **Settings → Contacts**).
-- **Bulk actions**: click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive, snooze, move or delete them together.
+- **Bulk actions**: click a sender's avatar, click **Select** above the list, or `Cmd/Ctrl`-click / `Shift`-click to pick up to 500 messages at once, then mark read, star, archive, snooze, move or delete them together.
 
 :::note
 **Archive**, **Snooze** and **Group mail from this contact** apply on this computer only and do not move messages in webmail or other apps.

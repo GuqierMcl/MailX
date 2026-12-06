@@ -392,7 +392,7 @@ html[data-translucent].dark .app-canvas {
   transition: opacity 150ms ease-out, transform 150ms ease-out, background-color 150ms ease-out;
 }
 .mail-avatar-check-idle {
-  background-color: color-mix(in oklab, var(--foreground) 55%, transparent);
+  background-color: color-mix(in oklab, var(--foreground) 72%, var(--background));
   color: var(--background);
 }
 .mail-avatar-check-picked {

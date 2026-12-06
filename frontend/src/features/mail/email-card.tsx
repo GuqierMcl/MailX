@@ -451,17 +451,18 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             )}
           />
         )}
-        <span className="relative order-2 mr-2 shrink-0">
-          {avatarSelectable ? (
+        <span className="group/avatar-slot relative order-2 mr-2 shrink-0">
+          {avatarSelectable && !selectionMode ? (
             <button
               type="button"
               tabIndex={-1}
               data-row-action
               data-slot="email-avatar-select"
-              aria-label={selectionMode && picked ? t('mail:deselectMessage') : t('mail:selectMessage')}
-              aria-pressed={selectionMode && picked}
+              aria-label={t('mail:selectMessage')}
               onMouseDown={(event) => {
-                if (event.shiftKey) event.preventDefault()
+                // Keep pointer clicks from leaving sticky DOM focus on a tabIndex=-1 button,
+                // and prevent Shift+click from selecting list text.
+                event.preventDefault()
               }}
               onClick={(event) => {
                 event.stopPropagation()
@@ -473,16 +474,33 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               <span
                 aria-hidden
                 data-slot="email-avatar-check"
+                className="mail-avatar-check mail-avatar-check-idle pointer-events-none absolute inset-0 flex scale-90 items-center justify-center rounded-full opacity-0 group-hover/avatar-pick:scale-100 group-hover/avatar-pick:opacity-100"
+              >
+                <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-4" />
+              </span>
+            </button>
+          ) : avatarSelectable ? (
+            // In selection mode, the main row button already carries the single `checkbox`
+            // role and row click handler; keep the avatar visual-only so screen readers do
+            // not encounter two duplicate toggle controls per row.
+            <span
+              data-slot="email-avatar-select"
+              className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full"
+            >
+              <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
+              <span
+                aria-hidden
+                data-slot="email-avatar-check"
                 className={cn(
                   'mail-avatar-check pointer-events-none absolute inset-0 flex items-center justify-center rounded-full',
-                  selectionMode && picked
+                  picked
                     ? 'mail-avatar-check-picked scale-100 opacity-100'
                     : 'mail-avatar-check-idle scale-90 opacity-0 group-hover/avatar-pick:scale-100 group-hover/avatar-pick:opacity-100',
                 )}
               >
                 <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-4" />
               </span>
-            </button>
+            </span>
           ) : (
             <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
           )}
@@ -491,7 +509,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               role="img"
               aria-label={t('mail:mailboxLabel', { name: mailboxName })}
               title={mailboxName}
-              className="row-backing pointer-events-none absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px"
+              className={cn(
+                'row-backing pointer-events-none absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px transition-opacity duration-150 motion-reduce:transition-none',
+                selectionMode && picked ? 'opacity-0' : avatarSelectable && 'group-hover/avatar-slot:opacity-0',
+              )}
             >
               <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
             </span>
@@ -506,7 +527,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
-          {mailboxBar && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
+          {(mailboxBar || mailboxBadge) && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
           <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
             <div className={cn('flex w-full flex-col', density.header)}>
               <div className={cn('flex items-center gap-2', (!mailboxNameMode || email.localOnly || email.archived) ? 'pr-16' : 'pr-1')}>
