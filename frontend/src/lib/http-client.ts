@@ -57,6 +57,9 @@ import type {
   IdentitySmtpTarget,
   IdentitySuggestion,
   InlineImage,
+  LocalFolderDeletion,
+  LocalFolderSave,
+  LocalImportReport,
   MailOverview,
   MailOverviewQuery,
   MailStateChanged,
@@ -133,6 +136,7 @@ import {
   type ClientFailure,
   type DocumentActions,
   type DroppedFilesAdded,
+  type LocalSaveOutcome,
   type MailxClient,
   type NativeAddOutcome,
   type NativeCalendarCapabilities,
@@ -542,6 +546,48 @@ export function createHttpClient(): MailxClient {
     removeAccount: (request: RemoveAccountRequest) => rpc<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener) => sse.subscribe<AccountRemoval>('mailx://account-removed', listener),
     listFolders: (accountId) => rpc<Folder[]>('folders_list', { accountId }),
+    createLocalFolder: (name, parentId = null) =>
+      rpc<Folder>('folders_create_local', { name, parentId }),
+    renameLocalFolder: (folderId, name) =>
+      rpc<Folder>('folders_rename_local', { folderId, name }),
+    deleteLocalFolder: (folderId) =>
+      rpc<LocalFolderDeletion>('folders_delete_local', { folderId }),
+    saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) =>
+      rpc<LocalFolderSave>('emails_save_to_local', {
+        emailIds,
+        targetFolderId,
+        deleteOriginal,
+      }),
+    async importLocalMessages(folderId): Promise<LocalImportReport | null> {
+      const files = await pickBrowserFiles({
+        accept: '.eml,.mbox,.mboxrd,.mbx',
+        multiple: true,
+      })
+      if (!files) return null
+      const form = new FormData()
+      for (const file of files) {
+        form.append('files', file, file.name)
+      }
+      return requestJson<LocalImportReport>(
+        `/api/v1/folders/${encodeURIComponent(folderId)}/import`,
+        { method: 'POST', body: form },
+      )
+    },
+    undoLocalImport: (batchId) => rpc<number>('local_import_undo', { batchId }),
+    async exportLocalMessage(emailId): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/emails/${encodeURIComponent(emailId)}/export`,
+      )
+      triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
+      return 'saved'
+    },
+    async exportLocalFolder(folderId): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/folders/${encodeURIComponent(folderId)}/export`,
+      )
+      triggerBrowserDownload(blob, filename === 'download.bin' ? 'folder.mbox' : filename)
+      return 'saved'
+    },
     listSyncStates: () => rpc<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => rpc('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack: (listener) => sse.subscribe<FlagWriteBack>('mailx://flags', listener),

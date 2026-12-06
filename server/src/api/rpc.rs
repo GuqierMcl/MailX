@@ -218,6 +218,36 @@ struct FolderLoadOlderArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateLocalFolderArgs {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameLocalFolderArgs {
+    folder_id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FolderIdArgs {
+    folder_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveToLocalArgs {
+    email_ids: Vec<String>,
+    target_folder_id: String,
+    #[serde(default)]
+    delete_original: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackfillControlArgs {
     account_id: String,
     action: BackfillControlAction,
@@ -692,6 +722,53 @@ pub async fn dispatch(
             to_json(
                 runtime
                     .run_blocking(move |c| c.mail_folders(&args.account_id))
+                    .await?,
+            )
+        }
+        "folders_create_local" => {
+            let args: CreateLocalFolderArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| {
+                        c.create_local_folder(&args.name, args.parent_id.as_deref())
+                    })
+                    .await?,
+            )
+        }
+        "folders_rename_local" => {
+            let args: RenameLocalFolderArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| c.rename_local_folder(&args.folder_id, &args.name))
+                    .await?,
+            )
+        }
+        "folders_delete_local" => {
+            let args: FolderIdArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| c.delete_local_folder(&args.folder_id))
+                    .await?,
+            )
+        }
+        "emails_save_to_local" => {
+            let args: SaveToLocalArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .core
+                    .save_emails_to_local(
+                        &args.email_ids,
+                        &args.target_folder_id,
+                        args.delete_original,
+                    )
+                    .await?,
+            )
+        }
+        "local_import_undo" => {
+            let args: BatchIdArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| c.undo_local_import(&args.batch_id))
                     .await?,
             )
         }
