@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use mailx_core::tools::Tools;
 use rmcp::ServiceExt as _;
-use rmcp::model::Tool;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::discovery::{self, DISCOVERY_VERSION, Discovery};
-use crate::handler::{MailxMcp, build_catalog};
+use crate::handler::MailxMcp;
 use crate::handshake::{HandshakeError, server_handshake};
 use crate::ipc::{Listener, Stream};
 use crate::limited::{LimitedRead, MAX_MESSAGE_BYTES};
@@ -43,6 +42,8 @@ pub struct McpConfig {
     pub data_dir: PathBuf,
     /// The shared tool layer; the server serves `Audience::Mcp`.
     pub tools: Arc<Tools>,
+    /// Whether connected clients may use `mailx_mail_trash`.
+    pub allow_trash: bool,
 }
 
 pub struct McpServer;
@@ -77,14 +78,12 @@ impl McpServer {
         let (status_tx, status_rx) = watch::channel(McpStatus::Running {
             clients: Vec::new(),
         });
-        let shared = Arc::new(Shared::new(status_tx));
+        let shared = Arc::new(Shared::new(status_tx, config.allow_trash));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let catalog = Arc::new(build_catalog(&config.tools));
         let context = AcceptContext {
             listener,
             token,
             tools: config.tools,
-            catalog,
             shared: Arc::clone(&shared),
             stop: stop_rx,
         };
@@ -130,6 +129,11 @@ impl McpHandle {
         }
     }
 
+    /// Updates whether connected clients may list and call `mailx_mail_trash`.
+    pub fn set_allow_trash(&self, allow_trash: bool) {
+        self.shared.set_allow_trash(allow_trash);
+    }
+
     /// Stops accepting, rejects new calls at once, disconnects every session,
     /// removes the socket and (if still ours) the discovery file, and waits for
     /// all of that. The token stops being valid immediately. Idempotent.
@@ -151,16 +155,18 @@ pub(crate) struct Shared {
 
 struct SharedInner {
     enabled: bool,
+    allow_trash: bool,
     next_session: u64,
     /// Open sessions in connection order.
     sessions: Vec<(u64, Option<String>)>,
 }
 
 impl Shared {
-    fn new(status: watch::Sender<McpStatus>) -> Self {
+    fn new(status: watch::Sender<McpStatus>, allow_trash: bool) -> Self {
         Self {
             inner: Mutex::new(SharedInner {
                 enabled: true,
+                allow_trash,
                 next_session: 0,
                 sessions: Vec::new(),
             }),
@@ -170,6 +176,16 @@ impl Shared {
 
     pub(crate) fn is_enabled(&self) -> bool {
         self.inner.lock().is_ok_and(|inner| inner.enabled)
+    }
+
+    pub(crate) fn allows_trash(&self) -> bool {
+        self.inner.lock().is_ok_and(|inner| inner.allow_trash)
+    }
+
+    pub(crate) fn set_allow_trash(&self, allow_trash: bool) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.allow_trash = allow_trash;
+        }
     }
 
     /// Records the label a session's client reported; publishes on change.
@@ -256,7 +272,6 @@ struct AcceptContext {
     listener: Listener,
     token: String,
     tools: Arc<Tools>,
-    catalog: Arc<Vec<Tool>>,
     shared: Arc<Shared>,
     stop: watch::Receiver<bool>,
 }
@@ -279,7 +294,6 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
                         stream,
                         context.token.clone(),
                         Arc::clone(&context.tools),
-                        Arc::clone(&context.catalog),
                         Arc::clone(&context.shared),
                     ));
                 }
@@ -300,13 +314,7 @@ async fn accept_loop(mut context: AcceptContext, cleanup: Cleanup) {
     drop(context.listener);
 }
 
-async fn run_connection(
-    mut stream: Stream,
-    token: String,
-    tools: Arc<Tools>,
-    catalog: Arc<Vec<Tool>>,
-    shared: Arc<Shared>,
-) {
+async fn run_connection(mut stream: Stream, token: String, tools: Arc<Tools>, shared: Arc<Shared>) {
     let admit_shared = Arc::clone(&shared);
     let guard = match server_handshake(&mut stream, &token, move || admit_shared.try_admit()).await
     {
@@ -318,7 +326,7 @@ async fn run_connection(
         Err(_) => return,
     };
     let connection_id = uuid::Uuid::new_v4().simple().to_string();
-    let handler = MailxMcp::new(tools, catalog, shared, connection_id, guard.id);
+    let handler = MailxMcp::new(tools, shared, connection_id, guard.id);
     serve_stream(handler, stream).await;
     drop(guard);
 }

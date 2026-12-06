@@ -55,12 +55,12 @@ tools.register(spec, handler)        // 注册 / 替换工具，handler: Fn(&Too
 | 调用方 | 主体 | 账号范围来源 |
 | --- | --- | --- |
 | 内置 Agent | runId、模型提供商与模型 | 本次 Run 的选定内容与该提供商的披露授权 |
-| 本地 MCP | 连接 id（经发现文件中的 token 认证）与客户端自报名称 | 统一授权：全部账号、读取与整理邮件、管理草稿及本机文件附件、直接发信与发件箱查询 / 取消（无删除邮件）；后续可改为逐客户端授权记录 |
+| 本地 MCP | 连接 id（经发现文件中的 token 认证）与客户端自报名称 | 统一授权：全部账号、读取与整理邮件、管理草稿及本机文件附件、直接发信与发件箱查询 / 取消（`mail:trash` 默认关闭；开启前弹窗确认，开启后也仅能移入废纸篓，始终不能清空废纸篓或永久删除，且在关闭 MCP 总开关时自动重置）；后续可改为逐客户端授权记录 |
 | 远程 MCP | 远程授权主体与 clientId | 远程授权范围（待设计） |
 
 本地 MCP 首版的简化及其风险说明见 [MCP 草案](../contracts/mcp.md#首版授权有意简化)。
 
-`RequestContext { principal, grant, request_id }` 由宿主用公有构造函数创建：`Principal::{BuiltinAgent { run_id }, LocalMcp { connection_id, client_name }}`（`client_name` 自报，只用于显示和审计），`Grant { accounts: AccountScope::{All, Only(ids)}, actions }`，`Action::{AccountsRead, MailRead, DraftCreate, DraftWrite, MailOrganize, MailArchive, MailSync, MailSend, OutboxRead, OutboxWrite, FilesRead, FilesWrite}`（序列化为 `accounts:read`、`mail:read`、`draft:create`、`draft:write`、`mail:organize`、`mail:archive`、`mail:sync`、`mail:send`、`outbox:read`、`outbox:write`、`files:read`、`files:write`）。`Grant::mcp_default()` 是本地 MCP 首版统一授权（全部账号、读取邮件与草稿、创建 / 修改 / 删除草稿，包含整理、归档、刷新、发送、发件箱与受控附件导出动作，没有删除邮件动作）。界面状态由宿主提供：`Tools::with_draft_open_check`（草稿是否正开在写信窗口或主窗口内嵌写信区，默认从不）、`Tools::with_ui_opener`（把窗口带到前台并打开邮件，默认 `unavailable`）与 `Tools::with_draft_opener`（打开已有草稿，默认 `unavailable`），均在调用时读取。
+`RequestContext { principal, grant, request_id }` 由宿主用公有构造函数创建：`Principal::{BuiltinAgent { run_id }, LocalMcp { connection_id, client_name }}`（`client_name` 自报，只用于显示和审计），`Grant { accounts: AccountScope::{All, Only(ids)}, actions }`，`Action::{AccountsRead, MailRead, DraftCreate, DraftWrite, MailOrganize, MailArchive, MailTrash, MailSync, MailSend, OutboxRead, OutboxWrite, FilesRead, FilesWrite}`（序列化为 `accounts:read`、`mail:read`、`draft:create`、`draft:write`、`mail:organize`、`mail:archive`、`mail:trash`、`mail:sync`、`mail:send`、`outbox:read`、`outbox:write`、`files:read`、`files:write`）。`Grant::mcp_default()` 是本地 MCP 首版默认授权（全部账号、读取邮件与草稿、创建 / 修改 / 删除草稿，包含整理、归档、刷新、发送、发件箱与受控附件导出动作，不包含 `mail:trash`）；移入废纸篓默认关闭，仅在用户开启 `mcp.allowTrash` 后额外授予 `mail:trash`，且工具层始终不提供永久删除邮件或清空废纸篓动作。界面状态由宿主提供：`Tools::with_draft_open_check`（草稿是否正开在写信窗口或主窗口内嵌写信区，默认从不）、`Tools::with_ui_opener`（把窗口带到前台并打开邮件，默认 `unavailable`）与 `Tools::with_draft_opener`（打开已有草稿，默认 `unavailable`），均在调用时读取。
 
 发送路径中的 `send::Caller` 由宿主提供：`LocalMcp` → `Caller::Mcp`，`BuiltinAgent` → `Caller::Model`。两者在工具层检查 `mail:send` 与账号范围后走正常队列，不能通过输入伪造为 `Composer`。`MainWindow` 只因主窗口内写信可以入队（见[发信设计 17.7](sending.md#177-写信打开方式)），处理 `unknown` 仍限用户 UI。宿主通过 `with_undo_send_seconds` 注入撤销窗口，读取失败会阻止发送。
 
@@ -95,6 +95,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `show_in_app` | | ✓ | `emailId` 或 `draftId` 二选一：邮件先检查范围，再让宿主把 MailX 带到前台并打开（只读，但会移动用户焦点）；草稿检查账号范围后打开已有草稿窗口，不发送；`mail:read`；已实现 |
 | `mail_flags` | ✓ | ✓ | 1–50 封、已读与星标分别报告 queued / unchanged / localOnly / failed，允许部分成功 |
 | `mail_archive` | ✓ | ✓ | 1–50 个目标，必填布尔 `archive`：true 本机归档、false 恢复，整批原子；真实计数与 UI 精确撤销 |
+| `mail_trash` | | ✓ | 1–50 个目标，按账号将邮件移入各账号废纸篓（固定禁止永久删除与清空废纸篓）；默认关闭，须在设置弹窗确认开启 `mcp.allowTrash` 授予 `mail:trash` 后可用 |
 | `accounts_refresh_sync` | ✓ | ✓ | 按账号唤醒正常同步任务，不自动恢复服务商策略停止状态 |
 | `outbox_send` | ✓ | ✓ | action 区分直接发送草稿 / 唤醒 queued 任务；版本与幂等保护 |
 | `outbox_read` | ✓ | ✓ | 带 `outboxId` 返回单个任务 `item`，不带则返回 `items[]` 与 `nextCursor`（可按账号、状态筛选）；有界查询范围内发送任务，返回稳定状态与错误类别 |
@@ -105,7 +106,7 @@ core 目前没有日志后端，存储中也没有审计表；工具层因此把
 | `mail_save_attachment` | | ✓ | 将指定收到的附件写入宿主提供的导出目录，创建唯一文件，不覆盖，不暴露内部 blob 路径；需要 `mail:read` 与 `files:write` |
 | `mail_help` | ✓ | ✓ | `tool?`：返回调用方可用的工具目录，给出 `tool` 时附该工具的长说明（长说明在 `core/src/tools/help.rs`，工具列表里的描述保持简短）；`mail:read` |
 
-二十二个 MCP 工具（其中二十个也对内置 Agent 可见）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
+二十三个 MCP 工具（其中二十个也对内置 Agent 可见；`mail_trash` 仅对 MCP 提供，默认关闭并在弹窗确认开启 `mcp.allowTrash` 后开放移入废纸篓）已实现，输入输出与限制见 [MCP 草案](../contracts/mcp.md#3-工具草案)（schema 以 `ToolDescriptor` 为准）。其余为候选，进入实现前单独补齐 schema。MCP 的 resources / prompts 等协议特有能力若后续提供，只存在于 MCP 适配层。
 
 发送工具随本地 MCP 总开关授权，直接发信无需逐封确认。首次发送核对草稿版本和幂等键，复用现有快照、发送队列与事件；规则见[发送与附件工具](mail-send-tools.md)。
 

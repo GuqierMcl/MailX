@@ -74,6 +74,9 @@ pub enum Action {
     MailArchive,
     #[serde(rename = "mail:move")]
     MailMove,
+    /// Move received mail into the account's Trash folder (never permanent delete).
+    #[serde(rename = "mail:trash")]
+    MailTrash,
     #[serde(rename = "mail:sync")]
     MailSync,
     #[serde(rename = "mail:send")]
@@ -145,6 +148,15 @@ impl Grant {
                 Action::DraftWrite,
             ],
         )
+    }
+
+    /// Local MCP grant parameterized by whether moving mail to Trash is allowed.
+    pub fn mcp_for(allow_trash: bool) -> Self {
+        let mut grant = Self::mcp_default();
+        if allow_trash {
+            grant.actions.insert(Action::MailTrash);
+        }
+        grant
     }
 
     pub fn allows(&self, action: Action) -> bool {

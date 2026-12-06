@@ -8,7 +8,7 @@
 
 MCP 开启时全部本机连接获得相同默认授权，客户端自报名称仅用于显示和审计。现有已开启的 MCP 升级后也获得本批能力。开启说明与服务端 instructions 明确说明已读 / 星标可能写回服务器、归档仅本机生效。关闭总开关后拒绝新调用并断开连接；已提交的操作不自动撤销。
 
-本批不提供删除邮件、移入垃圾箱、清空垃圾箱、修改账号 / 凭证 / 设置的工具。直接发信与读取本机文件作为附件由后续[发送与附件工具](mail-send-tools.md)批次提供。既有草稿删除是单独的本地草稿操作，仍受 revision / open / locked 检查约束。
+本批不提供清空垃圾箱、永久删除或修改账号 / 凭证 / 设置的工具；将非废纸篓邮件移入废纸篓由单独的 `mail_trash` 工具承担，且默认关闭，需用户在设置页显式开启。直接发信与读取本机文件作为附件由后续[发送与附件工具](mail-send-tools.md)批次提供。既有草稿删除是单独的本地草稿操作，仍受 revision / open / locked 检查约束。
 
 ## 2. 工具接口
 
@@ -35,6 +35,12 @@ core 返回真实变更回执；MCP 结果不包含界面撤销凭据。可信�
 `mail_move({ accountId, sourceFolderId, targetFolderId, emailIds })` 仅对 MCP 开放，由 `mail:move` 和账号范围授权。一次请求处理同账号、同源文件夹的 1–50 封邮件，源与目标由 `mail_folders` 提供。支持普通 IMAP 的收件箱、归档及自建文件夹，排除 All Mail、垃圾邮件、废纸篓、已发送和草稿。对有独立服务器归档文件夹的账号，可用该文件夹作为目标。Gmail 原生归档和 Exchange 移动另行设计。
 
 本地批次在事务中核对原位置并入队，随后逐封落地。返回 `batchId, undoUntil` 表示已入队。移动中的邮件乐观显示在目标文件夹，`pendingChanges` 为 true。只有 MCP 结果把排队中的移动计入 `pendingChanges`；桌面端的同名字段只反映已读、星标写回，移动中的邮件打开后照常自动标为已读。检查结果时用 `mail_search`、`archive:include` 和精确源、目标文件夹定位原邮件，等待待写回状态消失。写回可能退回原处。同步窗口不足或状态不确定时先核对服务器。底层语义及失败恢复见[移动到文件夹](mail-move.md)。
+
+### 移入废纸篓（可选开启）
+
+`mail_trash({ emailIds })` 仅对 MCP 开放，由单独权限 `mail:trash` 授权；不进入 `Grant::mcp_default()`，仅在 MCP 总开关开启且用户于“设置 → MCP”弹窗确认开启 `mcp.allowTrash`（默认 `false`）后可见并可调用，设置页面在开启期间持续显示醒目提示。开启后也只能将邮件移入废纸篓，始终不能清空废纸篓或永久删除；关闭 MCP 总开关时自动将 `mcp.allowTrash` 重置为 `false`，且总开关关闭期间界面仍允许将残留的开启状态拨回关闭。工具注解标记 `destructiveHint: true` 与 `writesServerData: true`。
+
+单批接受 1–50 个非重复邮件 ID，且故意不暴露 `permanent` 或 `confirmed` 参数；底层复用 `storage/deletions` 队列（跨 IMAP、Gmail 与 Exchange），固定传 `confirmed_permanent = false, partial = false`。对废纸篓外的可见邮件，入队移至账号 `Trash` 文件夹并返回 `batchId, undoUntil`（支持撤销窗口，不会执行 `EXPUNGE`）；若批次中任意邮件已在废纸篓中，或所在账号缺少废纸篓文件夹，整批原子拒绝并报 `invalidInput`，绝不触发永久删除。
 
 ### 刷新同步
 

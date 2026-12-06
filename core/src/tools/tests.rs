@@ -186,6 +186,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
         ];
         if audience == Audience::Mcp {
             expected.insert(14, "mail_move");
+            expected.insert(15, "mail_trash");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -1240,6 +1241,125 @@ async fn mcp_move_checks_scope_and_source_before_queuing_and_reports_pending() {
     let restored = &restored["emails"][0];
     assert_eq!(restored["folderId"], inbox);
     assert_eq!(restored["pendingChanges"], false);
+}
+
+#[tokio::test]
+async fn mcp_trash_requires_opt_in_and_never_permanently_deletes() {
+    let f = fx_real(3);
+    file_into_trash_and_junk(&f);
+    let trash_ctx = with_grant(mcp(), Grant::mcp_for(true));
+
+    // Hidden and refused under default MCP grant.
+    assert!(
+        !f.tools
+            .list_for(&mcp())
+            .iter()
+            .any(|t| t.id == "mail_trash")
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "mail_trash", json!({"emailIds": [&f.emails[0]]}))),
+        ToolErrorCode::NotPermitted
+    );
+    // Visible and annotated destructive when allow_trash grant is enabled.
+    let descriptor = f
+        .tools
+        .list_for(&trash_ctx)
+        .into_iter()
+        .find(|t| t.id == "mail_trash")
+        .unwrap();
+    assert!(descriptor.annotations.destructive && descriptor.annotations.writes_server_data);
+    assert_eq!(descriptor.required_actions, [Action::MailTrash]);
+    assert!(
+        !f.tools
+            .list_for(&with_grant(agent(), Grant::mcp_for(true)))
+            .iter()
+            .any(|t| t.id == "mail_trash")
+    );
+
+    // Out-of-scope account is reported as notFound.
+    let empty_scope = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![]), [Action::MailTrash]),
+    );
+    assert_eq!(
+        code(f.call(
+            &empty_scope,
+            "mail_trash",
+            json!({"emailIds": [&f.emails[0]]})
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Rejects unknown fields like `permanent`.
+    assert_eq!(
+        code(f.call(
+            &trash_ctx,
+            "mail_trash",
+            json!({"emailIds": [&f.emails[0]], "permanent": true})
+        )),
+        ToolErrorCode::InvalidInput
+    );
+
+    // Messages already in Trash (f.emails[1]) are rejected atomically even if mixed with inbox mail.
+    assert_eq!(
+        code(f.call(
+            &trash_ctx,
+            "mail_trash",
+            json!({"emailIds": [&f.emails[0], &f.emails[1]]})
+        )),
+        ToolErrorCode::InvalidInput
+    );
+    let queued_count_after_reject: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_deletions", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(queued_count_after_reject, 0);
+
+    // Valid non-Trash messages (inbox + junk) queue non-permanent deletions into Trash.
+    let queued = f
+        .call(
+            &trash_ctx,
+            "mail_trash",
+            json!({"emailIds": [&f.emails[0], &f.emails[2]]}),
+        )
+        .unwrap();
+    assert!(queued["batchId"].is_string());
+    assert!(queued["undoUntil"].is_string());
+    let rows: Vec<(String, i64, Option<String>)> = {
+        let mut stmt =
+            f.db.prepare("SELECT message_id, permanent, target_folder_id FROM message_deletions")
+                .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|(_, perm, target)| *perm == 0 && target.is_some())
+    );
+
+    // Undo restores visibility cleanly; account without a Trash folder is rejected without permanent delete.
+    f.core
+        .undo_delete(queued["batchId"].as_str().unwrap())
+        .unwrap();
+    f.db.execute(
+        "UPDATE folders SET role = 'other' WHERE account_id = ?1 AND role = 'trash'",
+        [&f.account],
+    )
+    .unwrap();
+    assert_eq!(
+        code(f.call(
+            &trash_ctx,
+            "mail_trash",
+            json!({"emailIds": [&f.emails[0]]})
+        )),
+        ToolErrorCode::InvalidInput
+    );
+    let queued_without_trash: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_deletions", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(queued_without_trash, 0);
 }
 
 #[tokio::test]

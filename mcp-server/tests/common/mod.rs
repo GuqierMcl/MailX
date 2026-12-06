@@ -83,6 +83,7 @@ impl Fixture {
         McpConfig {
             data_dir: self.dir.path().to_path_buf(),
             tools: Arc::clone(&self.tools),
+            allow_trash: false,
         }
     }
 }
