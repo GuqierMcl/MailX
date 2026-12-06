@@ -47,11 +47,11 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
@@ -60,14 +60,16 @@ import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
+import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
 
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
@@ -150,9 +152,16 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
   const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
+  const junkFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'junk')
+  const junkUnreadCount = junkFolders.reduce((total, folder) => total + folder.unreadCount, 0)
+  const junkCountsKnown = junkFolders.every((folder) => folder.countsKnown)
+  const trashFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'trash')
+  const trashUnreadCount = trashFolders.reduce((total, folder) => total + folder.unreadCount, 0)
+  const trashCountsKnown = trashFolders.every((folder) => folder.countsKnown)
   const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
+  const accountTrees = new Map(remoteAccounts.map((account) => [account.id, buildFolderTree(folders.filter((folder) => folder.accountId === account.id))]))
 
   /** Each account's folder of this role, in the user's account order. */
   const byAccount = (role: FolderRole): AccountChild[] => remoteAccounts.flatMap((account) => {
@@ -160,7 +169,19 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
     if (!folder) return []
     const badge = role === 'inbox' ? countBadge(folder.unreadCount, folder.countsKnown)
       : role === 'junk' && folder.countsKnown && folder.unreadCount > 0 ? <UnreadDot /> : null
-    return [{ account, badge, active: folder.id === selectedId, mailbox: { kind: 'folder', folder } }]
+    const node = findFolderNode(accountTrees.get(account.id) ?? [], folder.id)
+    const stats = node ? folderMarkReadStats(node) : null
+    const markAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead && stats ? {
+      enabled: !stats.countsKnown || stats.unreadCount > 0,
+      onTrigger: () => onMarkScopeRead({
+        scope: { kind: 'folder', folderId: folder.id },
+        label: `${account.displayName} · ${folderLabel(folder)}`,
+        unreadCount: stats.unreadCount,
+        countsKnown: stats.countsKnown,
+        alwaysConfirm: false,
+      }),
+    } : undefined
+    return [{ account, badge, active: folder.id === selectedId, mailbox: { kind: 'folder', folder }, markAllRead }]
   })
   const archivedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
@@ -170,6 +191,16 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
       badge: countBadge(inbox.archivedUnreadCount, true),
       active: mailbox.kind === 'archived' && mailbox.accountId === account.id,
       mailbox: { kind: 'archived', accountId: account.id },
+      markAllRead: onMarkScopeRead ? {
+        enabled: inbox.archivedUnreadCount > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'archived', accountId: account.id },
+          label: `${account.displayName} · ${t('mail:archivedFolder')}`,
+          unreadCount: inbox.archivedUnreadCount,
+          countsKnown: true,
+          alwaysConfirm: false,
+        }),
+      } : undefined,
     }]
   })
   const snoozedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
@@ -184,11 +215,34 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
     }]
   })
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
+  const unifiedMarkAllRead = (role: FolderRole, label: string): MarkAllReadMenuAction | undefined => {
+    if (!onMarkScopeRead) return undefined
+    if (role === 'inbox') {
+      return {
+        enabled: !unifiedCountsKnown || unifiedUnread > 0,
+        onTrigger: () => onMarkScopeRead({ scope: { kind: 'unifiedRole', role: 'inbox' }, label, unreadCount: unifiedUnread, countsKnown: unifiedCountsKnown, alwaysConfirm: true }),
+      }
+    }
+    if (role === 'junk') {
+      return {
+        enabled: !junkCountsKnown || junkUnreadCount > 0,
+        onTrigger: () => onMarkScopeRead({ scope: { kind: 'unifiedRole', role: 'junk' }, label, unreadCount: junkUnreadCount, countsKnown: junkCountsKnown, alwaysConfirm: true }),
+      }
+    }
+    if (role === 'trash') {
+      return {
+        enabled: !trashCountsKnown || trashUnreadCount > 0,
+        onTrigger: () => onMarkScopeRead({ scope: { kind: 'unifiedRole', role: 'trash' }, label, unreadCount: trashUnreadCount, countsKnown: trashCountsKnown, alwaysConfirm: true }),
+      }
+    }
+    return undefined
+  }
   const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null) => (
     <TopRow
       icon={icon} label={label} badge={badge}
       active={isUnified(role)} onSelect={() => onSelect({ kind: 'unified', role })}
       accounts={byAccount(role)} open={isOpen(`role:${role}`)} onOpenChange={(next) => setOpen(`role:${role}`, next)} onSelectChild={onSelect}
+      markAllRead={unifiedMarkAllRead(role, label)}
     />
   )
   const moreRows: [string, () => React.ReactNode][] = [
@@ -197,6 +251,10 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
         icon={Archive03Icon} label={t('mail:archive')} badge={countBadge(archivedUnread, true)}
         active={mailbox.kind === 'archived' && !mailbox.accountId} onSelect={() => onSelect({ kind: 'archived', accountId: null })}
         accounts={archivedByAccount} open={isOpen('role:archived')} onOpenChange={(next) => setOpen('role:archived', next)} onSelectChild={onSelect}
+        markAllRead={onMarkScopeRead ? {
+          enabled: archivedUnread > 0,
+          onTrigger: () => onMarkScopeRead({ scope: { kind: 'archived', accountId: null }, label: t('mail:archive'), unreadCount: archivedUnread, countsKnown: true, alwaysConfirm: true }),
+        } : undefined}
       />
     )],
     ['junk', () => roleRow('junk', SpamIcon, t('mail:junk'), junkUnread ? <UnreadDot /> : null)],
@@ -319,9 +377,23 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                 ))}
               {remoteAccounts.map((account) => {
                 const own = folders.filter((folder) => folder.accountId === account.id)
-                const tree = buildFolderTree(own)
+                const tree = accountTrees.get(account.id) ?? []
                 const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
                 const countsKnown = tree.every((node) => node.countsKnown)
+                const accountArchivedUnread = own
+                  .filter((folder) => folder.selectable && folder.role === 'inbox')
+                  .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+                const accountTotalUnread = unread + accountArchivedUnread
+                const accountMarkAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead ? {
+                  enabled: own.length > 0 && (!countsKnown || accountTotalUnread > 0),
+                  onTrigger: () => onMarkScopeRead({
+                    scope: { kind: 'account', accountId: account.id },
+                    label: account.displayName,
+                    unreadCount: accountTotalUnread,
+                    countsKnown,
+                    alwaysConfirm: true,
+                  }),
+                } : undefined
                 const sync = syncStates[account.id]
                 // A young retryable failure stays quiet here; the header still reports it.
                 const failure = visibleSyncFailure(sync)
@@ -354,6 +426,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                         onCompose={onCompose}
                         onOpenAccounts={onOpenAccounts}
                         onChangeAccountColor={onChangeAccountColor}
+                        markAllRead={accountMarkAllRead}
                       >
                         <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
                           <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
@@ -390,6 +463,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                       onCompose={onCompose}
                       onOpenAccounts={onOpenAccounts}
                       onChangeAccountColor={onChangeAccountColor}
+                      markAllRead={accountMarkAllRead}
                     >
                       <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
                         <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
@@ -408,17 +482,33 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                               collapsed={collapsed}
                               onToggle={toggle}
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                              onMarkScopeRead={onMarkScopeRead}
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
                               <>
                                 <SidebarMenuItem>
-                                  <SidebarMenuButton
-                                    isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                    onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
+                                  <FolderContextMenu
+                                    label={t('mail:archivedFolder')}
+                                    onOpen={() => onSelect({ kind: 'archived', accountId: account.id })}
+                                    markAllRead={onMarkScopeRead ? {
+                                      enabled: node.folder.archivedUnreadCount > 0,
+                                      onTrigger: () => onMarkScopeRead({
+                                        scope: { kind: 'archived', accountId: account.id },
+                                        label: `${account.displayName} · ${t('mail:archivedFolder')}`,
+                                        unreadCount: node.folder.archivedUnreadCount,
+                                        countsKnown: true,
+                                        alwaysConfirm: false,
+                                      }),
+                                    } : undefined}
                                   >
-                                    <HugeiconsIcon icon={Archive03Icon} />
-                                    <span>{t('mail:archivedFolder')}</span>
-                                  </SidebarMenuButton>
+                                    <SidebarMenuButton
+                                      isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                                      onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
+                                    >
+                                      <HugeiconsIcon icon={Archive03Icon} />
+                                      <span>{t('mail:archivedFolder')}</span>
+                                    </SidebarMenuButton>
+                                  </FolderContextMenu>
                                   {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
                                 </SidebarMenuItem>
                                 {((node.folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) && (
@@ -484,6 +574,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                             onToggle={toggle}
                             onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                             onLocalAction={runLocalFolderAction}
+                            onMarkScopeRead={onMarkScopeRead}
                           />
                         ))}
                       </SidebarMenuSub>
@@ -571,7 +662,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
 }
 
 /** One account's entry under a top row such as 收件箱. */
-type AccountChild = { account: Account; badge: React.ReactNode; active: boolean; mailbox: Mailbox }
+type AccountChild = { account: Account; badge: React.ReactNode; active: boolean; mailbox: Mailbox; markAllRead?: MarkAllReadMenuAction }
 
 /** An unread number, "—" while unknown, or nothing for none. */
 function countBadge(count: number, known: boolean): React.ReactNode {
@@ -594,7 +685,7 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild }: {
+function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead }: {
   icon: IconSvgElement
   label: string
   badge: React.ReactNode
@@ -604,16 +695,24 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
   open: boolean
   onOpenChange: (open: boolean) => void
   onSelectChild: (mailbox: Mailbox) => void
+  markAllRead?: MarkAllReadMenuAction
 }) {
   useTranslation()
   const expandable = accounts.length > 1
   const open = expandable && wanted
+  const rowButton = (
+    <SidebarMenuButton isActive={active} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
+      <HugeiconsIcon icon={icon} />
+      <span>{label}</span>
+    </SidebarMenuButton>
+  )
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} render={<SidebarMenuItem />}>
-      <SidebarMenuButton isActive={active} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
-        <HugeiconsIcon icon={icon} />
-        <span>{label}</span>
-      </SidebarMenuButton>
+      {markAllRead ? (
+        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead}>
+          {rowButton}
+        </FolderContextMenu>
+      ) : rowButton}
       {(badge != null || expandable) && (
         <div
           className={cn(
@@ -646,16 +745,25 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
       {expandable && (
         <CollapsibleContent>
           <SidebarMenuSub>
-            {accounts.map((child) => (
-              <SidebarMenuItem key={child.account.id} className="pl-1.5">
-                <AccountBar color={child.account.color} className="pointer-events-none absolute top-1/2 left-0 h-3 w-[2px] -translate-y-1/2" />
+            {accounts.map((child) => {
+              const childButton = (
                 <SidebarMenuButton isActive={child.active} title={child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
                   <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} showColorRing={false} className="size-4 text-[9px]" />
                   <span>{child.account.displayName}</span>
                 </SidebarMenuButton>
-                {child.badge != null && <SidebarMenuBadge>{child.badge}</SidebarMenuBadge>}
-              </SidebarMenuItem>
-            ))}
+              )
+              return (
+                <SidebarMenuItem key={child.account.id} className="pl-1.5">
+                  <AccountBar color={child.account.color} className="pointer-events-none absolute top-1/2 left-0 h-3 w-[2px] -translate-y-1/2" />
+                  {child.markAllRead ? (
+                    <FolderContextMenu label={child.account.displayName} onOpen={() => onSelectChild(child.mailbox)} markAllRead={child.markAllRead}>
+                      {childButton}
+                    </FolderContextMenu>
+                  ) : childButton}
+                  {child.badge != null && <SidebarMenuBadge>{child.badge}</SidebarMenuBadge>}
+                </SidebarMenuItem>
+              )
+            })}
           </SidebarMenuSub>
         </CollapsibleContent>
       )}
@@ -753,9 +861,10 @@ type FolderItemProps = {
   onSelect: (folder: Folder) => void
   /** Right-click actions, set for folders of the local container only. */
   onLocalAction?: (folder: Folder, action: LocalFolderAction) => void
+  onMarkScopeRead?: (request: MarkScopeReadRequest) => void
 }
 
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction }: FolderItemProps) {
+function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
   const hasChildren = children.length > 0
@@ -784,44 +893,61 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
       {label}
     </SidebarMenuButton>
   )
-  const hasLocalMenu = folder.selectable && folder.origin === 'local' && Boolean(onLocalAction)
+  const markReadStats = folderMarkReadStats(node)
+  const markAllRead: MarkAllReadMenuAction | undefined = onMarkScopeRead && markReadStats ? {
+    enabled: !markReadStats.countsKnown || markReadStats.unreadCount > 0,
+    onTrigger: () => onMarkScopeRead({
+      scope: { kind: 'folder', folderId: folder.id },
+      label: folderLabel(folder),
+      unreadCount: markReadStats.unreadCount,
+      countsKnown: markReadStats.countsKnown,
+      alwaysConfirm: false,
+    }),
+  } : undefined
+  const localActions = folder.selectable && folder.origin === 'local' && onLocalAction ? (
+    <>
+      {folder.role !== 'trash' && (
+        <ContextMenuItem onClick={() => onLocalAction(folder, 'import')}>
+          <HugeiconsIcon icon={MailUpload01Icon} />
+          {t('mail:localFolderMenuImport')}
+        </ContextMenuItem>
+      )}
+      <ContextMenuItem onClick={() => onLocalAction(folder, 'export')}>
+        <HugeiconsIcon icon={FolderExportIcon} />
+        {t('mail:exportFolder')}
+      </ContextMenuItem>
+      {folder.role !== 'trash' && (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem onClick={() => onLocalAction(folder, 'rename')}>
+            <HugeiconsIcon icon={PencilEdit02Icon} />
+            {t('mail:localFolderMenuRename')}
+          </ContextMenuItem>
+          <ContextMenuItem variant="destructive" onClick={() => onLocalAction(folder, 'delete')}>
+            <HugeiconsIcon icon={Delete02Icon} />
+            {t('mail:localFolderMenuDelete')}
+          </ContextMenuItem>
+        </>
+      )}
+    </>
+  ) : undefined
 
   return (
     <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem />}>
       {folder.selectable ? (
-        hasLocalMenu && onLocalAction ? (
-          <ContextMenu>
-            <ContextMenuTrigger render={button} />
-            <ContextMenuContent aria-label={t('mail:localFolderMenu')} className="min-w-44">
-              {folder.role !== 'trash' && (
-                <ContextMenuItem onClick={() => onLocalAction(folder, 'import')}>
-                  <HugeiconsIcon icon={MailUpload01Icon} />
-                  {t('mail:localFolderMenuImport')}
-                </ContextMenuItem>
-              )}
-              <ContextMenuItem onClick={() => onLocalAction(folder, 'export')}>
-                <HugeiconsIcon icon={FolderExportIcon} />
-                {t('mail:exportFolder')}
-              </ContextMenuItem>
-              {folder.role !== 'trash' && (
-                <>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem onClick={() => onLocalAction(folder, 'rename')}>
-                    <HugeiconsIcon icon={PencilEdit02Icon} />
-                    {t('mail:localFolderMenuRename')}
-                  </ContextMenuItem>
-                  <ContextMenuItem variant="destructive" onClick={() => onLocalAction(folder, 'delete')}>
-                    <HugeiconsIcon icon={Delete02Icon} />
-                    {t('mail:localFolderMenuDelete')}
-                  </ContextMenuItem>
-                </>
-              )}
-            </ContextMenuContent>
-          </ContextMenu>
-        ) : button
+        <FolderContextMenu
+          label={folderLabel(folder)}
+          onOpen={() => onSelect(folder)}
+          markAllRead={markAllRead}
+          localActions={localActions}
+        >
+          {button}
+        </FolderContextMenu>
       ) : (
-        // IMAP \Noselect containers only group their children.
-        <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
+        // IMAP \Noselect containers only group their children, yet can still mark their subtree read.
+        <FolderContextMenu label={folderLabel(folder)} markAllRead={markAllRead}>
+          <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
+        </FolderContextMenu>
       )}
       {junkDot && countsKnown && unread === 0 ? (
         <SidebarMenuBadge aria-label={t('mail:hasUnread')} className={cn(hasChildren && 'right-7')}>
@@ -846,6 +972,7 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
                   onToggle={onToggle}
                   onSelect={onSelect}
                   onLocalAction={onLocalAction}
+                  onMarkScopeRead={onMarkScopeRead}
                 />
               ))}
             </SidebarMenuSub>

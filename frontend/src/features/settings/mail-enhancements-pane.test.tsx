@@ -105,4 +105,30 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.autoMarkAsRead).toBe(true)
   })
 
+  it('defaults mark-read-on-archive-or-delete off and persists turning it on across reopens', async () => {
+    const client = testClient()
+    const { unmount } = render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '归档或删除时自动标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, markReadOnArchiveOrDelete: true } })
+    unmount()
+    render(<MailEnhancementsPane client={client} />)
+    await waitFor(() => expect(screen.getByRole('switch', { name: '归档或删除时自动标为已读' })).toBeChecked())
+  })
+
+  it('keeps mark-read-on-archive-or-delete off when saving fails', async () => {
+    const client = testClient()
+    client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
+    render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '归档或删除时自动标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    await userEvent.click(toggle)
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(toggle).not.toBeChecked()
+    expect((await client.getSettings()).settings.mail.markReadOnArchiveOrDelete).toBe(false)
+  })
+
 })

@@ -556,6 +556,20 @@ impl AccountService {
             .set_messages_flags(message_ids, is_read, is_starred)
     }
 
+    pub(crate) fn mark_scope_read(
+        &mut self,
+        scope: &crate::mail::MarkReadScope,
+    ) -> Result<
+        (
+            u32,
+            crate::storage::archives::ArchiveEffects,
+            std::collections::BTreeSet<String>,
+        ),
+        AppError,
+    > {
+        self.storage.mark_scope_read(scope)
+    }
+
     pub(crate) fn pending_flag_changes(
         &self,
         account_id: &str,

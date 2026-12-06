@@ -4,6 +4,7 @@ import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { Mailbox } from './mailbox'
+import type { MarkScopeReadRequest } from './use-mark-scope-read'
 
 /** Shown in the tooltip; the shortcut itself is handled by the workbench. */
 export const COMPOSE_SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘N' : 'Ctrl N'
@@ -46,4 +47,6 @@ export type MailSidebarProps = {
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */
   onFoldersChanged?: () => void
+  /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
+  onMarkScopeRead?: (request: MarkScopeReadRequest) => void
 }

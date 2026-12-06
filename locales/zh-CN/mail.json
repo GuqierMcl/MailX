@@ -225,7 +225,6 @@
   "localFolderFailed": "操作失败",
   "localFolderCreate": "新建文件夹",
   "localFolderCreateTitle": "新建本地文件夹",
-  "localFolderMenu": "本机文件夹菜单",
   "localFolderMenuImport": "导入 .eml / mbox…",
   "localFolderMenuRename": "重命名…",
   "localFolderMenuDelete": "删除文件夹…",
@@ -595,5 +594,18 @@
     "color": "标识颜色",
     "colorUpdateFailed": "无法更新标识颜色",
     "settings": "邮箱设置…"
-  }
+  },
+  "folderMenu": {
+    "label": "{{label}} 的文件夹菜单",
+    "open": "打开",
+    "markAllRead": "全部标为已读"
+  },
+  "markedScopeRead_other": "已将 {{count}} 封邮件标为已读",
+  "markedScopeReadNone": "没有未读邮件",
+  "markScopeReadFailed": "全部标为已读失败",
+  "markScopeReadConfirmTitle": "将“{{label}}”全部标为已读？",
+  "markScopeReadConfirmDescription_other": "这将把“{{label}}”（含子文件夹）中的 {{count}} 封未读邮件标为已读。",
+  "markScopeReadConfirmDescriptionUnknown": "这将把“{{label}}”（含子文件夹）中的全部已同步未读邮件标为已读。",
+  "markScopeReadConfirmScopeDescription_other": "这将把“{{label}}”中的 {{count}} 封未读邮件标为已读。",
+  "markScopeReadConfirmScopeDescriptionUnknown": "这将把“{{label}}”中的全部已同步未读邮件标为已读。"
 }

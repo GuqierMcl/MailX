@@ -107,6 +107,7 @@ fn main() {
             "emails_undo_snooze",
             "emails_acknowledge_snooze",
             "emails_set_flags",
+            "emails_mark_scope_read",
             "emails_select",
             "contacts_list_aggregations",
             "contacts_set_aggregation",

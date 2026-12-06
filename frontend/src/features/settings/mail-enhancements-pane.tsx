@@ -28,7 +28,12 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
           disabled={!settings.data}
           onCheckedChange={(autoMarkAsRead) => update.mutate({ autoMarkAsRead })} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['autoMarkAsRead']} />
+      <SettingsRow label={t('markReadOnArchiveOrDelete')} description={t('markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete">
+        <Switch id="mail.markReadOnArchiveOrDelete" checked={settings.data?.settings.mail.markReadOnArchiveOrDelete ?? false}
+          disabled={!settings.data}
+          onCheckedChange={(markReadOnArchiveOrDelete) => update.mutate({ markReadOnArchiveOrDelete })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete']} />
     </SettingsGroup>
     <SettingsGroup title={t('inboxSwipes')} description={t('inboxSwipesHint')}>
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (

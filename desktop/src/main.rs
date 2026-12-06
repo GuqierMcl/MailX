@@ -434,6 +434,7 @@ fn main() {
             commands::emails_archive,
             commands::emails_unarchive,
             commands::emails_set_flags,
+            commands::emails_mark_scope_read,
             commands::emails_select,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,

@@ -96,6 +96,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     archiveEmails: vi.fn<MailxClient['archiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'archive-1', skippedIds: [] }),
     unarchiveEmails: vi.fn<MailxClient['unarchiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unarchive-1', skippedIds: [] }),
     setFlags: vi.fn<MailxClient['setFlags']>().mockImplementation(async (emailIds) => ({ results: emailIds.map((emailId) => ({ emailId, outcome: 'queued' as const, code: null })) })),
+    markScopeRead: vi.fn<MailxClient['markScopeRead']>().mockResolvedValue({ changedCount: 0 }),
     selectEmails: vi.fn<MailxClient['selectEmails']>().mockResolvedValue({ items: [], truncated: false }),
     listContactAggregations: vi.fn<MailxClient['listContactAggregations']>().mockResolvedValue([]),
     setContactAggregation: vi.fn<MailxClient['setContactAggregation']>().mockResolvedValue(undefined),

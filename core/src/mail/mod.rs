@@ -26,6 +26,42 @@ pub enum FolderRole {
     Other,
 }
 
+impl FolderRole {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Sent => "sent",
+            Self::Drafts => "drafts",
+            Self::Archive => "archive",
+            Self::Junk => "junk",
+            Self::Trash => "trash",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Scope for marking cached unread messages read in a single atomic operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MarkReadScope {
+    #[serde(rename_all = "camelCase")]
+    Folder { folder_id: String },
+    #[serde(rename_all = "camelCase")]
+    Account { account_id: String },
+    #[serde(rename_all = "camelCase")]
+    Archived { account_id: Option<String> },
+    #[serde(rename_all = "camelCase")]
+    UnifiedRole { role: FolderRole },
+}
+
+/// Result of a scope-level mark-all-as-read operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkScopeReadOutcome {
+    #[ts(type = "number")]
+    pub changed_count: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {

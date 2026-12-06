@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
@@ -225,5 +225,104 @@ describe('sidebar unread numbers follow read changes', () => {
 
     await userEvent.click(nav.getByRole('button', { name: '收起项目' }))
     expect(within(folderRow('项目')).getByText('—')).toBeInTheDocument()
+  })
+
+  it('marks a folder read immediately when known unread is 50 or fewer, and omits mark-all-read on drafts and sent', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const markScopeRead = vi.spyOn(client, 'markScopeRead')
+    const [work] = await client.listAccounts()
+    const workFolders = await client.listFolders(work.id)
+    const projects = workFolders.find((folder) => folder.name === '项目')!
+
+    const nav = await renderSidebar(client)
+    await expandAccount('工作邮箱')
+    const workNode = accountRow(nav, '工作邮箱')
+
+    // Drafts and Sent have right-click Open, but never Mark all as read.
+    for (const name of ['草稿', '已发送']) {
+      fireEvent.contextMenu(within(workNode).getByRole('button', { name }))
+      const menu = await screen.findByRole('menu', { name: `${name} 的文件夹菜单` })
+      expect(within(menu).getByRole('menuitem', { name: '打开' })).toBeInTheDocument()
+      expect(within(menu).queryByRole('menuitem', { name: '全部标为已读' })).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+    }
+
+    // Folder with <= 50 unread runs immediately with no confirmation dialog.
+    fireEvent.contextMenu(within(workNode).getByRole('button', { name: '项目' }))
+    const projectsMenu = await screen.findByRole('menu', { name: '项目 的文件夹菜单' })
+    await user.click(within(projectsMenu).getByRole('menuitem', { name: '全部标为已读' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: projects.id }))
+  })
+
+  it('asks for confirmation before marking a folder with more than 50 unread messages or a whole account read', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => (
+      folder.name === 'MailX' ? { ...folder, unreadCount: 55, countsKnown: true } : folder
+    ))
+    const markScopeRead = vi.spyOn(client, 'markScopeRead').mockResolvedValue({ changedCount: 55 })
+    const [work] = await client.listAccounts()
+    const workFolders = await client.listFolders(work.id)
+    const mailxFolder = workFolders.find((folder) => folder.name === 'MailX')!
+
+    const nav = await renderSidebar(client)
+    await expandAccount('工作邮箱')
+    const workNode = accountRow(nav, '工作邮箱')
+
+    // Folder > 50 unread opens confirmation AlertDialog.
+    fireEvent.contextMenu(within(workNode).getByRole('button', { name: 'MailX' }))
+    const folderMenu = await screen.findByRole('menu', { name: 'MailX 的文件夹菜单' })
+    await user.click(within(folderMenu).getByRole('menuitem', { name: '全部标为已读' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('55')
+    expect(markScopeRead).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: '全部标为已读' }))
+    await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: mailxFolder.id }))
+
+    // Whole account always asks for confirmation.
+    markScopeRead.mockClear()
+    fireEvent.contextMenu(nav.getByRole('button', { name: '工作邮箱' }))
+    const accountMenu = await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })
+    await user.click(within(accountMenu).getByRole('menuitem', { name: '全部标为已读' }))
+    const accountDialog = await screen.findByRole('alertdialog')
+    expect(markScopeRead).not.toHaveBeenCalled()
+    await user.click(within(accountDialog).getByRole('button', { name: '全部标为已读' }))
+    await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'account', accountId: work.id }))
+  })
+
+  it('supports right-click mark-all-read on per-account archived rows and non-selectable parent containers', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const baseListFolders = client.listFolders.bind(client)
+    client.listFolders = async (...args) => (await baseListFolders(...args)).map((folder) => {
+      if (folder.role === 'inbox') return { ...folder, archivedUnreadCount: 2 }
+      if (folder.name === '华东区') return { ...folder, unreadCount: 3, countsKnown: true }
+      return folder
+    })
+    const markScopeRead = vi.spyOn(client, 'markScopeRead').mockResolvedValue({ changedCount: 2 })
+    const [work] = await client.listAccounts()
+    const workFolders = await client.listFolders(work.id)
+    const clientsContainer = workFolders.find((folder) => folder.name === '客户')!
+
+    const nav = await renderSidebar(client)
+    await expandAccount('工作邮箱')
+    const workNode = accountRow(nav, '工作邮箱')
+
+    // Per-account Archived row marks archived unread immediately when <= 50.
+    fireEvent.contextMenu(within(workNode).getByRole('button', { name: '已归档' }))
+    const archivedMenu = await screen.findByRole('menu', { name: '已归档 的文件夹菜单' })
+    await user.click(within(archivedMenu).getByRole('menuitem', { name: '全部标为已读' }))
+    await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'archived', accountId: work.id }))
+
+    // Non-selectable parent container offers Mark all as read (for its subtree) without Open.
+    markScopeRead.mockClear()
+    fireEvent.contextMenu(within(workNode).getByRole('button', { name: '客户' }))
+    const containerMenu = await screen.findByRole('menu', { name: '客户 的文件夹菜单' })
+    expect(within(containerMenu).queryByRole('menuitem', { name: '打开' })).not.toBeInTheDocument()
+    await user.click(within(containerMenu).getByRole('menuitem', { name: '全部标为已读' }))
+    await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: clientsContainer.id }))
   })
 })

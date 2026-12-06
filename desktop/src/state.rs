@@ -360,6 +360,9 @@ impl DesktopState {
                         core.set_activity(*activity);
                     }
                     if let Some(snapshot) = self.notification_snapshot() {
+                        core.set_mark_read_on_archive_or_delete(
+                            snapshot.settings.mail.mark_read_on_archive_or_delete,
+                        );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
                     }
                     *current = Some(core);

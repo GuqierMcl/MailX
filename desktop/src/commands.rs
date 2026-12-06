@@ -1639,6 +1639,32 @@ pub(crate) async fn emails_set_flags(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MarkScopeReadArgs {
+    scope: mailx_core::MarkReadScope,
+}
+
+/// Marks every unread message in a folder subtree, account, archived view, or
+/// unified role read in one transaction and queues server write-back.
+#[tauri::command]
+pub(crate) async fn emails_mark_scope_read(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::MarkScopeReadOutcome>, ()> {
+    let args = authorize(&window, "emails_mark_scope_read")
+        .and_then(|_| parse::<MarkScopeReadArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.mark_scope_read(args.scope))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
 /// The senders aggregated into one list row.
 #[tauri::command]
 pub(crate) async fn contacts_list_aggregations(
@@ -2088,8 +2114,13 @@ pub(crate) async fn settings_update(
             if let Ok(snapshot) = &result {
                 if changes_mail {
                     let window = snapshot.settings.mail.sync_window;
+                    let mark_read_on_archive_or_delete =
+                        snapshot.settings.mail.mark_read_on_archive_or_delete;
                     let _ = state
-                        .run(move |core| core.set_sync_window(window).map(|_| ()))
+                        .run(move |core| {
+                            core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
+                            core.set_sync_window(window).map(|_| ())
+                        })
                         .await;
                 }
                 emit_settings_changed(&app, snapshot);

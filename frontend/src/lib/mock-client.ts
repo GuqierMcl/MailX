@@ -183,7 +183,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -822,7 +822,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!folder) continue
       const sign = archived ? 1 : -1
       folder.archivedCount += sign
-      if (!email.summary.isRead) {
+      if (archived && !undo && settings.settings.mail.markReadOnArchiveOrDelete && !email.summary.isRead) {
+        email.summary.isRead = true
+        if (folder.countsKnown) folder.unreadCount = Math.max(0, folder.unreadCount - 1)
+      } else if (!email.summary.isRead) {
         folder.archivedUnreadCount += sign
         folder.unreadCount = Math.max(0, folder.unreadCount - sign)
       }
@@ -1363,6 +1366,85 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return { results }
     },
+    async markScopeRead(scope) {
+      const excludedRoles = new Set(['junk', 'trash', 'drafts', 'sent'])
+      const isSnoozed = (row: EmailDetail) => Boolean(row.summary.snoozedUntil)
+      let targets: EmailDetail[]
+      if (scope.kind === 'folder') {
+        const root = folders.find((folder) => folder.id === scope.folderId)
+        if (!root) throw notFound()
+        if (root.role === 'drafts' || root.role === 'sent') {
+          throw new MailxClientError({ code: 'validation', message: '该文件夹不支持全部标为已读。', field: null })
+        }
+        const isChildAllowed = (role: string) => {
+          if (root.role === 'junk') return role !== 'trash' && role !== 'drafts' && role !== 'sent'
+          if (root.role === 'trash') return role !== 'junk' && role !== 'drafts' && role !== 'sent'
+          return !excludedRoles.has(role)
+        }
+        const subtree = new Set<string>([root.id])
+        let added = true
+        while (added) {
+          added = false
+          for (const folder of folders) {
+            if (folder.parentId && subtree.has(folder.parentId) && !subtree.has(folder.id) && isChildAllowed(folder.role)) {
+              subtree.add(folder.id)
+              added = true
+            }
+          }
+        }
+        const eligible = new Set(
+          folders
+            .filter((folder) => subtree.has(folder.id) && folder.selectable)
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && eligible.has(row.summary.folderId) && !row.summary.archived && !isSnoozed(row))
+      } else if (scope.kind === 'account') {
+        if (!accounts.some((account) => account.id === scope.accountId)) throw notFound()
+        const eligible = new Set(
+          folders
+            .filter((folder) => folder.accountId === scope.accountId && folder.selectable && !excludedRoles.has(folder.role))
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.accountId === scope.accountId && eligible.has(row.summary.folderId) && !isSnoozed(row))
+      } else if (scope.kind === 'archived') {
+        if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
+        const inboxes = new Set(
+          folders
+            .filter((folder) => folder.role === 'inbox' && folder.selectable && folder.origin === 'remote' && (!scope.accountId || folder.accountId === scope.accountId))
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.archived && inboxes.has(row.summary.folderId))
+      } else {
+        if (!['inbox', 'archive', 'junk', 'trash'].includes(scope.role)) {
+          throw new MailxClientError({ code: 'validation', message: '该视图不支持全部标为已读。', field: null })
+        }
+        const matchingFolders = new Set(
+          folders
+            .filter((folder) => folder.role === scope.role && folder.selectable && folder.origin === 'remote')
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && matchingFolders.has(row.summary.folderId) && (scope.role !== 'inbox' || (!row.summary.archived && !isSnoozed(row))))
+      }
+      const changed: EmailDetail[] = []
+      for (const email of targets) {
+        if (applyFlag(email.summary.id, 'read', true) !== 'unchanged') {
+          if (email.summary.snoozePending) email.summary.snoozePending = false
+          changed.push(email)
+        }
+      }
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.slice(0, 500).map((email) => email.summary.id),
+          source: 'user',
+          kind: 'flags',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+      return { changedCount: changed.length }
+    },
     onFlagWriteBack: () => () => undefined,
     async deleteEmails(emailIds, confirmedPermanent, partial = false) {
       const requested = [...new Set(emailIds)]
@@ -1383,6 +1465,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })
       const permanent = plans.some((plan) => !plan.trash)
       if (permanent && !confirmedPermanent) throw new MailxClientError({ code: 'confirmationRequired', message: '永久删除前需要确认。', field: null })
+      if (settings.settings.mail.markReadOnArchiveOrDelete) {
+        for (const { email, trash } of plans) {
+          if (trash && !email.summary.isRead) applyFlag(email.summary.id, 'read', true)
+        }
+      }
       for (const { email } of plans) emails.splice(emails.indexOf(email), 1)
       const batchId = crypto.randomUUID()
       const timer = setTimeout(() => {
@@ -2375,7 +2462,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

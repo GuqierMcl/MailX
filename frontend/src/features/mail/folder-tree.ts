@@ -26,6 +26,48 @@ export function countedUnread(folder: Folder) {
   return countsUnread(folder) ? folder.unreadCount : 0
 }
 
+/**
+ * Unread totals for right-click "Mark all as read" on a folder subtree, matching
+ * the core `MarkReadScope::Folder` role guard: drafts and sent are never eligible;
+ * junk and trash include themselves only when they are the target root; other
+ * folders recursively include selectable non-junk/trash/drafts/sent descendants.
+ * Returns `null` when the target has no eligible selectable folders.
+ */
+export function folderMarkReadStats(node: FolderNode): { unreadCount: number; countsKnown: boolean } | null {
+  const rootRole = node.folder.role
+  if (rootRole === 'drafts' || rootRole === 'sent') return null
+  const isChildAllowed = (role: FolderRole) => {
+    if (rootRole === 'junk') return role !== 'trash' && role !== 'drafts' && role !== 'sent'
+    if (rootRole === 'trash') return role !== 'junk' && role !== 'drafts' && role !== 'sent'
+    return !UNCOUNTED_ROLES.has(role)
+  }
+  let hasEligible = false
+  let unreadCount = 0
+  let countsKnown = true
+  const visit = (current: FolderNode, isRoot: boolean) => {
+    const { folder } = current
+    if (!isRoot && !isChildAllowed(folder.role)) return
+    if (folder.selectable) {
+      hasEligible = true
+      unreadCount += folder.unreadCount
+      if (!folder.countsKnown) countsKnown = false
+    }
+    for (const child of current.children) visit(child, false)
+  }
+  visit(node, true)
+  return hasEligible ? { unreadCount, countsKnown } : null
+}
+
+/** Finds a node by folder id within a forest built by `buildFolderTree`. */
+export function findFolderNode(nodes: FolderNode[], folderId: string): FolderNode | null {
+  for (const node of nodes) {
+    if (node.folder.id === folderId) return node
+    const found = findFolderNode(node.children, folderId)
+    if (found) return found
+  }
+  return null
+}
+
 const ROLE_ORDER: FolderRole[] = ['inbox', 'drafts', 'sent', 'archive', 'junk', 'trash', 'other']
 
 const collator = new Intl.Collator('zh-CN', { numeric: true })
