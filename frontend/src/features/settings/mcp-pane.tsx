@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -11,6 +11,9 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
+import { WebInstanceSecuritySummary, WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { webBackend } from '@/lib/dev-mock'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
 import { mcpClientSnippet } from '@/features/mcp/client-snippet'
@@ -23,6 +26,8 @@ import { McpFeedback } from './mcp-feedback'
 export function McpPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
   const queryClient = useQueryClient()
+  const security = useContext(WebInstanceSecurityContext)
+  const remoteDisabled = webBackend && security?.remoteMcpEnabled !== true
   const settings = useSettings(client)
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
@@ -32,7 +37,13 @@ export function McpPane({ client }: { client: MailxClient }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [errorAction, setErrorAction] = useState<'mcp' | 'trash'>('mcp')
-  const config = useQuery({ queryKey: ['mcp', 'clientConfig'], queryFn: () => client.getMcpClientConfig(), retry: false, staleTime: Infinity })
+  const config = useQuery({
+    queryKey: ['mcp', 'clientConfig'],
+    queryFn: () => client.getMcpClientConfig(),
+    enabled: !webBackend,
+    retry: false,
+    staleTime: Infinity,
+  })
 
   const apply = async (next: boolean) => {
     setConfirming(false)
@@ -87,12 +98,16 @@ export function McpPane({ client }: { client: MailxClient }) {
         <span className="block">{t(settings.isError ? 'readFailed' : errorAction === 'trash' ? 'mcpAllowTrashToggleFailed' : 'mcpToggleFailed')}</span>
         {errorText(settings.error ?? error)}
       </McpFeedback>}
+      {security && <WebInstanceSecuritySummary security={security} />}
+      {remoteDisabled && <p data-settings-notice="" className="text-sm text-muted-foreground">
+        {t('webRemoteMcpDisabledHint')}
+      </p>}
       <SettingsRow label={t('mcpEnable')} htmlFor="mcp.enabled">
-        <Switch id="mcp.enabled" checked={enabled} disabled={!settings.data || pending}
+        <Switch id="mcp.enabled" checked={enabled} disabled={remoteDisabled || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
       <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash">
-        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={(!enabled && !allowTrash) || !settings.data || pending}
+        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={(remoteDisabled && !allowTrash) || (!enabled && !allowTrash) || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
       </SettingsRow>
       {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
@@ -106,29 +121,38 @@ export function McpPane({ client }: { client: MailxClient }) {
       </ul>}
       {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
-    <McpAgentSetup client={client} />
-    <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')}>
-      <div>
-        <Button variant="outline" size="sm" disabled={config.isError} onClick={() => void copy()}>{t('mcpCopyConfig')}</Button>
+    {webBackend ? (
+      security?.remoteMcpEnabled && <div className="flex flex-col gap-3">
+        {security.mcpOAuthMode === 'builtin' && <WebRemoteMcpOAuthClients />}
+        <WebRemoteMcpTokens />
       </div>
-      {config.isError
-        ? <McpFeedback tone="error">{errorText(config.error)}</McpFeedback>
-        : <Collapsible>
-          <CollapsibleTrigger className="text-xs text-muted-foreground hover:text-foreground">{t('mcpManualSetup')}</CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 flex flex-col gap-2">
-            {config.data && ([
-              { id: 'command', label: t('mcpCommandPath'), shown: config.data.display.command, full: config.data.command },
-              { id: 'discovery', label: t('mcpDiscoveryPath'), shown: config.data.display.discovery, full: config.data.args[1] ?? '' },
-            ] as const).map((item) => <div key={item.id} className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-xs text-muted-foreground">{item.label}</span>
-                <code className="break-all font-mono text-xs select-text" data-testid={`mcp-${item.id}-path`}>{item.shown}</code>
-              </div>
-              <Button variant="outline" size="sm" aria-label={t('mcpCopyPath', { label: item.label })} onClick={() => void copyPath(item.label, item.full)}>{t('mcpCopyShort')}</Button>
-            </div>)}
-          </CollapsibleContent>
-        </Collapsible>}
-    </SettingsGroup>
+    ) : (
+      <>
+        <McpAgentSetup client={client} />
+        <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')}>
+          <div>
+            <Button variant="outline" size="sm" disabled={config.isError} onClick={() => void copy()}>{t('mcpCopyConfig')}</Button>
+          </div>
+          {config.isError
+            ? <McpFeedback tone="error">{errorText(config.error)}</McpFeedback>
+            : <Collapsible>
+              <CollapsibleTrigger className="text-xs text-muted-foreground hover:text-foreground">{t('mcpManualSetup')}</CollapsibleTrigger>
+              <CollapsibleContent className="mt-2 flex flex-col gap-2">
+                {config.data && ([
+                  { id: 'command', label: t('mcpCommandPath'), shown: config.data.display.command, full: config.data.command },
+                  { id: 'discovery', label: t('mcpDiscoveryPath'), shown: config.data.display.discovery, full: config.data.args[1] ?? '' },
+                ] as const).map((item) => <div key={item.id} className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">{item.label}</span>
+                    <code className="break-all font-mono text-xs select-text" data-testid={`mcp-${item.id}-path`}>{item.shown}</code>
+                  </div>
+                  <Button variant="outline" size="sm" aria-label={t('mcpCopyPath', { label: item.label })} onClick={() => void copyPath(item.label, item.full)}>{t('mcpCopyShort')}</Button>
+                </div>)}
+              </CollapsibleContent>
+            </Collapsible>}
+        </SettingsGroup>
+      </>
+    )}
     <AlertDialog open={confirming} onOpenChange={setConfirming}>
       <AlertDialogContent>
         <AlertDialogHeader>

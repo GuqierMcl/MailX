@@ -1,5 +1,5 @@
-//! Proxy tunnels. The target host name is always sent to the proxy unresolved,
-//! so DNS happens on the proxy side and nothing leaks to the local resolver.
+//! Proxy tunnels. Desktop routes pass the target hostname through for proxy
+//! DNS. Hosted routes pass the checked destination address.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -18,35 +18,56 @@ pub(super) async fn connect(
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
+    let stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
+        .await
+        .map_err(|error| NetError::Proxy(error.to_string()))?;
+    tunnel(stream, proxy, host, port).await
+}
+
+pub(super) async fn tunnel(
+    stream: TcpStream,
+    proxy: &ProxyRoute,
+    host: &str,
+    port: u16,
+) -> Result<BoxedStream, NetError> {
     match proxy.kind {
-        ProxyKind::Socks5 => socks5(proxy, host, port).await,
-        ProxyKind::HttpConnect => http_connect(proxy, host, port).await,
+        ProxyKind::Socks5 => socks5(stream, proxy, host, port).await,
+        ProxyKind::HttpConnect => http_connect(stream, proxy, host, port).await,
     }
 }
 
-async fn socks5(proxy: &ProxyRoute, host: &str, port: u16) -> Result<BoxedStream, NetError> {
-    let proxy_address = (proxy.host.as_str(), proxy.port);
-    let target = (host, port);
+async fn socks5(
+    stream: TcpStream,
+    proxy: &ProxyRoute,
+    host: &str,
+    port: u16,
+) -> Result<BoxedStream, NetError> {
+    let target = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => tokio_socks::TargetAddr::Ip(std::net::SocketAddr::new(ip, port)),
+        Err(_) => tokio_socks::TargetAddr::Domain(host.into(), port),
+    };
     let stream = match &proxy.auth {
         Some((username, password)) => {
-            Socks5Stream::connect_with_password(
-                proxy_address,
+            Socks5Stream::connect_with_password_and_socket(
+                stream,
                 target,
                 username,
                 password.expose_secret(),
             )
             .await
         }
-        None => Socks5Stream::connect(proxy_address, target).await,
+        None => Socks5Stream::connect_with_socket(stream, target).await,
     }
     .map_err(|error| NetError::Proxy(error.to_string()))?;
     Ok(Box::new(stream))
 }
 
-async fn http_connect(proxy: &ProxyRoute, host: &str, port: u16) -> Result<BoxedStream, NetError> {
-    let mut stream = TcpStream::connect((proxy.host.as_str(), proxy.port))
-        .await
-        .map_err(|error| NetError::Proxy(error.to_string()))?;
+async fn http_connect(
+    mut stream: TcpStream,
+    proxy: &ProxyRoute,
+    host: &str,
+    port: u16,
+) -> Result<BoxedStream, NetError> {
     stream
         .write_all(connect_request(proxy, host, port).as_bytes())
         .await

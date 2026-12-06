@@ -53,6 +53,7 @@ fn registration(port: u16) -> ProviderRegistration {
         },
         authorization_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/authorize")).unwrap(),
         token_endpoint: Url::parse(&format!("http://127.0.0.1:{port}/token")).unwrap(),
+        device_authorization_endpoint: None,
         scopes: vec!["mail".into()],
         resource: None,
         allowed_targets: vec![],
@@ -1784,4 +1785,184 @@ async fn token_endpoint_reports_reauthentication_for_interaction_errors() {
     .await;
     assert_eq!(outcome.err(), Some(OAuthError::InvalidResponse));
     server.await.unwrap();
+}
+
+async fn read_http_post_body(stream: &mut tokio::net::TcpStream) -> (String, String) {
+    let mut bytes = Vec::new();
+    loop {
+        let mut chunk = [0; 4096];
+        let n = stream.read(&mut chunk).await.unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&chunk[..n]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+            let len: usize = head
+                .to_lowercase()
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap_or("0")
+                .trim()
+                .parse()
+                .unwrap();
+            if bytes.len() >= end + 4 + len {
+                let path = head
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split(' ')
+                    .nth(1)
+                    .unwrap()
+                    .to_owned();
+                let body = String::from_utf8(bytes[end + 4..end + 4 + len].to_vec()).unwrap();
+                return (path, body);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn device_code_flow_handles_pending_slow_down_and_completes_without_nonce() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut reg = openid_registration(port);
+    reg.device_authorization_endpoint =
+        Some(Url::parse(&format!("http://127.0.0.1:{port}/devicecode")).unwrap());
+
+    let id_token = id_token::fixture_token(serde_json::json!({
+        "iss": "https://login.fixture.invalid/tenant-42/v2.0",
+        "sub": "subject-42",
+        "aud": "public-client",
+        "exp": now() + 3600,
+        "email": "test@example.com"
+    }));
+    let token_ok = serde_json::json!({
+        "access_token": "device-access",
+        "refresh_token": "device-refresh",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "scope": "openid email mail",
+        "id_token": id_token.expose_secret(),
+    })
+    .to_string();
+
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        let responses = [
+            (
+                "200 OK",
+                serde_json::json!({
+                    "device_code": "dc-secret-1",
+                    "user_code": "ABCD-1234",
+                    "verification_uri": format!("http://127.0.0.1:{port}/link"),
+                    "verification_uri_complete": format!("http://127.0.0.1:{port}/link?otc=ABCD-1234"),
+                    "expires_in": 300,
+                    "interval": 5
+                })
+                .to_string(),
+            ),
+            ("400 Bad Request", r#"{"error":"authorization_pending"}"#.into()),
+            ("400 Bad Request", r#"{"error":"slow_down"}"#.into()),
+            ("200 OK", token_ok),
+        ];
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (path, req_body) = read_http_post_body(&mut stream).await;
+            seen.push((path, req_body));
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+        seen
+    });
+
+    let (session, prompt) = DeviceCodeSession::begin(reg, &NetRoute::default())
+        .await
+        .unwrap();
+    assert_eq!(prompt.user_code, "ABCD-1234");
+    assert_eq!(
+        prompt.verification_uri,
+        format!("http://127.0.0.1:{port}/link")
+    );
+    assert_eq!(
+        prompt.verification_uri_complete.as_deref(),
+        Some(format!("http://127.0.0.1:{port}/link?otc=ABCD-1234").as_str())
+    );
+    let signed = session
+        .poll_complete(
+            &NetRoute::default(),
+            &IdTokenIdentity,
+            Some("test@example.com"),
+        )
+        .await
+        .unwrap();
+    let authorization = signed.authorization().unwrap();
+    assert_eq!(authorization.binding.mailbox, "test@example.com");
+
+    let seen = server.await.unwrap();
+    assert_eq!(seen[0].0, "/devicecode");
+    assert!(seen[0].1.contains("client_id=public-client"));
+    assert_eq!(seen[1].0, "/token");
+    assert!(
+        seen[1]
+            .1
+            .contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code")
+    );
+    assert!(seen[3].1.contains("device_code=dc-secret-1"));
+}
+
+#[tokio::test]
+async fn device_code_flow_maps_access_denied_and_expired_token() {
+    for (err_code, expected) in [
+        ("access_denied", OAuthError::AuthorizationDenied),
+        ("expired_token", OAuthError::ExpiredSession),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut reg = openid_registration(port);
+        reg.device_authorization_endpoint =
+            Some(Url::parse(&format!("http://127.0.0.1:{port}/devicecode")).unwrap());
+
+        let err_body = format!(r#"{{"error":"{err_code}"}}"#);
+        let server = tokio::spawn(async move {
+            let responses = [
+                (
+                    "200 OK",
+                    serde_json::json!({
+                        "device_code": "dc-fail",
+                        "user_code": "FAIL-9999",
+                        "verification_uri": format!("http://127.0.0.1:{port}/link"),
+                        "expires_in": 300,
+                        "interval": 5
+                    })
+                    .to_string(),
+                ),
+                ("400 Bad Request", err_body),
+            ];
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = read_http_post_body(&mut stream).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let (session, _) = DeviceCodeSession::begin(reg, &NetRoute::default())
+            .await
+            .unwrap();
+        let err = session
+            .poll_complete(
+                &NetRoute::default(),
+                &IdTokenIdentity,
+                Some("test@example.com"),
+            )
+            .await
+            .err();
+        assert_eq!(err, Some(expected), "{err_code}");
+        server.await.unwrap();
+    }
 }

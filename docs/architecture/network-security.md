@@ -1,6 +1,6 @@
 # 网络、凭证与不可信内容边界
 
-本文记录账号配置、凭证、IMAP / SMTP 账号路由、正文隔离、发送队列与本地 MCP 的安全边界；通用 OAuth 基础已实现但生产服务商未开放，内置 AI 及 Web 凭证保护仍为后续设计。保存账号后由后台任务按账号路由同步，用户界面与获授权的 MCP 工具经同一发送队列发信。真实服务商与平台验证范围见[验证指引](../development/validation.md)。
+本文记录账号配置、凭证、IMAP / SMTP 账号路由、正文隔离、发送队列与本地 MCP 的安全边界；通用 OAuth 基础已实现但生产服务商未开放，Web 宿主安全边界见[Web 服务器宿主](web-server.md)。保存账号后由后台任务按账号路由同步，用户界面与获授权的 MCP 工具经同一发送队列发信。真实服务商与平台验证范围见[验证指引](../development/validation.md)。
 
 ## 1. 信任边界
 
@@ -62,14 +62,16 @@ OAuth 通用基础采用授权码 + PKCE，检查一次性 `state`、回调来�
 
 - 桌面系统凭据库目标为 Windows Credential Manager、macOS Keychain、Linux Secret Service；当前平台构建与实际存取证据见[验证指引](../development/validation.md)，不能由适配代码推断全平台已通过。系统凭据库不可用时提示配置问题，不静默改为明文文件。
 - 邮箱授权码、refresh token、代理密码、翻译服务密钥和模型 API Key 只经受控写入入口进入后端；当前 UI 仅得认证类型、授权状态、凭证是否已配置与 `trust` 等脱敏元数据。凭证输入可短暂存在表单内存，提交后清空，不进入 localStorage、状态持久化或日志。
-- 未来 Web 版采用成熟 AEAD 库保护凭证值，主密钥经只读 secret 文件注入且位于 `/data` 之外；随机唯一 nonce，AAD 绑定记录 ID / 版本。密码哈希、密钥加密和数据目录加密是不同用途，不能混用。
+- Web 宿主按租户保存 `vault.enc`，使用 HKDF-SHA256 派生密钥和 XChaCha20-Poly1305 认证加密，用户 ID 绑定到 AAD。部署时在 `/data` 之外保存主密钥，并与数据成对备份。
 - M5 实现时再确定并记录密钥格式、轮换 / 恢复方案与验证向量；主密钥丢失不能靠登录密码恢复。不得将主密钥与加密数据一并存为“加密备份”。
 
 ## 5. 邮件正文渲染
 
+Web 宿主从独立源提供正文，使用禁止脚本的 CSP 和固定高度沙箱。详见[独立邮件正文源](web-server.md#独立邮件正文源)。
+
 Tauri 的信任边界和能力机制要求限制 WebView 对原生能力的访问；MailX 将正文视作独立不可信资源，不让它获得应用权限。[Tauri 安全文档](https://v2.tauri.app/security/)。
 
-处理链：原始 MIME → 有界解码 → 纯文本提取 → `ammonia` 白名单 HTML → 资源 URL 重写 → opaque sandbox iframe。单封阅读、草稿预览与多轮对话卡片流统一使用 `sandbox="allow-scripts"`（仍禁止 `allow-same-origin`、表单、弹窗、顶层导航与下载），并在响应 CSP 中下发 `sandbox allow-scripts` 与静态宿主脚本的 `'sha256-...'` 白名单（无 `'unsafe-inline'` / `'unsafe-eval'`），将静态脚本置于 `<head>` 邮件正文之前并先缓存原生原型引用以防 DOM Clobbering：普通正文与草稿预览只下发链接右键拦截脚本（用于拦截绑定 `/link/` 与 `/action/` 锚点的 `contextmenu`，通知父窗口弹出可信菜单并由后端复制或打开真实 URL，避免 WebView 原生“复制链接”暴露内部 `mailx-body` 地址与文档令牌）；多轮对话卡片流的自适应高度文档（`/document/{id}?token=...&autosize=1`）在此基础上追加静态宿主测高脚本。父窗口仅接受 `event.origin === 'null'` 且 `event.source` 匹配对应 iframe 的数值高度消息（`mailx:body-height`，不含 `documentToken`）、无载荷焦点通知（`mailx:body-focus`，用于点击正文时切换当前选中卡片）及链接菜单通知（`mailx:body-link-menu` / `mailx:body-dismiss-menu`，不含 `documentToken`）。未超限且未超时期间父窗口对 iframe 设 `scrolling="no"` 并由子帧在收到父窗口确认（`mailx:body-height-ack`）后切为 `overflow: hidden`；若 1.5 秒内未收到测高回报（脚本失效等情况）、内容超过 16,000px 上限或熔断锁定，父窗口会撤销 `scrolling="no"` 并恢复内部可滚动（超时回退 400px 固定高度），同时可通过编译期或本地开关回退至非自适应的固定高度滚动。
+桌面处理链：原始 MIME → 有界解码 → 纯文本提取 → `ammonia` 白名单 HTML → 资源 URL 重写 → opaque sandbox iframe。单封阅读、草稿预览与多轮对话卡片流统一使用 `sandbox="allow-scripts"`（仍禁止 `allow-same-origin`、表单、弹窗、顶层导航与下载），并在响应 CSP 中下发 `sandbox allow-scripts` 与静态宿主脚本的 `'sha256-...'` 白名单（无 `'unsafe-inline'` / `'unsafe-eval'`），将静态脚本置于 `<head>` 邮件正文之前并先缓存原生原型引用以防 DOM Clobbering：普通正文与草稿预览只下发链接右键拦截脚本（用于拦截绑定 `/link/` 与 `/action/` 锚点的 `contextmenu`，通知父窗口弹出可信菜单并由后端复制或打开真实 URL，避免 WebView 原生“复制链接”暴露内部 `mailx-body` 地址与文档令牌）；多轮对话卡片流的自适应高度文档（`/document/{id}?token=...&autosize=1`）在此基础上追加静态宿主测高脚本。父窗口仅接受 `event.origin === 'null'` 且 `event.source` 匹配对应 iframe 的数值高度消息（`mailx:body-height`，不含 `documentToken`）、无载荷焦点通知（`mailx:body-focus`，用于点击正文时切换当前选中卡片）及链接菜单通知（`mailx:body-link-menu` / `mailx:body-dismiss-menu`，不含 `documentToken`）。未超限且未超时期间父窗口对 iframe 设 `scrolling="no"` 并由子帧在收到父窗口确认（`mailx:body-height-ack`）后切为 `overflow: hidden`；若 1.5 秒内未收到测高回报（脚本失效等情况）、内容超过 16,000px 上限或熔断锁定，父窗口会撤销 `scrolling="no"` 并恢复内部可滚动（超时回退 400px 固定高度），同时可通过编译期或本地开关回退至非自适应的固定高度滚动。
 
 由于宿主命令鉴权 `window_access` 检查的是主帧 URL 与窗口名、无法区分调用来自主帧还是子帧，正文子帧开启 `allow-scripts` 后的防线依赖 `ammonia` 净化、静态 `sha256` 脚本白名单、`sandbox="allow-scripts"`（opaque origin）与 `subframe_guard.js` 冻结子帧 `__TAURI_INTERNALS__`。WebView2 会在启用脚本的子帧中注入 Tauri 初始化脚本并可能保留冻结的 internals 中 `plugins` / `postMessage` 底层成员；不能将其描述为对象完全不存在，开启 `allow-scripts` 后的跨平台权限隔离须在真实 WKWebView、WebView2 与 WebKitGTK 中专项核查。应用 CSP 与正文 CSP 分开维护。
 
@@ -141,3 +143,9 @@ MCP 默认关闭，开启前确认授权范围。首版开启后不做逐客户�
 - **专用路由，不回退。** 连接可选择是否经 AI 代理；代理失败返回错误（`aiProxy`），不改为直连。models.dev 目录与图标请求设置了 AI 代理就走代理。
 - **服务商文字不进界面。** 服务商返回的原文不传给界面，只按状态码归为固定错误码，界面据此显示文案。答案大小有上限。
 - **图标是不可信数据。** 图标来自 models.dev，core 校验为纯 SVG（大小、根元素、无 `script` 与 `foreignObject`）后以 data 交给前端，只作为 CSS 遮罩，不栅格化，也绝不作为标记插入 DOM。
+
+## Web 宿主出站策略
+
+Web 宿主在实际连接前解析并检查目标地址，邮件、OIDC 和使用共享 HTTP 传输的服务遵循同一宿主策略。默认仅允许公网地址；以主机名给出的目标若被本地 TUN 代理映射到 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）也予接受，TLS 仍按原主机名验证，字面地址不适用。用 `MAILX_ALLOWED_PRIVATE_HOSTS` 显式开放可信主机，或用 `MAILX_ALLOW_PRIVATE_OUTBOUND` 开放私有及回环地址。IPv4 / IPv6 链路本地及已知 EC2 IPv6 元数据地址不在例外范围内。
+
+`MAILX_ALLOW_CUSTOM_PROXIES` 默认关闭。开启后按账号或服务配置选择代理，出站策略同时校验代理端点和隧道目标，传递已校验的目标 IP，并按原主机名验证 TLS。代理失败不回退直连。邮件图片作为不可信输入使用独立的公网目标检查。实例安全设置显示开关和白名单。详见[Web 服务器宿主](web-server.md)。

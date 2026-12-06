@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
+import { setActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { isTauri } from '@tauri-apps/api/core'
 import { BodyDocument } from './body-document'
 import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
@@ -15,7 +17,7 @@ import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/d
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 
-vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => true), convertFileSrc: () => 'mailx-body://localhost/' }))
 const url = 'https://example.com/a/long/path?destination=complete&x=1#fragment'
 function setup() {
   const client = testClient()
@@ -251,6 +253,22 @@ describe('isolated body, inline links and image policy', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '正文链接' })).not.toBeInTheDocument()
     expect(client.bodyLinks).not.toHaveBeenCalled()
+  })
+
+  it('loads the Web body on its isolated origin with scripts disabled', async () => {
+    vi.mocked(isTauri).mockReturnValue(false)
+    setActiveWebBodyOrigin('https://body.example.test')
+    try {
+      const { client } = setup()
+      render(<BodyDocument client={client} emailId="one" />)
+      const iframe = await frame()
+      expect(iframe).toHaveAttribute('src', 'https://body.example.test/body/one/token-1/document')
+      expect(iframe).toHaveAttribute('sandbox', 'allow-same-origin')
+      expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
+    } finally {
+      setActiveWebBodyOrigin(null)
+      vi.mocked(isTauri).mockReturnValue(true)
+    }
   })
 
   it('rejects events before loading, from previous selections, hidden views and reloaded documents', async () => {

@@ -878,6 +878,73 @@ fn remote_images_are_inert_until_host_binding_and_forged_slots_are_removed() {
 }
 
 #[test]
+fn web_body_binding_keeps_resources_under_the_document_prefix() {
+    let html = concat!(
+        r#"<img data-mailx-remote="https://sender.example/pixel">"#,
+        r#"<img data-mailx-cid="photo"><table data-mailx-bg-part="2"></table>"#,
+        r#"<a data-mailx-link="0">Link</a><a data-mailx-action="1">Action</a>"#,
+    );
+    for origin in ["http://127.0.0.1:8081", "https://body.mail.example"] {
+        let prefix = format!("{origin}/body/message/document-token");
+        let bound = bind_resources_with_prefix(html, &format!("{prefix}/"), |binding| {
+            let path = match binding {
+                ResourceBinding::Remote { index } => format!("remote/{index}"),
+                ResourceBinding::Part { content_id } => format!("part/{content_id}"),
+                ResourceBinding::PartIndex { index } => format!("partindex/{index}"),
+                ResourceBinding::Link { index } => format!("link/{index}"),
+                ResourceBinding::Action { index } => format!("action/{index}"),
+            };
+            Some(format!("{prefix}/{path}"))
+        });
+        for (attribute, path) in [
+            ("src", "remote/0"),
+            ("src", "part/photo"),
+            ("background", "partindex/2"),
+            ("href", "link/0"),
+            ("href", "action/1"),
+        ] {
+            assert!(
+                bound.contains(&format!(r#"{attribute}="{prefix}/{path}""#)),
+                "{bound}"
+            );
+        }
+        assert!(!bound.contains("data-mailx-"), "{bound}");
+    }
+}
+
+#[test]
+fn web_body_binding_rejects_invalid_origins_prefixes_and_routes() {
+    let html = r#"<img data-mailx-part="2">"#;
+    let prefix = "https://body.mail.example/body/message/token";
+    let valid_url = format!("{prefix}/partindex/2");
+    for url in [
+        "https://outside.example/body/message/token/partindex/2",
+        "http://body.mail.example/body/message/token/partindex/2",
+        "https://body.mail.example:8443/body/message/token/partindex/2",
+        "https://body.mail.example/body/message/another-token/partindex/2",
+        "https://body.mail.example/body/message/token-extra/partindex/2",
+        "https://body.mail.example/body/message/token/part/2",
+        "https://body.mail.example/body/message/token/partindex/",
+        "https://body.mail.example/body/message/token/partindex/2?extra",
+        "https://body.mail.example/body/message/token/partindex/2#fragment",
+        "https://user@body.mail.example/body/message/token/partindex/2",
+    ] {
+        let bound = bind_resources_with_prefix(html, prefix, |_| Some(url.to_owned()));
+        assert_eq!(bound, "<img>", "{url}");
+    }
+    for prefix in [
+        "mailx-body://body.mail.example/body/message/token",
+        "https://user@body.mail.example/body/message/token",
+        "https://body.mail.example/body/message/token?extra",
+        "https://body.mail.example/body/message/token#fragment",
+        "/body/message/token",
+    ] {
+        let bound = bind_resources_with_prefix(html, prefix, |_| Some(valid_url.clone()));
+        assert_eq!(bound, "<img>", "{prefix}");
+    }
+}
+
+#[test]
 fn gif_and_webp_are_validated_and_rendered_as_a_bounded_first_frame() {
     use image::{DynamicImage, ImageFormat};
     for (format, mime) in [

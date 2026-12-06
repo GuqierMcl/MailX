@@ -683,6 +683,7 @@ pub(crate) mod tests {
             client_id: "public-client".into(),
             authorization_endpoint: "https://fixture.invalid/authorize".parse().unwrap(),
             token_endpoint: "https://fixture.invalid/token".parse().unwrap(),
+            device_authorization_endpoint: None,
             scopes: vec!["mail".into()],
             allowed_targets: vec![],
             mail_policy: crate::auth::MailEndpointPolicy {

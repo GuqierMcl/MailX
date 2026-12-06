@@ -1,0 +1,16 @@
+services:
+  mailx:
+    image: ${MAILX_IMAGE:-mailx-server:local}
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    environment:
+      MAILX_PUBLIC_ORIGIN: ${MAILX_PUBLIC_ORIGIN:?set the main HTTPS origin}
+      MAILX_BODY_ORIGIN: ${MAILX_BODY_ORIGIN:?set the separate body HTTPS origin}
+      MAILX_TRUSTED_PROXIES: ${MAILX_TRUSTED_PROXIES:?set the proxy peer IP as seen from the container}
+      MAILX_MASTER_KEY_FILE: /run/secrets/mailx_master_key
+    volumes:
+      - ./mailx-data:/data
+      - ./secrets/mailx-master-key:/run/secrets/mailx_master_key:ro
+    restart: unless-stopped

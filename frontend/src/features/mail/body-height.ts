@@ -1,3 +1,5 @@
+import { webBackend } from '@/lib/dev-mock'
+
 /**
  * Global message bus and feedback-loop guard for isolated body iframes.
  *
@@ -51,10 +53,13 @@ export function postBodyHeightProbe(target: Window | null | undefined) {
 }
 
 /**
- * Escape hatch to fall back to fixed-height scrolling cards (without the
- * autosize script or measurement loop) if a platform WebView layout issue is discovered.
+ * Desktop can fall back to fixed-height scrolling cards if a WebView layout
+ * issue is discovered. The Web body server uses fixed sizing and blocks scripts.
  */
 export function isBodyAutosizeEnabled(): boolean {
+  if (webBackend) {
+    return false
+  }
   if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_MAILX_DISABLE_BODY_AUTOSIZE === '1') {
     return false
   }
@@ -72,8 +77,7 @@ const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()
 const registeredEntries = new Set<BodyFrameHandlers>()
 
 function onWindowMessage(event: MessageEvent) {
-  // Opaque sandbox (`sandbox="allow-scripts"` without `allow-same-origin`) always
-  // reports the literal string `"null"` as its origin.
+  // Desktop body frames have opaque origins. The registered source identifies the iframe.
   if (event.origin !== 'null' || !event.source) return
   const entry = handlers.get(event.source)
   if (!entry) return

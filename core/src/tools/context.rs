@@ -159,6 +159,24 @@ impl Grant {
         grant
     }
 
+    /// Hosted Remote MCP grant for `mailx-server`: permits mail, draft, and outbox
+    /// operations within the tenant's isolated store (and `mail:trash` only when
+    /// explicitly enabled in user settings) while strictly forbidding host
+    /// filesystem reads (`files:read`) and exports (`files:write`).
+    pub fn remote_mcp_for(allow_trash: bool) -> Self {
+        Self::new(
+            AccountScope::All,
+            Self::mcp_for(allow_trash)
+                .actions
+                .into_iter()
+                .filter(|action| !matches!(action, Action::FilesRead | Action::FilesWrite)),
+        )
+    }
+
+    pub fn remote_mcp_default() -> Self {
+        Self::remote_mcp_for(false)
+    }
+
     pub fn allows(&self, action: Action) -> bool {
         self.actions.contains(&action)
     }

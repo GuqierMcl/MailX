@@ -1,18 +1,18 @@
 # MailX 架构总览
 
-状态：**桌面邮件核心、本地 MCP 与「此刻」助手已实现 / Web 为 Planned**。core、Tauri 宿主和 React 工作台提供账号与凭据管理、按账号路由的 IMAP / SMTP、本地缓存和搜索、隔离阅读、邮件整理、富文本草稿与发送队列，以及内置 AI 和本地 MCP 工具入口。验证方式见[验证指引](../development/validation.md)。
+状态：**桌面邮件核心、「此刻」助手、Web 宿主与本地 / 远程 MCP 已实现**。core、Tauri 宿主和 React 工作台提供账号与凭据管理、按账号路由的 IMAP / SMTP、本地缓存和搜索、隔离阅读、邮件整理、富文本草稿与发送队列，以及内置 AI 和本地 MCP 工具入口。验证方式见[验证指引](../development/validation.md)。
 
 ## 1. 总体结构
 
-采用模块化单体与轻量宿主。每个数据目录只有一个 Rust 核心实例拥有数据库、同步任务和发件队列。当前桌面使用共享核心，后续 Web 宿主复用核心库；独立部署时不共享数据目录。
+采用模块化单体与轻量宿主。每个数据目录只有一个 Rust 核心实例拥有数据库、同步任务和发件队列。桌面与 [Web 宿主](web-server.md)共享核心库。Web 每个租户独立装配核心，两个宿主使用各自的数据目录。
 
-下图包含当前桌面实现及规划中的 HTTP / Web 和远程 MCP。
+桌面、浏览器、内置助手和 MCP 通过各自入口使用共享核心。
 
 ```text
 前端工作台（React + TypeScript + Vite + shadcn；账号设置、收信阅读、富文本写信与语言设置）
     └── MailxClient 接口
          ├── Tauri IPC adapter ── 桌面宿主
-         └── HTTP + SSE adapter ─ Web 宿主（规划）
+         └── HTTP + SSE adapter ─ Web 宿主
                                       │
 外部 Agent ─ stdio ─ MCP bridge ─ 本地受控 IPC ─┐
 远程 Agent ─ HTTPS Streamable HTTP（服务端） ────┤→ MCP 适配层
@@ -33,7 +33,7 @@
                 账号级路由 / 用户选择的模型端点
 ```
 
-MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工具层驻留桌面核心所在进程。「此刻」的内置助手在进程内直接调用工具层。后续服务端将复用同一份 MCP 实现。见[工具层与调用入口](agent-tools.md)与 [ADR 0004](../adr/0004-shared-tool-layer.md)。
+MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工具层驻留桌面核心所在进程。「此刻」的内置助手在进程内直接调用工具层。远程 MCP 由 Web 宿主装配并复用共享工具层。见[工具层与调用入口](agent-tools.md)与 [ADR 0004](../adr/0004-shared-tool-layer.md)。
 
 ## 2. 技术选型
 
@@ -49,7 +49,7 @@ MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工�
 | 存储 | SQLite + `rusqlite`，已采用 | 单连接、WAL、FULL 同步、外键、迁移校验与目录锁；FTS5 trigram 索引头部、预览、已缓存正文、附件名和本机已发送副本，短词退回 LIKE；覆盖边界见[存储与搜索](storage-search.md) |
 | AI | Rust 流式适配器，支持 OpenAI 与 Anthropic 兼容接口 | Ollama 使用 OpenAI 兼容接口。模型和专用代理由用户配置，见[模型服务商配置](ai-providers.md) |
 | MCP | [官方 Rust SDK `rmcp`](https://github.com/modelcontextprotocol/rust-sdk)（仅 `server` 功能，独立 MCP 适配 crate） | 本地 IPC、stdio bridge、桌面开关与邮件工具已有实现；能力与授权边界见 [MCP 契约](../contracts/mcp.md) |
-| Web | 规划采用 Axum + 同源静态 SPA + SSE | 后续单用户宿主、服务端 Session、TOTP；当前 `server/` 仅占位 |
+| Web | Axum + 静态 SPA + HTTP / SSE | 多租户、本地密码加 TOTP、OIDC、独立正文源和可选远程 MCP |
 | 工具链 | Rust / Cargo、Bun | 工具链版本以根 `rust-toolchain.toml` 和 `package.json` 为准；`bun.lock`、`Cargo.lock` 锁定依赖 |
 
 依赖版本以各包清单和锁文件为准。选型理由见 [ADR 0001](../adr/0001-shared-core-and-hosts.md)、[ADR 0002](../adr/0002-stack-and-storage.md)。协议库的官方接口文档用于 M0 接入验证：[async-imap](https://docs.rs/async-imap/latest/async_imap/)、[lettre](https://docs.rs/lettre/latest/lettre/transport/smtp/struct.AsyncSmtpTransport.html)。
@@ -83,7 +83,7 @@ desktop/                    # mailx-desktop，Tauri 宿主
   src/mcp.rs                # 本地 MCP 服务的启停、状态事件与命令
   capabilities/             # 主窗口权限
   icons/                    # 正式桌面应用图标与托盘图标资源
-server/                     # 第二阶段服务器宿主，当前占位
+server/                     # mailx-server，多用户 Web 宿主与远程 MCP
 frontend/                   # React + TypeScript + Vite + shadcn 前端
   src/features/accounts/    # 账号管理、修改连接与添加账号弹窗，资料与连接表单
   src/features/mail/        # 三栏邮件工作台

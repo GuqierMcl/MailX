@@ -8,7 +8,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { FieldDescription, FieldSet } from '@/components/ui/field'
 import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
-import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { changeDraft, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
@@ -32,10 +32,21 @@ type SignInStepProps = {
 
 type Phase =
   | { kind: 'idle' }
-  | { kind: 'waiting' }
+  | { kind: 'waiting'; deviceCode?: OAuthDeviceCodePrompt }
   /** Signed in, but no mailbox yet: ask for the address. */
   | { kind: 'needsMailbox'; sessionId: string }
   | { kind: 'checking'; sessionId: string }
+
+function openVerificationUrl(rawUrl: string): void {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      window.open(parsed.toString(), '_blank', 'noopener,noreferrer')
+    }
+  } catch {
+    // Ignore malformed verification URLs cleanly.
+  }
+}
 
 /**
  * Step 2 for browser sign-in providers. There is no address to type first: the
@@ -50,6 +61,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
   const [draft, setDraft] = useState(() => resume ?? initialDraft(null, provider))
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [address, setAddress] = useState('')
+  const [copiedCode, setCopiedCode] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
   const [advanced, setAdvanced] = useState(!!resume)
   // The live host session, and whether the user already gave up on it.
@@ -111,6 +123,7 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
     }
     const mine = { id: null as string | null, canceled: false }
     session.current = mine
+    setCopiedCode(false)
     setPhase({ kind: 'waiting' })
     try {
       const handle = await client.beginOAuthAccount({ providerId: provider.id ?? '', route })
@@ -119,6 +132,9 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       if (mine.canceled) {
         await client.cancelOAuthAccount(handle.sessionId).catch(() => undefined)
         return
+      }
+      if (alive.current && handle.deviceCode) {
+        setPhase({ kind: 'waiting', deviceCode: handle.deviceCode })
       }
       const result = await client.finishOAuthAccount(handle.sessionId)
       if (!alive.current || mine.canceled) return
@@ -167,9 +183,24 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
   }
 
   const waiting = phase.kind === 'waiting'
+  const deviceCode = phase.kind === 'waiting' ? phase.deviceCode : undefined
   const askingAddress = phase.kind === 'needsMailbox' || phase.kind === 'checking'
   const checking = phase.kind === 'checking'
   const addressError = askingAddress && error?.code === 'oauthMailboxRefused' ? { ...error, field: 'emailAddress' } as ClientFailure : null
+
+  async function copyDeviceCode(code: string) {
+    try {
+      await navigator.clipboard.writeText(code)
+      if (alive.current) {
+        setCopiedCode(true)
+        window.setTimeout(() => {
+          if (alive.current) setCopiedCode(false)
+        }, 2000)
+      }
+    } catch {
+      // Clipboard may be unavailable; user can still select the monospace code directly.
+    }
+  }
 
   return (
     <SettingsPage footerNotice={error && !addressError && <ErrorNotice message={errorText(error)} />} footer={waiting ? <>
@@ -192,7 +223,28 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
         <p className="text-sm font-medium">{setup?.title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">{setup?.description}</p>
       </div>
-      {waiting && (
+      {waiting && deviceCode ? (
+        <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 px-4 py-3.5')}>
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium">{t('accounts:deviceCodeTitle')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:deviceCodeDescription')}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5">
+            <code className="select-all font-mono text-lg font-semibold tracking-widest text-foreground">
+              {deviceCode.userCode}
+            </code>
+            <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={() => void copyDeviceCode(deviceCode.userCode)}>
+              {copiedCode ? t('accounts:deviceCodeCopied') : t('accounts:deviceCodeCopy')}
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button type="button" size="sm" onClick={() => openVerificationUrl(deviceCode.verificationUriComplete ?? deviceCode.verificationUri)}>
+              {t('accounts:deviceCodeOpenPage')}
+            </Button>
+            <span className="truncate text-xs text-muted-foreground">{deviceCode.verificationUri}</span>
+          </div>
+        </div>
+      ) : waiting && (
         <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
           <p className="text-sm font-medium">{t('accounts:signInWaitingTitle')}</p>
           <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:signInWaitingDescription')}</p>

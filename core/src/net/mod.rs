@@ -28,7 +28,8 @@ pub(crate) mod test_support;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use rustls::client::Resumption;
@@ -114,19 +115,162 @@ impl fmt::Display for NetError {
     }
 }
 
+/// Process-wide outbound address policy. The desktop uses its account routes
+/// directly. The server checks both the target and any configured proxy.
+#[derive(Debug, Clone)]
+pub enum OutboundPolicy {
+    AllowAll,
+    Hosted {
+        allow_private_outbound: bool,
+        allowed_private_hosts: Arc<[String]>,
+        allow_custom_proxies: bool,
+    },
+}
+
+static OUTBOUND_POLICY: RwLock<OutboundPolicy> = RwLock::new(OutboundPolicy::AllowAll);
+
+pub fn set_outbound_policy(policy: OutboundPolicy) {
+    *OUTBOUND_POLICY.write().expect("outbound policy lock") = policy;
+}
+
+fn outbound_policy() -> OutboundPolicy {
+    OUTBOUND_POLICY
+        .read()
+        .expect("outbound policy lock")
+        .clone()
+}
+
+fn bare_host(host: &str) -> &str {
+    host.trim_matches(['[', ']']).trim_end_matches('.')
+}
+
+/// Address ranges a local TUN proxy hands out for names it resolves itself
+/// (Clash/Mihomo and sing-box defaults). They are only meaningful together with
+/// a hostname the proxy maps; TLS then authenticates the name, not the address.
+pub(crate) fn fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.octets()[0] == 198 && matches!(ip.octets()[1], 18 | 19),
+        IpAddr::V6(ip) => ip.segments()[..3] == [0x2001, 2, 0],
+    }
+}
+
+impl OutboundPolicy {
+    fn allows_address(&self, host: &str, ip: IpAddr) -> bool {
+        let Self::Hosted {
+            allow_private_outbound,
+            allowed_private_hosts,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        let ip = ip.to_canonical();
+        if images::public_ip(ip) {
+            return true;
+        }
+
+        // A TUN proxy maps every name it resolves to its fake-IP range. The
+        // connection is still authenticated by the hostname, so a named target is
+        // accepted here; a literal fake-IP address is not, because nothing would
+        // authenticate what it stands for. Unrelated to link-local/metadata
+        // addresses, which are never accepted as resolved targets.
+        if fake_ip(ip) && host.parse::<IpAddr>().is_err() {
+            return true;
+        }
+
+        // The allowlist and broad LAN opt-in never include link-local or known
+        // cloud metadata addresses, including EC2's IPv6 ULA endpoint.
+        let private = match ip {
+            IpAddr::V4(ip) => ip.is_private() || ip.is_loopback(),
+            IpAddr::V6(ip) => {
+                (ip.is_unique_local() || ip.is_loopback())
+                    && ip.segments() != [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+            }
+        };
+        private
+            && (*allow_private_outbound
+                || allowed_private_hosts
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(bare_host(host))))
+    }
+
+    async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let addresses: Vec<_> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+            .await?
+            .filter(|addr| self.allows_address(host, addr.ip()))
+            .collect();
+        if addresses.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "target address is blocked by outbound network policy",
+            ));
+        }
+        Ok(addresses)
+    }
+
+    async fn connect_tcp(&self, host: &str, port: u16) -> std::io::Result<TcpStream> {
+        let addresses = self.resolve(host, port).await?;
+        TcpStream::connect(addresses.as_slice()).await
+    }
+}
+
+/// Connect to a checked address snapshot while the caller retains the original
+/// hostname for HTTP and TLS verification.
+pub async fn connect_outbound_tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    outbound_policy().connect_tcp(host, port).await
+}
+
 /// Opens a plain stream to `host:port` along `route`.
 pub(crate) async fn connect(
     route: &NetRoute,
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
+    connect_with_policy(route, host, port, &outbound_policy()).await
+}
+
+async fn connect_with_policy(
+    route: &NetRoute,
+    host: &str,
+    port: u16,
+    policy: &OutboundPolicy,
+) -> Result<BoxedStream, NetError> {
     let attempt = async {
-        match &route.proxy {
-            None => TcpStream::connect((host, port))
+        let Some(proxy) = &route.proxy else {
+            return policy
+                .connect_tcp(host, port)
                 .await
                 .map(|stream| Box::new(stream) as BoxedStream)
-                .map_err(|error| NetError::Connect(error.to_string())),
-            Some(proxy) => proxy::connect(proxy, host, port).await,
+                .map_err(|error| NetError::Connect(error.to_string()));
+        };
+        if let OutboundPolicy::Hosted {
+            allow_custom_proxies,
+            ..
+        } = policy
+        {
+            if !allow_custom_proxies {
+                return Err(NetError::Proxy(
+                    "custom outbound proxies are disabled by server policy".into(),
+                ));
+            }
+            let targets = policy
+                .resolve(host, port)
+                .await
+                .map_err(|error| NetError::Connect(error.to_string()))?;
+            let mut result = Err(NetError::Proxy("no reachable tunnel target".into()));
+            for target in targets {
+                let stream = policy
+                    .connect_tcp(&proxy.host, proxy.port)
+                    .await
+                    .map_err(|error| NetError::Proxy(error.to_string()))?;
+                result = proxy::tunnel(stream, proxy, &target.ip().to_string(), port).await;
+                if result.is_ok() {
+                    break;
+                }
+            }
+            result
+        } else {
+            proxy::connect(proxy, host, port).await
         }
     };
     timeout(CONNECT_TIMEOUT, attempt)
@@ -572,6 +716,106 @@ mod tests {
 
     fn incompatible() -> Result<(), NetError> {
         Err(NetError::Tls(TLS_INCOMPATIBLE.into()))
+    }
+
+    #[tokio::test]
+    async fn public_internet_only_policy_blocks_private_targets_and_proxies() {
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from([]),
+            allow_custom_proxies: false,
+        };
+        for blocked in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"] {
+            let err = connect_with_policy(&NetRoute::default(), blocked, 993, &policy)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, NetError::Connect(_)), "{blocked}: {err:?}");
+        }
+        let proxied = NetRoute {
+            proxy: Some(ProxyRoute {
+                kind: ProxyKind::Socks5,
+                host: "8.8.8.8".into(),
+                port: 1080,
+                auth: None,
+            }),
+            image_proxy_dns: false,
+        };
+        let err = connect_with_policy(&proxied, "imap.example.com", 993, &policy)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, NetError::Proxy(_)), "{err:?}");
+    }
+
+    #[test]
+    fn hosted_policy_accepts_fake_ip_only_for_named_targets() {
+        // A local TUN proxy resolves names into its fake-IP range. A named target
+        // is authenticated by TLS, so it is allowed; a literal address is not.
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from([]),
+            allow_custom_proxies: false,
+        };
+        for name in ["imap.sina.com", "smtp.example.org", "IMAP.Example.COM."] {
+            for addr in ["198.18.0.61", "198.19.255.254", "2001:2::1"] {
+                assert!(
+                    policy.allows_address(name, addr.parse().unwrap()),
+                    "{name} -> {addr}"
+                );
+            }
+        }
+        for literal in ["198.18.0.61", "198.19.255.254", "2001:2::1"] {
+            assert!(
+                !policy.allows_address(literal, literal.parse().unwrap()),
+                "{literal}"
+            );
+        }
+        // Link-local and metadata ranges stay blocked even for named targets.
+        for blocked in ["169.254.169.254", "fe80::1", "fd00:ec2::254"] {
+            assert!(
+                !policy.allows_address("imap.example.com", blocked.parse().unwrap()),
+                "{blocked}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hosted_allowlist_permits_only_the_named_private_host_and_blocks_metadata() {
+        let policy = OutboundPolicy::Hosted {
+            allow_private_outbound: false,
+            allowed_private_hosts: Arc::from(["127.0.0.1".into(), "imap.example".into()]),
+            allow_custom_proxies: false,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let route = NetRoute::default();
+        let _stream = connect_with_policy(&route, "127.0.0.1", port, &policy)
+            .await
+            .unwrap();
+        listener.accept().await.unwrap();
+        assert!(
+            connect_with_policy(&route, "::1", port, &policy)
+                .await
+                .is_err()
+        );
+        let private = "10.0.0.1".parse().unwrap();
+        assert!(policy.allows_address("IMAP.example.", private));
+        assert!(!policy.allows_address("sub.imap.example", private));
+        for addr in [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "fe80::1",
+            "fd00:ec2::254",
+        ] {
+            let policy = OutboundPolicy::Hosted {
+                allow_private_outbound: true,
+                allowed_private_hosts: Arc::from([addr.into()]),
+                allow_custom_proxies: true,
+            };
+            assert!(
+                !policy.allows_address(addr, addr.parse().unwrap()),
+                "{addr}"
+            );
+        }
     }
 
     #[tokio::test]

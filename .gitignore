@@ -30,6 +30,9 @@
 
 # Private mail, runtime state and diagnostics
 /data/
+/mailx-data/
+/secrets/
+/mailx-data-backup.tar.gz
 /backups/
 /artifacts/
 *.db
