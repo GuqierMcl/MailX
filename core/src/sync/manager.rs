@@ -647,8 +647,9 @@ impl SyncManager {
                             failures = 0;
                             oauth_rejections = 0;
                             // Read / starred changes made while a message was
-                            // moving wait for it to land; send them now.
-                            if report.moved > 0 {
+                            // moving wait for it to land, and a backlog larger
+                            // than one write-back batch continues right away.
+                            if report.moved > 0 || report.has_more {
                                 continue;
                             }
                             // A deletion still in its undo window wakes the
@@ -849,6 +850,13 @@ impl SyncManager {
         let Ok(account) = service.sync_identity(account_id) else {
             return;
         };
+        // A backend without a server (the local container) has no round to run
+        // and no IDLE connection to watch: only its write-back loop starts, to
+        // consume the local deletion queue after the undo window.
+        let Ok(capabilities) = service.account_capabilities(account_id) else {
+            return;
+        };
+        let syncs_with_server = capabilities.supports_sync;
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
                 return;
@@ -865,7 +873,11 @@ impl SyncManager {
                     sequence: 0,
                     folder_revision: 0,
                     folders: Vec::new(),
-                    phase: SyncPhase::Syncing,
+                    phase: if syncs_with_server {
+                        SyncPhase::Syncing
+                    } else {
+                        SyncPhase::Idle
+                    },
                     last_synced_at: None,
                     failure: None,
                     failure_since: None,
@@ -880,6 +892,11 @@ impl SyncManager {
             }
         };
         drop(service);
+        if !syncs_with_server {
+            drop(workers);
+            self.start_writer(account_id, token);
+            return;
+        }
         let shared = self.shared.clone();
         let wake = Arc::new(SyncWake::default());
         if let Ok(mut wakers) = self.wakers.lock() {
@@ -1741,6 +1758,32 @@ mod tests {
         fn delete(&self, key: &str) -> Result<(), SecretStoreError> {
             self.inner.delete(key)
         }
+    }
+
+    #[tokio::test]
+    async fn local_container_starts_only_a_write_back_loop() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let folder = service.create_local_folder("Local", None).unwrap();
+        let account_id = folder.account_id.clone();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&account_id);
+        // No server, no sync round and no IDLE watcher; the write-back loop is
+        // what turns due local deletions into Trash moves and tombstones.
+        assert_eq!(manager.writers.lock().unwrap().len(), 1);
+        assert!(manager.workers.lock().unwrap().is_empty());
+        assert!(manager.watchers.lock().unwrap().is_empty());
+        let states = manager.states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].phase, SyncPhase::Idle);
+        assert_eq!(states[0].mailbox_source_id.as_deref(), Some("local"));
+        manager.retire(&account_id);
     }
 
     #[tokio::test]

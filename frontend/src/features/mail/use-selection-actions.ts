@@ -22,6 +22,10 @@ type Options = {
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Whether these picked messages can move together. */
   canMoveMany?: (items: SelectedEmail[]) => boolean
+  /** Opens the local folder picker for the picked messages; absent where saving is not offered. */
+  saveMany?: (items: SelectedEmail[]) => void
+  /** Whether at least one picked message can be copied locally. */
+  canSaveMany?: (items: SelectedEmail[]) => boolean
   archiveMany: (items: SelectedEmail[], archive: boolean, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   flagMany: (items: SelectedEmail[], flag: 'read' | 'starred', wanted: boolean, settle: BatchSettle) => Promise<void>
 }
@@ -31,7 +35,7 @@ type Options = {
  * and flag hooks. After an action the finished messages leave the selection
  * and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, deleteMany, moveMany, canMoveMany, archiveMany, flagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, deleteMany, moveMany, canMoveMany, saveMany, canSaveMany, archiveMany, flagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
@@ -68,6 +72,8 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
+    onSaveToLocal: saveMany ? () => saveMany(selection.items) : undefined,
+    canSavePicked: Boolean(canSaveMany?.(selection.items)),
   }
 }
 

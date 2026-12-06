@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -26,13 +26,14 @@ import { ComposePane } from './compose-pane'
 import { ContactsPane } from './contacts-pane'
 import { GeneralPane } from './general-pane'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
+import { LocalFoldersPane } from './local-folders-pane'
 import { McpPane } from './mcp-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'compose' | 'contacts' | 'mailEnhancements' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
+export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection }
 
@@ -67,6 +68,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
         { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
         { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
         { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: InboxIcon },
+        { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
         { id: 'security', name: t('settings:security'), icon: Shield01Icon },
         { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
       ],
@@ -152,6 +154,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               {section === 'compose' && <ComposePane client={client} />}
               {section === 'contacts' && <ContactsPane client={client} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
+              {section === 'localFolders' && <LocalFoldersPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
               {section === 'translation' && <TranslationPane client={client} onNavigate={setSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat />}

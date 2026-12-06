@@ -10,6 +10,7 @@ pub(crate) const FIXTURE: &str = r#"{
     "nolimit":{"id":"nolimit","name":"No limit"}
   }},
   "openrouter": {"id":"openrouter","env":["K"],"npm":"@openrouter/ai-sdk-provider","api":"https://elsewhere.example/v9","name":"OpenRouter","models":{"x/y":{"id":"x/y","name":"XY","limit":{"context":1000,"output":10}}}},
+  "xai": {"id":"xai","env":["XAI_API_KEY"],"npm":"@ai-sdk/xai","name":"xAI","models":{"grok-a":{"id":"grok-a","name":"Grok A","tool_call":true,"limit":{"context":131072,"output":8192}}}},
   "acme": {"id":"acme","env":["ACME_KEY"],"npm":"@ai-sdk/openai-compatible","api":"https://api.acme.ai/v1/","name":"Acme","models":{"a1":{"id":"a1","name":"A1","limit":{"context":4294967296,"output":5}}}},
   "zeta": {"id":"zeta","env":[],"npm":"@ai-sdk/anthropic","api":"https://zeta.example/anthropic/v1","name":"beta Zeta","models":{}},
   "multi": {"id":"multi","env":["A","B"],"npm":"@ai-sdk/openai-compatible","api":"https://multi.example/v1","name":"Multi","models":{}},
@@ -35,7 +36,7 @@ fn trimming_keeps_only_usable_providers() {
     let providers = trimmed();
     let mut ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["acme", "openai", "openrouter", "zeta"]);
+    assert_eq!(ids, ["acme", "openai", "openrouter", "xai", "zeta"]);
 
     // Built-ins keep the table's protocol and address, whatever the catalog says.
     let openai = find(&providers, "openai").unwrap();
@@ -45,6 +46,9 @@ fn trimming_keeps_only_usable_providers() {
         find(&providers, "openrouter").unwrap().base_url,
         "https://openrouter.ai/api/v1"
     );
+    let xai = find(&providers, "xai").unwrap();
+    assert_eq!(xai.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(xai.base_url, "https://api.x.ai/v1");
 
     let acme = find(&providers, "acme").unwrap();
     assert_eq!(acme.protocol, AiProtocol::OpenaiCompatible);
@@ -53,6 +57,54 @@ fn trimming_keeps_only_usable_providers() {
         find(&providers, "zeta").unwrap().protocol,
         AiProtocol::Anthropic
     );
+}
+
+#[test]
+fn built_in_route_keeps_xai_models_without_an_api_url() {
+    let providers = trimmed();
+    let xai = find(&providers, "xai").unwrap();
+    assert_eq!(xai.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(xai.base_url, "https://api.x.ai/v1");
+    assert_eq!(
+        xai.models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["grok-a"]
+    );
+}
+
+#[test]
+fn magpie_and_xai_built_ins_have_the_expected_defaults() {
+    let providers = super::providers(None);
+    let magpie = providers
+        .iter()
+        .find(|provider| provider.id == "magpie")
+        .unwrap();
+    assert_eq!(magpie.name, "Magpie");
+    assert_eq!(magpie.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(magpie.base_url, "http://127.0.0.1:3425/v1");
+    assert_eq!(magpie.local, Some(true));
+    assert!(magpie.built_in);
+
+    let xai = providers
+        .iter()
+        .find(|provider| provider.id == "xai")
+        .unwrap();
+    assert_eq!(xai.name, "xAI");
+    assert_eq!(xai.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(xai.base_url, "https://api.x.ai/v1");
+    assert_eq!(xai.local, None);
+    assert!(xai.built_in);
+
+    let position = |id: &str| {
+        providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .unwrap()
+    };
+    assert_eq!(position("magpie"), position("lmstudio") + 1);
+    assert_eq!(position("xai"), position("openrouter") + 1);
 }
 
 #[test]
@@ -154,6 +206,45 @@ fn the_cache_round_trips_and_damage_reads_as_no_cache() {
     assert!(read_cache(&directory.path().join("nested")).is_none());
 }
 
+#[tokio::test]
+async fn upgrading_from_v2_discards_the_old_etag_and_refetches_xai_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let old_cache = serde_json::json!({
+        "version": 2,
+        "etag": "\"old\"",
+        "fetchedAt": 1_700_000_000,
+        "providers": []
+    });
+    std::fs::write(
+        directory.path().join(CACHE_FILE),
+        serde_json::to_vec(&old_cache).unwrap(),
+    )
+    .unwrap();
+
+    let cached = read_cache(directory.path());
+    assert!(cached.is_none());
+    let etag = cached.as_ref().and_then(|data| data.etag.clone());
+    assert!(etag.is_none());
+
+    let server = mock_http(|_| MockReply::json(200, FIXTURE).header("ETag", "\"new\"")).await;
+    let url = Url::parse(&format!("{}/api.json", server.url())).unwrap();
+    let route = NetRoute::default();
+    let Fetched::Fresh { etag, providers } = fetch(&route, &url, etag.as_deref()).await.unwrap()
+    else {
+        panic!("expected data");
+    };
+    assert_eq!(server.last().header("if-none-match"), None);
+    assert_eq!(etag.as_deref(), Some("\"new\""));
+    let xai = find(&providers, "xai").unwrap();
+    assert_eq!(
+        xai.models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["grok-a"]
+    );
+}
+
 #[test]
 fn staleness_is_24_hours() {
     let data = CatalogData::new(None, 1000, Vec::new());
@@ -177,7 +268,7 @@ async fn fetching_is_conditional_on_the_etag() {
         panic!("expected data");
     };
     assert_eq!(etag.as_deref(), Some("\"v1\""));
-    assert_eq!(providers.len(), 4);
+    assert_eq!(providers.len(), 5);
     assert_eq!(server.last().header("if-none-match"), None);
     assert!(matches!(
         fetch(&route, &url, Some("\"v1\"")).await.unwrap(),

@@ -21,7 +21,7 @@ function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
 }
 
 function folder(id: string, role: Folder['role'], accountId = 'account-1'): Folder {
-  return { id, accountId, parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 }
+  return { id, accountId, parentId: null, name: id, role, selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 }
 }
 
 const WITH_TRASH = [folder('inbox', 'inbox'), folder('trash', 'trash')]

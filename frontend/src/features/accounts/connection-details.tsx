@@ -26,7 +26,7 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
           {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} />
-        </DetailRow> : <>
+        </DetailRow> : 'imap' in account ? <>
         <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
           {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
@@ -37,9 +37,13 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
           <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
         </DetailRow>
-        </>}
-        <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
-        <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
+        </> : (
+          <DetailRow label={t('accounts:localContainer')} value={t('accounts:localContainerDetail')} />
+        )}
+        {'imap' in account || 'ews' in account ? <>
+          <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
+          <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
+        </> : null}
       </div>
     </SettingsDisclosure>
   )
@@ -69,6 +73,7 @@ function server(protocol: string, connection: import('@/generated/accounts').Con
 }
 
 function credentials(account: Account, trustNeeded: boolean) {
+  if (account.authentication.kind === 'local') return t('accounts:localContainerDetail')
   if (account.authentication.kind === 'oauth2') return `${t('accounts:signedInThroughBrowser')} · ${t(account.authentication.state === 'connected' ? 'accounts:oauthConnected' : 'accounts:oauthNeedsReauthorization')}`
   if (account.authentication.kind === 'ewsNtlm') return `${t('accounts:ewsPasswordLabel')} · ${trustNeeded ? t('accounts:needsConfirmation') : account.authentication.credential.passwordConfigured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
   const mode = account.authentication.mode === 'shared' ? t('accounts:sharedPassword') : t('accounts:separatePasswords')

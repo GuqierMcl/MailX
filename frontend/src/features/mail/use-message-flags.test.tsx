@@ -276,4 +276,41 @@ describe('the open message follows its own flags', () => {
     const copy = queryClient.getQueryData<typeof detail>([...mailKeys.email('open-only'), 'identity'])!
     expect(copy.summary).toMatchObject({ isStarred: true, pendingChanges: true })
   })
+
+  it('batches optimistic list updates across pages in one pass without touching unaffected pages', async () => {
+    const first = email({ id: 'mail-1', isRead: false })
+    const second = email({ id: 'mail-2', isRead: false })
+    const untouched = email({ id: 'mail-3', isRead: false })
+    const coverage = { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false }
+    const page2: EmailPage = { items: [untouched], nextCursor: null, coverage }
+    const { client, hook, queryClient } = setup(first)
+    queryClient.setQueryData<InfiniteData<EmailPage>>(KEY, {
+      pages: [{ items: [first, second], nextCursor: 'c1', coverage }, page2],
+      pageParams: [null, 'c1'],
+    })
+    client.setFlags.mockResolvedValue({
+      results: [
+        { emailId: 'mail-1', outcome: 'queued', code: null },
+        { emailId: 'mail-2', outcome: 'queued', code: null },
+      ],
+    })
+    const spy = vi.spyOn(queryClient, 'setQueriesData')
+    const settle = vi.fn()
+    await act(async () => {
+      await hook.result.current.setFlags(
+        [first, second].map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) => ({
+          id, accountId, folderId, isRead, isStarred, archived, localOnly,
+        })),
+        'read',
+        true,
+        settle,
+      )
+    })
+    const listCalls = spy.mock.calls.filter(([filter]) => JSON.stringify(filter.queryKey) === JSON.stringify(mailKeys.emailLists()))
+    expect(listCalls).toHaveLength(1)
+    const updated = queryClient.getQueryData<InfiniteData<EmailPage>>(KEY)!
+    expect(updated.pages[0].items.map((item) => item.isRead)).toEqual([true, true])
+    expect(updated.pages[1]).toBe(page2)
+    expect(settle).toHaveBeenCalledWith({ done: ['mail-1', 'mail-2'], failed: [] })
+  })
 })

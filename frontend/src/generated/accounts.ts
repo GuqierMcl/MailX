@@ -35,7 +35,9 @@ trustedCertificate?: string, };
 
 export type EwsBackend = "ews";
 
-export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, };
+export type LocalBackend = "local";
+
+export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, };
 
 export type SecretUpdate = { "action": "keep" } | { "action": "replace", value: string, };
 
@@ -100,7 +102,7 @@ useProviderIcon: boolean,
  */
 syncWindow: SyncWindow | null, };
 
-export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type AccountConfigInput = { displayName: string,
 /**
@@ -118,7 +120,7 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type CreateAccountRequest = { requestId: string, config: AccountConfigInput, };
 
@@ -154,7 +156,7 @@ export type OAuthAuthenticationState = "connected" | "needsReauthorization";
 
 export type OAuthAuthenticationSummary = { configuration: OAuth2Configuration, state: OAuthAuthenticationState, imap: ProtocolAuthenticationSummary, smtp: ProtocolAuthenticationSummary, };
 
-export type AccountAuthenticationSummary = { "kind": "password" } & PasswordAuthenticationSummary | { "kind": "oauth2" } & OAuthAuthenticationSummary | { "kind": "ewsNtlm" } & EwsAuthenticationSummary;
+export type AccountAuthenticationSummary = { "kind": "password" } & PasswordAuthenticationSummary | { "kind": "oauth2" } & OAuthAuthenticationSummary | { "kind": "ewsNtlm" } & EwsAuthenticationSummary | { "kind": "local" };
 
 export type ProxyAuthenticationSummary = { username: string, passwordConfigured: boolean, trust: CredentialTrust, };
 
@@ -191,7 +193,7 @@ syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, 
 /**
  * The initial application default is direct at revision 1.
  */
-defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
+defaultRouteRevision: number | null, connectionStatus: ConnectionStatus, createdAt: string, updatedAt: string, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { imap: ConnectionConfig, smtp: ConnectionConfig, });
 
 export type DiscoverEwsSettings = { emailAddress: string, route: RouteInput, targetGrant: string | null, username: string | null, password: string | null, };
 
@@ -248,7 +250,13 @@ export type DraftConnectionVerification = { verificationId: string, imap: Protoc
 
 export type FolderRole = "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | "other";
 
+export type FolderOrigin = "remote" | "local";
+
 export type Folder = { id: string, accountId: string, parentId: string | null, name: string, role: FolderRole,
+/**
+ * `remote` for server folders; `local` for the local container.
+ */
+origin: FolderOrigin,
 /**
  * `false` for IMAP `\Noselect` containers that only group child folders.
  */
@@ -715,7 +723,11 @@ mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: A
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */
-listDividers: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+listDividers: boolean,
+/**
+ * Show the check that marks a message whose complete original is on this device.
+ */
+showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
  * Which end of a conversation shows the newest message.
  */
@@ -930,11 +942,11 @@ syncWindow: SyncWindow,
  */
 detectActionItems: boolean,
 /**
- * Action for a left swipe on an inbox message. Defaults to archive.
+ * Action for a left swipe on a message in the mail list. Defaults to archive.
  */
 swipeLeft: SwipeAction,
 /**
- * Action for a right swipe on an inbox message. Defaults to toggling read status.
+ * Action for a right swipe on a message in the mail list. Defaults to toggling read status.
  */
 swipeRight: SwipeAction,
 /**
@@ -1002,6 +1014,24 @@ permanent: boolean,
  * otherwise.
  */
 skippedIds: Array<string>, };
+
+export type LocalFolderDeletion = { folderId: string,
+/**
+ * Present messages moved into Trash (their ids and bodies are unchanged).
+ */
+movedMessages: number, trashFolderId: string, };
+
+export type LocalFolderSave = {
+/**
+ * The new messages in the local folder, in input order.
+ */
+copiedIds: Array<string>,
+/**
+ * The scheduled deletion of the originals, when the user asked for it.
+ */
+deletion: EmailDeletion | null, };
+
+export type LocalImportReport = { batchId: string, folderId: string, imported: number, duplicates: number, failed: number, };
 
 export type MessagesMoved = { accountId: string, moved: number, givenBack: number, };
 

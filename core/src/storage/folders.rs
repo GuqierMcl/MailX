@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{Storage, encode};
 use crate::error::AppError;
-use crate::mail::{Folder, FolderRole};
+use crate::mail::{Folder, FolderOrigin, FolderRole};
 use crate::sync::folders::FolderRecord;
 
 fn role_text(role: FolderRole) -> &'static str {
@@ -161,41 +161,85 @@ impl Storage {
 
     /// Folders cached for the account's current server, in no particular order.
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
-        let mut query = self.db.prepare(
+        let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
-             (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'
-                AND m.remote_state = 'present' AND {archived} {live}),
-             (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND f.role = 'inbox'
-                AND m.remote_state = 'present' AND m.is_read = 0 AND {archived} {live})
+             a.mailbox_source_id,
+             f.origin
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
-             WHERE f.account_id = ?1"
-                .replace("{archived}", super::messages::archived_sql!())
-                .replace(
-                    "{live}",
-                    "AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
-                )
-                .as_str(),
+             WHERE f.account_id = ?1",
         )?;
-        let folders = query
+        let rows: Vec<(Folder, String)> = query
             .query_map([account_id], |row| {
-                let archived_unread: u32 = row.get(9)?;
-                Ok(Folder {
-                    id: row.get(0)?,
-                    account_id: account_id.to_owned(),
-                    parent_id: row.get(1)?,
-                    name: row.get(2)?,
-                    role: role_from_text(&row.get::<_, String>(3)?),
-                    selectable: row.get(4)?,
-                    // The server's unread number still counts mail archived here.
-                    unread_count: row.get::<_, u32>(5)?.saturating_sub(archived_unread),
-                    total_count: row.get(6)?,
-                    counts_known: row.get(7)?,
-                    archived_count: row.get(8)?,
-                    archived_unread_count: archived_unread,
-                })
+                Ok((
+                    Folder {
+                        id: row.get(0)?,
+                        account_id: account_id.to_owned(),
+                        parent_id: row.get(1)?,
+                        name: row.get(2)?,
+                        role: role_from_text(&row.get::<_, String>(3)?),
+                        selectable: row.get(4)?,
+                        unread_count: row.get(5)?,
+                        total_count: row.get(6)?,
+                        counts_known: row.get(7)?,
+                        archived_count: 0,
+                        archived_unread_count: 0,
+                        origin: FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                            .unwrap_or(FolderOrigin::Remote),
+                    },
+                    row.get(8)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
+        let has_archives = match rows.first() {
+            Some((_, source_id)) => self
+                .db
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM message_archives WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
+            None => false,
+        };
+        if !has_archives {
+            return Ok(rows.into_iter().map(|(folder, _)| folder).collect());
+        }
+        let mut archived_counts = self.db.prepare_cached(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
+               SELECT m.is_read
+               FROM message_archives r
+               CROSS JOIN messages m ON m.account_id = r.account_id
+                    AND m.message_id_header = substr(r.archive_key, 3)
+               WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
+                 AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
+                 AND m.mailbox_source_id = r.mailbox_source_id
+                 AND m.folder_id = ?3 AND m.remote_state = 'present'
+                 AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               UNION ALL
+               SELECT m.is_read
+               FROM message_archives r
+               CROSS JOIN messages m ON m.id = substr(r.archive_key, 3)
+               WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
+                 AND r.archive_key GLOB 'i:*'
+                 AND COALESCE(m.message_id_header, '') = ''
+                 AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
+                 AND m.folder_id = ?3 AND m.remote_state = 'present'
+                 AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+             )",
+        )?;
+        let mut folders = Vec::with_capacity(rows.len());
+        for (mut folder, source_id) in rows {
+            if folder.role == FolderRole::Inbox {
+                let (archived_count, archived_unread): (u32, u32) = archived_counts
+                    .query_row(params![account_id, source_id, folder.id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?;
+                folder.archived_count = archived_count;
+                folder.archived_unread_count = archived_unread;
+                // The server's unread number still counts mail archived here.
+                folder.unread_count = folder.unread_count.saturating_sub(archived_unread);
+            }
+            folders.push(folder);
+        }
         Ok(folders)
     }
 }

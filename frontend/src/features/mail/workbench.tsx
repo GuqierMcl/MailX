@@ -65,6 +65,8 @@ import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
 import { canMove, inboxOf, useMoveEmail, type MoveItem } from './use-move-email'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
+import { useSaveToLocal } from './use-save-to-local'
+import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
 import { useMailStateChanges } from './use-mail-state-changes'
@@ -202,6 +204,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'
   const listDividers = settingsQuery.data?.settings.appearance.listDividers ?? false
+  const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
@@ -414,6 +417,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
   }, [queryClient, sentRevision])
   const sentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
+  // Local folders have no server to sync; their empty state says so instead.
+  const localFolderRole = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
+    ? activeMailbox.folder.role === 'trash' ? 'trash' as const : 'other' as const
+    : undefined
   const contactView = mailView ? contact : null
   const inboxView = mailView && !archivedView && !starredView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
@@ -617,10 +624,13 @@ export function Workbench({ client }: { client: MailxClient }) {
       accounts: currentAccounts,
     } = threadStateRef.current
     const inThread = Boolean(currentPage?.messages.some((message) => message.id === email.id))
+    const isOpened = openedRef.current?.id === email.id
+    const follow = advanceAfter.current?.id === email.id ? advanceAfter.current : null
+    if (!inThread && !isOpened && !follow) return
     // When a background sync deletes the active card, the conversation query may
     // refresh and drop that ID BEFORE the active card's detail reports `notFound`.
     // Still migrate focus to a surviving sibling instead of closing the thread.
-    const backgroundLossOfActive = lostInSession.current.has(email.id) && openedRef.current?.id === email.id && !entryLocalOnly
+    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened && !entryLocalOnly
     if (currentMode === 'thread' && currentPage && currentSession && ((isThreaded && inThread) || backgroundLossOfActive)) {
       const remaining = currentPage.messages.filter(
         (message) => message.id !== email.id && !lostInSession.current.has(message.id),
@@ -645,16 +655,15 @@ export function Workbench({ client }: { client: MailxClient }) {
         } else {
           queryClient.setQueryData(mailKeys.conversation(currentSession.anchorId), nextPage)
         }
-        if (openedRef.current?.id === email.id) {
+        if (isOpened) {
           const nextSource = currentAccounts.find((account) => account.id === neighbor.accountId)?.mailboxSourceId ?? null
           setOpened({ id: neighbor.id, accountId: neighbor.accountId, source: nextSource })
         }
         return
       }
     }
-    const follow = advanceAfter.current?.id === email.id ? advanceAfter.current : null
     if (follow) advanceAfter.current = null
-    if (follow?.next && openedRef.current?.id === email.id) openRef.current(follow.next)
+    if (follow?.next && isOpened) openRef.current(follow.next)
     else {
       setOpened((current) => current?.id === email.id ? null : current)
       setThreadSession((current) => current && openedRef.current?.id === email.id ? null : current)
@@ -695,6 +704,21 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [removeLocalChoice, removeLocalCopy, setRemoveLocalChoice])
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
+  const saveLocal = useSaveToLocal(client)
+  // Export needs the complete original; the marker already says when it is on disk.
+  const exportLocal = useCallback(async (emailId: string) => {
+    try {
+      if (await client.exportLocalMessage(emailId) === 'saved') toast.success(t('mail:exported'))
+    } catch (error) {
+      toast.error(t('mail:exportFailed'), { description: errorText(error) })
+    }
+  }, [client])
+  // Mail already in the local container moves between its folders; copying it
+  // there would only make a duplicate.
+  const canSaveToLocal = useCallback((email: Pick<EmailSummary, 'accountId'>) => {
+    const account = accounts.find((item) => item.id === email.accountId)
+    return Boolean(account && account.authentication.kind !== 'local')
+  }, [accounts])
   // Exchange accounts cannot move mail between folders yet.
   const isEws = useCallback((accountId: string) => {
     const account = accounts.find((item) => item.id === accountId)
@@ -711,10 +735,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
       && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
       && Boolean(inboxOf(folders, email.accountId)),
-  }), [canMoveItems, folders, isEws, moveEmail])
+    onSaveToLocal: (email) => saveLocal.choose([email.id]),
+    canSaveToLocal,
+    onExportLocal: (email) => void exportLocal(email.id),
+    canExportLocal: (email) => email.offlineState === 'offlineReady',
+  }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const archiveEmail = useArchiveEmail(client, letGo)
   const hideOpened = useCallback((email: { id: string }) => {
-    setOpened((current) => current?.id === email.id ? null : current)
+    if (openedRef.current?.id === email.id) {
+      setOpened((current) => current?.id === email.id ? null : current)
+    }
   }, [])
   const archiveEmails = useArchiveEmails(client, hideOpened)
   const selectionActions = useSelectionActions({
@@ -722,6 +752,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     deleteMany: deleteEmail.requestBatch,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
+    saveMany: (items) => {
+      const ids = items.filter((item) => canSaveToLocal(item)).map((item) => item.id)
+      if (ids.length > 0) saveLocal.choose(ids)
+    },
+    canSaveMany: (items) => items.some((item) => canSaveToLocal(item)),
     archiveMany: archiveEmails,
     flagMany: setFlags,
   })
@@ -1209,6 +1244,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     outboxCount,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
+    client,
+    onFoldersChanged: refreshAccounts,
   }
 
   return (
@@ -1391,6 +1428,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || list.isPending}
               syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
+              localFolderRole={localFolderRole}
               hasMore={list.hasNextPage}
               loadingMore={list.isFetchingNextPage}
               refreshing={list.isFetching && !list.isFetchingNextPage}
@@ -1405,13 +1443,14 @@ export function Workbench({ client }: { client: MailxClient }) {
               selectedId={highlighted}
               listDensity={listDensity}
               listDividers={listDividers}
+              showOfflineMarker={showOfflineMarker}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
               groupByDate={groupByDate}
               weekStartsOn={weekStartsOn}
               onFilterChange={setFilter}
               onSelect={openEmail}
-              swipe={inboxView && settingsQuery.data ? {
+              swipe={settingsQuery.data ? {
                 swipeLeft: settingsQuery.data.settings.mail.swipeLeft,
                 swipeRight: settingsQuery.data.settings.mail.swipeRight,
                 onReaderAction: (email, action) => {
@@ -1646,6 +1685,16 @@ export function Workbench({ client }: { client: MailxClient }) {
         // `V` set the reader to advance; a cancelled picker moved nothing.
         onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
       />
+      {saveLocal.request && (
+        <SaveToLocalDialog
+          request={saveLocal.request}
+          folders={folders}
+          client={client}
+          onClose={saveLocal.onCancel}
+          onSaved={saveLocal.onSaved}
+          onFoldersChanged={refreshAccounts}
+        />
+      )}
       <RemoveLocalCopyDialog
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}

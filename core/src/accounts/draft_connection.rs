@@ -95,6 +95,9 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
             user: ews.username,
             password: receive_password,
         },
+        super::MailConnection::Local { .. } => {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
     })
 }
 

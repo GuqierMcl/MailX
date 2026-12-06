@@ -259,6 +259,7 @@ describe('date headings in the virtualized list', () => {
         onArchive: vi.fn(),
         onDelete: vi.fn(),
         canMovePicked: false,
+        canSavePicked: false,
         busy: false,
       }
       rerenderList(flat, { groupByDate: false, listDividers: true, selectedId: 'm0', selection, selectionActions })

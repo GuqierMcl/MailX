@@ -31,8 +31,10 @@ mod folders;
 pub(crate) mod identities;
 mod identity_suggestions;
 pub(crate) mod image_cache;
+pub(crate) mod import_export;
+mod local;
 pub(crate) use flag_changes::{
-    Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
+    BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
 pub(crate) mod messages;
 mod migrations;
@@ -50,6 +52,8 @@ pub(crate) mod translations;
 mod phase1_tests;
 #[cfg(test)]
 mod phase2_tests;
+#[cfg(test)]
+mod phase3_tests;
 
 pub(crate) struct Storage {
     pub db: Connection,
@@ -190,6 +194,46 @@ impl Storage {
             backend,
             capabilities: backend.capabilities(),
         })
+    }
+
+    /// The local container's account id, if one exists. Finding it reads the
+    /// accounts table's backend columns, so the lookup stays beside the
+    /// persistence adapter and callers only see the resolved backend.
+    pub(crate) fn local_container_account(conn: &Connection) -> Result<Option<String>, AppError> {
+        let mut statement = conn.prepare(
+            "SELECT id, protocol_kind, mail_backend FROM accounts ORDER BY created_at, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, protocol_kind, legacy) = row?;
+            if MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
+                == Some(MailBackend::Local)
+            {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Creates the local container's account row: no credentials, routes or
+    /// server identity, only the display name and the backend columns.
+    pub(crate) fn insert_local_container_account(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        timestamp: &str,
+    ) -> Result<(), AppError> {
+        tx.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind)
+             VALUES (?1,1,'Local Folders',NULL,NULL,0,NULL,'',NULL,'local',?2,?2,'imapSmtp','local')",
+            params![id, timestamp],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn account_backend(&self, account_id: &str) -> Result<AccountBackend, AppError> {
@@ -396,11 +440,25 @@ impl Storage {
                     smtp_id,
                 )
             }
-            MailBackend::Pop3 | MailBackend::Local => {
+            MailBackend::Local => (
+                MailConnection::Local {
+                    backend: LocalBackend::Local,
+                },
+                AccountAuthenticationSummary::Local,
+                String::new(),
+                String::new(),
+            ),
+            MailBackend::Pop3 => {
                 return Err(AppError::new(ErrorCode::StorageIncompatible));
             }
         };
-        let (route_revision, route, proxy_secret) = self.load_route(id)?;
+        // The local container has no proxy or server route of its own; keep it
+        // on the inherited global route instead of storing a fake network row.
+        let (route_revision, route, proxy_secret) = if backend == MailBackend::Local {
+            (1, RouteConfig::Inherit, None)
+        } else {
+            self.load_route(id)?
+        };
         let mut snapshot = Snapshot {
             account: Account {
                 id: id.into(),
@@ -761,6 +819,9 @@ impl Storage {
             }
             MailConnection::Ews { ews, .. } => {
                 tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
+            }
+            MailConnection::Local { .. } => {
+                // The local container has no server connection rows.
             }
         }
         tx.execute(

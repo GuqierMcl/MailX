@@ -273,6 +273,8 @@ needs_server = capabilities.supports_server_delete
 | 非 `ready` | 空或瞬时类 | `detached` | `body_unavailable` | 否 |
 | 非 `ready` | 任意 | `local_only` | `body_unavailable` + 诊断日志 | 否 |
 
+列表中的离线标记直接使用 `offline_state = offline_ready` 判定，呈现规则与例外见 Phase 3 的交互约定。
+
 ### 4.4 必须锁死的 7 条核心不变量
 
 1. **孤儿回收采用隔离区 + 退役日志**：
@@ -363,6 +365,7 @@ needs_server = capabilities.supports_server_delete
   - 落地 `MailConnection::Local { backend: "local" }`、`AccountAuthenticationSummary::Local`、`same_mailbox_source` 本地分支、`storage/mod.rs` 与 `draft_connection.rs` 的 `Local` 分支及 `ensure_local_account()`；在 `core/src/app.rs` 的 `open` / `create_account` / `update_connection` / `remove_account` 四处统一接入 `start_workers` / `retire_workers`，为本机容器挂接直接调用 `execute_local_deletions()` 的无网络 **`LocalMaintenanceWorker`**；落地嵌套文件夹树维护（删父级、防环、不可删 Trash、同父级禁重名）。
   - 实现不依赖游标的通用落库入口 `store_sequenced_message_batch`（导入传 `local_only + authoritative`）、同容器移动（重铸目标 `folder_seq`、保持 `messages.id` 不变）与跨账号零拷贝迁移；明确本机/导入邮件附件走 `BlobStore` + `render::attachment_content` 直接读取。
   - 实现 `.eml` 与流式 mboxrd 批量导入（先校验 `MAX_MESSAGE_BYTES` 超限整封拒绝、先落盘 fsync 再插库、SHA-256 去重、批次进度与一键撤销）、无损 `.eml` 与整文件夹 mboxrd 导出；补齐无 SMTP 账号的回复/转发路由与[阅读优先](reading-first.md)诊断日志兜底。
+  - 落地本地文件夹 CRUD 与侧栏按需显示（没有本地文件夹时不出现分组）、删除文件夹先移入本机「已删除」的兜底流程；新增同账号「保存到本地文件夹…」复制入口（新 `local_only + authoritative` 行、复用 `raw_sha256`、可选删除原信）与列表离线标记组件。
 - **兼容说明**：纯前向增量迁移（只加表与可空列）。
 - **验收**：
   - 创建本机容器及应用重启后均不写 `auth_profiles` / `mail_connections`，不启动远端同步或发件箱 worker，仅运行无网络的 `LocalMaintenanceWorker`；**本机邮件删除在 5 秒撤销窗口到期后确实落库（移入 Trash 或标 `deleted`，不被 `claim_due_deletions` 放弃）**；带 `confirm_authoritative_destroy = true` 删除本机容器时 `LocalMaintenanceWorker` 正常退出。
@@ -370,6 +373,29 @@ needs_server = capabilities.supports_server_delete
   - 超过 `MAX_MESSAGE_BYTES` 的导入文件被整封拒绝、计入 `failed_count`、写诊断日志且不留下无正文的 `local_only` 行；单封畸形邮件解析失败不阻塞整批导入。
   - 导入历史邮件不污染统一收件箱与未读角标；撤销导入批次清理消息并写入 `blob_retirements`。
   - 跨账号迁移后删除源远程账号并重启执行 `recover_bodies()`，本机副本原文与附件仍完整可读。
+  - 新装或升级后侧栏没有空的「本地文件夹」分组，创建第一个本地文件夹后出现，删除最后一个后隐藏；删除本地文件夹时邮件移入「已删除」，清空「已删除」才永久删除并写入 `blob_retirements`。
+  - 「移动到…」与「保存到本地文件夹…」是两个独立入口：前者只保留一份；后者产生新邮件行（`local_only` + `authoritative`、复用 `raw_sha256`）且原信不动，勾选“保存后从原位置删除”走 5 秒撤销；MCP 对应两个独立动作。
+  - 列表离线标记只在 `offline_state = offline_ready` 时显示，`headers_only` / `body_unavailable` 不显示，发件人分组行不显示，`local_only` 行与电脑图标同时显示；Tooltip 与读屏文案一致。
+
+#### 交互约定（本地文件夹与列表离线标记）
+
+以下四条是本地文件夹的首期产品交互约定，实施时同步更新 `docs/contracts/app-api.md` 与双语用户指南。界面统一叫「本地文件夹」；下文其余章节的“本机文件夹 / 本机容器”是同一底层实体的架构用语（`protocol_kind = 'local'`）。
+
+1. **本地文件夹默认按需开启。** 新装或升级后侧栏不常驻空的「本地文件夹」分组；只有用户首次创建本地文件夹、通过「保存到本地文件夹…」新建，或在设置中开启后，侧栏才出现该分组。创建入口放在设置里的本地文件夹管理与「移动到… / 保存到本地文件夹…」对话框中，不依赖一个常驻空栏来发现功能。移除最后一个本地文件夹后分组随之隐藏，容器与数据保留，直到用户在设置中显式删除本机容器。
+2. **删除本地文件夹先兜底到「已删除」。** 删除文件夹（含子文件夹）时，其中的邮件在同一事务内移入本机容器的「已删除」（`origin = 'local'` 的 Trash），保持 `messages.id` 不变并从目标文件夹 `folder_seq` 重铸 `uid`；只有用户清空「已删除」时才真正删除并写入 `blob_retirements`。删除确认文案写明“邮件会先移到已删除，清空已删除后才永久删除”；删除「已删除」本身时按永久删除流程二次确认。容器没有可用「已删除」时，删除文件夹入口不可用并说明原因。本机容器的「已删除」是结构性文件夹，禁止删除。
+3. **「移动到…」与「保存到本地文件夹…」是两个独立入口。**
+   - 「移动到…」：同账号内移动（含移入本地文件夹），只保留一份；同容器按目录 4.4 第 5 条重铸序号，跨文件夹按 `message_moves` 走写回或本地直通。
+   - 「保存到本地文件夹…」：复制一份到所选本地文件夹，原邮件留在原位置。对话框提供“保存后从原位置删除”复选项，默认关闭；勾选后走 5 秒撤销删除队列。源正文未缓存时先拉齐整封再复制；源为 `local_only` 且目标在同一容器时只提供「移动到…」，避免产生重复副本。
+   - 两个入口在右键菜单、命令面板与阅读区工具栏中分别列出，不合并为一个入口加模式开关；MCP 对应两个独立动作，权限与 `AccountScope` 一致。
+4. **列表离线标记。**
+   - 形式：主题行末尾、附件图标右侧的一枚 14px 淡绿色圆形勾（`CircleCheckIcon`），与附件图标同尺寸；浅色主题 `text-emerald-600/70`、深色主题 `text-emerald-400/70`，不使用底色或文字。用圆形勾而不是裸勾，避免被读成“已读”或多选选中；也不使用下载、硬盘一类偏技术风的图标。
+   - 含义：仅当 `offlineState === 'offlineReady'` 时显示，表示整封原始 RFC 5322 MIME 已在本机 `BlobStore`，正文与附件都可离线打开、搜索、导出和移动。`headersOnly` 与 `bodyUnavailable` 不显示；这两种状态在阅读区已有对应提示，列表不重复加警告图标。
+   - “完整”的口径：只指整封原始 RFC 5322 MIME（信头、正文、内嵌图片、全部附件）已落盘且可校验读取；摘要、翻译、日程与待办、搜索索引、会话聚合、缩略图等派生数据不计入。IMAP 正文按 `BODY.PEEK[]` 抓整封，附件已包含在原文中，因此 `body_state = ready` 即可判定为完整。
+   - 与「仅在本机」的关系：`localOnly` 邮件同样显示这个勾，因为它回答“是否完整在本机”；电脑图标回答“服务器上有没有副本”，两者含义不同，可以同时出现。
+   - 语义边界：勾只表示“整封已完整在本机”，不表示已读、已发送或同步成功；未读仍只由左侧蓝点表达，选中仍只由右上角选中勾表达。
+   - 位置细节：附件图标与离线图标的顺序固定为 `[附件][离线]`；主题截断不影响图标；发件人分组行不显示（分组混合多封邮件，无法代表单封状态）；多选模式保留，纯信息性、不可点击，不进入 Tab 序列。
+   - 悬停：有 Tooltip，文案“正文和附件已完整保存在本机，可离线阅读和导出”（英文 “The message and its attachments are saved on this device — readable and exportable offline”）；`role="img"` 使用短句“已完整保存在本机”作为读屏标签。
+   - 列表面板与阅读区共用同一判定。后续若引入附件懒加载或按需抓取，必须先把“完全离线”重新定义为正文与附件都已落盘，再显示该标记。
 
 ### Phase 4：接入 POP3（迁移 C）
 - **范围**：
@@ -391,7 +417,7 @@ needs_server = capabilities.supports_server_delete
 - `docs/architecture/network-security.md`：同步 POP3 自定义服务器危险选项与网络路由继承。
 - `docs/architecture/provider-compatibility.md`：同步 POP3 服务商兼容差异与验证清单。
 - `docs/contracts/app-api.md`：同步 `offline_state` 计算属性、本机容器、导入批次与导出契约。
-- `docs/guides/zh-CN/` 与 `docs/guides/en/`：在 Phase 3 / Phase 4 用户可见功能落地时双语同步本机文件夹、导入导出与 POP3 说明。
+- `docs/guides/zh-CN/` 与 `docs/guides/en/`：在 Phase 3 / Phase 4 用户可见功能落地时双语同步本地文件夹、导入导出与 POP3 说明。
 
 ## 8. 风险与未决问题
 

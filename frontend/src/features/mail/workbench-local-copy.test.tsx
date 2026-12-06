@@ -10,8 +10,8 @@ import { Workbench } from './workbench'
 
 const account = exampleAccount()
 const folders: Folder[] = [
-  { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 },
-  { id: 'sent', accountId: account.id, parentId: null, name: 'Sent', role: 'sent', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0 },
+  { id: 'inbox', accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 },
+  { id: 'sent', accountId: account.id, parentId: null, name: 'Sent', role: 'sent', selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0 },
 ]
 
 const localCopy: EmailSummary = {

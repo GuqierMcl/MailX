@@ -826,3 +826,64 @@ describe('history sync range footer', () => {
     expect(screen.queryByText(/仅同步了/)).not.toBeInTheDocument()
   })
 })
+
+describe('offline ready marker', () => {
+  it('marks only messages whose complete original is on this device', () => {
+    const rows = renderList([
+      email('ready', { offlineState: 'offlineReady' }),
+      email('headers', { offlineState: 'headersOnly' }),
+      email('missing', { offlineState: 'bodyUnavailable' }),
+    ], null)
+    expect(within(rows[0]).getByRole('img', { name: '已完整保存在本机' })).toBeInTheDocument()
+    expect(within(rows[1]).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+    expect(within(rows[2]).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+  })
+
+  it('keeps the check on local-only rows next to the on-device marker', () => {
+    const [row] = renderList([email('local', { localOnly: true })], null)
+    expect(within(row).getByRole('img', { name: '已完整保存在本机' })).toBeInTheDocument()
+    expect(within(row).getByRole('img', { name: '仅在本机' })).toBeInTheDocument()
+  })
+
+  it('hides the check when the setting is off but keeps the local-only marker', () => {
+    const [row] = renderList([email('quiet', { offlineState: 'offlineReady', localOnly: true })], null, 'one', false, { showOfflineMarker: false })
+    expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+    expect(within(row).getByRole('img', { name: '仅在本机' })).toBeInTheDocument()
+  })
+
+  it('does not mark sender group rows', () => {
+    const [row] = renderList([
+      email('group', { senderGroup: { address: 'notifications@github.com', total: 3, unread: 1 } }),
+    ], null)
+    expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
+  })
+})
+
+describe('local folder empty states', () => {
+  function renderEmpty(localFolderRole: 'trash' | 'other') {
+    render(
+      <EmailList
+        title="资料" emails={[]} accounts={null} loading={false}
+        syncStatus={{ phase: 'waiting', failure: null, windowCapped: false }}
+        localFolderRole={localFolderRole}
+        hasMore={false} loadingMore={false} refreshing={false} stale={false} loadMoreError={null} error={null}
+        filter="all" search="" selectedId={null} previewLines="one"
+        onFilterChange={vi.fn()} onSelect={vi.fn()} onLoadMore={vi.fn()}
+      />,
+    )
+  }
+
+  it('says what a local folder is for instead of promising a sync', () => {
+    renderEmpty('other')
+    expect(screen.getByText('这个文件夹里还没有邮件')).toBeInTheDocument()
+    expect(screen.getByText('可以把邮件保存到这里，或在设置里导入 .eml / mbox 文件。')).toBeInTheDocument()
+    expect(screen.queryByText('等待同步邮件…')).not.toBeInTheDocument()
+  })
+
+  it('explains an empty local Trash without sync wording', () => {
+    renderEmpty('trash')
+    expect(screen.getByText('回收站是空的')).toBeInTheDocument()
+    expect(screen.getByText('删除的本地邮件会先放在这里，清空回收站后才会永久删除。')).toBeInTheDocument()
+    expect(screen.queryByText(/同步/)).not.toBeInTheDocument()
+  })
+})

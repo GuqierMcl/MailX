@@ -185,7 +185,7 @@ Settings → Integrations → AI connects MailX to AI model providers. Translati
 2. Pick a provider from the list, or choose Custom and enter the address and API type yourself (OpenAI-compatible or Anthropic-compatible).
 3. Enter your API key and choose "Connect". MailX asks the provider for its list of models. If the provider does not offer a list, you can still choose a preset or type a model ID. If the request fails for another reason, you see why, and "Save anyway" keeps the connection without verifying it.
 
-The key is kept on this device and is never shown again. MailX shows which host the key is sent to. Local services such as Ollama and LM Studio run on this computer and need no key.
+The key is kept on this device and is never shown again. MailX shows which host the key is sent to. Local services such as Ollama, LM Studio, and Magpie run on this computer and need no key. xAI uses an official developer API key; X or Grok subscription tokens cannot be used for this connection. Magpie runs locally but may forward model requests to the upstream services you configure, so those requests may leave your computer.
 
 ### Default model and Test
 

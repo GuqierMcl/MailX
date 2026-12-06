@@ -17,7 +17,7 @@ const other = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displ
 const rows = [account, other]
 const folder = (accountId: string): Folder => ({
   id: `${accountId}-inbox`, accountId, parentId: null, name: 'INBOX', role: 'inbox', selectable: true,
-  countsKnown: true, unreadCount: 0, totalCount: 1, archivedCount: 0, archivedUnreadCount: 0,
+  countsKnown: true, unreadCount: 0, totalCount: 1, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
 })
 function email(accountId: string): EmailSummary {
   return {

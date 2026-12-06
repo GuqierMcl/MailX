@@ -38,7 +38,7 @@ AiModelRef {
 
 - 删除连接时同时删除它的密钥；默认模型或翻译模型指向它时分别清空。读取设置时，指向不存在连接的默认模型或翻译模型同样清空。
 - AI 服务（`AiService`）由设置、`SecretStore` 和数据目录构建，**不依赖邮件库**，邮件库打开失败时仍可使用。
-- 密钥存 `SecretStore`：`mailx/ai/<connectionId>/api-key`；AI 代理密码：`mailx/ai/proxy-password`。没有任何接口返回密钥，只返回是否已设置。密钥必须是可打印 ASCII（它要放进 HTTP 头），最长 4096 字节；密钥可以为空（本机的 Ollama、LM Studio 不需要）。
+- 密钥存 `SecretStore`：`mailx/ai/<connectionId>/api-key`；AI 代理密码：`mailx/ai/proxy-password`。没有任何接口返回密钥，只返回是否已设置。密钥必须是可打印 ASCII（它要放进 HTTP 头），最长 4096 字节；密钥可以为空（本机的 Ollama、LM Studio、Magpie 不需要）。
 - macOS 上所有密钥都在同一个钥匙串条目里（[凭据保险库](secret-vault.md)），增加连接不会增加授权弹窗。
 
 ## 3. 接口地址与网络
@@ -81,6 +81,7 @@ AiModelRef {
 | `anthropic` | Anthropic | `anthropic` | `https://api.anthropic.com/v1` |
 | `deepseek` | DeepSeek | `openaiCompatible` | `https://api.deepseek.com` |
 | `openrouter` | OpenRouter | `openaiCompatible` | `https://openrouter.ai/api/v1` |
+| `xai` | xAI | `openaiCompatible` | `https://api.x.ai/v1` |
 | `zhipuai` | Zhipu AI | `openaiCompatible` | `https://open.bigmodel.cn/api/paas/v4` |
 | `alibaba-cn` | Alibaba (China) | `openaiCompatible` | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | `moonshotai-cn` | Moonshot AI (China) | `openaiCompatible` | `https://api.moonshot.cn/v1` |
@@ -89,8 +90,9 @@ AiModelRef {
 | `minimax-cn` | MiniMax (China) | `anthropic` | `https://api.minimax.cn/anthropic/v1` |
 | `ollama` | Ollama（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:11434/v1` |
 | `lmstudio` | LM Studio（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:1234/v1` |
+| `magpie` | Magpie（本机，无需密钥） | `openaiCompatible` | `http://127.0.0.1:3425/v1` |
 
-  这张表只内置服务商配置，不内置模型列表。Ollama 通过它的 OpenAI 兼容接口接入，没有单独的原生协议适配。
+  这张表只内置服务商配置，不内置模型列表。Ollama、LM Studio 和 Magpie 通过 OpenAI 兼容接口接入，没有单独的原生协议适配。xAI 预设只对应官方开发者 API，不包含 X Subscription / Grok Build 订阅令牌。
 - **models.dev**：按需获取 `https://models.dev/api.json`（打开 AI 设置时，缓存超过 24 小时才在后台刷新；带 ETag）。只保留可用的服务商并裁剪字段后缓存到本机：
   - `npm` 为 `@ai-sdk/openai-compatible`、`@ai-sdk/openai` 的归为 `openaiCompatible`，`@ai-sdk/anthropic` 的归为 `anthropic`；其余协议不显示；非内置的 `@ai-sdk/openai` 服务商没有给出地址的丢弃；
   - 地址含模板变量（`${…}`）、需要多项凭证（`env` 多于一项）或缺少地址且不是内置服务商的不显示；

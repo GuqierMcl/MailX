@@ -164,7 +164,7 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
       </div>
       {/* Accounts scroll on their own, so compose and the footer stay put. */}
       <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
-        {accounts.map((account) => {
+        {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const tree = buildFolderTree(folders.filter((folder) => folder.accountId === account.id))
           const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
           const failure = Boolean(visibleSyncFailure(syncStates[account.id]))

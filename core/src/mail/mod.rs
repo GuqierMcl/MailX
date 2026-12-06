@@ -9,6 +9,7 @@ pub mod action_items;
 pub mod calendar;
 pub(crate) mod compatibility;
 pub mod filename;
+pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
 pub mod verification_code;
@@ -33,6 +34,8 @@ pub struct Folder {
     pub parent_id: Option<String>,
     pub name: String,
     pub role: FolderRole,
+    /// `remote` for server folders; `local` for the local container.
+    pub origin: FolderOrigin,
     /// `false` for IMAP `\Noselect` containers that only group child folders.
     pub selectable: bool,
     /// Whether a successful STATUS has supplied these counts. Unknown is not zero.
@@ -48,6 +51,42 @@ pub struct Folder {
     /// Locally archived unread messages of this inbox (0 for other folders).
     #[ts(type = "number")]
     pub archived_unread_count: u32,
+}
+
+/// What saving copies of messages into a local folder produced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFolderSave {
+    /// The new messages in the local folder, in input order.
+    pub copied_ids: Vec<String>,
+    /// The scheduled deletion of the originals, when the user asked for it.
+    pub deletion: Option<EmailDeletion>,
+}
+
+/// What an `.eml` / mbox import did. The batch can be undone as a whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalImportReport {
+    pub batch_id: String,
+    pub folder_id: String,
+    #[ts(type = "number")]
+    pub imported: u32,
+    #[ts(type = "number")]
+    pub duplicates: u32,
+    #[ts(type = "number")]
+    pub failed: u32,
+}
+
+/// What deleting a local folder left behind: its mail is recoverable from the
+/// container's Trash until the user empties it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFolderDeletion {
+    pub folder_id: String,
+    /// Present messages moved into Trash (their ids and bodies are unchanged).
+    #[ts(type = "number")]
+    pub moved_messages: u32,
+    pub trash_folder_id: String,
 }
 
 /// A deletion MailX has accepted but not yet carried out on the server. The
@@ -192,13 +231,21 @@ pub enum OfflineState {
 }
 
 /// Origin of a folder (`folders.origin`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum FolderOrigin {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderOrigin {
     Remote,
     Local,
 }
 
 impl FolderOrigin {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Remote => "remote",
+            Self::Local => "local",
+        }
+    }
+
     pub(crate) fn from_db_str(value: &str) -> Option<Self> {
         match value {
             "remote" => Some(Self::Remote),

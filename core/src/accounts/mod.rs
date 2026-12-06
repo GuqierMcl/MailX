@@ -91,6 +91,11 @@ impl AccountService {
         Ok(service)
     }
 
+    /// Ensures the on-demand local container exists and returns its account id.
+    pub fn ensure_local_account(&mut self) -> Result<String, AppError> {
+        self.storage.ensure_local_account()
+    }
+
     pub(crate) fn set_diagnostics(&mut self, sink: Option<crate::diagnostics::DiagnosticSink>) {
         self.diagnostics = sink.clone();
         self.storage.set_diagnostics(sink);
@@ -193,6 +198,7 @@ impl AccountService {
                     }
                 }
             }
+            AccountAuthenticationSummary::Local => {}
         }
         if let RouteConfig::Custom {
             authentication: Some(auth),
@@ -423,6 +429,9 @@ impl AccountService {
             MailConnection::Ews { ews, .. } => {
                 let endpoint = TrustEndpoint::ews(ews)?;
                 (endpoint.clone(), endpoint)
+            }
+            MailConnection::Local { .. } => {
+                return Err(AppError::new(ErrorCode::Unsupported));
             }
         };
         let old_imap = old.and_then(|s| s.profile(&s.account.authentication.receive().id));
@@ -765,6 +774,7 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => {
             a.url == b.url && a.username == b.username
         }
+        (MailConnection::Local { .. }, MailConnection::Local { .. }) => true,
         _ => false,
     }
 }
