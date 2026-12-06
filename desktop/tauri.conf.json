@@ -45,14 +45,21 @@
     },
     "windows": {
       "nsis": {
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "languages": ["English", "SimpChinese"]
       }
     },
     "externalBin": [
       "binaries/mailx-mcp"
     ],
+    "publisher": "MailX",
+    "homepage": "https://mailxapp.com",
+    "copyright": "Copyright © MailX Contributors",
+    "license": "Apache-2.0",
     "category": "Productivity",
-    "shortDescription": "本地优先的 AI 原生邮件工作台",
+    "shortDescription": "The local-first, AI-native email client",
+    "longDescription": "The local-first, AI-native email client—lightweight, fast, and built to unite all your inboxes effortlessly.",
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",

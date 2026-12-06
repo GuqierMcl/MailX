@@ -2,9 +2,11 @@
 name = "mailx-mcp-server"
 description = "Local MCP server for MailX: IPC endpoint, token handshake and tool adapter"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 
