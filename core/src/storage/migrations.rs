@@ -390,6 +390,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["message_snoozes"],
         sql: include_str!("migrations/0058_message_snoozes.sql"),
     },
+    Migration {
+        version: 59,
+        description: "POP3 connections and UIDL state",
+        required_tables: &["pop3_connections", "pop3_uidl_state"],
+        sql: include_str!("migrations/0059_pop3.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -979,7 +985,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 58);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 59);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1895,7 +1901,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            58
+            59
         );
     }
 
@@ -2113,6 +2119,208 @@ mod tests {
             .unwrap();
         assert!(sql.contains("search_docs"));
         assert!(sql.contains("has_body = 1"));
+    }
+
+    #[test]
+    fn pop3_migration_creates_both_tables_and_reapplies_cleanly() {
+        let (_directory, mut db) = open_db();
+        // Upgrade from the last schema that predates POP3, then start again on
+        // the same file: the second run must see both tables and do nothing.
+        apply(&mut db, &manifest_up_to(58)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 59);
+        for table in ["pop3_connections", "pop3_uidl_state"] {
+            assert!(
+                db.query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get::<_, u32>(0),
+                )
+                .is_ok(),
+                "{table} is missing"
+            );
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+        let pending: Option<String> = db
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'pop3_uidl_pending_delete'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(pending.unwrap().contains("server_delete_after IS NOT NULL"));
+    }
+
+    #[test]
+    fn pop3_connection_check_rejects_unsafe_rows() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,
+                sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,
+                mail_backend,protocol_kind)
+             VALUES ('a',1,'A','#ffffff','A',0,'days30','a@example.com',NULL,'source','2026-01-01','2026-01-01','imapSmtp','pop3')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO auth_profiles(account_id,id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
+             VALUES ('a','p','password',1,1,'ref','[]')",
+            [],
+        )
+        .unwrap();
+        let insert = |columns: &str, values: &str| {
+            let sql = format!(
+                "INSERT INTO pop3_connections(account_id,host,port,tls,username,auth_profile_id{columns}) VALUES ('a','h',110,'none','u','p'{values})"
+            );
+            db.execute(&sql, [])
+        };
+        // Plain defaults are fine.
+        insert("", "").unwrap();
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+
+        // `supports_uidl = 0` alone is legal: it is exactly the state a probe
+        // leaves behind before any policy is chosen.
+        insert(",supports_uidl", ",0").unwrap();
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        // A server without UIDL may still be told to delete, because the
+        // account and its mail belong to the user; the settings screen warns
+        // about the fingerprint identity's limits instead of refusing.
+        assert!(
+            insert(
+                ",supports_uidl,delete_on_server_when_deleted_locally",
+                ",0,1"
+            )
+            .is_ok()
+        );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy",
+                ",0,'deleteAfterFetch'"
+            )
+            .is_ok()
+        );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy,leave_on_server_days",
+                ",0,'deleteAfterDays',14"
+            )
+            .is_ok()
+        );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        // `deleteAfterDays` needs a day count in range; other policies forbid one.
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy",
+                ",1,'deleteAfterDays'"
+            )
+            .is_err()
+        );
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy,leave_on_server_days",
+                ",1,'deleteAfterDays',0"
+            )
+            .is_err()
+        );
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy,leave_on_server_days",
+                ",1,'deleteAfterDays',30"
+            )
+            .is_ok()
+        );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        assert!(insert(",supports_uidl,leave_on_server_days", ",1,7").is_err());
+        // A pinned certificate requires TLS and lowercase hex. `tls` is in the
+        // base column list, so these use the full statement.
+        let pinned = |tls: &str, pin: &str| {
+            db.execute(
+                &format!(
+                    "INSERT INTO pop3_connections(account_id,host,port,tls,username,
+                        auth_profile_id,trusted_certificate)
+                     VALUES ('a','h',110,'{tls}','u','p','{pin}')"
+                ),
+                [],
+            )
+        };
+        let pin = "a".repeat(64);
+        assert!(pinned("none", &pin).is_err());
+        assert!(pinned("implicit", &pin).is_ok());
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        assert!(pinned("implicit", &"A".repeat(64)).is_err());
+        assert!(pinned("implicit", "abc").is_err());
+        // An unknown TLS mode or port is rejected by the column CHECKs too.
+        let endpoint = |port: i64, tls: &str| {
+            db.execute(
+                &format!(
+                    "INSERT INTO pop3_connections(account_id,host,port,tls,username,auth_profile_id)
+                     VALUES ('a','h',{port},'{tls}','u','p')"
+                ),
+                [],
+            )
+        };
+        assert!(endpoint(0, "implicit").is_err());
+        assert!(endpoint(65536, "implicit").is_err());
+        assert!(endpoint(110, "ssl").is_err());
+        assert!(endpoint(110, "implicit").is_ok());
+    }
+
+    #[test]
+    fn deleting_a_pop3_account_cascades_both_tables() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, MIGRATIONS).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,
+                sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,
+                mail_backend,protocol_kind)
+             VALUES ('a',1,'A','#ffffff','A',0,'days30','a@example.com',NULL,'source','2026-01-01','2026-01-01','imapSmtp','pop3')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO auth_profiles(account_id,id,kind,config_version,generation,secret_ref,trusted_endpoints_json)
+             VALUES ('a','p','password',1,1,'ref','[]')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO pop3_connections(account_id,host,port,tls,username,auth_profile_id)
+             VALUES ('a','h',110,'none','u','p')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO pop3_uidl_state(id,account_id,mailbox_source_id,uidl,uidl_kind,state,
+                first_seen_at,last_seen_at)
+             VALUES ('u','a','source','uidl-1','uidl','seen','t','t')",
+            [],
+        )
+        .unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
+        // `auth_profiles` predates cascade deletion and is pruned explicitly by
+        // the account removal path. The two POP3 tables rely on the cascade as
+        // their backstop, so both deletions run in one transaction with the
+        // deferred check the removal path also uses.
+        db.execute_batch(
+            "BEGIN;
+             PRAGMA defer_foreign_keys = ON;
+             DELETE FROM auth_profiles WHERE account_id = 'a';
+             DELETE FROM accounts WHERE id = 'a';
+             COMMIT;",
+        )
+        .unwrap();
+        for table in ["pop3_connections", "pop3_uidl_state"] {
+            let rows: u32 = db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{table} kept a row after the account went");
+        }
     }
 
     #[test]

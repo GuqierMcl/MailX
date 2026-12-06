@@ -41,6 +41,19 @@ impl TrustEndpoint {
             path: Some(url.path().to_owned()),
         })
     }
+
+    /// A POP3 endpoint is a separate credential recipient from the account's
+    /// optional SMTP server, even when host and username happen to match.
+    pub fn pop3(config: &Pop3Connection) -> Self {
+        Self {
+            protocol: "pop3".into(),
+            host: config.host.clone(),
+            port: config.port,
+            tls: Some(config.tls),
+            username: config.username.clone(),
+            path: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +71,16 @@ impl AuthRecord {
             id: self.id.clone(),
             generation: self.generation,
             password_configured: true,
+            trust: self.trust(endpoint),
+        }
+    }
+    /// The same facts in the per-protocol shape the OAuth and POP3 summaries
+    /// use, so one account may describe different protocol credentials.
+    pub fn protocol_summary(&self, endpoint: &TrustEndpoint) -> ProtocolAuthenticationSummary {
+        ProtocolAuthenticationSummary {
+            id: self.id.clone(),
+            generation: self.generation,
+            credential_configured: true,
             trust: self.trust(endpoint),
         }
     }

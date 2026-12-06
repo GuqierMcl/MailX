@@ -30,6 +30,7 @@ import { ConnectionVerificationActions, VerificationHelp, VerificationNotice, Ve
 import { useConnectionVerification, verificationFailed, verificationReport } from './use-connection-verification'
 import { trustSavedCertificate } from './connection-trust'
 import { ConnectionDetails } from './connection-details'
+import { Pop3PolicyFields } from './pop3-policy'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
 import { ProfileFields } from './profile-fields'
@@ -328,6 +329,15 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           replace(saved)
           onSaved()
         } : undefined} />
+      {'pop3' in account && (
+        <SettingsGroup title={t('accounts:pop3LeaveOnServer')}>
+          <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
+            onSaved={(saved) => {
+              replace(saved)
+              onSaved()
+            }} />
+        </SettingsGroup>
+      )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>
         <div className="settings-group-body">

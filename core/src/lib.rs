@@ -23,6 +23,7 @@ mod imap;
 pub mod localization;
 pub mod mail;
 mod net;
+mod pop3;
 mod providers;
 pub mod secrets;
 mod send;

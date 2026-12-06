@@ -445,7 +445,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       ? authentication.credential.trust === 'trusted' && authentication.credential.passwordConfigured
       : authentication.kind === 'local'
         ? false
-        : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
+        : authentication.kind === 'pop3'
+          // A receive-only POP3 account has no outgoing server at all.
+          ? authentication.smtp?.trust === 'trusted' && authentication.smtp.credentialConfigured
+          : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
     if (!usable) {
       setError({ key: identity?.smtp ? 'composer:validation.aliasCredentials' : 'composer:validation.credentials' })
       return null

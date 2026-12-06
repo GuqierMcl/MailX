@@ -185,9 +185,15 @@ pub struct MessagesMoved {
 pub(super) struct WorkerToken {
     pub(super) account_id: String,
     pub(super) source: String,
-    pub(super) is_ews: bool,
+    pub(super) backend: crate::accounts::backend::MailBackend,
     revision: u32,
     generation: u32,
+}
+
+impl WorkerToken {
+    pub(super) fn is_ews(&self) -> bool {
+        self.backend == crate::accounts::backend::MailBackend::Ews
+    }
 }
 
 pub(super) struct Shared {
@@ -856,6 +862,12 @@ impl SyncManager {
         let Ok(capabilities) = service.account_capabilities(account_id) else {
             return;
         };
+        // POP3 has its own serial worker and must never enter the IMAP round,
+        // the write-back loop or the IDLE watcher: one account may hold only
+        // one POP3 connection at a time. It gets no sync state here either.
+        if account.backend == crate::accounts::backend::MailBackend::Pop3 {
+            return;
+        }
         let syncs_with_server = capabilities.supports_sync;
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
@@ -886,7 +898,7 @@ impl SyncManager {
             WorkerToken {
                 account_id: account_id.to_owned(),
                 source: account.mailbox_source_id,
-                is_ews: account.is_ews,
+                backend: account.backend,
                 revision: account.revision,
                 generation,
             }
@@ -902,7 +914,7 @@ impl SyncManager {
         if let Ok(mut wakers) = self.wakers.lock() {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
-        let is_ews = token.is_ews;
+        let is_ews = token.is_ews();
         let writer_token = token.clone();
         let watcher_token = token.clone();
         let watcher_wake = wake.clone();
@@ -973,6 +985,16 @@ impl SyncManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         retired.insert(account_id.to_owned());
+        self.stop_workers(account_id);
+    }
+
+    /// Stops an account's workers without retiring the id, for an account that
+    /// changed to a backend `SyncManager` does not serve.
+    pub(crate) fn stop(&self, account_id: &str) {
+        self.stop_workers(account_id);
+    }
+
+    fn stop_workers(&self, account_id: &str) {
         if let Some(worker) = self
             .workers
             .lock()
@@ -1014,6 +1036,22 @@ impl SyncManager {
             .lock()
             .map(|states| states.values().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Whether the account still owns any sync, write-back or IDLE task.
+    #[cfg(test)]
+    pub(crate) fn has_worker(&self, account_id: &str) -> bool {
+        self.workers
+            .lock()
+            .is_ok_and(|workers| workers.contains_key(account_id))
+            || self
+                .writers
+                .lock()
+                .is_ok_and(|writers| writers.contains_key(account_id))
+            || self
+                .watchers
+                .lock()
+                .is_ok_and(|watchers| watchers.contains_key(account_id))
     }
 }
 
@@ -1390,7 +1428,7 @@ async fn sync_once(
     reconcile: Reconcile,
     diagnostics: Option<&RoundDiagnostics>,
 ) -> Outcome {
-    if token.is_ews {
+    if token.is_ews() {
         return super::ews::sync_once(shared, token).await;
     }
     let id = token.account_id.clone();
@@ -1840,7 +1878,7 @@ mod tests {
         let old = WorkerToken {
             account_id: account.id.clone(),
             source: account.mailbox_source_id.clone(),
-            is_ews: false,
+            backend: crate::accounts::backend::MailBackend::ImapSmtp,
             revision: account.revision,
             generation: state.generation,
         };
@@ -1961,7 +1999,7 @@ mod tests {
         let token = WorkerToken {
             account_id: account.id.clone(),
             source: account.mailbox_source_id.clone(),
-            is_ews: false,
+            backend: crate::accounts::backend::MailBackend::ImapSmtp,
             revision: account.revision,
             generation: state.generation,
         };

@@ -234,7 +234,10 @@ describe('accounts dialog', () => {
         certificate: { problem: 'untrustedIssuer', subject: 'CN=smtp.example.com', issuer: 'CN=smtp.example.com', names: ['smtp.example.com'], notBefore: '', notAfter: '', selfSigned: true, sha256 },
       },
     }))
-    client.updateConnection.mockImplementation(async ({ connection }) => ({ ...account, revision: account.revision + 1, smtp: 'smtp' in connection ? connection.smtp : account.smtp }))
+    client.updateConnection.mockImplementation(async ({ connection }) => {
+      if (!('imap' in connection)) throw new Error('the saved fixture is IMAP/SMTP')
+      return { ...account, revision: account.revision + 1, imap: connection.imap, smtp: connection.smtp }
+    })
     const { dialog } = renderDialog([account], {}, client)
     await userEvent.click(await within(dialog).findByRole('button', { name: '验证收发连接' }))
     await userEvent.click(await within(dialog).findByRole('button', { name: '查看证书' }))
@@ -243,7 +246,7 @@ describe('accounts dialog', () => {
     await userEvent.click(within(certificate).getByRole('button', { name: '信任此证书' }))
     await waitFor(() => expect(client.updateConnection).toHaveBeenCalledTimes(1))
     const { connection } = client.updateConnection.mock.calls[0][0]
-    expect('smtp' in connection && connection.smtp.trustedCertificate).toBe(sha256)
+    expect('imap' in connection && connection.smtp?.trustedCertificate).toBe(sha256)
     expect('imap' in connection && connection.imap.trustedCertificate).toBeUndefined()
     expect(connection.authentication).toEqual({ kind: 'password', mode: 'shared', password: { action: 'keep' } })
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())

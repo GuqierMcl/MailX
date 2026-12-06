@@ -70,6 +70,17 @@ impl AccountService {
         self.storage.execute_local_deletions(account_id, now)
     }
 
+    /// Records CAPA for a POP3 account. UIDL support is durable: the worker
+    /// must not re-probe it every round to decide whether deleting is legal.
+    pub(crate) fn record_pop3_capabilities(
+        &self,
+        account_id: &str,
+        capabilities: crate::storage::pop3::Pop3ServerCapabilities,
+    ) -> Result<(), AppError> {
+        self.storage
+            .record_pop3_capabilities(account_id, capabilities)
+    }
+
     pub(crate) fn next_deletion_due(
         &self,
         account_id: &str,

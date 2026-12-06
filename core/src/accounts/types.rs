@@ -64,6 +64,104 @@ pub enum EwsBackend {
     Ews,
 }
 
+/// What a POP3 account leaves on the server after its mail has been fetched.
+///
+/// A server that cannot report stable UIDLs (`UIDL`) makes deleting unsafe to
+/// confirm: session message numbers move as soon as anything is removed. MailX
+/// still lets the user choose a deleting policy there, because the server is
+/// theirs, but the settings screen warns about the consequences first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LeaveOnServerPolicy {
+    /// The default. The server keeps every message; deleting locally never
+    /// deletes it there.
+    #[default]
+    KeepForever,
+    /// Delete each message from the server once it has been stored locally.
+    DeleteAfterFetch,
+    /// Delete it once it has been on the server for `leave_on_server_days`.
+    DeleteAfterDays,
+}
+
+impl LeaveOnServerPolicy {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::KeepForever => "keepForever",
+            Self::DeleteAfterFetch => "deleteAfterFetch",
+            Self::DeleteAfterDays => "deleteAfterDays",
+        }
+    }
+
+    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "keepForever" => Some(Self::KeepForever),
+            "deleteAfterFetch" => Some(Self::DeleteAfterFetch),
+            "deleteAfterDays" => Some(Self::DeleteAfterDays),
+            _ => None,
+        }
+    }
+
+    /// Whether this policy ever asks the server to delete a message.
+    pub const fn deletes_on_server(self) -> bool {
+        !matches!(self, Self::KeepForever)
+    }
+}
+
+/// A POP3 receive endpoint. The optional outgoing server is a separate
+/// `ConnectionConfig` on [`MailConnection::Pop3`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Pop3Connection {
+    pub host: String,
+    pub port: u16,
+    pub tls: TlsMode,
+    pub username: String,
+    /// SHA-256 (64 lower-case hex characters) of a server certificate the
+    /// user chose to trust although the system refuses it. Only that exact
+    /// certificate is accepted; absent means system verification only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub trusted_certificate: Option<String>,
+    /// What happens to the server's copy after a message is stored locally.
+    #[serde(default)]
+    pub leave_on_server: LeaveOnServerPolicy,
+    /// Days the server keeps a message under [`LeaveOnServerPolicy::DeleteAfterDays`].
+    /// Required by that policy and absent for every other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub leave_on_server_days: Option<u16>,
+    /// Delete the server's copy when the user deletes the local one.
+    #[serde(default)]
+    pub delete_on_server_when_deleted_locally: bool,
+    /// What the last CAPA probe said about `UIDL`. A probe result, not a
+    /// setting: written by the sync round and ignored on input. Absent means
+    /// not probed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_uidl: Option<bool>,
+    /// What the last CAPA probe said about `TOP`. Same rules as `supports_uidl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_top: Option<bool>,
+}
+
+impl Pop3Connection {
+    pub(crate) fn certificate_pin(&self) -> Option<crate::net::CertificatePin> {
+        if self.tls == TlsMode::Plaintext {
+            return None;
+        }
+        self.trusted_certificate
+            .as_deref()
+            .and_then(crate::net::CertificatePin::parse)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum Pop3Backend {
+    #[serde(rename = "pop3")]
+    Pop3,
+}
+
 /// The local container has no server, credentials or proxy of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum LocalBackend {
@@ -83,6 +181,15 @@ pub enum MailConnection {
     Local {
         backend: LocalBackend,
     },
+    Pop3 {
+        backend: Pop3Backend,
+        pop3: Pop3Connection,
+        /// POP3 accounts may send through an optional SMTP server. Without one
+        /// the account is receive-only and the outbox never starts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        smtp: Option<ConnectionConfig>,
+    },
     ImapSmtp {
         imap: ConnectionConfig,
         smtp: ConnectionConfig,
@@ -97,29 +204,42 @@ impl MailConnection {
     }
 
     pub fn smtp(&self) -> Result<&ConnectionConfig, crate::AppError> {
-        self.imap_smtp()
-            .map(|(_, smtp)| smtp)
-            .ok_or_else(|| crate::AppError::new(crate::ErrorCode::Unsupported))
+        match self {
+            Self::ImapSmtp { smtp, .. } => Ok(smtp),
+            Self::Pop3 { smtp, .. } => smtp
+                .as_ref()
+                .ok_or_else(|| crate::AppError::new(crate::ErrorCode::Unsupported)),
+            Self::Ews { .. } | Self::Local { .. } => {
+                Err(crate::AppError::new(crate::ErrorCode::Unsupported))
+            }
+        }
     }
 
     pub fn imap_smtp_mut(&mut self) -> Option<(&mut ConnectionConfig, &mut ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } | Self::Local { .. } => None,
+            Self::Ews { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
         }
     }
 
     pub fn imap_smtp(&self) -> Option<(&ConnectionConfig, &ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } | Self::Local { .. } => None,
+            Self::Ews { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
         }
     }
 
     pub fn ews(&self) -> Option<&EwsConnectionConfig> {
         match self {
             Self::Ews { ews, .. } => Some(ews),
-            Self::ImapSmtp { .. } | Self::Local { .. } => None,
+            Self::ImapSmtp { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
+        }
+    }
+
+    pub fn pop3(&self) -> Option<&Pop3Connection> {
+        match self {
+            Self::Pop3 { pop3, .. } => Some(pop3),
+            Self::Ews { .. } | Self::Local { .. } | Self::ImapSmtp { .. } => None,
         }
     }
 
@@ -131,6 +251,7 @@ impl MailConnection {
         match self {
             Self::Ews { .. } => MailBackend::Ews,
             Self::Local { .. } => MailBackend::Local,
+            Self::Pop3 { .. } => MailBackend::Pop3,
             Self::ImapSmtp { .. } => MailBackend::ImapSmtp,
         }
     }
@@ -171,6 +292,14 @@ pub enum PasswordAuthenticationInput {
     Separate {
         imap_password: SecretUpdate,
         smtp_password: SecretUpdate,
+    },
+    /// POP3 credentials, plus the optional outgoing server's password. Both
+    /// are `none`-able at the connection level: no SMTP server means no
+    /// `smtp_password`.
+    Pop3 {
+        password: SecretUpdate,
+        #[serde(default)]
+        smtp_password: Option<SecretUpdate>,
     },
 }
 
@@ -427,6 +556,17 @@ pub struct EwsAuthenticationSummary {
     pub credential: AuthenticationSummary,
 }
 
+/// POP3 always authenticates with a password. The optional SMTP summary is
+/// present only when the account also sends through a server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Pop3AuthenticationSummary {
+    pub pop3: ProtocolAuthenticationSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub smtp: Option<ProtocolAuthenticationSummary>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProtocolAuthenticationSummary {
@@ -473,6 +613,8 @@ pub enum AccountAuthenticationSummary {
     OAuth2(OAuthAuthenticationSummary),
     #[serde(rename = "ewsNtlm")]
     EwsNtlm(EwsAuthenticationSummary),
+    #[serde(rename = "pop3")]
+    Pop3(Pop3AuthenticationSummary),
     #[serde(rename = "local")]
     Local,
 }
@@ -487,6 +629,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             OAuth2(OAuthAuthenticationSummary),
             #[serde(rename = "ewsNtlm")]
             EwsNtlm(EwsAuthenticationSummary),
+            Pop3(Pop3AuthenticationSummary),
             Local,
         }
         #[derive(Deserialize)]
@@ -501,6 +644,7 @@ impl<'de> Deserialize<'de> for AccountAuthenticationSummary {
             }
             Compatible::Tagged(Tagged::OAuth2(value)) => Ok(Self::OAuth2(value)),
             Compatible::Tagged(Tagged::EwsNtlm(value)) => Ok(Self::EwsNtlm(value)),
+            Compatible::Tagged(Tagged::Pop3(value)) => Ok(Self::Pop3(value)),
             Compatible::Tagged(Tagged::Local) => Ok(Self::Local),
         }
     }
@@ -513,7 +657,7 @@ impl AccountAuthenticationSummary {
     pub fn password(&self) -> Option<&PasswordAuthenticationSummary> {
         match self {
             Self::Password(value) => Some(value),
-            Self::OAuth2(_) | Self::EwsNtlm(_) | Self::Local => None,
+            Self::OAuth2(_) | Self::EwsNtlm(_) | Self::Pop3(_) | Self::Local => None,
         }
     }
     pub fn receive(&self) -> ProtocolAuthenticationSummary {
@@ -521,6 +665,7 @@ impl AccountAuthenticationSummary {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.imap),
             Self::OAuth2(value) => value.imap.clone(),
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
+            Self::Pop3(value) => value.pop3.clone(),
             Self::Local => ProtocolAuthenticationSummary::local(),
         }
     }
@@ -529,6 +674,10 @@ impl AccountAuthenticationSummary {
             Self::Password(value) => ProtocolAuthenticationSummary::from(&value.smtp),
             Self::OAuth2(value) => value.smtp.clone(),
             Self::EwsNtlm(value) => ProtocolAuthenticationSummary::from(&value.credential),
+            Self::Pop3(value) => value
+                .smtp
+                .clone()
+                .unwrap_or_else(ProtocolAuthenticationSummary::local),
             Self::Local => ProtocolAuthenticationSummary::local(),
         }
     }
@@ -622,6 +771,18 @@ pub struct Account {
     pub connection_status: ConnectionStatus,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl Account {
+    /// Whether this account has a sending server at all. POP3 accounts are
+    /// receive-only unless the user configured an SMTP server beside them.
+    pub fn can_send(&self) -> bool {
+        match &self.connection {
+            MailConnection::ImapSmtp { .. } | MailConnection::Ews { .. } => true,
+            MailConnection::Pop3 { smtp, .. } => smtp.is_some(),
+            MailConnection::Local { .. } => false,
+        }
+    }
 }
 
 #[cfg(test)]

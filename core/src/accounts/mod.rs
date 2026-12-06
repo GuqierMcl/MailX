@@ -29,6 +29,7 @@ pub(crate) use outbox::{Next, SendAdmission};
 mod body_fixture;
 pub(crate) mod messages;
 pub(crate) mod model;
+pub(crate) mod pop3;
 pub(crate) mod sync_plan;
 pub mod types;
 
@@ -89,6 +90,9 @@ impl AccountService {
             trusted_oauth_test_providers: std::collections::HashMap::new(),
         };
         service.recover()?;
+        // POP3 has no folder commands, so its container is repaired before any
+        // worker can look at the account.
+        service.storage.ensure_pop3_containers()?;
         Ok(service)
     }
 
@@ -200,6 +204,22 @@ impl AccountService {
                 }
             }
             AccountAuthenticationSummary::Local => {}
+            AccountAuthenticationSummary::Pop3(auth) => {
+                let profile = snapshot
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == auth.pop3.id)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                auth.pop3.credential_configured = self.secrets.get(&profile.secret_ref)?.is_some();
+                if let Some(smtp) = &mut auth.smtp {
+                    let profile = snapshot
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == smtp.id)
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                    smtp.credential_configured = self.secrets.get(&profile.secret_ref)?.is_some();
+                }
+            }
         }
         if let RouteConfig::Custom {
             authentication: Some(auth),
@@ -422,15 +442,16 @@ impl AccountService {
         if old.is_some_and(|old| old.account.connection.backend() != target_backend) {
             return Err(AppError::validation("backend"));
         }
-        let (imap_endpoint, smtp_endpoint) = match &config.connection {
+        let (receive_endpoint, smtp_endpoint) = match &config.connection {
             MailConnection::ImapSmtp { imap, smtp } => (
                 TrustEndpoint::mail("imap", imap),
-                TrustEndpoint::mail("smtp", smtp),
+                Some(TrustEndpoint::mail("smtp", smtp)),
             ),
-            MailConnection::Ews { ews, .. } => {
-                let endpoint = TrustEndpoint::ews(ews)?;
-                (endpoint.clone(), endpoint)
-            }
+            MailConnection::Ews { ews, .. } => (TrustEndpoint::ews(ews)?, None),
+            MailConnection::Pop3 { pop3, smtp, .. } => (
+                TrustEndpoint::pop3(pop3),
+                smtp.as_ref().map(|smtp| TrustEndpoint::mail("smtp", smtp)),
+            ),
             MailConnection::Local { .. } => {
                 return Err(AppError::new(ErrorCode::Unsupported));
             }
@@ -441,32 +462,56 @@ impl AccountService {
         let AuthenticationInput::Password { credentials } = config.authentication else {
             return Err(AppError::new(ErrorCode::Unsupported));
         };
-        let (profiles, mode, imap_summary, smtp_summary) = match credentials {
+        let (profiles, authentication) = match credentials {
             PasswordAuthenticationInput::Shared { password } => {
                 let endpoints = match target_backend {
-                    backend::MailBackend::Ews => vec![imap_endpoint.clone()],
-                    backend::MailBackend::ImapSmtp => {
-                        vec![imap_endpoint.clone(), smtp_endpoint.clone()]
-                    }
+                    backend::MailBackend::Ews => vec![receive_endpoint.clone()],
+                    backend::MailBackend::ImapSmtp => vec![
+                        receive_endpoint.clone(),
+                        smtp_endpoint
+                            .clone()
+                            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                    ],
                     backend::MailBackend::Pop3 | backend::MailBackend::Local => {
                         return Err(AppError::new(ErrorCode::Unsupported));
                     }
                 };
                 let profile =
                     self.build_profile(&id, old_imap, password, &endpoints, false, &mut writes)?;
-                let imap = profile.summary(&imap_endpoint);
-                let smtp = profile.summary(&smtp_endpoint);
-                (vec![profile], AuthenticationMode::Shared, imap, smtp)
+                let authentication = match target_backend {
+                    backend::MailBackend::Ews => {
+                        AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
+                            credential: profile.summary(&receive_endpoint),
+                        })
+                    }
+                    backend::MailBackend::ImapSmtp => {
+                        let smtp = smtp_endpoint
+                            .as_ref()
+                            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                        AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
+                            mode: AuthenticationMode::Shared,
+                            imap: profile.summary(&receive_endpoint),
+                            smtp: profile.summary(smtp),
+                        })
+                    }
+                    backend::MailBackend::Pop3 | backend::MailBackend::Local => {
+                        return Err(AppError::new(ErrorCode::Unsupported));
+                    }
+                };
+                (vec![profile], authentication)
             }
             PasswordAuthenticationInput::Separate {
                 imap_password,
                 smtp_password,
             } => {
+                let smtp_endpoint = smtp_endpoint
+                    .as_ref()
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
                 let imap = self.build_profile(
                     &id,
                     old_imap,
                     imap_password,
-                    std::slice::from_ref(&imap_endpoint),
+                    std::slice::from_ref(&receive_endpoint),
                     false,
                     &mut writes,
                 )?;
@@ -475,18 +520,55 @@ impl AccountService {
                     &id,
                     old_smtp,
                     smtp_password,
-                    std::slice::from_ref(&smtp_endpoint),
+                    std::slice::from_ref(smtp_endpoint),
                     copy,
                     &mut writes,
                 )?;
-                let imap_summary = imap.summary(&imap_endpoint);
-                let smtp_summary = smtp.summary(&smtp_endpoint);
-                (
-                    vec![imap, smtp],
-                    AuthenticationMode::Separate,
-                    imap_summary,
-                    smtp_summary,
-                )
+                let authentication =
+                    AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
+                        mode: AuthenticationMode::Separate,
+                        imap: imap.summary(&receive_endpoint),
+                        smtp: smtp.summary(smtp_endpoint),
+                    });
+                (vec![imap, smtp], authentication)
+            }
+            PasswordAuthenticationInput::Pop3 {
+                password,
+                smtp_password,
+            } => {
+                let pop3 = self.build_profile(
+                    &id,
+                    old_imap,
+                    password,
+                    std::slice::from_ref(&receive_endpoint),
+                    false,
+                    &mut writes,
+                )?;
+                let smtp = match (smtp_endpoint, smtp_password) {
+                    (Some(endpoint), Some(update)) => Some((
+                        self.build_profile(
+                            &id,
+                            old_smtp,
+                            update,
+                            std::slice::from_ref(&endpoint),
+                            false,
+                            &mut writes,
+                        )?,
+                        endpoint,
+                    )),
+                    (None, None) => None,
+                    _ => return Err(AppError::validation("authentication")),
+                };
+                let authentication =
+                    AccountAuthenticationSummary::Pop3(Pop3AuthenticationSummary {
+                        pop3: pop3.protocol_summary(&receive_endpoint),
+                        smtp: smtp
+                            .as_ref()
+                            .map(|(profile, endpoint)| profile.protocol_summary(endpoint)),
+                    });
+                let mut profiles = vec![pop3];
+                profiles.extend(smtp.map(|(profile, _)| profile));
+                (profiles, authentication)
             }
         };
         let (route, proxy_secret) = self.build_route(&id, config.route, old, &mut writes)?;
@@ -519,23 +601,7 @@ impl AccountService {
             email_address: config.email_address,
             provider_id: config.provider_id,
             mailbox_source_id: source,
-            authentication: match target_backend {
-                backend::MailBackend::Ews => {
-                    AccountAuthenticationSummary::EwsNtlm(EwsAuthenticationSummary {
-                        credential: imap_summary,
-                    })
-                }
-                backend::MailBackend::ImapSmtp => {
-                    AccountAuthenticationSummary::Password(PasswordAuthenticationSummary {
-                        mode,
-                        imap: imap_summary,
-                        smtp: smtp_summary,
-                    })
-                }
-                backend::MailBackend::Pop3 | backend::MailBackend::Local => {
-                    return Err(AppError::new(ErrorCode::Unsupported));
-                }
-            },
+            authentication,
             connection: config.connection,
             default_route_revision: if matches!(route, RouteConfig::Inherit) {
                 Some(1)
@@ -708,22 +774,34 @@ impl AccountService {
         let AuthenticationInput::Password { credentials } = &config.authentication else {
             return Ok(false);
         };
-        let imap = snapshot
+        let receive = snapshot
             .profile(&snapshot.account.authentication.receive().id)
-            .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
-        let smtp = snapshot
-            .profile(&snapshot.account.authentication.submit().id)
             .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
         match credentials {
             PasswordAuthenticationInput::Shared { password } => {
-                comparisons.push((&imap.secret_ref, password))
+                comparisons.push((&receive.secret_ref, password))
             }
             PasswordAuthenticationInput::Separate {
                 imap_password,
                 smtp_password,
             } => {
-                comparisons.push((&imap.secret_ref, imap_password));
+                let smtp = snapshot
+                    .profile(&snapshot.account.authentication.submit().id)
+                    .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+                comparisons.push((&receive.secret_ref, imap_password));
                 comparisons.push((&smtp.secret_ref, smtp_password));
+            }
+            PasswordAuthenticationInput::Pop3 {
+                password,
+                smtp_password,
+            } => {
+                comparisons.push((&receive.secret_ref, password));
+                if let Some(update) = smtp_password {
+                    let smtp = snapshot
+                        .profile(&snapshot.account.authentication.submit().id)
+                        .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+                    comparisons.push((&smtp.secret_ref, update));
+                }
             }
         }
         if let RouteInput::Custom {
@@ -774,6 +852,9 @@ fn same_mailbox_source(a: &MailConnection, b: &MailConnection) -> bool {
         }
         (MailConnection::Ews { ews: a, .. }, MailConnection::Ews { ews: b, .. }) => {
             a.url == b.url && a.username == b.username
+        }
+        (MailConnection::Pop3 { pop3: a, .. }, MailConnection::Pop3 { pop3: b, .. }) => {
+            a.host == b.host && a.port == b.port && a.username == b.username
         }
         (MailConnection::Local { .. }, MailConnection::Local { .. }) => true,
         _ => false,
@@ -950,6 +1031,47 @@ fn validate_mail_endpoint(
     Ok(())
 }
 
+fn validate_pop3_endpoint(
+    connection: &mut Pop3Connection,
+    default_username: &str,
+) -> Result<(), AppError> {
+    validate_host(&mut connection.host, "pop3.host")?;
+    if connection.port == 0 {
+        return Err(AppError::validation("pop3.port"));
+    }
+    if let Some(fingerprint) = &connection.trusted_certificate
+        && (connection.tls == TlsMode::Plaintext
+            || crate::net::CertificatePin::parse(fingerprint).is_none())
+    {
+        return Err(AppError::validation("pop3.trustedCertificate"));
+    }
+    connection.username = connection
+        .username
+        .trim_matches(|character: char| character.is_whitespace() || character == '\u{feff}')
+        .to_owned();
+    if connection.username.is_empty() {
+        connection.username = default_username.to_owned();
+    }
+    if !valid_text(&connection.username, 320) {
+        return Err(AppError::validation("pop3.username"));
+    }
+    // The two fields describe one policy: days only exist for the policy that
+    // measures them. The database enforces the same rule.
+    match connection.leave_on_server {
+        LeaveOnServerPolicy::DeleteAfterDays => match connection.leave_on_server_days {
+            Some(days) if (1..=3650).contains(&days) => {}
+            Some(_) => return Err(AppError::validation("pop3.leaveOnServerDays")),
+            None => return Err(AppError::validation("pop3.leaveOnServerDays")),
+        },
+        _ => {
+            if connection.leave_on_server_days.is_some() {
+                return Err(AppError::validation("pop3.leaveOnServerDays"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
     config.email_address = config.email_address.trim().to_owned();
     if !valid_text(&config.email_address, 320)
@@ -976,6 +1098,33 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
         for (name, connection) in [("imap", imap), ("smtp", smtp)] {
             validate_mail_endpoint(connection, name, &config.email_address)?;
         }
+    }
+    if let MailConnection::Pop3 { pop3, smtp, .. } = &mut config.connection {
+        validate_pop3_endpoint(pop3, &config.email_address)?;
+        if let Some(smtp) = smtp {
+            validate_mail_endpoint(smtp, "smtp", &config.email_address)?;
+        }
+        // POP3 authenticates with a password only; there is no OAuth path yet.
+        // The mode is its own shape: receive and, when present, send
+        // credentials are separate profiles, never the IMAP shared/separate
+        // shapes.
+        if !matches!(
+            config.authentication,
+            AuthenticationInput::Password {
+                credentials: PasswordAuthenticationInput::Pop3 { .. }
+            }
+        ) {
+            return Err(AppError::validation("authentication"));
+        }
+    }
+    // The reverse pairing: POP3 credentials on any other backend would build a
+    // profile the connection type cannot store or use.
+    if let AuthenticationInput::Password {
+        credentials: PasswordAuthenticationInput::Pop3 { .. },
+    } = &config.authentication
+        && !matches!(config.connection, MailConnection::Pop3 { .. })
+    {
+        return Err(AppError::validation("authentication"));
     }
     // Reviewed OAuth providers are always encrypted with publicly trusted
     // certificates; their bearer never goes in the clear or to a pinned server.
@@ -1043,6 +1192,14 @@ fn validate_connection(config: &mut ConnectionInput) -> Result<(), AppError> {
                 imap_password,
                 smtp_password,
             } => vec![imap_password, smtp_password],
+            PasswordAuthenticationInput::Pop3 {
+                password,
+                smtp_password,
+            } => {
+                let mut updates = vec![password];
+                updates.extend(smtp_password.as_ref());
+                updates
+            }
         } {
             if let SecretUpdate::Replace { value } = update {
                 validate_secret(value, "authentication")?;
@@ -1064,6 +1221,15 @@ fn validate_create_secrets(config: &ConnectionInput) -> Result<(), AppError> {
         } => {
             matches!(imap_password, SecretUpdate::Keep)
                 || matches!(smtp_password, SecretUpdate::Keep)
+        }
+        PasswordAuthenticationInput::Pop3 {
+            password,
+            smtp_password,
+        } => {
+            matches!(password, SecretUpdate::Keep)
+                || smtp_password
+                    .as_ref()
+                    .is_some_and(|update| matches!(update, SecretUpdate::Keep))
         }
     };
     if any_keep {
@@ -1096,6 +1262,9 @@ fn canonical_config(
         AuthenticationInput::Password {
             credentials: PasswordAuthenticationInput::Separate { .. },
         } => "separate",
+        AuthenticationInput::Password {
+            credentials: PasswordAuthenticationInput::Pop3 { .. },
+        } => "pop3",
         _ => return Err(AppError::new(ErrorCode::Unsupported)),
     };
     let route = match &config.route {

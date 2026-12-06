@@ -225,6 +225,20 @@ impl OutboxManager {
         workers.insert(account_id.to_owned(), Worker { task, send, copy });
     }
 
+    /// Stops the account's worker without retiring the id, for an account that
+    /// became receive-only: the same account may send again after a later
+    /// connection change.
+    pub(crate) fn stop(&self, account_id: &str) {
+        if let Some(worker) = self
+            .workers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id)
+        {
+            worker.task.abort();
+        }
+    }
+
     /// New item, cancel, retry now or account change: look at the queue again.
     pub(crate) fn wake(&self, account_id: &str) {
         self.start(account_id);
@@ -267,6 +281,16 @@ impl OutboxManager {
 impl Drop for OutboxManager {
     fn drop(&mut self) {
         let _ = self.shutdown();
+    }
+}
+
+#[cfg(test)]
+impl OutboxManager {
+    /// Whether the account has a send or copy task running.
+    pub(crate) fn has_worker(&self, account_id: &str) -> bool {
+        self.workers
+            .lock()
+            .is_ok_and(|workers| workers.contains_key(account_id))
     }
 }
 

@@ -62,7 +62,7 @@ export function initialDraft(account: Account | null, provider?: MailProvider): 
   return {
     emailAddress: account?.emailAddress ?? '',
     imap: account && 'imap' in account ? savedEndpointDraft(account.imap) : { host: '', tls: 'implicit', ...provider?.preset?.imap, port: String(provider?.preset?.imap.port ?? 993), username: '' },
-    smtp: account && 'smtp' in account ? savedEndpointDraft(account.smtp) : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
+    smtp: account && 'smtp' in account && account.smtp ? savedEndpointDraft(account.smtp) : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
     ...(!account && provider?.preset?.serversByDomain ? { endpointOverrides: {} } : {}),
     mode: password?.mode ?? 'shared',
     sharedPassword: secret(password?.imap.passwordConfigured),

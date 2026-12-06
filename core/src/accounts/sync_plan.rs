@@ -28,7 +28,19 @@ pub(crate) struct SyncPlan {
 pub(crate) struct SyncIdentity {
     pub mailbox_source_id: String,
     pub revision: u32,
-    pub is_ews: bool,
+    pub backend: super::backend::MailBackend,
+}
+
+impl SyncIdentity {
+    pub(crate) fn is_ews(&self) -> bool {
+        self.backend == super::backend::MailBackend::Ews
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Pop3Plan {
+    pub login: crate::pop3::Pop3Login,
+    pub route: NetRoute,
 }
 
 #[derive(Debug)]
@@ -82,8 +94,51 @@ impl AccountService {
         Ok(SyncIdentity {
             mailbox_source_id: account.mailbox_source_id,
             revision: account.revision,
-            is_ews: account.connection.backend() == super::backend::MailBackend::Ews,
+            backend: account.connection.backend(),
         })
+    }
+
+    /// The backend of a saved account, without resolving credentials.
+    pub(crate) fn account_backend(
+        &self,
+        account_id: &str,
+    ) -> Result<super::backend::MailBackend, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        Ok(self.storage.account_backend(account_id)?.backend)
+    }
+
+    /// Resolves credentials and route for the serial POP3 worker. The login
+    /// type keeps POP3 commands and IMAP commands apart at the type level.
+    pub(crate) fn pop3_plan(&self, account_id: &str) -> Result<Option<Pop3Plan>, PlanError> {
+        let snapshot = self.storage.load(account_id)?;
+        let account = &snapshot.account;
+        let Some(pop3) = account.connection.pop3() else {
+            return Ok(None);
+        };
+        let endpoint = TrustEndpoint::pop3(pop3);
+        let profile = snapshot
+            .profile(&account.authentication.receive().id)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if profile.trust(&endpoint) != CredentialTrust::Trusted {
+            return Err(PlanError::CredentialUntrusted);
+        }
+        let credential = self.protocol_credential(profile, account)?;
+        if !matches!(credential, ProtocolCredential::Password(_)) {
+            return Err(PlanError::CredentialMissing);
+        }
+        let mut route = self.image_route(account_id)?;
+        route.image_proxy_dns = false;
+        Ok(Some(Pop3Plan {
+            login: crate::pop3::Pop3Login {
+                host: pop3.host.clone(),
+                port: pop3.port,
+                tls: pop3.tls,
+                username: pop3.username.clone(),
+                credential,
+                trusted_certificate: pop3.certificate_pin(),
+            },
+            route,
+        }))
     }
 
     pub(crate) fn ews_plan(&self, account_id: &str) -> Result<Option<EwsPlan>, PlanError> {

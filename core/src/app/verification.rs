@@ -346,6 +346,20 @@ impl MailxCore {
                     );
                     Ok((unused.clone(), unused, Some(outcome)))
                 }
+                draft_connection::DraftConnectionPlan::Pop3 { route, pop3, smtp } => {
+                    // A receive-only account has no outgoing server to test.
+                    let (receive, submit) =
+                        tokio::join!(Box::pin(verify_pop3(&route, &pop3)), async {
+                            match &smtp {
+                                Some(smtp) => verify_smtp(&route, smtp).await,
+                                None => ProtocolVerification::failed(
+                                    ConnectionVerificationStage::Configuration,
+                                    ConnectionVerificationCode::Unsupported,
+                                ),
+                            }
+                        },);
+                    Ok::<_, AppError>((receive, submit, None))
+                }
             }
         }))
         .await;
@@ -402,7 +416,7 @@ impl MailxCore {
                 // open after it is released. Do not resolve another secret after
                 // an earlier blocking operation outlived cancellation/deadline.
                 check_active(&prepare_control, deadline)?;
-                if service.sync_identity(&account_id)?.is_ews {
+                if service.sync_identity(&account_id)?.is_ews() {
                     return Ok::<_, AppError>(SavedPlans::Ews(service.ews_plan(&account_id)));
                 }
                 let imap = service.sync_plan(&account_id);
@@ -613,6 +627,43 @@ fn ews_failure(error: EwsError) -> ProtocolVerification {
         EwsError::Timeout | EwsError::Net(NetError::Timeout) => (S::Connection, C::Timeout),
         EwsError::Net(_) => (S::Connection, C::Network),
         _ => (S::Mailbox, C::Protocol),
+    };
+    ProtocolVerification::failed(stage, code)
+}
+
+async fn verify_pop3(route: &NetRoute, login: &crate::pop3::Pop3Login) -> ProtocolVerification {
+    // Connecting runs the greeting, CAPA and login and returns; QUIT ends the
+    // session without asking the server to change anything.
+    match crate::pop3::connect(route, login).await {
+        Ok((session, _)) => {
+            // The session is over either way; a refused QUIT changes nothing
+            // about whether the login worked.
+            let _ = session.quit().await;
+            ProtocolVerification::verified()
+        }
+        Err(error) => pop3_failure(error),
+    }
+}
+
+fn pop3_failure(error: crate::pop3::Pop3Error) -> ProtocolVerification {
+    use crate::pop3::Pop3Error;
+    use ConnectionVerificationCode as C;
+    use ConnectionVerificationStage as S;
+    let (stage, code) = match error {
+        Pop3Error::Net(NetError::Certificate(details)) => {
+            return ProtocolVerification::untrusted_certificate(*details);
+        }
+        Pop3Error::Net(NetError::Proxy(_)) => (S::Connection, C::Proxy),
+        Pop3Error::Net(NetError::Tls(_)) => (S::Tls, C::Tls),
+        Pop3Error::Timeout | Pop3Error::Net(NetError::Timeout) => (S::Connection, C::Timeout),
+        Pop3Error::Authentication => (S::Authentication, C::Authentication),
+        Pop3Error::CredentialMissing => (S::Configuration, C::CredentialMissing),
+        Pop3Error::Net(NetError::Connect(_)) | Pop3Error::Io => (S::Connection, C::Network),
+        // A refused greeting or STLS is the server's answer, not a timeout;
+        // verification never fetches a message, so it cannot see `TooLarge`.
+        Pop3Error::Protocol | Pop3Error::Refused | Pop3Error::TooLarge => {
+            (S::Connection, C::Protocol)
+        }
     };
     ProtocolVerification::failed(stage, code)
 }

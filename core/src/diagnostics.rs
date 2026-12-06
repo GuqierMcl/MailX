@@ -14,6 +14,7 @@ pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
+    Pop3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

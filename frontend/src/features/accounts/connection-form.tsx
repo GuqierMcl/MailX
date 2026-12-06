@@ -302,9 +302,13 @@ export function ConnectionForm({
   const oauth = account?.authentication.kind === 'oauth2'
   const sameMode = password?.mode === draft.mode
   const oldProxyAuth = account?.route.kind === 'custom' ? account.route.authentication : null
-  const needsTrust = account && account.authentication.kind !== 'ewsNtlm' && account.authentication.kind !== 'local' && (account.authentication.imap.trust === 'needsConfirmation'
-    || account.authentication.smtp.trust === 'needsConfirmation'
-    || oldProxyAuth?.trust === 'needsConfirmation')
+  const needsTrust = account && (account.authentication.kind === 'pop3'
+    ? account.authentication.pop3.trust === 'needsConfirmation'
+      || account.authentication.smtp?.trust === 'needsConfirmation'
+      || oldProxyAuth?.trust === 'needsConfirmation'
+    : account.authentication.kind !== 'ewsNtlm' && account.authentication.kind !== 'local' && (account.authentication.imap.trust === 'needsConfirmation'
+      || account.authentication.smtp.trust === 'needsConfirmation'
+      || oldProxyAuth?.trust === 'needsConfirmation'))
 
   function resetTest() {
     testPending.current?.abort()

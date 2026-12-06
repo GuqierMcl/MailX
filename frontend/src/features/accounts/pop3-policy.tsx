@@ -1,0 +1,170 @@
+import { useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Field } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { toast } from '@/components/ui/toast'
+import { SettingsRow } from '@/features/settings/settings-layout'
+import type { Account, ConnectionConfig, ConnectionInput, LeaveOnServerPolicy, Pop3Connection, RouteConfig, RouteInput } from '@/generated/accounts'
+import { t } from '@/i18n'
+import { errorText } from '@/i18n/errors'
+import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+
+/** The route a saved account already uses, sent back unchanged so a policy save never moves its traffic. */
+function routeInput(route: RouteConfig): RouteInput {
+  if (route.kind !== 'custom') return { kind: route.kind }
+  return {
+    kind: 'custom',
+    proxyKind: route.proxyKind,
+    host: route.host,
+    port: route.port,
+    dns: route.dns,
+    imageProxyDns: route.imageProxyDns,
+    confirmImageProxyDns: false,
+    authentication: route.authentication
+      ? { username: route.authentication.username, password: { action: 'keep' } }
+      : null,
+  }
+}
+
+/**
+ * What a POP3 account leaves on the server. The choice is the user's, so a
+ * server without UIDL may still delete; when it does, the warning explains
+ * why that is a risk rather than hiding the option.
+ */
+export function Pop3PolicyFields({ client, account, disabled, onSaved }: {
+  client: MailxClient
+  account: Account
+  disabled: boolean
+  onSaved: (account: Account) => void
+}) {
+  if (!('pop3' in account)) return null
+  return (
+    <Pop3PolicyEditor
+      client={client}
+      account={account}
+      pop3={account.pop3}
+      smtp={'smtp' in account ? account.smtp : undefined}
+      disabled={disabled}
+      onSaved={onSaved}
+    />
+  )
+}
+
+function Pop3PolicyEditor({ client, account, pop3, smtp, disabled, onSaved }: {
+  client: MailxClient
+  account: Account
+  pop3: Pop3Connection
+  smtp: ConnectionConfig | undefined
+  disabled: boolean
+  onSaved: (account: Account) => void
+}) {
+  const [policy, setPolicy] = useState<LeaveOnServerPolicy>(pop3.leaveOnServer)
+  const [days, setDays] = useState(String(pop3.leaveOnServerDays ?? 30))
+  const [deleteLocally, setDeleteLocally] = useState(pop3.deleteOnServerWhenDeletedLocally)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<ClientFailure | null>(null)
+
+  const dayCount = Number(days)
+  const validDays = Number.isInteger(dayCount) && dayCount >= 1 && dayCount <= 3650
+  const dirty = policy !== pop3.leaveOnServer
+    || deleteLocally !== pop3.deleteOnServerWhenDeletedLocally
+    || (policy === 'deleteAfterDays' && dayCount !== (pop3.leaveOnServerDays ?? 30))
+  // A server that never reported UIDL support cannot name a message reliably
+  // between sessions; say so before the choice takes effect.
+  const fingerprint = pop3.supportsUidl === false
+  const deletes = policy !== 'keepForever' || deleteLocally
+
+  async function save() {
+    if (saving || !dirty || (policy === 'deleteAfterDays' && !validDays)) return
+    setSaving(true)
+    setError(null)
+    const endpoint = {
+      host: pop3.host,
+      port: pop3.port,
+      tls: pop3.tls,
+      username: pop3.username,
+      ...(pop3.trustedCertificate ? { trustedCertificate: pop3.trustedCertificate } : {}),
+    }
+    const connection: ConnectionInput = {
+      emailAddress: account.emailAddress,
+      providerId: account.providerId,
+      backend: 'pop3',
+      pop3: {
+        ...endpoint,
+        leaveOnServer: policy,
+        ...(policy === 'deleteAfterDays' ? { leaveOnServerDays: dayCount } : {}),
+        deleteOnServerWhenDeletedLocally: deleteLocally,
+      },
+      ...(smtp ? { smtp } : {}),
+      authentication: { kind: 'password', mode: 'pop3', password: { action: 'keep' }, smtpPassword: smtp ? { action: 'keep' } : null },
+      route: routeInput(account.route),
+    }
+    try {
+      const saved = await client.updateConnection({ accountId: account.id, expectedRevision: account.revision, connection })
+      onSaved(saved)
+      toast.success(t('accounts:pop3PolicySaved'))
+    } catch (cause) {
+      setError(clientFailure(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <SettingsRow
+        label={t('accounts:pop3LeaveOnServer')}
+        description={t('accounts:pop3LeaveOnServerHint')}
+        htmlFor="pop3.leaveOnServer"
+      >
+        <div className="flex gap-2">
+          <Select items={POLICY_LABELS(dayCount)} value={policy} onValueChange={(value) => value && setPolicy(value as LeaveOnServerPolicy)}>
+            <SelectTrigger id="pop3.leaveOnServer" className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="keepForever">{t('accounts:pop3KeepForever')}</SelectItem>
+              <SelectItem value="deleteAfterFetch">{t('accounts:pop3DeleteAfterFetch')}</SelectItem>
+              <SelectItem value="deleteAfterDays">{t('accounts:pop3DeleteInDays', { days: dayCount })}</SelectItem>
+            </SelectContent>
+          </Select>
+          {policy === 'deleteAfterDays' && (
+            <Input
+              aria-label={t('accounts:pop3LeaveOnServerDays')}
+              inputMode="numeric"
+              value={days}
+              onChange={(event) => setDays(event.target.value)}
+              className="h-8 w-20"
+            />
+          )}
+        </div>
+      </SettingsRow>
+      <SettingsRow
+        label={t('accounts:pop3DeleteLocalMirror')}
+        description={t('accounts:pop3DeleteLocalMirrorHint')}
+        htmlFor="pop3.deleteLocally"
+      >
+        <Switch id="pop3.deleteLocally" checked={deleteLocally} onCheckedChange={setDeleteLocally} />
+      </SettingsRow>
+      {fingerprint && deletes && (
+        <Field data-settings-row="">
+          <p className="text-xs leading-relaxed text-destructive">{t('accounts:pop3DeleteWithoutUidlWarning')}</p>
+        </Field>
+      )}
+      {error && <Field><p className="text-xs text-destructive">{errorText(error)}</p></Field>}
+      <SettingsRow label={t('accounts:saveSettings')} description={policy === 'deleteAfterDays' && !validDays ? t('accounts:pop3LeaveOnServerDaysInvalid') : undefined}>
+        <Button variant="outline" size="sm" disabled={disabled || saving || !dirty || (policy === 'deleteAfterDays' && !validDays)} onClick={() => void save()}>
+          {t(saving ? 'accounts:savingEllipsis' : 'accounts:saveSettings')}
+        </Button>
+      </SettingsRow>
+    </>
+  )
+}
+
+function POLICY_LABELS(days: number): Record<string, string> {
+  return {
+    keepForever: t('accounts:pop3KeepForever'),
+    deleteAfterFetch: t('accounts:pop3DeleteAfterFetch'),
+    deleteAfterDays: t('accounts:pop3DeleteInDays', { days }),
+  }
+}

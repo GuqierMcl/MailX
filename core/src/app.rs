@@ -112,6 +112,7 @@ pub struct MailxCore {
     _closing: Arc<Closing>,
     service: Arc<Mutex<AccountService>>,
     sync: Arc<SyncManager>,
+    pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
@@ -141,6 +142,7 @@ struct Closing {
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
+    pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
@@ -169,6 +171,7 @@ impl Drop for Closing {
         self.search_backfill.abort();
         self.rethread_backfill.abort();
         stopped.extend(self.sync.shutdown());
+        stopped.extend(self.pop3.shutdown());
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
@@ -238,6 +241,11 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
+        let pop3 = Arc::new(crate::sync::pop3::Pop3Manager::new(
+            &service,
+            runtime.clone(),
+            events.clone(),
+        ));
         let initial_mail = SettingsStore::open(path)
             .ok()
             .and_then(|store| store.get().ok())
@@ -248,9 +256,6 @@ impl MailxCore {
             initial_mail.mark_read_on_archive_or_delete,
         ));
         sync.watch_for_sleep();
-        for account in &accounts {
-            sync.restart(&account.id);
-        }
         let outbox = Arc::new(OutboxManager::new(
             &service,
             runtime.clone(),
@@ -279,7 +284,7 @@ impl MailxCore {
         // Blank drafts nobody can be editing any more are crash leftovers.
         crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
-            outbox.start(&account.id);
+            Self::start_workers(&sync, &pop3, &outbox, account);
         }
         Ok(Self {
             _closing: Arc::new(Closing {
@@ -287,6 +292,7 @@ impl MailxCore {
                 search_backfill,
                 rethread_backfill,
                 sync: sync.clone(),
+                pop3: pop3.clone(),
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
@@ -295,6 +301,7 @@ impl MailxCore {
             }),
             service,
             sync,
+            pop3,
             outbox,
             bodies,
             previews,
@@ -475,11 +482,45 @@ impl MailxCore {
         self.accounts()?.check_account(id)
     }
 
+    /// Starts the background workers one account's backend uses.
+    ///
+    /// A POP3 account gets its serial worker and never reaches `SyncManager`,
+    /// so no IMAP round, IDLE watcher or body download is ever started for it.
+    /// Only an account that can send gets an outbox worker; a receive-only
+    /// POP3 account has no SMTP endpoint to send through.
+    fn start_workers(
+        sync: &SyncManager,
+        pop3: &crate::sync::pop3::Pop3Manager,
+        outbox: &OutboxManager,
+        account: &Account,
+    ) {
+        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+            // A connection change may have moved this account off IMAP/EWS.
+            sync.stop(&account.id);
+            pop3.restart(&account.id);
+        } else {
+            pop3.stop(&account.id);
+            sync.restart(&account.id);
+        }
+        if account.can_send() {
+            outbox.start(&account.id);
+        } else {
+            outbox.stop(&account.id);
+        }
+    }
+
+    /// Stops every worker an account may have started, whichever backend it
+    /// used before the change.
+    fn retire_workers(&self, account_id: &str) {
+        self.sync.retire(account_id);
+        self.pop3.retire(account_id);
+        self.outbox.retire(account_id);
+    }
+
     /// Creates an account and starts syncing it.
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
-        self.sync.restart(&account.id);
-        self.outbox.start(&account.id);
+        Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
         Ok(account)
     }
 
@@ -500,8 +541,7 @@ impl MailxCore {
             self.notification_codes.retire(&removed.account_id);
             removed
         };
-        self.sync.retire(&removed.account_id);
-        self.outbox.retire(&removed.account_id);
+        self.retire_workers(&removed.account_id);
         self.verification.invalidate(&removed.account_id);
         self.events
             .emit(&CoreEvent::AccountRemoved(removed.clone()));
@@ -538,7 +578,7 @@ impl MailxCore {
         };
         // The configuration is committed even if resetting a body state fails.
         // Always retire the old header connection before returning that error.
-        self.sync.restart(&account.id);
+        Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
         // Queued mail follows the new route and credentials on its next
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
@@ -1517,6 +1557,7 @@ impl MailxCore {
     /// and stay on the in-front rhythm.
     pub fn set_activity(&self, activity: Activity) {
         self.sync.set_activity(activity);
+        self.pop3.follow_activity(activity);
     }
 
     /// What the sync workers were last told about how the app is used.
@@ -1526,15 +1567,23 @@ impl MailxCore {
 
     /// Asks an account's sync worker to run its next round now.
     pub fn accounts_refresh_sync(&self, account_id: &str) -> Result<(), AppError> {
-        self.accounts()?.get(account_id)?;
-        self.sync.refresh(account_id);
+        let account = self.accounts()?.get(account_id)?;
+        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+            self.pop3.start(account_id);
+        } else {
+            self.sync.refresh(account_id);
+        }
         Ok(())
     }
 
     /// Automation may wake a normal worker but cannot revive one stopped by
     /// a provider policy or authentication failure.
     pub fn refresh_sync_for_agent(&self, account_id: &str) -> Result<bool, AppError> {
-        self.accounts()?.get(account_id)?;
+        let account = self.accounts()?.get(account_id)?;
+        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+            self.pop3.start(account_id);
+            return Ok(true);
+        }
         Ok(self.sync.refresh_for_agent(account_id))
     }
 
@@ -1915,5 +1964,150 @@ mod tests {
             let (core, _states) = open(&directory, &runtime);
             let _clone = core.clone();
         }
+    }
+
+    fn pop3_request(port: u16, smtp: Option<u16>) -> CreateAccountRequest {
+        let mut value = json!({
+            "displayName":"POP3",
+            "emailAddress":"alice@example.com",
+            "providerId":null,
+            "backend":"pop3",
+            "pop3":{"host":"127.0.0.1","port":port,"tls":"none","username":"alice"},
+            "authentication":{"kind":"password","mode":"pop3",
+                "password":{"action":"replace","value":"mail-secret"}},
+            "route":{"kind":"direct"}
+        });
+        if let Some(smtp_port) = smtp {
+            value["smtp"] =
+                json!({"host":"127.0.0.1","port":smtp_port,"tls":"startTls","username":"alice"});
+            value["authentication"]["smtpPassword"] =
+                json!({"action":"replace","value":"smtp-secret"});
+        }
+        serde_json::from_value(json!({"requestId": Uuid::new_v4().to_string(), "config": value}))
+            .unwrap()
+    }
+
+    fn fake_pop3(runtime: &tokio::runtime::Runtime) -> (u16, crate::pop3::fake_server::Seen) {
+        runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret"),
+        ))
+    }
+
+    #[test]
+    fn pop3_account_starts_only_its_serial_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = fake_pop3(&runtime);
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+
+        assert!(seen.waited_for(1), "the POP3 worker never finished a round");
+        let commands = seen.commands();
+        assert!(commands.iter().any(|line| line == "CAPA"));
+        assert!(commands.iter().any(|line| line == "USER alice"));
+        assert!(
+            commands.iter().any(|line| line == "PASS"),
+            "the recorded command keeps the password out of the log"
+        );
+        // Nothing IMAP-shaped exists: no round, no write-back, no IDLE watcher
+        // and no sync state for the account.
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(
+            core.sync_states()
+                .iter()
+                .all(|state| state.account_id != account.id)
+        );
+        // Receive-only: no SMTP endpoint means no outbox worker.
+        assert!(!core.outbox.has_worker(&account.id));
+        // The serial worker owns it.
+        assert!(core.pop3.has_worker(&account.id));
+    }
+
+    #[test]
+    fn a_pop3_account_with_smtp_gets_an_outbox_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = fake_pop3(&runtime);
+        let (core, _events) = open(&directory, &runtime);
+        let account = core
+            .create_account(pop3_request(port, Some(closed_port())))
+            .unwrap();
+        assert!(seen.waited_for(1));
+        assert!(core.pop3.has_worker(&account.id));
+        assert!(core.outbox.has_worker(&account.id));
+        assert!(!core.sync.has_worker(&account.id));
+    }
+
+    #[test]
+    fn refreshing_a_pop3_account_wakes_the_serial_worker() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = fake_pop3(&runtime);
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+
+        core.accounts_refresh_sync(&account.id).unwrap();
+        assert!(seen.waited_for(2), "refresh did not reach the POP3 worker");
+        // A refresh never fabricates an IMAP state or a sync worker.
+        assert!(core.sync_states().is_empty());
+        assert!(!core.sync.has_worker(&account.id));
+    }
+
+    #[test]
+    fn removing_a_pop3_account_stops_all_workers_and_reconnects_nothing() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = fake_pop3(&runtime);
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1));
+
+        let removed = core
+            .remove_account(RemoveAccountRequest {
+                account_id: account.id.clone(),
+                expected_revision: account.revision,
+                confirm_authoritative_destroy: false,
+            })
+            .unwrap();
+        assert_eq!(removed.account_id, account.id);
+        assert!(!core.pop3.has_worker(&account.id));
+        assert!(!core.outbox.has_worker(&account.id));
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(core.get_account(&account.id).is_err());
+
+        // The removed account's worker must not open another session.
+        let before = seen.connections();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            seen.connections(),
+            before,
+            "a removed POP3 account opened another connection"
+        );
+    }
+
+    #[test]
+    fn reopening_starts_the_pop3_worker_and_never_the_imap_one() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = fake_pop3(&runtime);
+        // The seeded account's credential must survive the reopen, so both the
+        // seeding service and the core use the same store.
+        let secrets = Arc::new(MemorySecrets::default());
+        let account = {
+            let mut service = AccountService::open(directory.path(), secrets.clone()).unwrap();
+            service.create(pop3_request(port, None)).unwrap()
+        };
+        let core = MailxCore::open(
+            directory.path(),
+            secrets,
+            runtime.handle().clone(),
+            Arc::new(|_: &crate::events::CoreEvent| {}),
+        )
+        .unwrap();
+        assert!(seen.waited_for(1));
+        assert!(core.pop3.has_worker(&account.id));
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(!core.outbox.has_worker(&account.id));
     }
 }

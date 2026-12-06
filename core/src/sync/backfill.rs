@@ -205,7 +205,7 @@ pub(super) async fn run_budgeted(
     if wake.has_pending_hot_wake() {
         return BackfillTurn::Interrupted;
     }
-    if token.is_ews {
+    if token.is_ews() {
         run_ews(shared, token, wake, first).await
     } else {
         run_imap(shared, token, wake, first).await

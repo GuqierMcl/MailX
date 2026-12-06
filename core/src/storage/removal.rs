@@ -176,6 +176,7 @@ impl Storage {
             "create_requests",
             "mail_connections",
             "ews_connections",
+            "pop3_connections",
             "network_routes",
             "auth_profiles",
         ] {

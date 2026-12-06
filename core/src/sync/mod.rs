@@ -10,5 +10,6 @@ pub(crate) mod headers;
 pub(crate) mod idle;
 pub(crate) mod manager;
 pub(crate) mod messages;
+pub(crate) mod pop3;
 pub(crate) mod previews;
 pub(crate) mod writeback;
