@@ -14,14 +14,15 @@ use mailx_core::{
     ConfirmOAuthMailbox, CreateAccountRequest, CreateDraftFromRequest, CreateDraftRequest,
     CreateOAuthAccount, DiscoverEwsSettings, EmailListQuery, ErrorCode, FlagChange,
     IdentitySmtpTarget, LOCAL_SENT_PREFIX, MailChangeSource, MailOverviewQuery, MailxCore,
-    MessageFlag, OAuthSessionRequest, QueueSendRequest, RemoteImagePolicy, RemoveAccountRequest,
-    RemoveAttachmentRequest, ResolveUnknownRequest, RunKind, SaveAiConnection, SaveIdentityRequest,
-    SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SaveSignatureRequest,
-    SaveTemplateFromDraftRequest, SaveTemplateRequest, SetAccountSignatureRequest,
-    SetAccountTemplateRequest, SetDefaultIdentityRequest, SetDefaultSignatureRequest,
-    SetDefaultTemplateRequest, SettingsChanged, SettingsPatch, SettingsSnapshot, StartupStatus,
-    UnknownResolution, UpdateConnectionRequest, UpdateDraftRequest, UpdateProfileRequest,
-    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    MarkReadScope, MessageFlag, OAuthSessionRequest, QueueSendRequest, RemoteImagePolicy,
+    RemoveAccountRequest, RemoveAttachmentRequest, ResolveUnknownRequest, RunKind,
+    SaveAiConnection, SaveIdentityRequest, SaveIdentitySmtpRequest, SavePrimaryIdentityRequest,
+    SaveSignatureRequest, SaveTemplateFromDraftRequest, SaveTemplateRequest,
+    SetAccountSignatureRequest, SetAccountTemplateRequest, SetDefaultIdentityRequest,
+    SetDefaultSignatureRequest, SetDefaultTemplateRequest, SettingsChanged, SettingsPatch,
+    SettingsSnapshot, StartupStatus, UnknownResolution, UpdateConnectionRequest,
+    UpdateDraftRequest, UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -218,32 +219,37 @@ struct FolderLoadOlderArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CreateLocalFolderArgs {
-    name: String,
-    #[serde(default)]
-    parent_id: Option<String>,
+struct MarkScopeReadArgs {
+    scope: MarkReadScope,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RenameLocalFolderArgs {
-    folder_id: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FolderIdArgs {
-    folder_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SaveToLocalArgs {
+struct SnoozeEmailsArgs {
     email_ids: Vec<String>,
-    target_folder_id: String,
+    snoozed_until: String,
     #[serde(default)]
-    delete_original: bool,
+    partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnsnoozeEmailsArgs {
+    email_ids: Vec<String>,
+    #[serde(default)]
+    partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UndoSnoozeArgs {
+    undo_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcknowledgeSnoozeArgs {
+    email_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -456,8 +462,12 @@ pub async fn apply_settings_patch(
     }
     if changes_mail {
         let sync_window = snapshot.settings.mail.sync_window;
+        let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
         let _ = runtime
-            .run_blocking(move |core| core.set_sync_window(sync_window).map(|_| ()))
+            .run_blocking(move |core| {
+                core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
+                core.set_sync_window(sync_window).map(|_| ())
+            })
             .await;
     }
     if let Ok(val) = serde_json::to_value(SettingsChanged {
@@ -722,53 +732,6 @@ pub async fn dispatch(
             to_json(
                 runtime
                     .run_blocking(move |c| c.mail_folders(&args.account_id))
-                    .await?,
-            )
-        }
-        "folders_create_local" => {
-            let args: CreateLocalFolderArgs = parse_args(payload)?;
-            to_json(
-                runtime
-                    .run_blocking(move |c| {
-                        c.create_local_folder(&args.name, args.parent_id.as_deref())
-                    })
-                    .await?,
-            )
-        }
-        "folders_rename_local" => {
-            let args: RenameLocalFolderArgs = parse_args(payload)?;
-            to_json(
-                runtime
-                    .run_blocking(move |c| c.rename_local_folder(&args.folder_id, &args.name))
-                    .await?,
-            )
-        }
-        "folders_delete_local" => {
-            let args: FolderIdArgs = parse_args(payload)?;
-            to_json(
-                runtime
-                    .run_blocking(move |c| c.delete_local_folder(&args.folder_id))
-                    .await?,
-            )
-        }
-        "emails_save_to_local" => {
-            let args: SaveToLocalArgs = parse_args(payload)?;
-            to_json(
-                runtime
-                    .core
-                    .save_emails_to_local(
-                        &args.email_ids,
-                        &args.target_folder_id,
-                        args.delete_original,
-                    )
-                    .await?,
-            )
-        }
-        "local_import_undo" => {
-            let args: BatchIdArgs = parse_args(payload)?;
-            to_json(
-                runtime
-                    .run_blocking(move |c| c.undo_local_import(&args.batch_id))
                     .await?,
             )
         }
@@ -1053,6 +1016,58 @@ pub async fn dispatch(
             let args: UndoArchiveArgs = parse_args(payload)?;
             runtime
                 .run_blocking(move |c| c.undo_archive(&args.undo_token))
+                .await?;
+            Ok(Value::Null)
+        }
+        "emails_mark_scope_read" => {
+            let args: MarkScopeReadArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| c.mark_scope_read(args.scope))
+                    .await?,
+            )
+        }
+        "emails_snooze" => {
+            let args: SnoozeEmailsArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| {
+                        c.change_email_snooze_partial(
+                            &args.email_ids,
+                            Some(&args.snoozed_until),
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?,
+            )
+        }
+        "emails_unsnooze" => {
+            let args: UnsnoozeEmailsArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| {
+                        c.change_email_snooze_partial(
+                            &args.email_ids,
+                            None,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?,
+            )
+        }
+        "emails_undo_snooze" => {
+            let args: UndoSnoozeArgs = parse_args(payload)?;
+            runtime
+                .run_blocking(move |c| c.undo_email_snooze(&args.undo_token))
+                .await?;
+            Ok(Value::Null)
+        }
+        "emails_acknowledge_snooze" => {
+            let args: AcknowledgeSnoozeArgs = parse_args(payload)?;
+            runtime
+                .run_blocking(move |c| c.acknowledge_email_snooze(&args.email_ids))
                 .await?;
             Ok(Value::Null)
         }
@@ -1786,6 +1801,21 @@ pub async fn dispatch(
                 .run_blocking(move |c| c.outbox_delete_failed(&args.id))
                 .await?;
             Ok(Value::Null)
+        }
+        "outbox_delete" => {
+            let args: IdArgs = parse_args(payload)?;
+            runtime
+                .run_blocking(move |c| c.outbox_delete(&args.id))
+                .await?;
+            Ok(Value::Null)
+        }
+        "outbox_send_now" => {
+            let args: IdArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .run_blocking(move |c| c.outbox_send_now(&args.id))
+                    .await?,
+            )
         }
         "outbox_retry_now" => {
             let args: IdArgs = parse_args(payload)?;

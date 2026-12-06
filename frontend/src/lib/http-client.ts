@@ -57,12 +57,11 @@ import type {
   IdentitySmtpTarget,
   IdentitySuggestion,
   InlineImage,
-  LocalFolderDeletion,
-  LocalFolderSave,
-  LocalImportReport,
   MailOverview,
   MailOverviewQuery,
   MailStateChanged,
+  MarkReadScope,
+  MarkScopeReadOutcome,
   MessagesDeleted,
   MessagesMoved,
   OAuthSignInResult,
@@ -93,6 +92,8 @@ import type {
   SettingsPatch,
   SettingsSnapshot,
   SignaturesState,
+  SnoozeDue,
+  SnoozeOutcome,
   StagedSignatureImage,
   StagedTemplateAttachment,
   StartRun,
@@ -136,7 +137,6 @@ import {
   type ClientFailure,
   type DocumentActions,
   type DroppedFilesAdded,
-  type LocalSaveOutcome,
   type MailxClient,
   type NativeAddOutcome,
   type NativeCalendarCapabilities,
@@ -148,6 +148,7 @@ import {
 export type WebComposerModalState = {
   draftId: string
   fresh: boolean
+  scheduledAt?: string | null
 } | null
 
 let webComposerState: WebComposerModalState = null
@@ -184,6 +185,10 @@ export function subscribeWebComposer(listener: (state: WebComposerModalState) =>
 
 function transportError(message = '与服务器的网络连接中断，请稍后重试。'): ClientFailure {
   return { code: 'transport', message, field: null }
+}
+
+function unsupportedInWeb<T>(): Promise<T> {
+  return Promise.reject(new MailxClientError({ code: 'unsupported', message: '', field: null }))
 }
 
 function parseContentDispositionFilename(headerVal: string | null, fallback: string): string {
@@ -546,48 +551,14 @@ export function createHttpClient(): MailxClient {
     removeAccount: (request: RemoveAccountRequest) => rpc<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener) => sse.subscribe<AccountRemoval>('mailx://account-removed', listener),
     listFolders: (accountId) => rpc<Folder[]>('folders_list', { accountId }),
-    createLocalFolder: (name, parentId = null) =>
-      rpc<Folder>('folders_create_local', { name, parentId }),
-    renameLocalFolder: (folderId, name) =>
-      rpc<Folder>('folders_rename_local', { folderId, name }),
-    deleteLocalFolder: (folderId) =>
-      rpc<LocalFolderDeletion>('folders_delete_local', { folderId }),
-    saveEmailsToLocal: (emailIds, targetFolderId, deleteOriginal) =>
-      rpc<LocalFolderSave>('emails_save_to_local', {
-        emailIds,
-        targetFolderId,
-        deleteOriginal,
-      }),
-    async importLocalMessages(folderId): Promise<LocalImportReport | null> {
-      const files = await pickBrowserFiles({
-        accept: '.eml,.mbox,.mboxrd,.mbx',
-        multiple: true,
-      })
-      if (!files) return null
-      const form = new FormData()
-      for (const file of files) {
-        form.append('files', file, file.name)
-      }
-      return requestJson<LocalImportReport>(
-        `/api/v1/folders/${encodeURIComponent(folderId)}/import`,
-        { method: 'POST', body: form },
-      )
-    },
-    undoLocalImport: (batchId) => rpc<number>('local_import_undo', { batchId }),
-    async exportLocalMessage(emailId): Promise<LocalSaveOutcome> {
-      const { blob, filename } = await requestBinary(
-        `/api/v1/emails/${encodeURIComponent(emailId)}/export`,
-      )
-      triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
-      return 'saved'
-    },
-    async exportLocalFolder(folderId): Promise<LocalSaveOutcome> {
-      const { blob, filename } = await requestBinary(
-        `/api/v1/folders/${encodeURIComponent(folderId)}/export`,
-      )
-      triggerBrowserDownload(blob, filename === 'download.bin' ? 'folder.mbox' : filename)
-      return 'saved'
-    },
+    createLocalFolder: () => unsupportedInWeb(),
+    renameLocalFolder: () => unsupportedInWeb(),
+    deleteLocalFolder: () => unsupportedInWeb(),
+    saveEmailsToLocal: () => unsupportedInWeb(),
+    importLocalMessages: () => unsupportedInWeb(),
+    undoLocalImport: () => unsupportedInWeb(),
+    exportLocalMessage: () => unsupportedInWeb(),
+    exportLocalFolder: () => unsupportedInWeb(),
     listSyncStates: () => rpc<AccountSyncState[]>('sync_states'),
     setFlag: (emailId, flag, wanted) => rpc('emails_set_flag', { emailId, flag, wanted }),
     onFlagWriteBack: (listener) => sse.subscribe<FlagWriteBack>('mailx://flags', listener),
@@ -617,12 +588,20 @@ export function createHttpClient(): MailxClient {
     archiveEmails: (emailIds, partial = false) => rpc<ArchiveOutcome>('emails_archive', { emailIds, partial }),
     unarchiveEmails: (emailIds, partial = false) => rpc<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     setFlags: (emailIds, flag, wanted) => rpc<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
+    markScopeRead: (scope: MarkReadScope) => rpc<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => rpc<EmailSelection>('emails_select', { query }),
     listContactAggregations: () => rpc<ContactAggregation[]>('contacts_list_aggregations'),
     setContactAggregation: (address, aggregated) => rpc<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) =>
       rpc<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
     undoArchive: (undoToken) => rpc<void>('emails_undo_archive', { undoToken }),
+    snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
+      rpc<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
+    unsnoozeEmails: (emailIds, partial = false) =>
+      rpc<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
+    undoSnooze: (undoToken) => rpc<void>('emails_undo_snooze', { undoToken }),
+    acknowledgeSnooze: (emailIds) => rpc<void>('emails_acknowledge_snooze', { emailIds }),
+    onSnoozeDue: (listener) => sse.subscribe<SnoozeDue>('mailx://snooze-due', listener),
     onMailStateChanged: (listener) => sse.subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
     onDeletions: (listener) => sse.subscribe<MessagesDeleted>('mailx://deletions', listener),
     onMoves: (listener) => sse.subscribe<MessagesMoved>('mailx://moves', listener),
@@ -914,20 +893,27 @@ export function createHttpClient(): MailxClient {
     removeAttachment: (request: RemoveAttachmentRequest) => rpc<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => rpc<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: () => () => undefined,
-    queueSend: ({ draftId, expectedRevision, clientMutationId }: QueueSendRequest) =>
-      rpc<OutboxItem>('outbox_queue_send', { draftId, expectedRevision, clientMutationId }),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }: QueueSendRequest) =>
+      rpc<OutboxItem>(
+        'outbox_queue_send',
+        scheduledAt
+          ? { draftId, expectedRevision, clientMutationId, scheduledAt }
+          : { draftId, expectedRevision, clientMutationId },
+      ),
     listOutbox: ({ accountId = null, includeAll = false } = {}) =>
       rpc<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => rpc<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => rpc<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => rpc<void>('outbox_delete_failed', { id }),
+    deleteOutbox: (id) => rpc<void>('outbox_delete', { id }),
+    sendOutboxNow: (id) => rpc<OutboxItem>('outbox_send_now', { id }),
     retryOutboxNow: (id) => rpc<OutboxItem>('outbox_retry_now', { id }),
     retrySentCopy: (id) => rpc<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => rpc<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }: ResolveUnknownRequest) =>
       rpc<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
-    async openComposer(draftId, fresh = false) {
-      setWebComposerState({ draftId, fresh })
+    async openComposer(draftId, fresh = false, scheduledAt = null) {
+      setWebComposerState({ draftId, fresh, scheduledAt })
     },
     async focusComposer(draftId) {
       if (webComposerState?.draftId === draftId) return true

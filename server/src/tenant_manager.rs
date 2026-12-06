@@ -460,6 +460,9 @@ impl TenantManager {
 
             let core = MailxCore::open(&user_dir, secrets, tokio_handle, events.clone())?;
             if let Ok(snap) = settings.get() {
+                core.set_mark_read_on_archive_or_delete(
+                    snap.settings.mail.mark_read_on_archive_or_delete,
+                );
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
             }
 
@@ -688,6 +691,7 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
             serde_json::to_value(changed).ok()?,
         )),
         CoreEvent::Backfill(tasks) => Some(("mailx://backfill", serde_json::to_value(tasks).ok()?)),
+        CoreEvent::SnoozeDue(due) => Some(("mailx://snooze-due", serde_json::to_value(due).ok()?)),
     }
 }
 
