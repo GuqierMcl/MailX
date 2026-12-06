@@ -1132,9 +1132,14 @@ export type MessagesMoved = { accountId: string, moved: number, givenBack: numbe
 
 export type EmailMove = { batchId: string,
 /**
- * RFC 3339, UTC.
+ * RFC 3339, UTC. For a local move this is the moment it was carried out.
  */
 undoUntil: string,
+/**
+ * Whether `undo_move` can still take the move back. False for a move
+ * into a local folder, which happened at once.
+ */
+undoable: boolean,
 /**
  * Ids skipped by a `partial` request, in input order; always empty
  * otherwise.

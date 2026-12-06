@@ -1,6 +1,6 @@
 # 移动邮件到文件夹
 
-状态：第一期 **Implemented**（自动测试覆盖，真实服务商与三平台未验证，验收见[验证指引](../development/validation.md#mail-move-validation)）；第二、三期 **Planned**。本页描述把服务器邮件移到同一账号另一个服务器文件夹的行为、数据模型与验收要求。删除、本机归档的现有行为见[邮件同步](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)。
+状态：第一期 **Implemented**（自动测试覆盖，真实服务商与三平台未验证，验收见[验证指引](../development/validation.md#mail-move-validation)）；本地直通移动（Phase 4 T10）**Implemented**（自动测试覆盖）；第二、三期 **Planned**。本页描述把邮件移到同一账号另一个文件夹的行为、数据模型与验收要求。删除、本机归档的现有行为见[邮件同步](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)。
 
 ## 1. 目标与范围
 
@@ -126,6 +126,21 @@ UID 下界只用移动前记录的 `UIDNEXT`，因此不会认领移动前就在
 - 服务器拒绝按次计数，达到上限（与删除相同，5 次）后退回；网络、认证失败不计次，邮件保持在目标显示，直到能连上。
 - 应用退出时未执行的行保留，重启后照常执行。已开始但未落地的行重启后重新执行：源 UID 若已不存在，`UID MOVE` 不产生 `COPYUID`，此时 5.3 的兜底搜索使用已保存的 `target_uid_next`，仍能找回新 UID。
 - 退回时恢复未读数（目标减 1、源加 1）。
+
+### 5.6 本地直通移动（本地文件夹）
+
+目标是同一账号的本地文件夹（`folders.origin = 'local'`：本机容器的文件夹，或 POP3 账号预置的本地「已发送」「已删除」）时没有服务器可等，也不进入 `message_moves`：
+
+1. 只允许拥有本地文件夹的账号（POP3、本机容器）把邮件移入本地文件夹；IMAP / Exchange 账号的目标为本地文件夹时返回 `unsupported`。
+2. 在同一事务内校验邮件可见、属于同一账号和来源、不在删除或移动中、不在草稿中、不在目标里。
+3. 从目标文件夹 `folder_seq` 分配新 `uid`（`uid_validity = 1`），`UPDATE messages SET folder_id, uid_validity, uid`，`messages.id` 不变；`message_bodies`、`message_parts`、`conversation_id` 与 `search_docs` 都不重建。
+4. `sync_link_state` 由 `linked` 改为 `detached`：这一行不再指向服务器上的副本；`local_only` 保持不变。POP3 邮件移入本地「已删除」时，同时在该邮件的 `pop3_uidl_state` 行写入 `deleted_locally_at`，供删服策略使用。
+5. 离开或进入收件箱时清除本机归档记录；目标不是收件箱时清除孤立的延后记录。
+6. 两个文件夹的计数在同一事务内按各自的 `messages` 行重算；不转移未读数，因为它们本来就来自行本身。
+
+不做的事：没有撤销窗口（邮件已落到最终位置，无法凭服务器状态还原），不产生 `mailx://moves` 事件，不唤醒任何 worker。接口返回 `EmailMove.undoable = false`，`undoUntil` 为执行时刻。
+
+此后该 POP3 账号再次同步时，服务器仍列出原 UIDL：账本里这一行仍是 `fetched` 且 `message_id` 指向已移动的行，因此不会重抓。把邮件移入本地 Trash 后账本还带 `deleted_locally_at`，删服策略（T9）据此决定是否发 `DELE`。
 
 ## 6. 本地显示
 

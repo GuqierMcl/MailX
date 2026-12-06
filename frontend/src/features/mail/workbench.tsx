@@ -64,7 +64,7 @@ import { ShortcutHelpDialog } from './shortcut-help'
 import type { SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
-import { canMove, inboxOf, useMoveEmail, type MoveItem } from './use-move-email'
+import { accountMoveAbility, canMove, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
@@ -756,12 +756,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     const account = accounts.find((item) => item.id === email.accountId)
     return Boolean(account && account.authentication.kind !== 'local')
   }, [accounts])
-  // Exchange accounts cannot move mail between folders yet.
-  const isEws = useCallback((accountId: string) => {
-    const account = accounts.find((item) => item.id === accountId)
-    return Boolean(account && 'ews' in account)
-  }, [accounts])
-  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, isEws), [folders, isEws])
+  // Exchange accounts cannot move mail between folders yet; a POP3 or local
+  // account moves only between the folders it owns on this device.
+  const moveAbilityOf = useCallback((accountId: string): MoveAbility => (
+    accountMoveAbility(accounts.find((item) => item.id === accountId))
+  ), [accounts])
+  const canMoveItems = useCallback((items: MoveItem[]) => canMove(items, folders, moveAbilityOf), [folders, moveAbilityOf])
   const moving: MoveMenu = useMemo(() => ({
     onMove: (email) => moveEmail.choose([email]),
     canMove: (email) => canMoveItems([email]),
@@ -769,14 +769,14 @@ export function Workbench({ client }: { client: MailxClient }) {
       const inbox = inboxOf(folders, email.accountId)
       if (inbox) void moveEmail.moveTo([email], inbox)
     },
-    canMoveToInbox: (email) => !email.localOnly && !isEws(email.accountId)
+    canMoveToInbox: (email) => !email.localOnly && moveAbilityOf(email.accountId) === 'server'
       && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
       && Boolean(inboxOf(folders, email.accountId)),
     onSaveToLocal: (email) => saveLocal.choose([email.id]),
     canSaveToLocal,
     onExportLocal: (email) => void exportLocal(email.id),
     canExportLocal: (email) => email.offlineState === 'offlineReady',
-  }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal, exportLocal])
+  }), [canMoveItems, folders, moveAbilityOf, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const archiveEmail = useArchiveEmail(client, letGo)
   const snoozeAction = useSnoozeEmail(client)
   const markScopeRead = useMarkScopeRead(client)
@@ -2027,6 +2027,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       <MoveToFolderDialog
         {...moveEmail.picker}
         folders={folders}
+        ability={moveAbilityOf(moveEmail.picker.request?.items.find((item) => !item.localOnly)?.accountId ?? '')}
         // `V` set the reader to advance; a cancelled picker moved nothing.
         onCancel={() => { advanceAfter.current = null; moveEmail.picker.onCancel() }}
       />

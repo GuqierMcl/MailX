@@ -6,11 +6,13 @@ import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, Comma
 import { buildFolderTree, type FolderNode } from './folder-tree'
 import { folderLabel } from './mailbox'
 import { ROLE_ICONS } from './sidebar-shared'
-import { loadRecentTargets, moveTargets, type MoveRequest } from './use-move-email'
+import { loadRecentTargets, moveTargets, type MoveAbility, type MoveRequest } from './use-move-email'
 
 type MoveToFolderDialogProps = {
   request: MoveRequest | null
   folders: Folder[]
+  /** Where the messages' account can file mail; see `accountMoveAbility`. */
+  ability: MoveAbility
   onPick: (folder: Folder) => void
   onCancel: () => void
 }
@@ -20,17 +22,24 @@ function flatten(nodes: FolderNode[], depth = 0): { folder: Folder; depth: numbe
   return nodes.flatMap((node) => [{ folder: node.folder, depth }, ...flatten(node.children, depth + 1)])
 }
 
+/** What the empty list says when the account has nowhere to file the mail. */
+function emptyTargetsText(ability: MoveAbility): string {
+  if (ability === 'local') return t('mail:moveToNoLocalFolder')
+  if (ability === 'none') return t('mail:moveToUnsupported')
+  return t('mail:moveToNoServerFolder')
+}
+
 /**
  * Picks the folder to move messages to: the account's recently used targets
  * first, then its whole folder tree. Type to filter, arrows to choose, Enter to
  * move, Esc to close. See `useMoveEmail`.
  */
-export function MoveToFolderDialog({ request, folders, onPick, onCancel }: MoveToFolderDialogProps) {
+export function MoveToFolderDialog({ request, folders, ability, onPick, onCancel }: MoveToFolderDialogProps) {
   useTranslation()
   const items = request?.items.filter((item) => !item.localOnly) ?? []
   const accountId = items[0]?.accountId ?? ''
   const accountFolders = folders.filter((folder) => folder.accountId === accountId)
-  const targets = new Set(moveTargets(folders, accountId, items).map((folder) => folder.id))
+  const targets = new Set(moveTargets(folders, accountId, items, ability).map((folder) => folder.id))
   const recent = request ? loadRecentTargets(accountId).flatMap((id) => {
     const folder = accountFolders.find((item) => item.id === id)
     return folder && targets.has(id) ? [folder] : []
@@ -66,7 +75,7 @@ export function MoveToFolderDialog({ request, folders, onPick, onCancel }: MoveT
       }}>
         <CommandInput placeholder={t('mail:moveToSearch')} />
         <CommandList>
-          <CommandEmpty>{t('mail:moveToNoFolder')}</CommandEmpty>
+          <CommandEmpty>{targets.size === 0 ? emptyTargetsText(ability) : t('mail:moveToNoFolder')}</CommandEmpty>
           {recent.length > 0 && (
             <CommandGroup heading={t('mail:moveToRecent')}>
               {recent.map((folder) => row(folder, 0, 'recent'))}

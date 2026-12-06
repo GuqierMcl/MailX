@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
+import type { Account, EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
@@ -36,11 +36,12 @@ function detail(summary: EmailSummary): EmailDetail {
   return { summary, to: [], cc: [], replyTo: [], body: null, receivedAs: null, bodyFailure: null, attachments: [] }
 }
 
-async function setup(items: EmailSummary[]) {
+async function setup(items: EmailSummary[], folderSet?: Folder[]) {
   localStorage.removeItem('mailx.move.recent')
   const client = testClient([account])
-  client.listFolders.mockResolvedValue(all)
-  client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: all.map((row) => exampleFolderSyncState(row.id)) })])
+  const listed = folderSet ?? all
+  client.listFolders.mockResolvedValue(listed)
+  client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: listed.map((row) => exampleFolderSyncState(row.id)) })])
   client.listEmails.mockResolvedValue(page(items))
   client.getEmail.mockImplementation(async (id) => detail(items.find((item) => item.id === id)!))
   const user = userEvent.setup()
@@ -123,5 +124,75 @@ describe('moving mail to a folder', () => {
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '移动 1 封邮件' })).not.toBeInTheDocument())
     expect(client.moveEmails).not.toHaveBeenCalled()
+  })
+})
+
+describe('moving mail into a local folder', () => {
+  const pop3: Account = {
+    id: 'pop3-account', revision: 1, displayName: 'POP3 邮箱', color: null, senderName: null,
+    useProviderIcon: false, syncWindow: null, emailAddress: 'alice@example.com', providerId: null,
+    mailboxSourceId: 'source-pop3',
+    authentication: { kind: 'pop3', pop3: { id: 'auth-p', generation: 1, credentialConfigured: true, trust: 'trusted' } },
+    route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null, connectionStatus: 'unverified',
+    createdAt: '2026-10-16T00:00:00Z', updatedAt: '2026-10-16T00:00:00Z', backend: 'pop3',
+    pop3: { host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'alice', leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false },
+  }
+  const remote = (id: string, role: Folder['role'], name = id): Folder => ({
+    ...folder(id, role, name), accountId: pop3.id, origin: 'remote',
+  })
+  const local = (id: string, role: Folder['role'], name = id): Folder => ({
+    ...folder(id, role, name), accountId: pop3.id, origin: 'local',
+  })
+  const pop3Inbox = remote('p-inbox', 'inbox', '收件箱')
+  const pop3Sent = local('p-sent', 'sent', '已发送')
+  const pop3Trash = local('p-trash', 'trash', '已删除')
+  const pop3Folders = [pop3Inbox, pop3Sent, pop3Trash]
+
+  async function setupPop3(items: EmailSummary[]) {
+    localStorage.removeItem('mailx.move.recent')
+    const client = testClient([pop3])
+    client.listFolders.mockResolvedValue(pop3Folders)
+    client.listSyncStates.mockResolvedValue([])
+    client.listEmails.mockResolvedValue(page(items))
+    client.getEmail.mockImplementation(async (id) => detail(items.find((item) => item.id === id)!))
+    const user = userEvent.setup()
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(client.getSettings).toHaveBeenCalled())
+    return { client, user }
+  }
+
+  it('offers only the account’s own folders to POP3 mail', async () => {
+    const { client, user } = await setupPop3([{ ...email('p1'), accountId: pop3.id, folderId: pop3Inbox.id }])
+    await open(user, 0, '邮件 p1')
+    await user.click(reader().getByRole('button', { name: '移动到…' }))
+    const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    const options = within(picker).getAllByRole('option').map((option) => [option.textContent, option.getAttribute('aria-disabled')])
+    // The server Inbox is not a target: POP3 has no server folders to file into.
+    expect(options).toEqual([['已发送', 'false'], ['已删除', 'false']])
+    await user.click(within(picker).getByRole('option', { name: '已发送' }))
+    await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['p1'], 'p-sent', false))
+  })
+
+  it('reports a local move without offering an undo, which has nothing to take back', async () => {
+    const { client, user } = await setupPop3([{ ...email('p1'), accountId: pop3.id, folderId: pop3Inbox.id }])
+    client.moveEmails.mockResolvedValue({ batchId: 'local-1', undoUntil: new Date().toISOString(), undoable: false, skippedIds: [] })
+    await open(user, 0, '邮件 p1')
+    await user.keyboard('v')
+    const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    await user.click(within(picker).getByRole('option', { name: '已删除' }))
+    const toast = await screen.findByText('已移到“已删除”')
+    expect(within(toast.closest('[data-slot="toast"]') ?? document.body).queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
+    expect(client.undoMove).not.toHaveBeenCalled()
+  })
+
+  it('leaves the move action disabled when there is nowhere to file the message', async () => {
+    // An IMAP account whose only folder is the inbox the message already sits in.
+    const { user } = await setup([email('a')], [inbox])
+    await user.click(rows()[0])
+    expect(await screen.findByRole('heading', { name: '邮件 a' })).toBeInTheDocument()
+    // The entry stays visible but does nothing: the message has nowhere to go.
+    await waitFor(() => expect(reader().getByRole('button', { name: '移动到…' })).toBeDisabled())
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
   })
 })

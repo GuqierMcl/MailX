@@ -150,15 +150,19 @@ pub struct EmailDeletion {
     pub skipped_ids: Vec<String>,
 }
 
-/// A scheduled move to another folder of the same account: the emails show
-/// in the target folder at once and move on the server once `undo_until`
-/// passes. Take it back with the batch id.
+/// A move to another folder of the same account: the emails show in the
+/// target folder at once. A server move waits for `undo_until` and can be
+/// taken back with the batch id; a move into a local folder is already done
+/// and has nothing to take back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EmailMove {
     pub batch_id: String,
-    /// RFC 3339, UTC.
+    /// RFC 3339, UTC. For a local move this is the moment it was carried out.
     pub undo_until: String,
+    /// Whether `undo_move` can still take the move back. False for a move
+    /// into a local folder, which happened at once.
+    pub undoable: bool,
     /// Ids skipped by a `partial` request, in input order; always empty
     /// otherwise.
     pub skipped_ids: Vec<String>,
