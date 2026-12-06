@@ -14,7 +14,7 @@
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Storage;
 use crate::error::{AppError, ErrorCode};
@@ -355,11 +355,22 @@ impl Storage {
     ) -> Result<ArchiveEffects, AppError> {
         let tx = self.db.transaction()?;
         let mut effects = ArchiveEffects::default();
+        // One account usually owns most of a batch; read its source once.
+        let mut account_sources: HashMap<String, Option<String>> = HashMap::new();
         for entry in entries {
-            let current_source: Option<String> = tx
-                .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
-                .query_row([&entry.key.account_id], |r| r.get(0))
-                .optional()?;
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                account_sources.entry(entry.key.account_id.clone())
+            {
+                let source: Option<String> = tx
+                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                    .query_row([&entry.key.account_id], |r| r.get(0))
+                    .optional()?;
+                slot.insert(source);
+            }
+            let current_source = account_sources
+                .get(&entry.key.account_id)
+                .cloned()
+                .flatten();
             if current_source.as_deref() != Some(entry.key.source_id.as_str()) {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
