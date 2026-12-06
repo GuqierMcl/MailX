@@ -4,6 +4,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Clock01Icon,
   Delete02Icon,
   File01Icon,
   InboxIcon,
@@ -115,6 +116,8 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+  const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
+  const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
   const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
@@ -132,6 +135,16 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
           mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
         />
         <RailItem icon={StarIcon} label={t('mail:starredView')} active={mailbox.kind === 'starred'} onClick={choose({ kind: 'starred' })} />
+        {showSnoozed && (
+          <RailItem
+            icon={Clock01Icon}
+            label={t('mail:snoozedView')}
+            name={snoozedTotal > 0 ? `${t('mail:snoozedView')} · ${t('mail:snoozedCount', { count: snoozedTotal })}` : t('mail:snoozedView')}
+            active={mailbox.kind === 'snoozed' && !mailbox.accountId}
+            onClick={choose({ kind: 'snoozed', accountId: null })}
+            mark={snoozedTotal > 0 && <RailCount count={snoozedTotal} />}
+          />
+        )}
         {/* No number on the icon: drafts pile up and never clear themselves, so a
             standing badge turns into noise. The count is still in the tooltip. */}
         <RailItem
@@ -168,7 +181,7 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
           const tree = buildFolderTree(folders.filter((folder) => folder.accountId === account.id))
           const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
           const failure = Boolean(visibleSyncFailure(syncStates[account.id]))
-          const active = (mailbox.kind === 'folder' && mailbox.folder.accountId === account.id) || (mailbox.kind === 'archived' && mailbox.accountId === account.id)
+          const active = (mailbox.kind === 'folder' && mailbox.folder.accountId === account.id) || ((mailbox.kind === 'archived' || mailbox.kind === 'snoozed') && mailbox.accountId === account.id)
           const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
           return (
             <AccountContextMenu
@@ -217,8 +230,22 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
                           />
                         )
                         if (folder.role !== 'inbox' || !folder.selectable) return [row]
-                        // Locally archived inbox mail, right after the inbox as in the full sidebar.
-                        return [row, (
+                        // Locally archived & snoozed inbox mail, right after the inbox as in the full sidebar.
+                        const items = [row]
+                        if ((folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
+                          items.push(
+                            <MenuRow
+                              key={`${folder.id}:snoozed`}
+                              icon={Clock01Icon}
+                              label={t('mail:snoozedFolder')}
+                              depth={depth}
+                              count={folder.snoozedCount ?? 0}
+                              active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
+                              onClick={choose({ kind: 'snoozed', accountId: account.id })}
+                            />,
+                          )
+                        }
+                        items.push(
                           <MenuRow
                             key={`${folder.id}:archived`}
                             icon={Archive03Icon}
@@ -227,8 +254,9 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
                             count={folder.archivedUnreadCount}
                             active={mailbox.kind === 'archived' && mailbox.accountId === account.id}
                             onClick={choose({ kind: 'archived', accountId: account.id })}
-                          />
-                        )]
+                          />,
+                        )
+                        return items
                       })}
                     </DropdownMenuGroup>
                   </DropdownMenuContent>

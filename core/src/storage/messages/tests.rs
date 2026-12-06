@@ -2687,6 +2687,7 @@ fn assert_selection_matches_list(f: &Fixture, query: EmailListQuery) {
             is_starred: item.is_starred,
             archived: item.archived,
             local_only: item.local_only,
+            snoozed: item.snoozed_until.as_ref().map(|_| true),
         })
         .collect();
     assert_eq!(selection.items, expected, "{query:?}");

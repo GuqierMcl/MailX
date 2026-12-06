@@ -211,6 +211,10 @@ frontend/src/features/startup/
 
 `0057_outbox_scheduled_at.sql` 为 `outbox` 增加可空的 `scheduled_at TEXT`，用于记录定时发送邮件的目标时间（RFC 3339 UTC），与撤销发送延迟及自动重试退避使用的 `not_before` 区分开来。已有发件箱行保持为 `NULL`，行为不变；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件延后提醒（仅本机）
+
+`0058_message_snoozes.sql` 新建 `message_snoozes(account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)` 及部分索引 `message_snoozes_due(snoozed_until)`（仅 `snoozed_until IS NOT NULL` 的行）。键与 `message_archives` 对齐，按账号、邮箱来源和 `Message-ID`（无头时按本地 id）标识收件箱邮件，跨 `UIDVALIDITY` 重置保留，账号删除时级联清理。活跃延后期间 `snoozed_until` 非空；到期唤醒后置空 `snoozed_until`、写入 `awakened_at` 并保持 `reminder_dismissed = 0`，以便邮件回到收件箱“今天”顶部并显示待处理提醒，打开或操作后置 `reminder_dismissed = 1` 且保留 `awakened_at`。不改已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -7,6 +7,7 @@ import {
   AtSignIcon,
   Calendar03Icon,
   Cancel01Icon,
+  Clock01Icon,
   Delete02Icon,
   File01Icon,
   Folder01Icon,
@@ -45,7 +46,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
-import { folderLabel, type Mailbox } from './mailbox'
+import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
 import { DateSearchCalendar } from './date-search-calendar'
 import { dateSearchLabel, parseDateSearch, resolveDateSearch, type DateSearchFilter, type MailSearchQuery } from './date-search'
 
@@ -81,6 +82,10 @@ export type CommandPaletteProps = {
   onCompose: () => void
   /** "问 AI": the caller opens the Now page and focuses its input. Offered only while the assistant is usable. */
   onAskAi?: () => void
+  /** Opens the snooze picker for the currently open/selected inbox email(s). */
+  onSnoozeCurrent?: () => void
+  /** Cancels snooze on the currently open snoozed email. */
+  onUnsnoozeCurrent?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
   translation?: EmailTranslation | null
 }
@@ -107,7 +112,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, translation,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, translation,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -176,11 +181,13 @@ function PaletteBody({
   const accountPosition = new Map(accounts.map((account, index) => [account.id, index]))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
+  const snoozedTotal = totalSnoozedCount(folders)
   // The same views, in the same order, as the top of the sidebar.
   const views: [string, string, Entry['icon'], Mailbox][] = [
     ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
     ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
     ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
+    ...(snoozedTotal > 0 ? [['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }] as [string, string, Entry['icon'], Mailbox]] : []),
     ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],
     ['sent', t('mail:allSent'), SentIcon, { kind: 'unified', role: 'sent' }],
     ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
@@ -217,6 +224,8 @@ function PaletteBody({
       icon: Calendar03Icon, keepOpen: true, run: () => setCalendarOpen(true),
     }] : []),
     ...(assistant.usable && onAskAi ? [{ id: 'cmd:ask-ai', title: t('mail:askAi'), keywords: 'ai ask assistant chat 助手 问', icon: SparklesIcon, run: onAskAi }] : []),
+    ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
+    ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },

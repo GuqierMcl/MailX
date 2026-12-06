@@ -9,7 +9,7 @@ import { errorText } from '@/i18n/errors'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateMailSettings } from './settings-queries'
 
-const SWIPE_ACTIONS: SwipeAction[] = ['none', 'read', 'archive', 'delete', 'star', 'summary', 'aiTranslate']
+const SWIPE_ACTIONS: SwipeAction[] = ['none', 'read', 'archive', 'snooze', 'delete', 'star', 'summary', 'aiTranslate']
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 
 export function MailEnhancementsPane({ client }: { client: MailxClient }) {

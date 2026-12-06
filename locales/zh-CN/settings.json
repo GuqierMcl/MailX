@@ -611,6 +611,7 @@
     "none": "无操作",
     "read": "切换已读 / 未读",
     "archive": "归档",
+    "snooze": "延后提醒",
     "delete": "删除",
     "star": "切换星标",
     "summary": "AI 摘要",

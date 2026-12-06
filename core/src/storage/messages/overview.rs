@@ -7,7 +7,9 @@
 //! list does; junk and trash are other folder roles and never match.
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 
-use super::{LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_state, summary};
+use super::{
+    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_state, snoozed_sql, summary,
+};
 use crate::{
     AppError,
     mail::{BodyState, EmailSummary, MailAddress},
@@ -15,7 +17,12 @@ use crate::{
 };
 
 /// The inbox rows of the overview, newest first.
-const INBOX: &str = concat!("f.role = 'inbox' AND NOT ", archived_sql!());
+const INBOX: &str = concat!(
+    "f.role = 'inbox' AND NOT ",
+    archived_sql!(),
+    " AND NOT ",
+    snoozed_sql!()
+);
 
 /// Every inbox row, locally archived mail included: activity counts mail as
 /// received whatever happened to it on this device afterwards.
@@ -308,8 +315,9 @@ impl Storage {
         Ok(self.db.query_row(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(m.is_read = 0), 0) {VISIBLE_MESSAGES} AND {RECEIVED}
-                 AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
-                archived_sql!()
+                 AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
+                archived_sql!(),
+                snoozed_sql!()
             ),
             params![from, to],
             |row| Ok((row.get(0)?, row.get(1)?)),

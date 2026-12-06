@@ -120,7 +120,7 @@ fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// Mail moved into an inbox must show there, not as archived on this device.
+/// Mail moved into an inbox must show there, not as archived or snoozed on this device.
 pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
     tx.prepare_cached(
         "DELETE FROM message_archives WHERE (account_id, mailbox_source_id, archive_key) IN (
@@ -130,6 +130,7 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
            FROM messages m WHERE m.id = ?1)",
     )?
     .execute([message_id])?;
+    super::snoozes::clear_for_message(tx, message_id)?;
     Ok(())
 }
 

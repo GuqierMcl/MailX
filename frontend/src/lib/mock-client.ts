@@ -38,6 +38,8 @@ import type {
   FolderRole,
   MailAddress,
   MailStateChanged,
+  SnoozeDue,
+  SnoozeOutcome,
   OverviewActivity,
   OverviewSender,
   RouteConfig,
@@ -690,6 +692,109 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   // Local archive: only inbox mail, all or nothing; the server is not involved.
   // With `partial`, ids that are not visible inbox mail are skipped and reported instead.
+  type SnoozeSnapshot = {
+    emailId: string
+    snoozedUntil?: string
+    snoozeAwakenedAt?: string
+    snoozePending?: boolean
+    archived: boolean
+  }
+  const snoozeReceipts = new Map<string, { entries: SnoozeSnapshot[]; expires: number }>()
+  const snoozeDueListeners = new Set<(due: SnoozeDue) => void>()
+
+  function recomputeInboxSnoozeCounts(folderId: string) {
+    const folder = folders.find((row) => row.id === folderId)
+    if (!folder || folder.role !== 'inbox') return
+    const prevSnoozedUnread = folder.snoozedUnreadCount ?? 0
+    const inboxEmails = emails.filter((row) => row.summary.folderId === folderId && !row.summary.localOnly)
+    const snoozed = inboxEmails.filter((row) => Boolean(row.summary.snoozedUntil))
+    const snoozedUnread = snoozed.filter((row) => !row.summary.isRead).length
+    folder.snoozedCount = snoozed.length > 0 ? snoozed.length : undefined
+    folder.snoozedUnreadCount = snoozedUnread > 0 ? snoozedUnread : undefined
+    folder.unreadCount = Math.max(0, folder.unreadCount + prevSnoozedUnread - snoozedUnread)
+  }
+
+  function changeSnooze(emailIds: string[], snoozedUntil: string | null, partial = false): SnoozeOutcome {
+    const requested = [...new Set(emailIds)]
+    if (requested.length === 0 || requested.length > 500) {
+      throw new MailxClientError({ code: 'validation', message: '一次只能处理 1 到 500 封邮件。', field: null })
+    }
+    if (snoozedUntil !== null) {
+      const parsed = Date.parse(snoozedUntil)
+      if (Number.isNaN(parsed) || parsed <= Date.now()) {
+        throw new MailxClientError({ code: 'validation', message: '延后时间必须在当前时间之后。', field: 'snoozedUntil' })
+      }
+    }
+    const find = (id: string) =>
+      emails.find((row) => row.summary.id === id && !row.summary.localOnly && folders.find((folder) => folder.id === row.summary.folderId)?.role === 'inbox')
+    const skippedIds = partial ? requested.filter((id) => !find(id)) : []
+    const ids = requested.filter((id) => !skippedIds.includes(id))
+    if (ids.length === 0) throw notFound()
+    const picked = ids.map(find)
+    if (picked.some((email) => !email)) throw notFound()
+    for (const [token, receipt] of archiveReceipts) {
+      if (receipt.expires <= Date.now() || receipt.emailIds.some((id) => ids.includes(id))) archiveReceipts.delete(token)
+    }
+    for (const [token, receipt] of snoozeReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) snoozeReceipts.delete(token)
+    }
+    const snapshots: SnoozeSnapshot[] = []
+    const changed: EmailDetail[] = []
+    const touchedFolders = new Set<string>()
+    for (const email of picked) {
+      if (!email) continue
+      const currentUntil = email.summary.snoozedUntil ?? null
+      if (currentUntil === snoozedUntil && !email.summary.snoozeAwakenedAt && !(snoozedUntil && email.summary.archived)) continue
+      snapshots.push({
+        emailId: email.summary.id,
+        snoozedUntil: email.summary.snoozedUntil,
+        snoozeAwakenedAt: email.summary.snoozeAwakenedAt,
+        snoozePending: email.summary.snoozePending,
+        archived: email.summary.archived,
+      })
+      if (snoozedUntil) {
+        if (email.summary.archived) {
+          email.summary.archived = false
+          const folder = folders.find((row) => row.id === email.summary.folderId)
+          if (folder) {
+            folder.archivedCount = Math.max(0, folder.archivedCount - 1)
+            if (!email.summary.isRead) {
+              folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount - 1)
+              folder.unreadCount += 1
+            }
+          }
+        }
+        email.summary.snoozedUntil = snoozedUntil
+        email.summary.snoozeAwakenedAt = undefined
+        email.summary.snoozePending = undefined
+      } else {
+        email.summary.snoozedUntil = undefined
+        email.summary.snoozeAwakenedAt = undefined
+        email.summary.snoozePending = undefined
+      }
+      changed.push(email)
+      touchedFolders.add(email.summary.folderId)
+    }
+    for (const folderId of touchedFolders) recomputeInboxSnoozeCounts(folderId)
+    const undoToken = changed.length > 0 ? crypto.randomUUID() : null
+    if (undoToken) {
+      if (snoozeReceipts.size >= 100) snoozeReceipts.delete(snoozeReceipts.keys().next().value!)
+      snoozeReceipts.set(undoToken, { entries: snapshots, expires: Date.now() + 10 * 60 * 1000 })
+    }
+    if (changed.length > 0) {
+      const event: MailStateChanged = {
+        accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+        emailIds: changed.map((email) => email.summary.id),
+        source: 'user',
+        kind: snoozedUntil ? 'snooze' : 'unsnooze',
+        changedCount: changed.length,
+        undoToken,
+      }
+      for (const listener of mailStateListeners) listener(event)
+    }
+    return { processedCount: ids.length, changedCount: changed.length, undoToken, skippedIds }
+  }
+
   function changeArchive(emailIds: string[], archived: boolean, undo = false, partial = false) {
     const requested = [...new Set(emailIds)]
     if (requested.length === 0 || requested.length > 500) throw new MailxClientError({ code: 'validation', message: '一次只能处理 1 到 500 封邮件。', field: null })
@@ -706,6 +811,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     for (const email of picked) {
       if (!email || email.summary.archived === archived) continue
       email.summary.archived = archived
+      if (archived && (email.summary.snoozedUntil || email.summary.snoozeAwakenedAt)) {
+        email.summary.snoozedUntil = undefined
+        email.summary.snoozeAwakenedAt = undefined
+        email.summary.snoozePending = undefined
+        recomputeInboxSnoozeCounts(email.summary.folderId)
+      }
       changed.push(email)
       const folder = folders.find((row) => row.id === email.summary.folderId)
       if (!folder) continue
@@ -778,6 +889,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (!terms) throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field: 'text' })
     const fromAddress = query.fromAddress == null ? null : senderAddress(query.fromAddress, 'fromAddress')
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
+    const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
     const inScope = emails.filter((email) =>
       (after === null || Date.parse(email.summary.receivedAt) >= after) &&
       (before === null || Date.parse(email.summary.receivedAt) < before) &&
@@ -787,6 +899,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       !(query.excludeFolderRoles ?? []).some((role) => folders.some((folder) => folder.id === email.summary.folderId && folder.role === role)) &&
       // Like the core: archived mail only shows in the archived views and in searches.
       (archiveScope === 'include' || (archiveScope === 'only') === email.summary.archived) &&
+      // Like the core: snoozed mail only shows in the snoozed view and in searches.
+      (snoozeScope === 'include' || (snoozeScope === 'only') === Boolean(email.summary.snoozedUntil)) &&
       (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
       (query.starred == null || email.summary.isStarred === query.starred) &&
       (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
@@ -795,16 +909,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
         : email.summary.from.address.toLowerCase() === fromAddress)),
     )
-    const newestFirst = <T extends { receivedAt: string; id: string }>(a: T, b: T) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id)
+    const effectiveSortAt = (email: EmailSummary) =>
+      email.snoozeAwakenedAt && email.snoozeAwakenedAt > email.receivedAt ? email.snoozeAwakenedAt : email.receivedAt
+    const sortRows = (a: EmailSummary, b: EmailSummary) => {
+      if (snoozeScope === 'only') {
+        return (a.snoozedUntil ?? '').localeCompare(b.snoozedUntil ?? '') || a.id.localeCompare(b.id)
+      }
+      return effectiveSortAt(b).localeCompare(effectiveSortAt(a)) || b.id.localeCompare(a.id)
+    }
     const matched = inScope
       .flatMap((email) => {
         if (terms.length === 0) return [{ ...email.summary, matchSnippet: null }]
         const { matched, snippet } = matchEmail(email, terms)
         return matched ? [{ ...email.summary, matchSnippet: snippet }] : []
       })
-      .sort(newestFirst)
-    // Never in a text search or a single-sender view; local Sent copies are never grouped.
-    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null
+      .sort(sortRows)
+    // Never in a text search, single-sender view, or Snoozed due-order view.
+    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only'
     const isGrouped = (email: EmailSummary) => grouping && !email.localOnly && contactRules.has(email.from.address.toLowerCase())
     const groups = new Map<string, { total: number; unread: number }>()
     for (const email of matched) {
@@ -1118,8 +1239,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Group rows stand for several messages and cannot be selected.
       const { individual: items } = matchingEmails(query)
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) =>
-          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly })),
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil }) =>
+          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}) })),
         truncated: items.length > 500,
       }
     },
@@ -1153,7 +1274,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const now = Date.now()
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
       const newestFirst = (a: EmailDetail, b: EmailDetail) => b.summary.receivedAt.localeCompare(a.summary.receivedAt) || b.summary.id.localeCompare(a.summary.id)
-      const inbox = emails.filter((email) => role(email) === 'inbox' && !email.summary.archived).sort(newestFirst)
+      const inbox = emails.filter((email) => role(email) === 'inbox' && !email.summary.archived && !email.summary.snoozedUntil).sort(newestFirst)
       const since = query.since == null ? null : Date.parse(query.since)
       if (since != null && Number.isNaN(since)) throw new MailxClientError({ code: 'validation', field: 'since', message: '配置参数无效。' })
       const fresh = since == null ? [] : inbox.filter((email) => Date.parse(email.summary.receivedAt) > since)
@@ -1372,6 +1493,77 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const receipt = archiveReceipts.get(undoToken)
       if (!receipt || receipt.expires <= Date.now()) throw notFound()
       changeArchive(receipt.emailIds, receipt.before, true)
+    },
+    async snoozeEmails(emailIds, snoozedUntil, partial = false) {
+      return changeSnooze(emailIds, snoozedUntil, partial)
+    },
+    async unsnoozeEmails(emailIds, partial = false) {
+      return changeSnooze(emailIds, null, partial)
+    },
+    async undoSnooze(undoToken) {
+      const receipt = snoozeReceipts.get(undoToken)
+      if (!receipt || receipt.expires <= Date.now()) throw notFound()
+      snoozeReceipts.delete(undoToken)
+      const changed: EmailDetail[] = []
+      const touchedFolders = new Set<string>()
+      for (const entry of receipt.entries) {
+        const email = emails.find((row) => row.summary.id === entry.emailId)
+        if (!email) continue
+        email.summary.snoozedUntil = entry.snoozedUntil
+        email.summary.snoozeAwakenedAt = entry.snoozeAwakenedAt
+        email.summary.snoozePending = entry.snoozePending
+        if (email.summary.archived !== entry.archived) {
+          email.summary.archived = entry.archived
+          const folder = folders.find((row) => row.id === email.summary.folderId)
+          if (folder) {
+            const sign = entry.archived ? 1 : -1
+            folder.archivedCount = Math.max(0, folder.archivedCount + sign)
+            if (!email.summary.isRead) {
+              folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount + sign)
+              folder.unreadCount = Math.max(0, folder.unreadCount - sign)
+            }
+          }
+        }
+        changed.push(email)
+        touchedFolders.add(email.summary.folderId)
+      }
+      for (const folderId of touchedFolders) recomputeInboxSnoozeCounts(folderId)
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.map((email) => email.summary.id),
+          source: 'user',
+          kind: 'undoSnooze',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+    },
+    async acknowledgeSnooze(emailIds) {
+      const changed: EmailDetail[] = []
+      for (const id of emailIds) {
+        const email = emails.find((row) => row.summary.id === id)
+        if (email?.summary.snoozePending) {
+          email.summary.snoozePending = undefined
+          changed.push(email)
+        }
+      }
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.map((email) => email.summary.id),
+          source: 'user',
+          kind: 'snoozeAwakened',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+    },
+    onSnoozeDue(listener) {
+      snoozeDueListeners.add(listener)
+      return () => { snoozeDueListeners.delete(listener) }
     },
     onMailStateChanged(listener) {
       mailStateListeners.add(listener)

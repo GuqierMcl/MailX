@@ -21,5 +21,9 @@
   "sent": "Sent",
   "failed": "Send failed",
   "unknown": "May have been sent; confirmation needed",
+  "snoozeDueTitle": "Snoozed reminder",
+  "snoozeDueCount_one": "{{count}} snoozed email is due",
+  "snoozeDueCount_other": "{{count}} snoozed emails are due",
+  "snoozeDueSingle": "{{sender}}: {{subject}}",
   "test": "This is a test notification. New mail will be announced like this."
 }

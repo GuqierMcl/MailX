@@ -18,7 +18,7 @@ type ContactCallbacks = 'onViewContact' | 'onAggregate' | 'isAggregated' | 'view
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
   return {
-    onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
+    onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onSnooze: vi.fn(), onUnsnooze: vi.fn(), onOpenCustomSnooze: vi.fn(), canSnooze: () => true, onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
     // Move items have their own test below; the rest keep their layout.
     onMove: vi.fn(), canMove: () => false, onMoveToInbox: vi.fn(), canMoveToInbox: () => false,
     onSaveToLocal: vi.fn(), canSaveToLocal: () => false,

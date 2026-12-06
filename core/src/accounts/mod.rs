@@ -20,6 +20,7 @@ pub(crate) mod received_as;
 mod removal;
 pub(crate) mod sent_copies;
 mod signatures;
+mod snoozes;
 mod templates;
 mod translations;
 pub(crate) use drafts::{DraftSource, SourceMessage, local_offset};

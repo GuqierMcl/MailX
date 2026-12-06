@@ -51,6 +51,14 @@ pub struct Folder {
     /// Locally archived unread messages of this inbox (0 for other folders).
     #[ts(type = "number")]
     pub archived_unread_count: u32,
+    /// Actively snoozed messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub snoozed_count: Option<u32>,
+    /// Actively snoozed unread messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub snoozed_unread_count: Option<u32>,
 }
 
 /// What saving copies of messages into a local folder produced.
@@ -385,6 +393,19 @@ pub struct EmailSummary {
     pub local_only: bool,
     /// Archived on this device only (inbox messages; the server still has it in INBOX).
     pub archived: bool,
+    /// When actively snoozed, the RFC 3339 timestamp when the reminder is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snoozed_until: Option<String>,
+    /// When a snoozed message has woken back into the inbox, the RFC 3339 wake timestamp
+    /// used to place it at the top of Today without changing `received_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snooze_awakened_at: Option<String>,
+    /// True while a woken snoozed message still awaits the user's attention (local-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snooze_pending: Option<bool>,
     /// A server folder move of this message is queued and not yet confirmed.
     /// Internal only: never sent to the frontend; MCP folds it into its own
     /// `pendingChanges`.
@@ -481,6 +502,18 @@ pub enum ArchiveScope {
     Include,
 }
 
+/// Which locally snoozed inbox messages a list contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SnoozeScope {
+    /// Hide actively snoozed messages (inbox views); awakened messages appear at top.
+    Exclude,
+    /// Only actively snoozed messages, ordered ascending by due time.
+    Only,
+    /// Both; snoozed rows carry `snoozedUntil`.
+    Include,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmailListQuery {
@@ -495,6 +528,10 @@ pub struct EmailListQuery {
     pub exclude_folder_roles: Vec<FolderRole>,
     /// `None` hides archived messages, except in a text search, which finds them.
     pub archive: Option<ArchiveScope>,
+    /// `None` hides actively snoozed messages, except in a text search, which finds them.
+    #[serde(default)]
+    #[ts(optional)]
+    pub snooze: Option<SnoozeScope>,
     pub text: Option<String>,
     pub unread: Option<bool>,
     /// Messages that pass the `unread` filter whatever their read state, so
@@ -564,6 +601,9 @@ pub struct SelectedEmail {
     pub is_starred: bool,
     pub archived: bool,
     pub local_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snoozed: Option<bool>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more

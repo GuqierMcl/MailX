@@ -53,7 +53,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use mailx_core::{
-    NewMail, NotificationSettings, NotificationSound, OutboxChanged, OutboxState, SupportedLocale,
+    NewMail, NotificationSettings, NotificationSound, OutboxChanged, OutboxState, SnoozeDue,
+    SupportedLocale,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -222,6 +223,53 @@ pub(crate) fn plan_send_result_localized(
         email_id: None,
         outbox_id: Some(change.outbox_id.clone()),
     })
+}
+
+/// Whether and how to announce snoozed mail that just became due.
+pub(crate) fn plan_snooze_due_localized(
+    due: &SnoozeDue,
+    settings: &NotificationSettings,
+    window_in_front: bool,
+    locale: SupportedLocale,
+) -> Option<Shown> {
+    let delivered = due.for_delivery(settings)?;
+    if window_in_front && !settings.when_focused {
+        return None;
+    }
+    let (title, body) = delivered.summary_localized(settings.show_preview, locale);
+    let (system_sound, own_sound) = sounds_for(settings.sound);
+    let (account_id, email_id) = match delivered.items.as_slice() {
+        [item] if delivered.count == 1 => (item.account_id.clone(), Some(item.email_id.clone())),
+        [first, ..] => (first.account_id.clone(), None),
+        [] => return None,
+    };
+    Some(Shown {
+        title,
+        body,
+        system_sound,
+        own_sound,
+        account_id,
+        email_id,
+        outbox_id: None,
+    })
+}
+
+pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountNotifications>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+            return;
+        };
+        let Some((settings, locale)) = state.notification_settings() else {
+            return;
+        };
+        let Some(shown) = plan_snooze_due_localized(&due, &settings, window_in_front(&app), locale)
+        else {
+            return;
+        };
+        let account_id = shown.account_id.clone();
+        accounts.deliver(&account_id, || Some(shown), |shown| show(&app, shown));
+    });
 }
 
 pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {

@@ -4,12 +4,13 @@ import { t } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment } from '@/generated/accounts'
+import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { displayName, formatFullTime, formatListTime, recipientsLabel } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
+import { SnoozePopover } from './snooze-picker'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
@@ -107,6 +108,11 @@ type EmailCardProps = {
   ref: React.Ref<HTMLDivElement>
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  canSnooze?: (email: EmailSummary) => boolean
+  snoozedView?: boolean
+  weekStartsOn?: WeekStartsOn
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
@@ -130,7 +136,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -142,14 +148,18 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const group = email.senderGroup
   const selected = opened && !selectionMode && !group
   const canChangeFlags = !selectionMode && !group && Boolean(onFlag) && !email.localOnly
-  const canChangeArchive = !selectionMode && !group && Boolean(onArchive && !email.localOnly && canArchive?.(email))
+  const canChangeArchive = !selectionMode && !group && !snoozedView && Boolean(onArchive && !email.localOnly && canArchive?.(email))
+  const canChangeSnooze = !selectionMode && !group && Boolean(onSnooze && !email.localOnly && (canSnooze?.(email) ?? canArchive?.(email)))
+  const canQuickUnsnooze = !selectionMode && !group && snoozedView && Boolean(onUnsnooze && email.snoozedUntil && !email.localOnly)
   const canDelete = !selectionMode && !group && Boolean(onDelete) && !email.localOnly
   const canRemoveLocal = !selectionMode && !group && Boolean(onRemoveLocal) && email.localOnly
   const proposedCode = !selectionMode && !group && !email.localOnly ? readyVerificationCode(verification?.status(email.id)) : null
-  const hasActions = canChangeFlags || canChangeArchive || canDelete || canRemoveLocal || Boolean(proposedCode)
+  const hasActions = canChangeFlags || canChangeArchive || canChangeSnooze || canQuickUnsnooze || canDelete || canRemoveLocal || Boolean(proposedCode)
   const [actionsMounted, setActionsMounted] = useState(false)
   const [actionsVisible, setActionsVisible] = useState(false)
   const [actionsArmed, setActionsArmed] = useState(false)
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false)
+  const snoozeMenuOpenRef = useRef(false)
   const [hoverOrigin, setHoverOrigin] = useState<'enter' | 'shift'>('enter')
   // A result arriving under the pointer must not replace a button the user was
   // about to press. Adopt a new code only when a new toolbar session opens.
@@ -209,6 +219,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     }
   }
   const hideActions = () => {
+    if (snoozeMenuOpenRef.current) return
     wantsActionsVisible.current = false
     setActionsVisible(false)
     clearHideTimer()
@@ -295,6 +306,39 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       <HugeiconsIcon icon={email.archived ? ArchiveRestoreIcon : Archive02Icon} />
     </IconButton>
   )
+  const unsnoozeButton = (
+    <IconButton
+      data-row-action
+      label={t('mail:unsnooze')}
+      className={QUICK_ACTION_CLASS}
+      onClick={() => onUnsnooze?.(email)}
+    >
+      <HugeiconsIcon icon={Cancel01Icon} />
+    </IconButton>
+  )
+  const snoozeButton = (
+    <SnoozePopover
+      dataRowAction
+      buttonSize="icon-xs"
+      buttonClassName={QUICK_ACTION_CLASS}
+      currentUntil={email.snoozedUntil ?? null}
+      weekStartsOn={weekStartsOn}
+      open={snoozeMenuOpen}
+      onOpenChange={(next) => {
+        snoozeMenuOpenRef.current = next
+        setSnoozeMenuOpen(next)
+        if (next) {
+          clearHideTimer()
+          wantsActionsVisible.current = true
+          setActionsVisible(true)
+        } else if (!pointerHovered.current && (!keyboardFocus.current || !rowRef.current?.contains(document.activeElement))) {
+          hideActions()
+        }
+      }}
+      onPick={(date) => onSnooze?.(email, date)}
+      onUnsnooze={email.snoozedUntil && onUnsnooze ? () => onUnsnooze(email) : undefined}
+    />
+  )
   // A starred message keeps a small star beside its subject, whatever the preview setting.
   const starMarker = email.isStarred && !group && (
     <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />
@@ -305,7 +349,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const mailboxBar = account && !group && mailboxLabel === 'bar'
   const mailboxBadge = account && !group && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
-  const hideTime = hasActions && actionsVisible
+  const hideTime = hasActions && (actionsVisible || snoozeMenuOpen)
   return (
     <div
       ref={setRowNode}
@@ -368,7 +412,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
       data-picked={selectionMode && !group && picked ? '' : undefined}
-      data-menu-open={menuOpen ? '' : undefined}
+      data-menu-open={menuOpen || snoozeMenuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       data-density={listDensity}
       className={cn(
@@ -376,7 +420,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         selectionMode && !group
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',
-        menuOpen && 'bg-foreground/5',
+        (menuOpen || snoozeMenuOpen) && 'bg-foreground/5',
         selected && 'mail-selected',
       )}
     >
@@ -460,6 +504,21 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 </span>
                 {email.localOnly && !group && <LocalOnlyMarker className="shrink-0" />}
                 {email.archived && !group && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
+                {email.snoozePending && !group && (
+                  <span
+                    data-slot="snooze-awakened-badge"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                  >
+                    <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
+                    <span>{t('mail:snoozeAwakenedBadge')}</span>
+                  </span>
+                )}
+                {email.snoozedUntil && !snoozedView && !group && (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
+                    <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
+                    <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                  </span>
+                )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
               <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
@@ -488,15 +547,16 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         </div>
         <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
           <time
-            dateTime={email.receivedAt}
-            title={formatFullTime(email.receivedAt)}
+            dateTime={snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt}
+            title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}
             aria-hidden={hideTime || undefined}
             className={cn(
-              'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center pl-1.5 text-xs transition-opacity duration-150 ease-out motion-reduce:transition-none',
+              'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center gap-1 pl-1.5 text-xs tabular-nums transition-opacity duration-150 ease-out motion-reduce:transition-none',
               hideTime ? 'opacity-0' : 'opacity-100',
-              selected ? 'text-foreground' : 'text-muted-foreground',
+              snoozedView && email.snoozedUntil ? 'text-primary' : selected ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
+            {snoozedView && email.snoozedUntil && <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />}
             {timeLabel ?? formatListTime(email.receivedAt)}
           </time>
           {hasActions && actionsMounted && (
@@ -533,6 +593,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {canChangeFlags && starButton}
                 {canChangeFlags && readButton}
                 {canChangeArchive && archiveButton}
+                {canQuickUnsnooze && unsnoozeButton}
+                {canChangeSnooze && snoozeButton}
               </>}
               {canDelete && (
                 <IconButton

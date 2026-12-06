@@ -642,6 +642,14 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **身份。** 归档按账号、邮箱来源和 `Message-ID` 头记录，UIDVALIDITY 重置后重建的邮件仍是已归档；没有 `Message-ID` 的邮件按本地 id 记录，重置后会回到收件箱。账号换了邮箱来源时不继承旧记录。共用同一 `Message-ID` 的两封收件箱邮件会一起视为已归档；邮件被别处移出收件箱后不再归入任何收件箱视图，若之后带同一 `Message-ID` 回到收件箱，会显示为已归档。
 - 前端归档立即生效，Toast 提供“撤销”（即取消归档）；见[邮件同步](../architecture/mail-sync.md#已实现本地归档仅本机自动测试覆盖经-macos-用户手测)。
 
+### 延后提醒（仅本机）
+
+`snoozeEmails(emailIds, snoozedUntil, partial?)` 对应 `emails_snooze`，`unsnoozeEmails(emailIds, partial?)` 对应 `emails_unsnooze`，`undoSnooze(undoToken)` 对应 `emails_undo_snooze`，`acknowledgeSnooze(emailIds)` 对应 `emails_acknowledge_snooze`；均只开放给主窗口，返回 `SnoozeOutcome { processedCount, changedCount, undoToken, skippedIds }`。延后**仅在本机生效，不改动服务器文件夹或 `\Seen` 已读状态**。
+
+- **范围与互斥。** 仅收件箱角色（`inbox`）中的可见非本机副本邮件可延后，且 `snoozedUntil` 必须是晚于当前时间的 RFC 3339 时间戳。延后已归档邮件会清除其归档记录（撤销时一并恢复）；归档、移动或删除会清除对应延后记录。同一会话收到更新的收件箱回复时，同会话内兄弟收件箱邮件的活跃延后自动解除。
+- **列表与计数。** `EmailListQuery.snooze`：`exclude` 隐藏活跃延后邮件，`only` 仅列活跃延后邮件并按 `snoozedUntil` 升序排列，`include` 两者都列；缺省除全文搜索外为 `exclude`，搜索缺省为 `include`。`Folder.unreadCount` 扣除活跃延后的未读邮件（同步更新 OS 应用图标未读角标），`Folder.snoozedCount` / `snoozedUnreadCount` 仅在大于 0 时返回。
+- **到期唤醒与不跳位。** 后台 `SnoozeManager` 在启动时及每个到期点唤醒 `snoozed_until <= now` 的记录：清空 `snoozed_until`、记录 `awakened_at` 并保留 `reminder_dismissed = 0`，发送 `MailStateChanged(kind: "snoozeAwakened")` 与 `CoreEvent::SnoozeDue`（桌面端转发为 `mailx://snooze-due` 并按通知设置合并派发系统通知）。收件箱按 `MAX(received_at, awakened_at)` 排序，使到期邮件浮到“今天”顶部但保留原始 `receivedAt`；打开或标记邮件调用 `acknowledgeSnooze` 消除 `snoozePending` 提示而不清除 `awakened_at`，确保邮件不会跳回旧日期位置。
+
 ### 批量处理（主窗口）
 
 邮件列表的多选操作复用上面的删除与归档命令，另加批量标记与“全选”查询。均只开放给主窗口；共享工具层（MCP）的整批校验语义不变。
@@ -1247,7 +1255,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 ### MCP 整理工具的本地状态事件（2026-11-03）
 
-`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive。
+`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened。
 
 UI、MCP / AI 的归档或取消归档都使用精确撤销回执；Agent 变更经事件显示提示，UI 自己的调用使用返回回执避免重复提示。可选 undoToken 经主窗口 `emails_undo_archive` 命令（`{ undoToken }`，返回空）调用核心 `undo_archive`，只恢复该批次真实改变的归档键。已有状态不反转；后续对同一键的操作、账号来源改变、回执过期或重复使用使撤销失败。内存回执最多 100 条，有效 10 分钟，重启失效；token 不出现在 MCP 结果中。正常归档数据仍持久化。
 

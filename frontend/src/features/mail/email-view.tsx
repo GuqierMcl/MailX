@@ -1,20 +1,12 @@
 import { useState, type ReactNode, type Ref } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
-  ArrowLeft01Icon,
-  Cancel01Icon,
-  Delete02Icon,
-  Forward01Icon,
+  Clock01Icon,
   MailOpen01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
-  StarIcon,
 } from '@hugeicons/core-free-icons'
-import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, UiArea } from '@/generated/accounts'
+import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, WeekStartsOn } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -26,7 +18,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { IconButton } from '@/components/icon-button'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -40,18 +31,17 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { ImageDetailsSlot } from './image-status'
-import { displayName, formatFullTime } from './format'
+import { displayName, formatFullTime, formatScheduledTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
-import { ReadStatusButton } from './read-status-button'
-import { MoveButtons } from './move-buttons'
+import { ReaderToolbar } from './reader-toolbar'
+import { SnoozePopover } from './snooze-picker'
 import type { MoveMenu } from './email-menu-actions'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
 import { TranslationBar } from './translation/translation-bar'
-import { TranslationToolbarGroup } from './translation/translation-toolbar'
 import type { EmailTranslation } from './translation/use-email-translation'
-import { SummaryCard, SummaryToolbarButton } from './summary/summary-panel'
+import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { ActionItemDialog } from './action-items/action-item-dialog'
 import { ActionItemsBar, ActionItemsPromptBanner } from './action-items/action-items-bar'
@@ -60,7 +50,7 @@ import { AddonValue, ClearedAddon } from '@/components/addon-value'
 import { usePublishAddon, useAddonSlot, type AddonSlot } from '@/lib/addon-slot'
 import { VerificationCodeBar } from './verification-code-bar'
 import type { VerificationCodes } from './use-verification-codes'
-import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import type { OpenIntent } from '@/features/outbox/use-compose'
 
 export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void }) {
   return (
@@ -106,6 +96,11 @@ type EmailViewProps = {
   onDelete?: (email: EmailSummary) => void
   /** Archives (or, with `false`, restores) the email locally; set only where the email is in an inbox. */
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** Snoozes the email locally until `until`; set only where the email is in an inbox. */
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  /** Cancels an active snooze and returns the email to the inbox. */
+  onUnsnooze?: (email: EmailSummary) => void
+  weekStartsOn?: WeekStartsOn
   /** Moves the email to another folder; see `useMoveEmail`. */
   moving?: MoveMenu
   /** Translation of the open message, shared with the command palette; absent where nothing can be translated. */
@@ -130,8 +125,9 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
+export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
   useTranslation()
+  const [confirmingRemove, setConfirmingRemove] = useState(false)
   const showSkeleton = useDelayedFlag(loading)
   // Dates and to-dos run in their own component and boundary (see `ActionItemsSource`); the
   // toolbar, bars, body and dialog read them through `AddonValue`. This component never does.
@@ -157,7 +153,7 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
     </Empty>
   ) : email ? (
     <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} />
+      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} />
     )}</AddonValue>
   ) : (
     <Empty>
@@ -176,8 +172,32 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
         <ActionItemsSource slot={actionSlot} client={client} email={email} summaryWorking={aiSummary?.phase === 'working'} />
       </FailureBoundary>
       {open && <AddonValue slot={actionSlot}>{(actionItems) => (
-        <Toolbar summary={email?.summary ?? null} onFlag={onFlag} onClose={onClose} backButton={backButton} onRespond={onRespond} onRemoveLocal={onRemoveLocal} onDelete={onDelete} onArchive={onArchive} moving={moving} translation={translation} aiSummary={aiSummary} actionItems={actionItems ?? undefined} report={reportFailureTo(client)} />
+        <ReaderToolbar
+          summary={email?.summary ?? null}
+          onFlag={onFlag}
+          onClose={onClose}
+          backButton={backButton}
+          onRespond={onRespond}
+          onRemoveLocal={onRemoveLocal ? () => setConfirmingRemove(true) : undefined}
+          onDelete={onDelete}
+          onArchive={onArchive}
+          onSnooze={onSnooze}
+          onUnsnooze={onUnsnooze}
+          weekStartsOn={weekStartsOn}
+          moving={moving}
+          translation={translation}
+          aiSummary={aiSummary}
+          actionItems={actionItems ?? undefined}
+          report={reportFailureTo(client)}
+        />
       )}</AddonValue>}
+      {email?.summary && onRemoveLocal && (
+        <RemoveLocalCopyDialog
+          open={confirmingRemove}
+          onOpenChange={setConfirmingRemove}
+          onConfirm={() => onRemoveLocal(email.summary)}
+        />
+      )}
       {frame ? frame(content) : content}
       {email && <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
         <FailureBoundary area="actionItems" onFailure={reportFailureTo(client)} resetKey={email.summary.id}>
@@ -195,108 +215,47 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
 }
 
 
-const RESPOND_ACTIONS = [
-  ['reply', 'mail:reply', MailReply01Icon],
-  ['replyAll', 'mail:replyAll', MailReplyAll01Icon],
-  ['forward', 'mail:forward', Forward01Icon],
-] as const satisfies readonly (readonly ['reply' | 'replyAll' | 'forward', string, IconSvgElement])[]
-
-function Toolbar({ summary, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, moving, translation, aiSummary, actionItems, report }: { moving?: MoveMenu; report: (area: UiArea) => void; translation?: EmailTranslation; aiSummary?: EmailSummaryState; actionItems?: EmailActionItemsState; summary: EmailSummary | null; onFlag: EmailViewProps['onFlag']; onClose: () => void; backButton?: EmailViewProps['backButton']; onRespond: EmailViewProps['onRespond']; onRemoveLocal?: EmailViewProps['onRemoveLocal']; onDelete?: EmailViewProps['onDelete']; onArchive?: EmailViewProps['onArchive'] }) {
-  useTranslation()
-  const [confirmingRemove, setConfirmingRemove] = useState(false)
-  // A local sent copy has no server message: it cannot be read-flagged, starred, archived or deleted remotely.
-  const localOnly = summary?.localOnly === true
-  return (
-    <div className="flex h-12 shrink-0 items-center gap-1 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
-      {backButton && (
-        <Button
-          ref={backButton}
-          variant="ghost"
-          size="icon"
-          aria-label={t('mail:backToMessageList')}
-          title={t('mail:backToMessageList')}
-          onClick={onClose}
-        >
-          <HugeiconsIcon icon={ArrowLeft01Icon} />
-        </Button>
-      )}
-      <div className="flex items-center gap-1 not-first:ml-3">
-        {localOnly ? (
-          onRemoveLocal && (
-            <IconButton label={t('mail:removeLocalCopy')} onClick={() => setConfirmingRemove(true)}>
-              <HugeiconsIcon icon={Delete02Icon} />
-            </IconButton>
-          )
-        ) : (
-          <>
-            {/* Local archive: only inbox mail has `onArchive`; the server is not touched. */}
-            <IconButton
-              label={summary?.archived ? t('mail:unarchive') : t('mail:archive')}
-              tip={summary && !onArchive ? t('mail:archiveInboxOnly') : undefined}
-              disabled={!summary || !onArchive}
-              onClick={() => summary && onArchive?.(summary, !summary.archived)}
-            >
-              <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
-            </IconButton>
-            <MoveButtons summary={summary} moving={moving} />
-            <IconButton label={t('mail:delete')} disabled={!summary || !onDelete} onClick={() => summary && onDelete?.(summary)}>
-              <HugeiconsIcon icon={Delete02Icon} />
-            </IconButton>
-          </>
-        )}
-      </div>
-      <div className="flex items-center gap-1 not-first:ml-3">
-        {RESPOND_ACTIONS.map(([kind, key, icon]) => (
-          <IconButton key={kind} label={t(key)} disabled={!summary} onClick={(event) => onRespond(kind, openIntent(event))}>
-            <HugeiconsIcon icon={icon} />
-          </IconButton>
-        ))}
-      </div>
-      {!localOnly && <div className="flex items-center gap-1 not-first:ml-3">
-        <ReadStatusButton
-          disabled={!summary}
-          isRead={summary?.isRead ?? true}
-          onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
-        />
-        <IconButton
-          disabled={!summary}
-          label={summary?.isStarred ? t('mail:unstar') : t('mail:star')}
-          aria-pressed={summary?.isStarred ?? false}
-          onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
-          className={summary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
-        >
-          <HugeiconsIcon icon={StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
-        </IconButton>
-      </div>}
-      {aiSummary?.available && summary && <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}><SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(summary.from)} /></FailureBoundary>}
-      {translation?.available && !localOnly && <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}><TranslationToolbarGroup translation={translation} /></FailureBoundary>}
-      {!backButton && <IconButton className="ml-auto" label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
-        <HugeiconsIcon icon={Cancel01Icon} />
-      </IconButton>}
-      {summary && onRemoveLocal && (
-        <RemoveLocalCopyDialog
-          open={confirmingRemove}
-          onOpenChange={setConfirmingRemove}
-          onConfirm={() => onRemoveLocal(summary)}
-        />
-      )}
-    </div>
-  )
-}
-
 function addressList(addresses: MailAddress[]) {
   return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
 }
 
-type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
 
-function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, ...props }: ContentProps) {
+function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, ...props }: ContentProps) {
   useTranslation()
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
   const report = reportFailureTo(props.client)
   return (
     <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {summary.snoozedUntil && (
+        <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5 text-foreground">
+            <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
+            <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(summary.snoozedUntil)) })}</span>
+          </span>
+          <div className="flex items-center gap-1">
+            {onSnooze && (
+              <SnoozePopover
+                currentUntil={summary.snoozedUntil}
+                weekStartsOn={weekStartsOn}
+                onPick={(date) => onSnooze(summary, date)}
+                onUnsnooze={onUnsnooze ? () => onUnsnooze(summary) : undefined}
+                trigger={(
+                  <Button type="button" variant="ghost" size="xs">
+                    {t('mail:snoozeChange')}
+                  </Button>
+                )}
+              />
+            )}
+            {onUnsnooze && (
+              <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(summary)}>
+                {t('mail:unsnooze')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       <ScrollArea className="max-h-[35%] shrink-0">
         <header className="flex flex-col gap-4 p-4">
           <h2 className="text-lg font-semibold" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>

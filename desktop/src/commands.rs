@@ -1754,6 +1754,125 @@ pub(crate) async fn emails_undo_archive(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SnoozeEmailsArgs {
+    email_ids: Vec<String>,
+    snoozed_until: String,
+    #[serde(default)]
+    partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UnsnoozeEmailsArgs {
+    email_ids: Vec<String>,
+    #[serde(default)]
+    partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UndoSnoozeArgs {
+    undo_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcknowledgeSnoozeArgs {
+    email_ids: Vec<String>,
+}
+
+/// Snoozes inbox emails locally until `snoozedUntil`; the server is not touched.
+#[tauri::command]
+pub(crate) async fn emails_snooze(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::SnoozeOutcome>, ()> {
+    let args =
+        authorize(&window, "emails_snooze").and_then(|_| parse::<SnoozeEmailsArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    core.change_email_snooze_partial(
+                        &args.email_ids,
+                        Some(&args.snoozed_until),
+                        args.partial,
+                        mailx_core::MailChangeSource::User,
+                    )
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+/// Cancels snooze and returns emails to the inbox.
+#[tauri::command]
+pub(crate) async fn emails_unsnooze(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::SnoozeOutcome>, ()> {
+    let args = authorize(&window, "emails_unsnooze")
+        .and_then(|_| parse::<UnsnoozeEmailsArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| {
+                    core.change_email_snooze_partial(
+                        &args.email_ids,
+                        None,
+                        args.partial,
+                        mailx_core::MailChangeSource::User,
+                    )
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+/// Restores only the changes in a host-issued snooze receipt.
+#[tauri::command]
+pub(crate) async fn emails_undo_snooze(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "emails_undo_snooze")
+        .and_then(|_| parse::<UndoSnoozeArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.undo_email_snooze(&args.undo_token))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+/// Dismisses the pending-reminder marker on awakened inbox messages.
+#[tauri::command]
+pub(crate) async fn emails_acknowledge_snooze(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "emails_acknowledge_snooze")
+        .and_then(|_| parse::<AcknowledgeSnoozeArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            state
+                .run(move |core| core.acknowledge_email_snooze(&args.email_ids))
+                .await
+        }
+        Err(error) => Err(error),
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn sync_refresh(
     window: WebviewWindow,
