@@ -6,6 +6,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from '@/features/mail/workbench'
 import { NOW_AI_PROMPT_DISMISSED_KEY } from '@/features/now/now-page'
+import { StartupGate } from '@/features/startup/startup-gate'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { ONBOARDING_COMPLETED_KEY } from './onboarding-storage'
 
@@ -50,8 +51,14 @@ describe('Welcome Island onboarding', () => {
     let resolveAccounts!: (accounts: []) => void
     const client = testClient()
     client.listAccounts.mockReturnValueOnce(new Promise((resolve) => { resolveAccounts = resolve }))
-    renderWorkbench(client)
+    render(
+      <UpdaterProvider client={client}>
+        {withTitleBar(<StartupGate client={client} />)}
+      </UpdaterProvider>,
+    )
 
+    await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalled())
+    await waitFor(() => expect(client.listAccounts).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('status', { name: '正在初始化本地数据' })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: '邮箱导航' })).not.toBeInTheDocument()
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()

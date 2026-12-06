@@ -83,7 +83,6 @@ import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
 import { NowPage } from '@/features/now/now-page'
-import { StartupLoadingScreen } from '@/features/startup/startup-gate'
 import { OnboardingStage, type OnboardingAct, type OnboardingMode } from '@/features/onboarding/onboarding-stage'
 import { hasOnboardingPreviewParam, isOnboardingCompleted, markOnboardingCompleted } from '@/features/onboarding/onboarding-storage'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
@@ -1407,14 +1406,6 @@ export function Workbench({ client }: { client: MailxClient }) {
           onOpenSettings={setSettings}
           onComplete={finishOnboarding}
         />
-        {dialog}
-      </>
-    )
-  }
-  if ((treeLoading || settingsQuery.isPending) && !hadAccounts) {
-    return (
-      <>
-        <StartupLoadingScreen />
         {dialog}
       </>
     )
