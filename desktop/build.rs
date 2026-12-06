@@ -224,6 +224,8 @@ fn main() {
             "outbox_get",
             "outbox_cancel",
             "outbox_delete_failed",
+            "outbox_delete",
+            "outbox_send_now",
             "outbox_retry_now",
             "outbox_retry_sent_copy",
             "outbox_resolve_unknown",

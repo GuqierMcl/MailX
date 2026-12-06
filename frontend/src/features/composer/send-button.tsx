@@ -26,6 +26,8 @@ export type SendButtonHandle = {
 type SendButtonProps = {
   /** An empty subject changes the confirm label. */
   subjectEmpty: boolean
+  /** True when the user chose a future scheduled send time. */
+  scheduled?: boolean
   disabled?: boolean
   /**
    * First press. Validate, write unsaved edits, and return the saved revision to
@@ -44,7 +46,7 @@ type SendButtonProps = {
  * saves, the button then widens and changes color to ask again, the second press
  * sends. It is a guard against slips, not a security boundary.
  */
-export function SendButton({ subjectEmpty, disabled, onPrepare, onConfirm, resetToken, controlRef }: SendButtonProps) {
+export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepare, onConfirm, resetToken, controlRef }: SendButtonProps) {
   const { i18n } = useTranslation('composer')
   const [stage, setStage] = useState<Stage>('idle')
   const reducedMotion = usePrefersReducedMotion()
@@ -140,7 +142,23 @@ export function SendButton({ subjectEmpty, disabled, onPrepare, onConfirm, reset
   }, [])
 
   const confirming = stage === 'confirm' || stage === 'sending'
-  const label = stage === 'sending' ? t('composer:send.sending') : confirming ? (subjectEmpty ? t('composer:send.confirmEmptySubject') : t('composer:send.confirm')) : t('composer:send.send')
+  const label = stage === 'sending'
+    ? t(scheduled ? 'composer:send.scheduling' : 'composer:send.sending')
+    : confirming
+      ? t(
+          scheduled
+            ? (subjectEmpty ? 'composer:send.confirmScheduleEmptySubject' : 'composer:send.confirmSchedule')
+            : (subjectEmpty ? 'composer:send.confirmEmptySubject' : 'composer:send.confirm'),
+        )
+      : t(scheduled ? 'composer:send.schedule' : 'composer:send.send')
+  const isEn = i18n.resolvedLanguage === 'en'
+  const widthClass = confirming
+    ? scheduled
+      ? (isEn ? (subjectEmpty ? 'w-64' : 'w-44') : (subjectEmpty ? 'w-44' : 'w-32'))
+      : (isEn ? (subjectEmpty ? 'w-60' : 'w-36') : (subjectEmpty ? 'w-36' : 'w-24'))
+    : scheduled
+      ? (isEn ? 'w-32' : 'w-24')
+      : (isEn ? 'w-24' : 'w-16')
   useAppMenuCommands({
     send: {
       run: () => {
@@ -164,14 +182,15 @@ export function SendButton({ subjectEmpty, disabled, onPrepare, onConfirm, reset
         className={cn(
           'h-8 justify-center overflow-hidden px-3 text-sm whitespace-nowrap',
           !reducedMotion && 'transition-[width,background-color,color] duration-200 ease-out',
-          confirming
-            ? cn(i18n.resolvedLanguage === 'en' ? (subjectEmpty ? 'w-60' : 'w-36') : (subjectEmpty ? 'w-36' : 'w-24'), 'bg-emerald-700 text-white hover:bg-emerald-700/90 dark:bg-emerald-600 dark:hover:bg-emerald-600/90')
-            : i18n.resolvedLanguage === 'en' ? 'w-24' : 'w-16',
+          widthClass,
+          confirming && 'bg-emerald-700 text-white hover:bg-emerald-700/90 dark:bg-emerald-600 dark:hover:bg-emerald-600/90',
         )}
       >
         {label}
       </Button>
-      <span role="status" aria-live="polite" className="sr-only">{stage === 'confirm' ? t('composer:send.confirmAnnouncement') : ''}</span>
+      <span role="status" aria-live="polite" className="sr-only">
+        {stage === 'confirm' ? t(scheduled ? 'composer:send.confirmScheduleAnnouncement' : 'composer:send.confirmAnnouncement') : ''}
+      </span>
     </>
   )
 }

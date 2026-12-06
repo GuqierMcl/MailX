@@ -554,6 +554,10 @@ export interface MailxClient {
   cancelOutbox(id: string): Promise<OutboxItem>
   /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
   deleteFailedOutbox(id: string): Promise<void>
+  /** Main window. Atomically deletes an unsent (`queued` or `failed`) item and its draft (`alreadySending` once in flight). */
+  deleteOutbox(id: string): Promise<void>
+  /** Main window. Sends a `queued` (including scheduled) item immediately. */
+  sendOutboxNow(id: string): Promise<OutboxItem>
   retryOutboxNow(id: string): Promise<OutboxItem>
   retrySentCopy(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
@@ -561,7 +565,7 @@ export interface MailxClient {
   /** Settles an `unknown` item; `resend` is an explicit new attempt and returns the new item. */
   resolveUnknown(request: ResolveUnknownRequest): Promise<OutboxItem>
   /** Main window. Opens or focuses the draft's composer window; `fresh` marks a draft created for it. */
-  openComposer(draftId: string, fresh?: boolean): Promise<void>
+  openComposer(draftId: string, fresh?: boolean, scheduledAt?: string | null): Promise<void>
   /** Main window. Focuses the draft's composer window if one is open; false when none is (nothing is opened). */
   focusComposer(draftId: string): Promise<boolean>
   /** Main window. Reports the inline composer's draft (`null`: none), so agents leave it alone while it is edited. */
@@ -1086,18 +1090,26 @@ export function createDesktopClient(): MailxClient {
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
-    queueSend: ({ draftId, expectedRevision, clientMutationId }) =>
-      call<OutboxItem>('outbox_queue_send', { draftId, expectedRevision, clientMutationId }),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }) =>
+      call<OutboxItem>('outbox_queue_send', scheduledAt != null
+        ? { draftId, expectedRevision, clientMutationId, scheduledAt }
+        : { draftId, expectedRevision, clientMutationId }),
     listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
+    deleteOutbox: (id) => call<void>('outbox_delete', { id }),
+    sendOutboxNow: (id) => call<OutboxItem>('outbox_send_now', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
     retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>
       call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
-    openComposer: (draftId, fresh = false) => call<void>('composer_open', fresh ? { draftId, fresh } : { draftId }),
+    openComposer: (draftId, fresh = false, scheduledAt = null) => call<void>('composer_open', {
+      draftId,
+      ...(fresh ? { fresh } : {}),
+      ...(scheduledAt ? { scheduledAt } : {}),
+    }),
     focusComposer: (draftId) => call<boolean>('composer_focus', { draftId }),
     setInlineComposer: (draftId) => call<void>('composer_set_inline', { draftId }),
     closeComposer: (force = false, generation) => call<void>('composer_close', { force, generation: generation ?? null }),

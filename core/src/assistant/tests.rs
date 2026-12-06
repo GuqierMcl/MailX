@@ -841,6 +841,7 @@ async fn sending_in_confirm_mode_pauses_and_approval_queues_the_mail() {
                 ConfirmWarning::NotInConversation,
                 ConfirmWarning::HasAttachments
             ],
+            scheduled_at: None,
         }
     );
     assert_eq!(outbox_count(&fx), 0, "nothing queued while asking");

@@ -27,6 +27,8 @@ type ComposerAppProps = {
   draftId: string
   /** The draft was created for this window (写邮件 / 回复 / 转发), so closing it unsaved deletes it. */
   fresh?: boolean
+  /** Optional scheduled time carried over when popping out an inline composer. */
+  initialScheduledAt?: string | null
   host: WindowHost | null
 }
 
@@ -37,12 +39,13 @@ type ComposerAppProps = {
  * was not changed just closes; otherwise the user chooses to save or not. When the
  * app is quitting it saves automatically; failure cancels the quit and keeps the editor.
  */
-export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAppProps) {
+export function ComposerApp({ client, draftId, fresh = false, initialScheduledAt = null, host }: ComposerAppProps) {
   useTranslation('composer')
   const controller = useRef<ComposerController | null>(null)
   const [subject, setSubject] = useState('')
   const [confirmClose, setConfirmClose] = useState(false)
   const [savePrompt, setSavePrompt] = useState(false)
+  const [savePromptHasSchedule, setSavePromptHasSchedule] = useState(false)
   const closing = useRef(false)
   const [closingNow, setClosingNow] = useState(false)
   const setClosing = useCallback((value: boolean) => {
@@ -147,7 +150,8 @@ export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAp
       closeWindow()
       return
     }
-    if (current.isEmpty()) {
+    const hasSchedule = Boolean(current.getScheduledAt())
+    if (!hasSchedule && current.isEmpty()) {
       setClosing(true)
       try {
         await current.discard()
@@ -161,10 +165,11 @@ export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAp
       closeWindow()
       return
     }
-    if (!fresh && !current.hasChanges()) {
+    if (!hasSchedule && !fresh && !current.hasChanges()) {
       await finish()
       return
     }
+    setSavePromptHasSchedule(hasSchedule)
     setSavePrompt(true)
   }, [closeWindow, finish, fresh, setClosing])
 
@@ -230,6 +235,7 @@ export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAp
             draftId={draftId}
             accounts={orderedAccounts}
             controllerRef={controller}
+            initialScheduledAt={initialScheduledAt}
             onSubjectChange={setSubject}
             onSent={closeWindow}
             onDiscarded={closeWindow}
@@ -241,7 +247,7 @@ export function ComposerApp({ client, draftId, fresh = false, host }: ComposerAp
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('composer:window.saveTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('composer:window.saveDescription')}</AlertDialogDescription>
+            <AlertDialogDescription>{savePromptHasSchedule ? t('composer:window.saveWithScheduleDescription') : t('composer:window.saveDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="ghost" className="text-destructive hover:text-destructive sm:mr-auto" onClick={() => void discardAndClose()}>

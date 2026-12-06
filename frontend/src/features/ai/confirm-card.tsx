@@ -5,7 +5,7 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import type { ConfirmationDetails, ConfirmationRequest, MailAddress } from '@/generated/accounts'
-import { formatSize } from '@/features/mail/format'
+import { formatFullTime, formatSize } from '@/features/mail/format'
 import { cn } from '@/lib/utils'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
@@ -25,7 +25,7 @@ const address = (value: MailAddress) => value.name?.trim() ? `${value.name.trim(
 
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'emails' | 'draft' | 'change') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -33,6 +33,7 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
       ...(details.cc.length > 0 ? [{ label: field('cc'), value: details.cc.map(address).join('、') }] : []),
       ...(details.bcc.length > 0 ? [{ label: field('bcc'), value: details.bcc.map(address).join('、') }] : []),
       { label: field('subject'), value: details.subject.trim() || t('ai:chat.confirm.noSubject') },
+      ...(details.scheduledAt ? [{ label: field('scheduledAt'), value: formatFullTime(details.scheduledAt) }] : []),
       ...(details.bodyPreview.trim() ? [{ label: field('body'), value: details.bodyPreview.trim(), block: true }] : []),
       ...(details.attachments.length > 0 ? [{ label: field('attachments'), value: details.attachments.map((file) => `${file.fileName} (${formatSize(file.size)})`).join('\n'), block: true }] : []),
     ]

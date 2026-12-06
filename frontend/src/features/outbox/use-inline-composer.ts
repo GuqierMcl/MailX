@@ -148,9 +148,10 @@ export function useInlineComposer(
         return false
       }
     }
+    const scheduledAt = controller?.getScheduledAt() ?? null
     try {
-      // `fresh` travels along, so closing the window unsaved still deletes a new draft.
-      await client.openComposer(draft.draftId, draft.fresh)
+      // `fresh` and any chosen schedule travel along into the standalone window.
+      await (scheduledAt ? client.openComposer(draft.draftId, draft.fresh, scheduledAt) : client.openComposer(draft.draftId, draft.fresh))
     } catch (cause) {
       toast.error(t('mail:inlineComposePopOutFailed'), { description: errorText(cause) })
       return false

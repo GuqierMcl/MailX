@@ -99,8 +99,9 @@ const NOTES: &[(&str, &str)] = &[
     (
         "outbox_send",
         "action send queues a saved draft (needs draftId, expectedRevision and a clientMutationId you reuse on a \
-         retry of the same request); action retry wakes a task still queued. The user's undo-send window still \
-         applies. Failed or unknown tasks cannot be retried this way.",
+         retry of the same request; optional scheduledAt accepts a future RFC 3339 timestamp for scheduled sending, \
+         which runs locally while MailX is open or on next launch); action retry wakes a task still queued. The \
+         user's undo-send window still applies to immediate sends. Failed or unknown tasks cannot be retried this way.",
     ),
 ];
 

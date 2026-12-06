@@ -22,7 +22,7 @@ import {
 } from '@/features/window-chrome/window-host'
 import { isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
-import { windowRole } from '@/lib/composer-window'
+import { composerScheduledAt, windowRole } from '@/lib/composer-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { mockBackend, mockSeed } from '@/lib/dev-mock'
 import { createQueryClient } from '@/lib/query-client'
@@ -39,11 +39,13 @@ const client = mockBackend
   ? createMockClient({
     seed: mockSeed(),
     resolveDraft: () => null,
-    onOpenComposer: (draft, fresh) => {
+    onOpenComposer: (draft, fresh, scheduledAt) => {
       const params = new URLSearchParams(window.location.search)
       params.set('composer', draft.id)
       if (fresh) params.set('fresh', '1')
       else params.delete('fresh')
+      if (scheduledAt) params.set('scheduledAt', scheduledAt)
+      else params.delete('scheduledAt')
       window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
     },
   })
@@ -78,7 +80,7 @@ function App() {
         <Toaster />
         <TitleBarSlotsProvider>
           <TooltipProvider>
-            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} host={windowHost} />
+            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </QueryClientProvider>

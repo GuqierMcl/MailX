@@ -275,6 +275,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     getOutbox: vi.fn<MailxClient['getOutbox']>().mockRejectedValue(new Error('unused')),
     cancelOutbox: vi.fn<MailxClient['cancelOutbox']>().mockRejectedValue(new Error('unused')),
     deleteFailedOutbox: vi.fn<MailxClient['deleteFailedOutbox']>().mockRejectedValue(new Error('unused')),
+    deleteOutbox: vi.fn<MailxClient['deleteOutbox']>().mockRejectedValue(new Error('unused')),
+    sendOutboxNow: vi.fn<MailxClient['sendOutboxNow']>().mockRejectedValue(new Error('unused')),
     retryOutboxNow: vi.fn<MailxClient['retryOutboxNow']>().mockRejectedValue(new Error('unused')),
     retrySentCopy: vi.fn<MailxClient['retrySentCopy']>().mockRejectedValue(new Error('unused')),
     removeLocalCopy: vi.fn<MailxClient['removeLocalCopy']>().mockRejectedValue(new Error('unused')),

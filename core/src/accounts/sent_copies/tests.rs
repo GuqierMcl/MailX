@@ -53,6 +53,7 @@ fn accepted(
                 draft_id: draft.id,
                 expected_revision: draft.revision,
                 client_mutation_id: uuid(),
+                scheduled_at: None,
             },
             0,
             now,

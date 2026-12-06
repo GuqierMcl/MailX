@@ -1102,6 +1102,7 @@ pub(crate) mod tests {
                     draft_id: draft.id,
                     expected_revision: draft.revision,
                     client_mutation_id: new_id(),
+                    scheduled_at: None,
                 },
                 0,
                 now,

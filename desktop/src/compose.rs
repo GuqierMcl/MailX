@@ -323,6 +323,9 @@ struct OpenArgs {
     /// closing without saving deletes it. Absent when reopened from a list.
     #[serde(default)]
     fresh: bool,
+    /// Optional unconfirmed scheduled send time carried when popping out an inline composer.
+    #[serde(default)]
+    scheduled_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -582,6 +585,34 @@ pub(crate) async fn outbox_delete_failed(
     }))
 }
 
+/// Deletes an unsent (`queued` or `failed`) item and its draft. Main window only.
+#[tauri::command]
+pub(crate) async fn outbox_delete(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "outbox_delete").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state.run(move |core| core.outbox_delete(&args.id)).await,
+        Err(error) => Err(error),
+    }))
+}
+
+/// Sends a queued (including scheduled) item immediately. Main window only.
+#[tauri::command]
+pub(crate) async fn outbox_send_now(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<OutboxItem>, ()> {
+    let args = authorize(&window, "outbox_send_now").and_then(|_| parse::<IdArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => state.run(move |core| core.outbox_send_now(&args.id)).await,
+        Err(error) => Err(error),
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn outbox_retry_now(
     window: WebviewWindow,
@@ -682,13 +713,26 @@ pub(crate) async fn composer_open(
 ) -> Result<ApiResult<()>, ()> {
     let args = authorize(&window, "composer_open").and_then(|_| {
         let args = parse::<OpenArgs>(request.body())?;
-        parse_draft_id(&args.draft_id)
-            .map(|id| (id, args.fresh))
-            .ok_or_else(|| AppError::validation("draftId"))
+        let id = parse_draft_id(&args.draft_id).ok_or_else(|| AppError::validation("draftId"))?;
+        let scheduled_at = match args
+            .scheduled_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let parsed = chrono::DateTime::parse_from_rfc3339(raw)
+                    .map_err(|_| AppError::validation("scheduledAt"))?
+                    .with_timezone(&chrono::Utc);
+                Some(parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            }
+            None => None,
+        };
+        Ok((id, args.fresh, scheduled_at))
     });
     let result = async {
-        let (id, fresh) = args?;
-        open_checked_draft(&app, &state, id, fresh, None).await
+        let (id, fresh, scheduled_at) = args?;
+        open_checked_draft(&app, &state, id, fresh, None, scheduled_at.as_deref()).await
     }
     .await;
     Ok(respond(result))
@@ -750,7 +794,7 @@ pub(crate) async fn open_agent_draft(
     draft_id: String,
 ) -> Result<(), AppError> {
     let id = parse_draft_id(&draft_id).ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-    open_checked_draft(app, state, id, false, Some(account_id)).await
+    open_checked_draft(app, state, id, false, Some(account_id), None).await
 }
 
 async fn open_checked_draft(
@@ -759,6 +803,7 @@ async fn open_checked_draft(
     id: uuid::Uuid,
     fresh: bool,
     expected_account: Option<String>,
+    scheduled_at: Option<&str>,
 ) -> Result<(), AppError> {
     if is_quitting(app) {
         return Err(AppError::new(ErrorCode::Conflict));
@@ -776,7 +821,8 @@ async fn open_checked_draft(
     if is_quitting(app) {
         return Err(AppError::new(ErrorCode::Conflict));
     }
-    open_composer(app, &id, fresh, &subject).map_err(|_| AppError::new(ErrorCode::Internal))
+    open_composer(app, &id, fresh, &subject, scheduled_at)
+        .map_err(|_| AppError::new(ErrorCode::Internal))
 }
 
 /// Closes the calling composer window. The frontend has already flushed the
@@ -859,9 +905,16 @@ pub(crate) fn cascade_position(
 }
 
 /// Page of a composer window; `fresh` marks a draft created for it.
-fn composer_url(draft_id: &uuid::Uuid, fresh: bool) -> String {
-    let url = format!("index.html?composer={}", draft_id.hyphenated());
-    if fresh { format!("{url}&fresh=1") } else { url }
+fn composer_url(draft_id: &uuid::Uuid, fresh: bool, scheduled_at: Option<&str>) -> String {
+    let mut url = format!("index.html?composer={}", draft_id.hyphenated());
+    if fresh {
+        url.push_str("&fresh=1");
+    }
+    if let Some(at) = scheduled_at {
+        url.push_str("&scheduledAt=");
+        url.push_str(&at.replace(':', "%3A"));
+    }
+    url
 }
 
 fn composer_title(app: &AppHandle, subject: &str) -> String {
@@ -881,6 +934,7 @@ fn open_composer(
     draft_id: &uuid::Uuid,
     fresh: bool,
     subject: &str,
+    scheduled_at: Option<&str>,
 ) -> tauri::Result<()> {
     let label = composer_label(draft_id);
     if let Some(existing) = app.get_webview_window(&label) {
@@ -890,7 +944,7 @@ fn open_composer(
     }
     let slot = composer_windows(app).len();
     let navigation_app = app.clone();
-    let url = composer_url(draft_id, fresh);
+    let url = composer_url(draft_id, fresh, scheduled_at);
     let builder = window_chrome::style_builder(
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
             .title(composer_title(app, subject))
@@ -1168,12 +1222,16 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         let text = id.hyphenated().to_string();
         assert_eq!(
-            composer_url(&id, false),
+            composer_url(&id, false, None),
             format!("index.html?composer={text}")
         );
         assert_eq!(
-            composer_url(&id, true),
+            composer_url(&id, true, None),
             format!("index.html?composer={text}&fresh=1")
+        );
+        assert_eq!(
+            composer_url(&id, false, Some("2026-12-20T09:00:00.000Z")),
+            format!("index.html?composer={text}&scheduledAt=2026-12-20T09%3A00%3A00.000Z")
         );
     }
 
