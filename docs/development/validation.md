@@ -51,6 +51,7 @@
 | AI 中途取消、重连、草稿已改 | 不自动重跑收费请求，不覆盖新草稿 |
 | MCP 关闭开关后继续调用、token 错误、发现文件属于其他实例 | 拒绝连接或调用，关闭即时生效 |
 | MCP 列出未声明对外可见的工具、内置 Agent 调用 MCP 专属工具 | 工具列表不出现，调用被拒 |
+| MCP 废纸篓权限关闭时调用、客户端缓存了开启前的工具列表、总开关关闭时残留 | 调用被拒；已连接客户端收到工具列表变更通知；残留权限不生效且可拨回关闭 |
 | 备份缺 WAL / blob、迁移失败、旧版本打开新库 | 拒绝不完整恢复，保留原数据 |
 | Web CSRF、Session 固定、TOTP 恢复、引导抢占 | 拒绝未授权访问并可控恢复 |
 
@@ -514,7 +515,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 <a id="mcp-send-attachments"></a>
 <a id="28-mcp-整理工具扩展2026-11-03"></a>
 
-契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开，客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
+契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开、废纸篓权限默认关闭与开关前后的一致性（`tools/list` 可见性、调用拒绝、`notifications/tools/list_changed` 推送、关闭总开关后清零），客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
 
 - 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
 - 平台、客户端与服务商组合：逐个记录客户端名称与版本、工具与账号，Linux 单独确认。

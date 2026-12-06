@@ -280,6 +280,7 @@
   "mcpAllowTrash": "Allow external agents to move mail to Trash",
   "mcpAllowTrashHint": "Off by default. Lets connected tools move messages outside Trash into each account’s Trash folder (never empties Trash or deletes permanently).",
   "mcpAllowTrashEnabledNotice": "Connected external tools can currently move messages to Trash. Emptying Trash and permanent deletion remain unavailable.",
+  "mcpAllowTrashIdleNotice": "Left over from an earlier setting. It does nothing while MCP is off, and you can turn it off here.",
   "mcpStatus": "Status",
   "mcpStatusOff": "Off",
   "mcpStatusStarting": "Starting…",

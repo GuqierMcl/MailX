@@ -280,6 +280,7 @@
   "mcpAllowTrash": "允许外部 Agent 将邮件移入废纸篓",
   "mcpAllowTrashHint": "默认关闭。开启后可把非废纸篓中的邮件移入各账号废纸篓（不含清空废纸篓或永久删除）。",
   "mcpAllowTrashEnabledNotice": "当前已允许已连接的外部程序将邮件移入废纸篓；清空废纸篓与永久删除仍被禁止。",
+  "mcpAllowTrashIdleNotice": "此权限来自早先的设置，MCP 关闭时不生效；可以现在把它关掉，重新开启 MCP 后需要再次确认。",
   "mcpStatus": "状态",
   "mcpStatusOff": "已关闭",
   "mcpStatusStarting": "正在启动…",

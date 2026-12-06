@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mailx_core::tools::Tools;
+use rmcp::RoleServer;
 use rmcp::ServiceExt as _;
+use rmcp::service::Peer;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
@@ -130,8 +132,12 @@ impl McpHandle {
     }
 
     /// Updates whether connected clients may list and call `mailx_mail_trash`.
-    pub fn set_allow_trash(&self, allow_trash: bool) {
-        self.shared.set_allow_trash(allow_trash);
+    /// Live sessions get `notifications/tools/list_changed` when the value
+    /// actually changes, so a client that cached `tools/list` refreshes itself.
+    pub async fn set_allow_trash(&self, allow_trash: bool) {
+        for peer in self.shared.set_allow_trash(allow_trash) {
+            let _ = peer.notify_tool_list_changed().await;
+        }
     }
 
     /// Stops accepting, rejects new calls at once, disconnects every session,
@@ -159,6 +165,8 @@ struct SharedInner {
     next_session: u64,
     /// Open sessions in connection order.
     sessions: Vec<(u64, Option<String>)>,
+    /// Peers of initialized sessions, so a permission change can reach them.
+    peers: Vec<(u64, Peer<RoleServer>)>,
 }
 
 impl Shared {
@@ -169,6 +177,7 @@ impl Shared {
                 allow_trash,
                 next_session: 0,
                 sessions: Vec::new(),
+                peers: Vec::new(),
             }),
             status,
         }
@@ -182,10 +191,27 @@ impl Shared {
         self.inner.lock().is_ok_and(|inner| inner.allow_trash)
     }
 
-    pub(crate) fn set_allow_trash(&self, allow_trash: bool) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.allow_trash = allow_trash;
+    /// Keeps the session's peer for later notifications. Idempotent; a session
+    /// registers once `initialize` completed and again on later requests.
+    pub(crate) fn register_peer(&self, session: u64, peer: Peer<RoleServer>) {
+        if let Ok(mut inner) = self.inner.lock()
+            && !inner.peers.iter().any(|(id, _)| *id == session)
+        {
+            inner.peers.push((session, peer));
         }
+    }
+
+    /// Applies the new value and returns the peers to notify, or nothing when
+    /// the value did not change.
+    pub(crate) fn set_allow_trash(&self, allow_trash: bool) -> Vec<Peer<RoleServer>> {
+        let Ok(mut inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        if inner.allow_trash == allow_trash {
+            return Vec::new();
+        }
+        inner.allow_trash = allow_trash;
+        inner.peers.iter().map(|(_, peer)| peer.clone()).collect()
     }
 
     /// Records the label a session's client reported; publishes on change.
@@ -206,6 +232,7 @@ impl Shared {
         if let Ok(mut inner) = self.inner.lock() {
             inner.enabled = false;
             inner.sessions.clear();
+            inner.peers.clear();
             self.status.send_replace(McpStatus::Off);
         }
     }
@@ -214,6 +241,7 @@ impl Shared {
         if let Ok(mut inner) = self.inner.lock() {
             inner.enabled = false;
             inner.sessions.clear();
+            inner.peers.clear();
             self.status.send_replace(McpStatus::Failed { code });
         }
     }
@@ -258,6 +286,7 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         if let Ok(mut inner) = self.shared.inner.lock() {
             inner.sessions.retain(|(id, _)| *id != self.id);
+            inner.peers.retain(|(id, _)| *id != self.id);
             self.shared.publish(&inner);
         }
     }
