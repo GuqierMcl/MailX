@@ -74,6 +74,20 @@ impl RevealStore {
     }
 }
 
+/// Appends `.{extension}` when the name the user picked carries none, so a
+/// renamed export still opens with the right program. A name that already has
+/// an extension, whatever it is, is left exactly as typed.
+pub(crate) fn with_extension_if_missing(path: PathBuf, extension: &str) -> PathBuf {
+    let has_extension = path
+        .extension()
+        .is_some_and(|existing| !existing.is_empty());
+    if has_extension {
+        path
+    } else {
+        path.with_extension(extension)
+    }
+}
+
 pub(crate) fn usable_directory(raw: Option<&str>) -> Option<PathBuf> {
     let text = raw?.trim();
     if text.is_empty() || text.contains('\0') {
@@ -325,6 +339,23 @@ mod tests {
         assert_eq!(second.file_name().unwrap(), "notes (1)");
         assert_eq!(dot_first.file_name().unwrap(), ".env");
         assert_eq!(dot_second.file_name().unwrap(), ".env (1)");
+    }
+
+    #[test]
+    fn a_picked_name_without_an_extension_gets_the_one_being_saved() {
+        let directory = TempDir::new().unwrap();
+        let named = |name: &str, extension: &str| {
+            with_extension_if_missing(directory.path().join(name), extension)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(named("测试邮件", "eml"), "测试邮件.eml");
+        assert_eq!(named("测试邮件.eml", "eml"), "测试邮件.eml");
+        assert_eq!(named("测试邮件.EML", "eml"), "测试邮件.EML");
+        assert_eq!(named("报告.backup", "eml"), "报告.backup");
+        assert_eq!(named("报告.2026", "eml"), "报告.2026");
     }
 
     #[cfg(unix)]
