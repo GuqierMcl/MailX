@@ -326,6 +326,8 @@
   "railUnread": "{{label}} · {{count}} unread",
   "retryAfterSignIn": "Syncing will continue after you sign in again.",
   "select": "Select",
+  "selectMessage": "Select message",
+  "deselectMessage": "Deselect message",
   "selectAll": "Select all",
   "deselectAll": "Deselect all",
   "selectMessages": "Select messages",

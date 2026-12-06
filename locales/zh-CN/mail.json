@@ -307,6 +307,8 @@
   "railUnread": "{{label}} · {{count}} 封未读",
   "retryAfterSignIn": "重新登录后会继续同步。",
   "select": "选择",
+  "selectMessage": "选择此邮件",
+  "deselectMessage": "取消选择此邮件",
   "selectAll": "全选",
   "deselectAll": "取消全选",
   "selectMessages": "点选邮件",
