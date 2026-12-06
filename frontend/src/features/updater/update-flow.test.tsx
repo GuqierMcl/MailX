@@ -205,6 +205,33 @@ describe('the update flow', () => {
       await act(async () => { await i18n.changeLanguage('zh-CN') })
     }
   })
+
+  it('uses sky blue for available/downloading, emerald for ready, and destructive for failed in the title bar', async () => {
+    const { emit } = setup(available)
+    const button = await screen.findByRole('button', { name: 'MailX 0.2.0 可用' })
+    expect(button.querySelector('svg')).toHaveClass('text-sky-600')
+    expect(button.querySelector('span[aria-hidden]')).toHaveClass('bg-sky-500')
+
+    act(() => emit({ ...available, phase: 'downloading', downloaded: 45, total: 100 }))
+    const downloadingButton = await screen.findByRole('button', { name: '正在下载 0.2.0（45%）' })
+    const circles = downloadingButton.querySelectorAll('circle')
+    expect(circles[0]).toHaveClass('stroke-sky-500/20')
+    expect(circles[1]).toHaveClass('stroke-sky-500')
+
+    act(() => emit({ ...available, phase: 'ready' }))
+    const readyButton = await screen.findByRole('button', { name: '重启以更新到 0.2.0' })
+    expect(readyButton).toHaveClass('bg-emerald-500/10')
+    expect(readyButton.querySelector('svg')).toHaveClass('text-emerald-600')
+
+    act(() => emit({ ...available, phase: 'failed', stage: 'download' }))
+    const failedButton = await screen.findByRole('button', { name: '更新至 0.2.0 需要处理' })
+    expect(failedButton.querySelector('svg')).toHaveClass('text-destructive')
+
+    act(() => emit({ ...available, canInstall: false, phase: 'ready' }))
+    const notifyOnlyButton = await screen.findByRole('button', { name: '重启以更新到 0.2.0' })
+    expect(notifyOnlyButton.querySelector('svg')).toHaveClass('text-sky-600')
+    expect(notifyOnlyButton.querySelector('span[aria-hidden]')).toHaveClass('bg-sky-500')
+  })
 })
 
 describe('update notices', () => {
