@@ -12,6 +12,8 @@ export function toSelected({ id, accountId, folderId, isRead, isStarred, archive
 type State = {
   scope: string
   active: boolean
+  /** True when entered explicitly via the header "Select" button rather than clicking a row/avatar. */
+  enteredExplicitly: boolean
   /** Bumped on every entry and exit, so a late "select all" cannot land in another session. */
   session: number
   /** In the order the messages were picked; values may be stale for listed rows. */
@@ -29,7 +31,7 @@ type State = {
 const EMPTY = new Map<string, SelectedEmail>()
 
 function initial(scope: string, listed: EmailSummary[], session = 0): State {
-  return { scope, active: false, session, picked: EMPTY, anchor: null, all: false, truncated: false, listed }
+  return { scope, active: false, enteredExplicitly: false, session, picked: EMPTY, anchor: null, all: false, truncated: false, listed }
 }
 
 /** Adds rows up to the cap; reports whether anything was left out. */
@@ -84,21 +86,24 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     })
   }, [current.picked, emails])
 
-  /** Cmd/Ctrl/Shift+click outside the mode: only that row, never the opened message. */
+  /** Avatar click or Cmd/Ctrl/Shift+click outside the mode: only that row, never the opened message. */
   const start = useCallback((email: EmailSummary) => setState((s) => email.senderGroup ? s : ({
-    ...s, active: true, session: s.session + 1, picked: new Map([[email.id, toSelected(email)]]), anchor: email.id, all: false, truncated: false,
+    ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: new Map([[email.id, toSelected(email)]]), anchor: email.id, all: false, truncated: false,
   })), [])
   const enter = useCallback(() => setState((s) => s.active ? s : ({
-    ...s, active: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
+    ...s, active: true, enteredExplicitly: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
   })), [])
   const exit = useCallback(() => setState((s) => s.active ? ({
-    ...s, active: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
+    ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false,
   }) : s), [])
   const toggle = useCallback((email: EmailSummary) => setState((s) => {
     if (email.senderGroup) return s
     if (s.picked.has(email.id)) {
       const picked = new Map(s.picked)
       picked.delete(email.id)
+      if (picked.size === 0 && !s.enteredExplicitly) {
+        return { ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, truncated: false }
+      }
       return { ...s, picked, anchor: email.id, all: false }
     }
     const { next, truncated } = add(s.picked, [email])

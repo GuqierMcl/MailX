@@ -41,6 +41,21 @@ describe('list selection', () => {
     expect(result.current.isSelected('d')).toBe(true)
   })
 
+  it('auto-exits when the last picked row is toggled off after start(), but stays active after enter()', () => {
+    const { result } = setup()
+    act(() => result.current.start(list[1]))
+    expect(result.current.active).toBe(true)
+    act(() => result.current.toggle(list[1]))
+    expect(result.current.active).toBe(false)
+    expect(result.current.count).toBe(0)
+
+    act(() => result.current.enter())
+    act(() => result.current.toggle(list[1]))
+    act(() => result.current.toggle(list[1]))
+    expect(result.current.active).toBe(true)
+    expect(result.current.count).toBe(0)
+  })
+
   it('picks the range from the last clicked row, in list order, both directions', () => {
     const { result } = setup()
     act(() => result.current.start(list[3]))

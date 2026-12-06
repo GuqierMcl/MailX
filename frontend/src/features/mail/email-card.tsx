@@ -117,6 +117,8 @@ type EmailCardProps = {
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
   verification?: VerificationCodes
+  /** Whether this list supports multi-select via clicking the sender avatar. */
+  canSelect?: boolean
   /** The list is picking messages: rows toggle instead of opening, and quick actions step aside. */
   selectionMode?: boolean
   /** Whether this row is among the picked ones (selection mode only). */
@@ -136,7 +138,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -146,6 +148,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   // A group row stands for a whole sender: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
+  const avatarSelectable = canSelect && !group
   const selected = opened && !selectionMode && !group
   const canChangeFlags = !selectionMode && !group && Boolean(onFlag) && !email.localOnly
   const canChangeArchive = !selectionMode && !group && !snoozedView && Boolean(onArchive && !email.localOnly && canArchive?.(email))
@@ -448,12 +451,52 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             )}
           />
         )}
-        {selectionMode && !group && (
-          // The check, not only the colour, says the row is picked.
-          <span aria-hidden className="mail-pick-mark pointer-events-none absolute top-0 right-0 z-10 size-[22px] rounded-tr-lg">
-            <HugeiconsIcon icon={Tick02Icon} strokeWidth={3} className="absolute top-[3px] right-[3px] size-2.5" />
-          </span>
-        )}
+        <span className="relative order-2 mr-2 shrink-0">
+          {avatarSelectable ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-row-action
+              data-slot="email-avatar-select"
+              aria-label={selectionMode && picked ? t('mail:deselectMessage') : t('mail:selectMessage')}
+              aria-pressed={selectionMode && picked}
+              onMouseDown={(event) => {
+                if (event.shiftKey) event.preventDefault()
+              }}
+              onClick={(event) => {
+                event.stopPropagation()
+                onSelect({ toggle: true, range: event.shiftKey })
+              }}
+              className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full outline-none"
+            >
+              <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
+              <span
+                aria-hidden
+                data-slot="email-avatar-check"
+                className={cn(
+                  'mail-avatar-check pointer-events-none absolute inset-0 flex items-center justify-center rounded-full',
+                  selectionMode && picked
+                    ? 'mail-avatar-check-picked scale-100 opacity-100'
+                    : 'mail-avatar-check-idle scale-90 opacity-0 group-hover/avatar-pick:scale-100 group-hover/avatar-pick:opacity-100',
+                )}
+              >
+                <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-4" />
+              </span>
+            </button>
+          ) : (
+            <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
+          )}
+          {mailboxBadge && account && (
+            <span
+              role="img"
+              aria-label={t('mail:mailboxLabel', { name: mailboxName })}
+              title={mailboxName}
+              className="row-backing pointer-events-none absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px"
+            >
+              <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
+            </span>
+          )}
+        </span>
         <button
           type="button"
           data-email-id={group ? undefined : email.id}
@@ -461,22 +504,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           aria-checked={selectionMode && !group ? picked : undefined}
           aria-description={dateGroupLabel}
           aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
-          className="order-2 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
+          className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
           {mailboxBar && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
-          <span className="relative shrink-0">
-            <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
-            {mailboxBadge && account && (
-              <span
-                role="img"
-                aria-label={t('mail:mailboxLabel', { name: mailboxName })}
-                title={mailboxName}
-                className="row-backing absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full p-px"
-              >
-                <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
-              </span>
-            )}
-          </span>
           <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
             <div className={cn('flex w-full flex-col', density.header)}>
               <div className={cn('flex items-center gap-2', (!mailboxNameMode || email.localOnly || email.archived) ? 'pr-16' : 'pr-1')}>
@@ -545,7 +575,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
           )}
         </div>
-        <div className={cn('order-3 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
+        <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
           <time
             dateTime={snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt}
             title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}

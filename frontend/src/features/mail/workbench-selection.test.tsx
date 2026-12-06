@@ -102,6 +102,30 @@ describe('selecting messages in the list', () => {
     expect(await screen.findByRole('heading', { name: '邮件 a' })).toBeInTheDocument()
   })
 
+  it('starts and toggles multi-select directly by clicking sender avatars, and exits when the last one is unchecked', async () => {
+    const { user } = await setup([email('a'), email('b'), email('c')])
+    await user.click(rows()[0])
+    expect(await screen.findByRole('heading', { name: '邮件 a' })).toBeInTheDocument()
+
+    // Clicking the sender avatar enters selection mode with that message, without opening it.
+    await user.click(within(rows()[1]).getByRole('button', { name: '选择此邮件' }))
+    expect(toolbar().getByText('已选 1 封')).toBeInTheDocument()
+    expect(rows()[1]).toHaveAttribute('data-picked')
+    expect(screen.queryByRole('heading', { name: '邮件 b' })).not.toBeInTheDocument()
+
+    // Clicking another avatar adds it to the selection.
+    await user.click(within(rows()[2]).getByRole('button', { name: '选择此邮件' }))
+    expect(toolbar().getByText('已选 2 封')).toBeInTheDocument()
+    expect(rows()[2]).toHaveAttribute('data-picked')
+
+    // Unchecking both avatars automatically leaves selection mode and restores the opened message.
+    await user.click(within(rows()[1]).getByRole('button', { name: '取消选择此邮件' }))
+    expect(toolbar().getByText('已选 1 封')).toBeInTheDocument()
+    await user.click(within(rows()[2]).getByRole('button', { name: '取消选择此邮件' }))
+    expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '邮件 a' })).toBeInTheDocument()
+  })
+
   it('selects everything in scope through the host, including messages not loaded, and says when it stopped at 500', async () => {
     const { client, user } = await setup([email('a'), email('b')])
     client.selectEmails.mockResolvedValue({

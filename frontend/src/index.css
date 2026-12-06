@@ -377,7 +377,7 @@ html[data-translucent].dark .app-canvas {
 }
 
 /* Selection mode rows: an inset border (row size never changes), a faint wash
-   and a corner check when picked; a lighter border on hover when not. */
+   when picked, a lighter border on hover when not, and Gmail-style avatar checks. */
 .mail-pick {
   transition: box-shadow 150ms ease-out, background-color 150ms ease-out;
 }
@@ -388,19 +388,20 @@ html[data-translucent].dark .app-canvas {
   background-color: var(--mail-pick);
   box-shadow: inset 0 0 0 1.5px var(--mail-selection-accent);
 }
-.mail-pick-mark {
+.mail-avatar-check {
+  transition: opacity 150ms ease-out, transform 150ms ease-out, background-color 150ms ease-out;
+}
+.mail-avatar-check-idle {
+  background-color: color-mix(in oklab, var(--foreground) 55%, transparent);
+  color: var(--background);
+}
+.mail-avatar-check-picked {
   background-color: var(--mail-selection-accent);
   color: var(--background);
-  clip-path: polygon(0 0, 100% 0, 100% 100%);
-  opacity: 0;
-  transition: opacity 150ms ease-out;
-}
-.mail-pick[data-picked] > .mail-pick-mark {
-  opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
   .mail-pick,
-  .mail-pick-mark {
+  .mail-avatar-check {
     transition: none;
   }
 }

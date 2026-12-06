@@ -801,6 +801,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   onRemoveLocal={onRemoveLocal}
                   canArchive={canArchive}
                   verification={verification}
+                  canSelect={Boolean(selection)}
                   selectionMode={selection?.active ?? false}
                   picked={selection?.isSelected(email.id) ?? false}
                   swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
