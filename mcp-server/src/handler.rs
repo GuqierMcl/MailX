@@ -95,12 +95,21 @@ fn object(value: &Value) -> Arc<Map<String, Value>> {
 
 impl ServerHandler for MailxMcp {
     fn get_info(&self) -> rmcp::model::ServerConfig {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("mailx", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        // `list_changed` is declared so a client knows to re-read `tools/list`
+        // when the opt-in Trash permission flips on or off mid-session.
+        InitializeResult::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_server_info(Implementation::new("mailx", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
     }
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        self.shared
+            .register_peer(self.session, context.peer.clone());
         if let Some(info) = context.peer.peer_info() {
             self.note_label(&info.client_info);
         }
@@ -112,6 +121,10 @@ impl ServerHandler for MailxMcp {
         context: RmcpContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         self.ensure_enabled()?;
+        // Stateless clients may never send `initialized`; registering here
+        // keeps the session reachable for a permission-change notification.
+        self.shared
+            .register_peer(self.session, context.peer.clone());
         let client_name = self.resolve_client_name(&context);
         let request_context = RequestContext::new(
             Principal::LocalMcp {

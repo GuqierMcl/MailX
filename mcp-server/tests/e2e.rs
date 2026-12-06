@@ -4,19 +4,21 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{DEFAULT_TOOL_COUNT, Fixture};
 use mailx_mcp_server::{
-    Discovery, MAX_CONNECTIONS, MAX_MESSAGE_BYTES, McpServer, McpStatus, discovery_path,
+    Discovery, MAX_CONNECTIONS, MAX_MESSAGE_BYTES, McpHandle, McpServer, McpStatus, discovery_path,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
     JsonObject,
 };
-use rmcp::service::{RoleClient, RunningService};
+use rmcp::service::{NotificationContext, RoleClient, RunningService};
 use rmcp::transport::async_rw::AsyncRwTransport;
-use rmcp::{ErrorData, ServiceError, ServiceExt as _};
+use rmcp::{ClientHandler, ErrorData, ServiceError, ServiceExt as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
@@ -63,6 +65,36 @@ async fn connect_as(
         .unwrap()
 }
 
+/// Connects a client that records tool-list-changed notifications.
+async fn connect_recording(
+    discovery: &Discovery,
+    recorder: RecordingClient,
+) -> RunningService<RoleClient, RecordingClient> {
+    let hello = format!("{{\"bridge\":1,\"token\":\"{}\"}}\n", discovery.token);
+    let (stream, reply) = raw_handshake(&discovery.endpoint, hello.as_bytes()).await;
+    assert_eq!(reply.trim(), "{\"ok\":true}");
+    let (read, write) = tokio::io::split(stream);
+    recorder
+        .serve(AsyncRwTransport::new_client(read, write))
+        .await
+        .unwrap()
+}
+
+/// Waits until the server has recorded this session, which is also when it
+/// becomes reachable for notifications. The label is published right after the
+/// peer is registered in `on_initialized`.
+async fn wait_until_registered(handle: &McpHandle, label: &str) {
+    for _ in 0..60 {
+        if let McpStatus::Running { clients } = handle.status()
+            && labels(&clients).contains(&Some(label))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("session {label} never registered: {:?}", handle.status());
+}
+
 /// The server closed the connection: EOF, or a reset when it closed with
 /// unread bytes still in its receive buffer (Linux sends RST then).
 async fn assert_closed(stream: &mut UnixStream) {
@@ -92,6 +124,44 @@ async fn call(
         .peer()
         .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(args(arguments)))
         .await
+}
+
+/// Counts `notifications/tools/list_changed`, so a test can prove the server
+/// pushes the refresh instead of leaving a cached tool list stale.
+#[derive(Clone, Default)]
+struct RecordingClient {
+    tool_list_changed: Arc<AtomicUsize>,
+}
+
+impl RecordingClient {
+    fn changes(&self) -> usize {
+        self.tool_list_changed.load(Ordering::SeqCst)
+    }
+
+    async fn wait_for_changes(&self, want: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while self.changes() < want {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected {want} tool-list-changed notifications, saw {}",
+                self.changes()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+impl ClientHandler for RecordingClient {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("recorder", "0.0.0"),
+        )
+    }
+
+    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.tool_list_changed.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn rpc_code(error: &ServiceError) -> Option<i32> {
@@ -962,7 +1032,7 @@ async fn trash_tool_requires_explicit_allow_trash_and_updates_live() {
             .contains("notPermitted")
     );
 
-    handle.set_allow_trash(true);
+    handle.set_allow_trash(true).await;
     let enabled_tools = client.peer().list_all_tools().await.unwrap();
     assert_eq!(enabled_tools.len(), DEFAULT_TOOL_COUNT + 1);
     let trash_tool = enabled_tools
@@ -984,7 +1054,7 @@ async fn trash_tool_requires_explicit_allow_trash_and_updates_live() {
     let missing_text = serde_json::to_string(&missing_allowed.content).unwrap();
     assert!(missing_text.contains("notFound"), "{missing_text}");
 
-    handle.set_allow_trash(false);
+    handle.set_allow_trash(false).await;
     let revoked_tools = client.peer().list_all_tools().await.unwrap();
     assert!(!revoked_tools.iter().any(|t| t.name == "mailx_mail_trash"));
     let denied_again = call(
@@ -1000,6 +1070,39 @@ async fn trash_tool_requires_explicit_allow_trash_and_updates_live() {
             .unwrap()
             .contains("notPermitted")
     );
+
+    client.cancel().await.unwrap();
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn flipping_allow_trash_notifies_connected_clients_once_per_change() {
+    let fixture = Fixture::new().await;
+    let handle = McpServer::start(fixture.config()).await.unwrap();
+    let recorder = RecordingClient::default();
+    let client = connect_recording(&read_discovery(&fixture), recorder.clone()).await;
+
+    // The server declares the capability, or a client would ignore the push.
+    let info = client.peer().peer_info().expect("handshake info");
+    let capability = info.capabilities.tools.as_ref().expect("tools capability");
+    assert_eq!(capability.list_changed, Some(true));
+
+    // The session must be registered before a flip can reach it; otherwise the
+    // test races the `initialized` notification rather than the feature.
+    wait_until_registered(&handle, "recorder").await;
+
+    // A session that has not listed tools yet still hears about the change.
+    assert_eq!(recorder.changes(), 0);
+    handle.set_allow_trash(true).await;
+    recorder.wait_for_changes(1).await;
+
+    // Setting the same value again sends nothing: the list did not change.
+    handle.set_allow_trash(true).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(recorder.changes(), 1);
+
+    handle.set_allow_trash(false).await;
+    recorder.wait_for_changes(2).await;
 
     client.cancel().await.unwrap();
     handle.stop().await;

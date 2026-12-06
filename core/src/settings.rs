@@ -1714,16 +1714,16 @@ impl SettingsStore {
     }
 
     /// Turns local MCP access on or off. This is the only writer of
-    /// `mcp.enabled`; `patch` and `update` keep the stored value. Turning MCP
-    /// off also clears `mcp.allowTrash`, so re-enabling requires explicit
-    /// confirmation again before Trash is allowed.
+    /// `mcp.enabled`; `patch` and `update` keep the stored value. Every change
+    /// also clears `mcp.allowTrash`: turning MCP off revokes the Trash
+    /// permission at once, and turning it on starts from a clean state so the
+    /// user has to confirm Trash again (a leftover `allowTrash` in a hand-edited
+    /// file never becomes live without that confirmation).
     pub fn set_mcp_enabled(&self, enabled: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.mcp.enabled = enabled;
-        if !enabled {
-            settings.mcp.allow_trash = false;
-        }
+        settings.mcp.allow_trash = false;
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),
