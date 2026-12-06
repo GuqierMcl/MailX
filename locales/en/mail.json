@@ -68,6 +68,7 @@
   "syncingAllAccounts": "Syncing all accounts",
   "collapseSidebar": "Collapse sidebar",
   "expandSidebar": "Expand sidebar",
+  "viewUpdateCommand": "View update ({{version}})",
   "clearSearchTerm": "Clear search “{{search}}”",
   "timeSuggestions": "Time",
   "chooseSearchDate": "Choose date…",

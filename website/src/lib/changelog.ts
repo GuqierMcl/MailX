@@ -8,9 +8,14 @@ import type { Locale } from './locale.mjs'
 
 export type Halves = Record<Locale, string>
 
+export interface ChangelogLink {
+  label: string
+  url: string
+}
+
 export interface ChangelogEntry extends Halves {
-  /** The trailing `([#12](url))` reference, kept for both languages. */
-  link: { label: string; url: string } | null
+  /** The trailing `([#12](url), [#13](url))` references, kept for both languages. */
+  links: ChangelogLink[]
 }
 
 export interface ChangelogSection {
@@ -32,7 +37,8 @@ const SEPARATOR = ' / '
 function hasCjk(text: string): boolean {
   return CJK.test(text.replace(/`[^`]*`/g, ''))
 }
-const TRAILING_LINK = /\s*\(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)\)\s*$/
+const TRAILING_LINKS = /\s*\((\s*\[[^\]]+\]\(https?:\/\/[^)\s]+\)(?:\s*,\s*\[[^\]]+\]\(https?:\/\/[^)\s]+\))*)\s*\)\s*$/
+const SINGLE_LINK = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g
 
 /**
  * Finds where the English half ends. Both halves may contain " / " themselves
@@ -56,13 +62,15 @@ export function splitEntry(text: string): Halves {
 
 export function parseEntry(line: string): ChangelogEntry {
   let text = line.replace(/^-\s+/, '')
-  let link: ChangelogEntry['link'] = null
-  const match = text.match(TRAILING_LINK)
+  const links: ChangelogLink[] = []
+  const match = text.match(TRAILING_LINKS)
   if (match) {
-    link = { label: match[1], url: match[2] }
+    for (const item of match[1].matchAll(SINGLE_LINK)) {
+      links.push({ label: item[1], url: item[2] })
+    }
     text = text.slice(0, match.index)
   }
-  return { ...splitEntry(text), link }
+  return { ...splitEntry(text), links }
 }
 
 /** Released versions only, newest first; `[Unreleased]` is left out. */

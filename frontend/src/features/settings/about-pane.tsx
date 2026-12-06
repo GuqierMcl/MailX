@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
-import { AutoUpdateRow, UpdateStatusRow } from '@/features/updater/about-updates'
+import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateStatusRow } from '@/features/updater/about-updates'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 
@@ -23,16 +23,17 @@ export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient;
     <SettingsPage>
       <div className={`${SETTINGS_CARD_CLASS} flex items-center gap-4 p-4`}>
         <img src={`${import.meta.env.BASE_URL}logo.svg`} alt={t('aboutPage.logo')} width={64} height={64} className="size-16 shrink-0" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h3 className="text-2xl font-semibold tracking-tight">MailX</h3>
           <p className="mt-1 text-xs text-muted-foreground">{t('version')} <span className="select-text tabular-nums">{__APP_VERSION__}</span></p>
         </div>
+        <InstalledReleaseNotesButton />
       </div>
       <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
         <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
         <div className={`${SETTINGS_CARD_CLASS} px-4`}>
           <FieldGroup className="settings-group-body gap-0">
-            <UpdateStatusRow />
+            <UpdateStatusRow client={client} />
             <AutoUpdateRow client={client} />
           </FieldGroup>
         </div>

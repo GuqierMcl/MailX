@@ -24,10 +24,12 @@ export type Inline =
   | { kind: 'strong'; children: Inline[] }
   | { kind: 'link'; text: string; url: string }
 
+export type ReferenceLink = { text: string; url: string }
+
 export type Block =
   | { kind: 'heading'; level: 1 | 2 | 3; children: Inline[] }
   | { kind: 'paragraph'; children: Inline[] }
-  | { kind: 'list'; items: Inline[][] }
+  | { kind: 'list'; items: Inline[][]; references?: ReferenceLink[][] }
   | { kind: 'quote'; lines: Inline[][] }
 
 /** Only `https:` links are links; `javascript:`, `data:`, `file:` and the rest stay text. */
@@ -110,6 +112,70 @@ const HEADING = /^(#{1,3})\s+(.*)$/
 const LIST_ITEM = /^[-*]\s+(.*)$/
 const QUOTE = /^>\s?(.*)$/
 
+type BilingualLocale = 'zh-CN' | 'en'
+
+const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/
+const BILINGUAL_SEPARATOR = ' / '
+const TRAILING_PR_LINKS = /\s*\((\s*\[#\d+\]\([^)\s]+\)(?:\s*,\s*\[#\d+\]\([^)\s]+\))*)\s*\)\s*$/
+const SINGLE_PR_LINK = /\[(#\d+)\]\(([^)\s]+)\)/g
+
+const SECTION_LABELS: Record<string, Record<BilingualLocale, string>> = {
+  Feature: { en: 'New', 'zh-CN': '新功能' },
+  Optimization: { en: 'Improved', 'zh-CN': '改进' },
+  Fixed: { en: 'Fixed', 'zh-CN': '修复' },
+  Security: { en: 'Security', 'zh-CN': '安全' },
+  Changed: { en: 'Changed', 'zh-CN': '变更' },
+}
+
+function bilingualLocale(language?: string): BilingualLocale | null {
+  if (language === 'zh-CN' || language === 'en') return language
+  return null
+}
+
+/** CJK outside `code`: filenames such as `MailX_<版本>_…` may sit in the English half. */
+function hasCjk(text: string): boolean {
+  return CJK.test(text.replace(/`[^`]*`/g, ''))
+}
+
+/** Splits an `English. / 中文。` changelog bullet; falls back to the full text if not bilingual. */
+export function splitBilingualEntry(text: string): Record<BilingualLocale, string> {
+  const candidates: number[] = []
+  for (let index = text.indexOf(BILINGUAL_SEPARATOR); index >= 0; index = text.indexOf(BILINGUAL_SEPARATOR, index + 1)) {
+    const left = text.slice(0, index)
+    const right = text.slice(index + BILINGUAL_SEPARATOR.length)
+    if (!hasCjk(left) && hasCjk(right)) candidates.push(index)
+  }
+  if (candidates.length === 0) return { en: text.trim(), 'zh-CN': text.trim() }
+  const sentence = candidates.filter((index) => /[.!?)"'`’”]$/.test(text.slice(0, index).trimEnd()))
+  const at = sentence.length > 0 ? sentence[sentence.length - 1] : candidates[0]
+  return {
+    en: text.slice(0, at).trim(),
+    'zh-CN': text.slice(at + BILINGUAL_SEPARATOR.length).trim(),
+  }
+}
+
+function localizeHeading(text: string, locale: BilingualLocale): string {
+  const match = text.match(/^([^A-Za-z]*)(Feature|Optimization|Fixed|Security|Changed)\s*$/)
+  if (!match) return text
+  const emoji = match[1].trim()
+  const translated = SECTION_LABELS[match[2]]?.[locale]
+  if (!translated) return text
+  return emoji ? `${emoji} ${translated}` : translated
+}
+
+function extractTrailingReferences(text: string): { body: string; references: ReferenceLink[] } {
+  const match = text.match(TRAILING_PR_LINKS)
+  if (!match) return { body: text, references: [] }
+  const references: ReferenceLink[] = []
+  for (const item of match[1].matchAll(SINGLE_PR_LINK)) {
+    const url = safeLink(item[2])
+    if (!url) return { body: text, references: [] }
+    references.push({ text: item[1], url })
+  }
+  if (references.length === 0) return { body: text, references: [] }
+  return { body: text.slice(0, match.index).trimEnd(), references }
+}
+
 /** Cuts over-long notes at the cap; `truncated` tells the view to point at GitHub. */
 export function truncateNotes(notes: string): { text: string; truncated: boolean } {
   return notes.length > NOTES_LIMIT
@@ -117,7 +183,13 @@ export function truncateNotes(notes: string): { text: string; truncated: boolean
     : { text: notes, truncated: false }
 }
 
-export function parseNotes(notes: string): Block[] {
+/**
+ * Parses release notes into blocks. When `language` is `'zh-CN'` or `'en'`,
+ * standard CHANGELOG category headings and `English / 中文` bullets are
+ * localized to that language; other languages keep the bilingual text as-is.
+ */
+export function parseNotes(notes: string, language?: string): Block[] {
+  const locale = bilingualLocale(language)
   const blocks: Block[] = []
   let paragraph: string[] = []
   const flushParagraph = () => {
@@ -134,20 +206,33 @@ export function parseNotes(notes: string): Block[] {
     const heading = HEADING.exec(line)
     if (heading) {
       flushParagraph()
-      blocks.push({ kind: 'heading', level: heading[1].length as 1 | 2 | 3, children: parseInline(heading[2]) })
+      const headingText = locale ? localizeHeading(heading[2], locale) : heading[2]
+      blocks.push({ kind: 'heading', level: heading[1].length as 1 | 2 | 3, children: parseInline(headingText) })
       continue
     }
     if (LIST_ITEM.test(line)) {
       flushParagraph()
       const items: Inline[][] = []
+      const references: ReferenceLink[][] = []
       while (index < lines.length) {
         const item = LIST_ITEM.exec(lines[index])
         if (!item) break
-        items.push(parseInline(item[1]))
+        if (language !== undefined) {
+          const extracted = extractTrailingReferences(item[1])
+          const body = locale ? splitBilingualEntry(extracted.body)[locale] : extracted.body
+          items.push(parseInline(body))
+          references.push(extracted.references)
+        } else {
+          items.push(parseInline(item[1]))
+        }
         index += 1
       }
       index -= 1
-      blocks.push({ kind: 'list', items })
+      blocks.push(
+        references.some((list) => list.length > 0)
+          ? { kind: 'list', items, references }
+          : { kind: 'list', items },
+      )
       continue
     }
     if (QUOTE.test(line)) {

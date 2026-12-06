@@ -19,9 +19,11 @@ mod cache;
 mod policy;
 
 use cache::{Cache, InstallRecovery};
+#[cfg(test)]
+use policy::next_wait;
 use policy::{
-    AutomaticDownload, CHECK_TIMEOUT, DOWNLOAD_TIMEOUT, FailureStage, ReleaseDetails, Snapshot,
-    UpdateState, cap_notes, is_newer, next_wait, progress_due,
+    AutomaticDownload, CHECK_TIMEOUT, CheckSchedule, DOWNLOAD_TIMEOUT, FailureStage,
+    InstalledUpdate, ReleaseDetails, Snapshot, UpdateState, cap_notes, is_newer, progress_due,
 };
 
 pub(crate) const STATE_EVENT: &str = "mailx://updater-state";
@@ -49,6 +51,8 @@ struct Inner {
     settings_revision: Option<u64>,
     install_failure: Option<String>,
     installed_update_version: Option<String>,
+    installed_update: Option<InstalledUpdate>,
+    schedule: Option<CheckSchedule>,
     automatic: AutomaticDownload,
 }
 
@@ -227,6 +231,7 @@ fn snapshot(app: &AppHandle, inner: &Inner) -> Snapshot {
         can_install: can_install(app),
         install_on_quit: inner.install_on_quit && inner.state().may_restart(),
         installed_update_version: inner.installed_update_version.clone(),
+        installed_update: inner.installed_update.clone(),
         state: inner.state(),
     }
 }
@@ -288,8 +293,18 @@ async fn initialize(app: &AppHandle, state: &UpdaterState) {
                         details: Some(failure.details),
                     });
                 }
-                Some(InstallRecovery::Installed(version)) => {
-                    state.lock().installed_update_version = Some(version);
+                Some(InstallRecovery::Installed {
+                    attempt,
+                    acknowledged,
+                }) => {
+                    let mut inner = state.lock();
+                    if !acknowledged {
+                        inner.installed_update_version = Some(attempt.version.clone());
+                    }
+                    inner.installed_update = Some(InstalledUpdate {
+                        version: attempt.version,
+                        details: attempt.details,
+                    });
                 }
                 None => {}
             }
@@ -372,6 +387,9 @@ async fn run_check(app: &AppHandle, state: &UpdaterState, manual: bool) {
                 inner.state = Some(previous);
             }
             return;
+        }
+        if let Some(schedule) = &mut inner.schedule {
+            schedule.record_check(Instant::now(), manual, checked.is_ok());
         }
         match checked {
             Ok(Some(mut update)) if is_newer(&update.current_version, &update.version) => {
@@ -698,12 +716,25 @@ pub(crate) fn start_scheduler(app: &AppHandle) {
         refresh_settings(&app).await;
         initialize(&app, &state).await;
         emit(&app, &state);
-        let mut next_check = Instant::now() + next_wait(true);
+        {
+            let mut inner = state.lock();
+            inner
+                .schedule
+                .get_or_insert_with(|| CheckSchedule::new(Instant::now()));
+        }
         loop {
-            let retry_at = if crate::compose::is_quitting(&app) {
-                None
-            } else {
-                state.lock().retry_deadline()
+            let (next_check, retry_at) = {
+                let inner = state.lock();
+                let next_check = inner
+                    .schedule
+                    .as_ref()
+                    .map_or_else(Instant::now, CheckSchedule::next_at);
+                let retry_at = if crate::compose::is_quitting(&app) {
+                    None
+                } else {
+                    inner.retry_deadline()
+                };
+                (next_check, retry_at)
             };
             let wake_at = retry_at.map_or(next_check, |retry| retry.min(next_check));
             tokio::select! {
@@ -712,7 +743,9 @@ pub(crate) fn start_scheduler(app: &AppHandle) {
             }
             if Instant::now() >= next_check {
                 run_check(&app, &state, false).await;
-                next_check = Instant::now() + next_wait(false);
+                if let Some(schedule) = &mut state.lock().schedule {
+                    schedule.advance_if_due(Instant::now());
+                }
             } else {
                 maybe_download(&app, &state);
                 emit(&app, &state);

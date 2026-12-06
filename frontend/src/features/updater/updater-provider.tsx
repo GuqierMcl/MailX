@@ -5,8 +5,8 @@ import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { announcementKey, announcements, shouldAnnounce } from './announce'
 import { restartBlockedText } from './details'
-import { UpdateDialog } from './update-dialog'
-import { IDLE_UPDATE, updateVersion, type UpdateSnapshot } from './types'
+import { InstalledNotesDialog, UpdateDialog } from './update-dialog'
+import { IDLE_UPDATE, updateVersion, type InstalledUpdateInfo, type UpdateSnapshot } from './types'
 import { UpdaterContext } from './updater-context'
 
 type ManualCheck = {
@@ -24,7 +24,9 @@ type ManualCheck = {
 export function UpdaterProvider({ client, children }: { client: MailxClient; children: ReactNode }) {
   useTranslation()
   const [snapshot, setSnapshot] = useState<UpdateSnapshot>(IDLE_UPDATE)
+  const [installedUpdate, setInstalledUpdate] = useState<InstalledUpdateInfo | null>(null)
   const [open, setOpen] = useState(false)
+  const [installedNotesOpen, setInstalledNotesOpen] = useState(false)
   const [checked, setChecked] = useState(false)
   const latest = useRef<UpdateSnapshot>(snapshot)
   const openRef = useRef(false)
@@ -40,6 +42,7 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
     const previous = latest.current
     latest.current = next
     setSnapshot(next)
+    if (next.installedUpdate) setInstalledUpdate(next.installedUpdate)
     if (previous.phase === 'checking' && next.phase !== 'checking') setChecked(true)
     if (manualAnswer) {
       setChecked(true)
@@ -130,12 +133,31 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
     }
   }, [client, apply])
 
-  const value = useMemo(() => ({ snapshot, checked, check, openDialog: () => setOpen(true) }), [snapshot, checked, check])
+  const openDialog = useCallback(() => setOpen(true), [])
+  const openInstalledNotes = useCallback(() => setInstalledNotesOpen(true), [])
+
+  const value = useMemo(
+    () => ({
+      snapshot,
+      installedUpdate,
+      checked,
+      check,
+      openDialog,
+      openInstalledNotes,
+    }),
+    [snapshot, installedUpdate, checked, check, openDialog, openInstalledNotes],
+  )
 
   return (
     <UpdaterContext.Provider value={value}>
       {children}
       <UpdateDialog client={client} snapshot={snapshot} open={open} onOpenChange={setOpen} />
+      <InstalledNotesDialog
+        client={client}
+        installed={installedUpdate}
+        open={installedNotesOpen}
+        onOpenChange={setInstalledNotesOpen}
+      />
     </UpdaterContext.Provider>
   )
 }

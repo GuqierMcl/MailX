@@ -364,14 +364,14 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | MailxClient 方法 | Tauri 命令与参数 | 成功结果 |
 | --- | --- | --- |
 | `getUpdateState()` | `updater_get_state`，空对象 | `UpdateSnapshot` |
-| `acknowledgeUpdateInstalled(version)` | `updater_acknowledge_installed`，`{ version: string }` | `null`；清除匹配版本的待展示记录，重复确认或版本不匹配时无效果 |
+| `acknowledgeUpdateInstalled(version)` | `updater_acknowledge_installed`，`{ version: string }` | `null`；清除匹配版本的一次性提示标记 `installedUpdateVersion`（保留 `installedUpdate` 供应用内查看当前版本更新说明），重复确认或版本不匹配时无效果 |
 | `checkForUpdates()` | `updater_check`，空对象 | 检查后的 `UpdateSnapshot`；自动更新开启时可能已进入 downloading 或 ready |
 | `downloadUpdate()` | `updater_download`，空对象 | 启动手动下载或失败重试后的 `UpdateSnapshot` |
 | `cancelUpdate()` | `updater_cancel`，空对象 | 取消下载后的 `UpdateSnapshot`；该版本在本次进程中暂停自动下载 |
 | `restartToUpdate()` | `updater_restart`，空对象 | 发起优雅退出后的 `UpdateSnapshot`，不表示安装已完成 |
 | `onUpdateState(listener)` | `mailx://updater-state` | 取消监听函数；事件携带同形 `UpdateSnapshot` |
 
-`UpdateSnapshot` 平铺包含 `canInstall: boolean`、`installOnQuit: boolean` 与状态字段：
+`UpdateSnapshot` 平铺包含 `canInstall: boolean`、`installOnQuit: boolean`、可选的 `installedUpdateVersion?: string`、可选的 `installedUpdate?: { version, current, notes, date }` 与状态字段：
 
 - `phase` 为 `idle | checking | available | downloading | ready | failed`。
 - available / downloading / ready 携带 `version` 与 `current`、`notes: string | null`、`date: number | null`；date 为 Unix 秒，notes 按不可信文本处理。

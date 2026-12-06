@@ -38,15 +38,19 @@ export function ApplicationMenuActions({ client }: { client: MailxClient }) {
 
 /** These commands target the settings dialog owned by the ready workbench. */
 export function PreferencesMenuActions() {
-  const { snapshot, check } = useUpdater()
+  const { snapshot, check, openDialog } = useUpdater()
   useAppMenuCommands({
     settings: { run: () => requestSettings({ section: 'general' }) },
     signatures: { run: () => requestSettings({ section: 'compose' }) },
     about: { run: () => requestSettings({ section: 'about' }) },
     shortcuts: { run: () => requestSettings({ section: 'shortcuts' }) },
     update: {
-      enabled: snapshot.phase !== 'checking' && snapshot.phase !== 'downloading',
+      enabled: snapshot.phase !== 'checking',
       run: () => {
+        if (snapshot.phase === 'downloading' || snapshot.phase === 'ready') {
+          openDialog()
+          return
+        }
         requestSettings({ section: 'about' })
         return check()
       },

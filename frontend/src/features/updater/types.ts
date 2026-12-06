@@ -19,11 +19,18 @@ export type ReleaseDetails = {
   date: number | null
 }
 
+/** Details of a confirmed upgrade retained for offline "What's new" viewing. */
+export type InstalledUpdateInfo = {
+  version: string
+} & ReleaseDetails
+
 export type UpdateSnapshot = {
   /** Whether the prepared update will install on quit; older adapters omit it. */
   installOnQuit?: boolean
   /** A confirmed installation waiting to be announced in the main window. */
   installedUpdateVersion?: string
+  /** Release details of the confirmed installed version, kept after toast acknowledgement. */
+  installedUpdate?: InstalledUpdateInfo
 } & (
   | { canInstall: boolean; phase: 'idle' }
   | { canInstall: boolean; phase: 'checking' }

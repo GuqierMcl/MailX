@@ -2575,7 +2575,18 @@ const PREVIEW_UPDATE = {
   version: '99.0.0',
   current: __APP_VERSION__,
   date: Math.floor(Date.parse('2026-11-01T08:00:00Z') / 1000),
-  notes: `## 新功能\n\n- 应用内更新：发现新版本后可在设置里查看说明并下载\n- **写信附件** 与 **已发送副本** 的列表展示\n- 修复未命名附件显示为空白的问题\n\n> 预览页面只展示说明，不能安装更新。\n\n\`bun run check\` 通过。`,
+  notes: [
+    '### 🚀 Feature',
+    '',
+    '- Show release notes in your current interface language inside the desktop update dialog. / 在桌面端更新弹窗中根据当前界面语言展示对应更新说明。 ([#1](https://github.com/GuqierMcl/MailX/pull/1))',
+    '- Support **composer attachments** and **local sent copies** in the workbench. / 工作台支持**写信附件**与**已发送副本**列表展示。 ([#2](https://github.com/GuqierMcl/MailX/pull/2))',
+    '',
+    '### 🩹 Fixed',
+    '',
+    '- Fix unnamed attachments showing as blank rows in message previews. / 修复未命名附件在预览中显示为空白的问题。 ([#3](https://github.com/GuqierMcl/MailX/pull/3))',
+    '',
+    '> 预览页面只展示说明，不能安装更新。 / The preview page only displays release notes and cannot install updates.',
+  ].join('\n'),
 } as const
 
 /** A rough guess from the script and common words; the real core detects on the device the same way, only better. */

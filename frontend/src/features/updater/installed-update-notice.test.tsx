@@ -77,4 +77,34 @@ describe('installed update notice', () => {
     expect(screen.queryByRole('dialog', { name: title })).not.toBeInTheDocument()
     expect(client.acknowledgeUpdateInstalled).not.toHaveBeenCalled()
   })
+
+  it('opens an in-app localized What\'s New dialog when installed release notes are available', async () => {
+    const withNotes: UpdateSnapshot = {
+      canInstall: true,
+      phase: 'idle',
+      installedUpdateVersion: '0.2.0',
+      installedUpdate: {
+        version: '0.2.0',
+        current: '0.1.0',
+        notes: '### 🚀 Feature\n\n- Faster sync. / 更快的邮件同步。 ([#12](https://github.com/GuqierMcl/MailX/pull/12))',
+        date: 1767254400,
+      },
+    }
+    const { client, update } = setup(withNotes, Promise.resolve(chrome(true)))
+    const notice = await screen.findByRole('dialog', { name: title })
+    expect(client.acknowledgeUpdateInstalled).toHaveBeenCalledExactlyOnceWith('0.2.0')
+
+    // Host clears installedUpdateVersion after acknowledge while keeping installedUpdate.
+    update({ canInstall: true, phase: 'idle', installedUpdate: withNotes.installedUpdate })
+
+    await userEvent.click(within(notice).getByRole('button', { name: '更新说明' }))
+    expect(client.openExternalLink).not.toHaveBeenCalled()
+    const modal = await screen.findByRole('dialog', { name: '已更新至 MailX 0.2.0' })
+    expect(within(modal).getByText('🚀 新功能')).toBeInTheDocument()
+    expect(within(modal).getByText('更快的邮件同步。')).toBeInTheDocument()
+    expect(within(modal).queryByText(/Faster sync/)).not.toBeInTheDocument()
+
+    await userEvent.click(within(modal).getByRole('button', { name: '在 GitHub 查看' }))
+    expect(client.openExternalLink).toHaveBeenCalledExactlyOnceWith('https://github.com/GuqierMcl/MailX/releases/tag/v0.2.0')
+  })
 })

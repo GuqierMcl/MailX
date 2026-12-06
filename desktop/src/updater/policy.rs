@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(5);
+const FIRST_CHECK_RETRY_DELAY: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// The release manifest is a few kilobytes: a slow answer means a broken
 /// network, not a slow link.
@@ -162,7 +163,64 @@ impl AutomaticDownload {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckStage {
+    Initial,
+    InitialRetry,
+    Hourly,
+}
+
+/// Launch check at 5s, one 60s retry if that initial check fails (e.g. network
+/// or proxy still starting), then hourly thereafter; manual checks push out the
+/// next automatic check.
+#[derive(Clone, Debug)]
+pub(crate) struct CheckSchedule {
+    stage: CheckStage,
+    next_at: Instant,
+}
+
+impl CheckSchedule {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            stage: CheckStage::Initial,
+            next_at: now + FIRST_CHECK_DELAY,
+        }
+    }
+
+    pub(crate) fn next_at(&self) -> Instant {
+        self.next_at
+    }
+
+    pub(crate) fn record_check(&mut self, now: Instant, manual: bool, succeeded: bool) {
+        if succeeded {
+            self.stage = CheckStage::Hourly;
+            self.next_at = now + CHECK_INTERVAL;
+            return;
+        }
+        if !manual {
+            if self.stage == CheckStage::Initial {
+                self.stage = CheckStage::InitialRetry;
+                self.next_at = now + FIRST_CHECK_RETRY_DELAY;
+            } else {
+                self.stage = CheckStage::Hourly;
+                self.next_at = now + CHECK_INTERVAL;
+            }
+        } else if self.stage == CheckStage::Hourly || self.next_at <= now {
+            self.next_at = now + CHECK_INTERVAL;
+        }
+    }
+
+    /// Ensures a skipped due check (e.g. while downloading) never causes a tight loop.
+    pub(crate) fn advance_if_due(&mut self, now: Instant) {
+        if self.next_at <= now {
+            self.stage = CheckStage::Hourly;
+            self.next_at = now + CHECK_INTERVAL;
+        }
+    }
+}
+
 /// Short initial delay; checking remains enabled independently of downloads.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn next_wait(first: bool) -> Duration {
     if first {
         FIRST_CHECK_DELAY
@@ -193,6 +251,16 @@ pub(crate) fn cap_notes(notes: Option<String>) -> Option<String> {
     Some(notes.chars().take(NOTES_LIMIT).collect())
 }
 
+/// Details of the version that was just installed so the app can render
+/// localized release notes offline even after the one-time toast is dismissed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstalledUpdate {
+    pub(crate) version: String,
+    #[serde(flatten)]
+    pub(crate) details: ReleaseDetails,
+}
+
 /// What the frontend receives: the state plus what this edition can do with
 /// it. A server edition reports `can_install: false` and only notifies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -202,6 +270,8 @@ pub(crate) struct Snapshot {
     pub(crate) install_on_quit: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) installed_update_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) installed_update: Option<InstalledUpdate>,
     #[serde(flatten)]
     pub(crate) state: UpdateState,
 }
@@ -375,6 +445,33 @@ mod tests {
     fn the_scheduler_waits_five_seconds_then_one_hour() {
         assert_eq!(next_wait(true), Duration::from_secs(5));
         assert_eq!(next_wait(false), Duration::from_secs(3600));
+
+        let start = Instant::now();
+        let mut schedule = CheckSchedule::new(start);
+        assert_eq!(schedule.next_at(), start + Duration::from_secs(5));
+
+        // First automatic failure triggers one 60s retry; a second failure enters hourly cadence.
+        let t1 = start + Duration::from_secs(5);
+        schedule.record_check(t1, false, false);
+        assert_eq!(schedule.next_at(), t1 + Duration::from_secs(60));
+        let t2 = t1 + Duration::from_secs(60);
+        schedule.record_check(t2, false, false);
+        assert_eq!(schedule.next_at(), t2 + Duration::from_secs(3600));
+
+        // Manual failure before the startup check preserves the pending 5s startup check.
+        let mut fresh = CheckSchedule::new(start);
+        fresh.record_check(start + Duration::from_secs(2), true, false);
+        assert_eq!(fresh.next_at(), start + Duration::from_secs(5));
+
+        // Manual success pushes out the next automatic check by one hour.
+        let t_manual = start + Duration::from_secs(3);
+        fresh.record_check(t_manual, true, true);
+        assert_eq!(fresh.next_at(), t_manual + Duration::from_secs(3600));
+
+        // A due check skipped while busy still advances so sleep_until never spins.
+        let due = t_manual + Duration::from_secs(3600);
+        fresh.advance_if_due(due);
+        assert_eq!(fresh.next_at(), due + Duration::from_secs(3600));
     }
 
     #[test]
@@ -476,13 +573,26 @@ mod tests {
             can_install: false,
             install_on_quit: false,
             installed_update_version: Some("0.1.0".into()),
+            installed_update: Some(InstalledUpdate {
+                version: "0.1.0".into(),
+                details: ReleaseDetails {
+                    current: "0.0.9".into(),
+                    notes: Some("- Installed note".into()),
+                    date: Some(1767254400),
+                },
+            }),
             state: available(),
         })
         .unwrap();
         assert_eq!(json["canInstall"], false);
         assert_eq!(json["installedUpdateVersion"], "0.1.0");
+        assert_eq!(json["installedUpdate"]["version"], "0.1.0");
+        assert_eq!(json["installedUpdate"]["current"], "0.0.9");
+        assert_eq!(json["installedUpdate"]["notes"], "- Installed note");
+        assert_eq!(json["installedUpdate"]["date"], 1767254400);
         assert_eq!(json["phase"], "available");
         assert_eq!(json["version"], "0.2.0");
+        assert_eq!(json["current"], "0.1.0");
     }
 
     fn release_states(details: ReleaseDetails) -> [UpdateState; 5] {
@@ -527,6 +637,7 @@ mod tests {
                 can_install: true,
                 install_on_quit: true,
                 installed_update_version: None,
+                installed_update: None,
                 state,
             })
             .unwrap();
@@ -535,6 +646,7 @@ mod tests {
             assert_eq!(json["date"], details.date.unwrap(), "{json}");
             assert!(json.get("details").is_none(), "{json}");
             assert!(json.get("installedUpdateVersion").is_none(), "{json}");
+            assert!(json.get("installedUpdate").is_none(), "{json}");
         }
     }
 
