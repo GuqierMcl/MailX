@@ -87,7 +87,7 @@ export function WebAuthGate({
       setSetupCompleted(null)
       setSession((prev) => (prev ? { ...prev, authenticated: false, user: null, csrfToken: null } : null))
     })
-  }, [])
+  }, [onSessionExpired])
 
   const handleLocalLogin = async (ev: FormEvent) => {
     ev.preventDefault()
