@@ -59,10 +59,21 @@ describe('Workbench snooze workflow', () => {
     const unsnoozeButtons = await screen.findAllByRole('button', { name: '取消延后' })
     await user.click(unsnoozeButtons[0])
 
-    // Once empty, "已延后" auto-hides from the sidebar.
+    // Once empty, "已延后" auto-hides from the sidebar and permanently falls back to Inbox.
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /已延后/ })).not.toBeInTheDocument()
     })
+
+    // Snoozing another inbox message now must keep the user in Inbox (not teleport back to Snoozed).
+    await waitFor(() => expect(mailRows().length).toBeGreaterThan(1))
+    await user.click(mailRows()[0])
+    const readerToolbar2 = await screen.findByRole('toolbar', { name: '邮件操作' })
+    await user.click(within(readerToolbar2).getByRole('button', { name: '延后' }))
+    await user.click(await screen.findByRole('button', { name: /明天上午/ }))
+
+    // Sidebar shows "已延后" again, while the active list stays in Inbox (>1 rows, not 1 snoozed row).
+    expect(await screen.findByRole('button', { name: /已延后/ })).toBeInTheDocument()
+    expect(mailRows().length).toBeGreaterThan(1)
   })
 
   it('acknowledges an awakened snooze reminder badge when the message is opened', async () => {

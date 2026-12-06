@@ -66,8 +66,8 @@ export type SelectionActions = {
   busy: boolean
 }
 
-const SELECTION_COMPACT_WIDTH = 390
-const SELECTION_TIGHT_WIDTH = 310
+const SELECTION_COMPACT_WIDTH = 430
+const SELECTION_TIGHT_WIDTH = 360
 
 /**
  * The list header while picking messages. It takes the place of the title and
@@ -107,7 +107,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
   const foldFlags = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal))) || foldFlags
+  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal) || hasSnooze)) || foldFlags
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
@@ -144,7 +144,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         >
           <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
         </IconButton>
-        {hasSnooze && (unsnoozing ? (
+        {!foldSecondary && hasSnooze && (unsnoozing ? (
           <IconButton
             label={t('mail:unsnooze')}
             disabled={none || snoozeBlocked}
@@ -238,7 +238,12 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       <span>{t('mail:saveToLocal')}</span>
                     </DropdownMenuItem>
                   )}
-                  {hasSnooze && !unsnoozing && !none && !snoozeBlocked && (
+                  {hasSnooze && !unsnoozing && (none || snoozeBlocked ? (
+                    <DropdownMenuItem disabled>
+                      <HugeiconsIcon icon={Clock01Icon} />
+                      <span>{t('mail:snooze')}</span>
+                    </DropdownMenuItem>
+                  ) : (
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger>
                         <HugeiconsIcon icon={Clock01Icon} />
@@ -263,7 +268,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                         </DropdownMenuItem>
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
-                  )}
+                  ))}
                   {hasSnooze && unsnoozing && (
                     <DropdownMenuItem disabled={none || snoozeBlocked} onClick={() => actions.onUnsnooze?.()}>
                       <HugeiconsIcon icon={Cancel01Icon} />

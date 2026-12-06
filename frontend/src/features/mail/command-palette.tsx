@@ -147,6 +147,7 @@ function PaletteBody({
   const query = emailQuery({
     ...scopeQuery,
     archive: scopeQuery.archive === 'only' ? 'only' : 'include',
+    snooze: scopeQuery.snooze === 'only' ? 'only' : 'include',
     text: primary.text || null,
     ...resolveDateSearch(primary.date, now, weekStartsOn),
     limit: RESULT_LIMIT,

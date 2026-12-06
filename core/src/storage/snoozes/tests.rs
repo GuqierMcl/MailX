@@ -258,7 +258,7 @@ fn snoozing_archived_mail_clears_archive_and_undo_restores_both() {
     assert_eq!(archived_restored.items[0].id, m1);
     assert!(archived_restored.items[0].snoozed_until.is_none());
 
-    // Archiving a snoozed message clears its snooze row.
+    // Archiving a snoozed message clears its snooze row, and undoing that archive restores it.
     f.service
         .change_archive(std::slice::from_ref(&m1), false, false)
         .unwrap();
@@ -269,7 +269,8 @@ fn snoozing_archived_mail_clears_archive_and_undo_restores_both() {
             false,
         )
         .unwrap();
-    f.service
+    let archive_change = f
+        .service
         .change_archive(std::slice::from_ref(&m1), true, false)
         .unwrap();
     let snoozed_after = f
@@ -281,6 +282,22 @@ fn snoozing_archived_mail_clears_archive_and_undo_restores_both() {
         })
         .unwrap();
     assert!(snoozed_after.items.is_empty());
+
+    f.service.restore_archive(&archive_change.entries).unwrap();
+    let snoozed_restored = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            snooze: Some(SnoozeScope::Only),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(snoozed_restored.items.len(), 1);
+    assert_eq!(snoozed_restored.items[0].id, m1);
+    assert_eq!(
+        snoozed_restored.items[0].snoozed_until.as_deref(),
+        Some("2099-05-01T09:00:00.000Z")
+    );
 }
 
 #[test]
@@ -365,4 +382,95 @@ fn newer_reply_in_same_conversation_auto_wakes_snoozed_sibling() {
         })
         .unwrap();
     assert!(snoozed.items.is_empty());
+}
+
+#[test]
+fn sender_grouping_surfaces_awakened_snooze_and_paginates_cleanly() {
+    let mut f = setup();
+    let m1 = id(&f, 1); // alice, Oct 10 (oldest)
+    let mut bob_msg = record(4, false, "2026-10-25T09:00:00.000Z");
+    bob_msg.from_name = Some("Bob".into());
+    bob_msg.from_address = "bob@example.test".into();
+    f.service
+        .store_message_batch(&f.inbox, &[bob_msg], 4)
+        .unwrap()
+        .unwrap();
+    let bob_id = id(&f, 4);
+
+    // Aggregate alice's sender rows; normally m3 (Oct 20) represents alice below bob (Oct 25).
+    f.service
+        .set_contact_aggregation("alice@example.test", true)
+        .unwrap();
+
+    // Snooze alice's oldest message m1 and wake it at 2099-05-01.
+    f.service
+        .change_snooze(
+            std::slice::from_ref(&m1),
+            Some("2099-05-01T09:00:00.000Z"),
+            false,
+        )
+        .unwrap();
+    f.service
+        .wake_due_snoozes("2099-05-01T09:00:01.000Z")
+        .unwrap();
+
+    // Page 1 (limit 1): alice's group now floats above bob, represented by awakened m1.
+    let page1 = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_senders: true,
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].id, m1);
+    assert_eq!(page1.items[0].snooze_pending, Some(true));
+    assert_eq!(
+        page1.items[0].sender_group.as_ref().map(|g| g.total),
+        Some(3)
+    );
+    assert!(page1.next_cursor.is_some());
+
+    // Page 2 via cursor: bob's message follows without skipping or duplicating alice.
+    let page2 = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_senders: true,
+            limit: Some(1),
+            cursor: page1.next_cursor,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].id, bob_id);
+    assert!(page2.next_cursor.is_none());
+}
+
+#[test]
+fn finishing_deletion_clears_orphaned_snooze() {
+    let mut f = setup();
+    let m1 = id(&f, 1);
+
+    f.service
+        .change_snooze(
+            std::slice::from_ref(&m1),
+            Some("2099-05-01T09:00:00.000Z"),
+            false,
+        )
+        .unwrap();
+    let before: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_snoozes", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(before, 1);
+
+    f.service
+        .finish_deletions(std::slice::from_ref(&m1))
+        .unwrap();
+    let after: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_snoozes", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(after, 0);
 }

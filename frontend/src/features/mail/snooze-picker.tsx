@@ -120,6 +120,7 @@ function SnoozePickerBody({
     const key = localDayKey(day)
     return {
       key,
+      day,
       dayNumber: day.getDate(),
       inMonth: day.getMonth() === gridMonth,
       past: key < todayKey,
@@ -222,11 +223,21 @@ function SnoozePickerBody({
         ))}
         {cells.map((cell) => {
           const selected = cell.key === selectedDay
+          const isToday = cell.key === todayKey
+          const fullDateLabel = cell.day.toLocaleDateString(locale, {
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+            weekday: 'long',
+          })
           return (
             <button
               key={cell.key}
               type="button"
               disabled={cell.past}
+              aria-label={fullDateLabel}
+              aria-pressed={selected}
+              aria-current={isToday ? 'date' : undefined}
               onClick={() => {
                 setSelectedDay(cell.key)
                 setProblem(null)
@@ -256,6 +267,12 @@ function SnoozePickerBody({
           onChange={(event) => {
             setTimeText(event.target.value)
             setProblem(null)
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              handleApplyCustom()
+            }
           }}
           className="h-8 flex-1 text-xs tabular-nums"
         />

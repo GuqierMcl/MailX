@@ -79,7 +79,10 @@ fn inbox_key(
     .map_err(AppError::from)
 }
 
-fn stored(tx: &Transaction<'_>, key: &ArchiveKey) -> Result<Option<StoredSnooze>, AppError> {
+pub(super) fn stored(
+    tx: &Transaction<'_>,
+    key: &ArchiveKey,
+) -> Result<Option<StoredSnooze>, AppError> {
     let mut stmt = tx.prepare_cached(
         "SELECT snoozed_at, snoozed_until, awakened_at, reminder_dismissed
          FROM message_snoozes
@@ -109,7 +112,7 @@ fn stored_archive(tx: &Transaction<'_>, key: &ArchiveKey) -> Result<Option<Strin
         .optional()?)
 }
 
-fn write_snooze(
+pub(super) fn write_snooze(
     tx: &Transaction<'_>,
     key: &ArchiveKey,
     value: Option<&StoredSnooze>,
@@ -160,6 +163,65 @@ pub(super) fn clear_for_message(tx: &Transaction<'_>, message_id: &str) -> Resul
            FROM messages m WHERE m.id = ?1)",
     )?
     .execute([message_id])?;
+    Ok(())
+}
+
+/// Removes a message's snooze row once no remaining present inbox copy in the
+/// same account and mailbox source still shares its archive key.
+pub(super) fn clear_orphaned_for_message(
+    tx: &Transaction<'_>,
+    message_id: &str,
+) -> Result<(), AppError> {
+    let key: Option<(String, String, Option<String>)> = tx
+        .prepare_cached(
+            "SELECT account_id, mailbox_source_id, message_id_header FROM messages WHERE id = ?1",
+        )?
+        .query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    let Some((account_id, source_id, header)) = key else {
+        return Ok(());
+    };
+    let header_non_empty = header.as_deref().filter(|h| !h.is_empty());
+    let archive_key = match header_non_empty {
+        Some(h) => format!("m:{h}"),
+        None => format!("i:{message_id}"),
+    };
+    let still_in_inbox: bool = if let Some(h) = header_non_empty {
+        tx.prepare_cached(
+            "SELECT EXISTS (
+                SELECT 1 FROM messages m
+                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                     AND f.mailbox_source_id = m.mailbox_source_id
+                WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                  AND m.message_id_header = ?3
+                  AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                  AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+             )",
+        )?
+        .query_row(params![account_id, source_id, h], |r| r.get(0))?
+    } else {
+        tx.prepare_cached(
+            "SELECT EXISTS (
+                SELECT 1 FROM messages m
+                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                     AND f.mailbox_source_id = m.mailbox_source_id
+                WHERE m.id = ?1 AND m.account_id = ?2 AND m.mailbox_source_id = ?3
+                  AND COALESCE(m.message_id_header, '') = ''
+                  AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                  AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+             )",
+        )?
+        .query_row(params![message_id, account_id, source_id], |r| r.get(0))?
+    };
+    if !still_in_inbox {
+        tx.prepare_cached(
+            "DELETE FROM message_snoozes
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+        )?
+        .execute(params![account_id, source_id, archive_key])?;
+    }
     Ok(())
 }
 
@@ -249,7 +311,9 @@ impl Storage {
                   AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> ''
                                            THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
              WHERE m.id IN (SELECT value FROM json_each(?1))
-               AND f.role = 'inbox'",
+               AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
         )?;
         let mut map = HashMap::new();
         let rows = stmt.query_map([encoded], |row| {

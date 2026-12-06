@@ -5,6 +5,7 @@ import { errorText } from '@/i18n/errors'
 import type { EmailSummary, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
 import { formatScheduledTime } from './format'
 import { canArchive } from './use-archive-email'
 
@@ -19,11 +20,11 @@ export function useSnoozeEmail(client: MailxClient) {
   const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ['emails'] })
-    void queryClient.invalidateQueries({ queryKey: ['folders'] })
-    void queryClient.invalidateQueries({ queryKey: ['email'] })
-    void queryClient.invalidateQueries({ queryKey: ['conversation'] })
-    void queryClient.invalidateQueries({ queryKey: ['mailOverview'] })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
   }, [queryClient])
 
   const undo = useCallback(async (undoToken: string) => {
@@ -38,21 +39,23 @@ export function useSnoozeEmail(client: MailxClient) {
   const snooze = useCallback(async (
     emailIds: string[],
     until: Date,
-    options?: { partial?: boolean; onSuccess?: () => void },
+    options?: { partial?: boolean; onSuccess?: (skippedIds: string[]) => void },
   ) => {
     if (emailIds.length === 0) return false
     setBusy(true)
     try {
       const outcome = await client.snoozeEmails(emailIds, until.toISOString(), options?.partial ?? false)
       refresh()
-      options?.onSuccess?.()
-      const timeLabel = formatScheduledTime(until)
-      const message = outcome.changedCount > 1
-        ? t('mail:snoozedBatch', { count: outcome.changedCount, time: timeLabel })
-        : t('mail:snoozedUntil', { time: timeLabel })
-      toast.success(message, outcome.undoToken ? {
-        action: { label: t('mail:undo'), onClick: () => { void undo(outcome.undoToken!) } },
-      } : undefined)
+      options?.onSuccess?.(outcome.skippedIds)
+      if (outcome.changedCount > 0) {
+        const timeLabel = formatScheduledTime(until)
+        const message = outcome.changedCount > 1
+          ? t('mail:snoozedBatch', { count: outcome.changedCount, time: timeLabel })
+          : t('mail:snoozedUntil', { time: timeLabel })
+        toast.success(message, outcome.undoToken ? {
+          action: { label: t('mail:undo'), onClick: () => { void undo(outcome.undoToken!) } },
+        } : undefined)
+      }
       return true
     } catch (error) {
       toast.error(t('mail:snoozeFailed'), { description: errorText(error) })
@@ -64,20 +67,22 @@ export function useSnoozeEmail(client: MailxClient) {
 
   const unsnooze = useCallback(async (
     emailIds: string[],
-    options?: { partial?: boolean; onSuccess?: () => void },
+    options?: { partial?: boolean; onSuccess?: (skippedIds: string[]) => void },
   ) => {
     if (emailIds.length === 0) return false
     setBusy(true)
     try {
       const outcome = await client.unsnoozeEmails(emailIds, options?.partial ?? false)
       refresh()
-      options?.onSuccess?.()
-      const message = outcome.changedCount > 1
-        ? t('mail:unsnoozedBatch', { count: outcome.changedCount })
-        : t('mail:unsnoozed')
-      toast.success(message, outcome.undoToken ? {
-        action: { label: t('mail:undo'), onClick: () => { void undo(outcome.undoToken!) } },
-      } : undefined)
+      options?.onSuccess?.(outcome.skippedIds)
+      if (outcome.changedCount > 0) {
+        const message = outcome.changedCount > 1
+          ? t('mail:unsnoozedBatch', { count: outcome.changedCount })
+          : t('mail:unsnoozed')
+        toast.success(message, outcome.undoToken ? {
+          action: { label: t('mail:undo'), onClick: () => { void undo(outcome.undoToken!) } },
+        } : undefined)
+      }
       return true
     } catch (error) {
       toast.error(t('mail:unsnoozeFailed'), { description: errorText(error) })

@@ -194,7 +194,7 @@ impl SnoozeDue {
         if !settings.enabled || self.count == 0 {
             return None;
         }
-        let items: Vec<SnoozeDueItem> = self
+        let mut items: Vec<SnoozeDueItem> = self
             .items
             .iter()
             .filter(|item| !settings.muted_accounts.contains(&item.account_id))
@@ -204,6 +204,14 @@ impl SnoozeDue {
             return None;
         }
         let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        if !settings.show_preview {
+            for item in &mut items {
+                item.email_id.clear();
+                item.from.name = None;
+                item.from.address.clear();
+                item.subject.clear();
+            }
+        }
         Some(SnoozeDue { count, items })
     }
 

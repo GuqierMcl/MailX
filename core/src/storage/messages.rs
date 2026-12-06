@@ -718,13 +718,23 @@ impl Storage {
                 SENDER_GROUPED.to_owned()
             };
             values.extend(cte_values);
+            let group_sort_expr = if has_awakened {
+                "CASE WHEN f.role = 'inbox' THEN MAX(m.received_at, COALESCE((SELECT s.awakened_at FROM message_snoozes s WHERE s.account_id = m.account_id AND s.mailbox_source_id = m.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AND s.snoozed_until IS NULL), '')) ELSE m.received_at END"
+            } else {
+                "m.received_at"
+            };
             prefix = format!(
-                "WITH g AS (SELECT id, addr, total, unread FROM (
-                    SELECT m.id AS id, lower(m.from_address) AS addr,
-                           COUNT(*) OVER (PARTITION BY lower(m.from_address)) AS total,
-                           SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) OVER (PARTITION BY lower(m.from_address)) AS unread,
-                           ROW_NUMBER() OVER (PARTITION BY lower(m.from_address) ORDER BY m.received_at DESC, m.id DESC) AS rn
-                    {VISIBLE_MESSAGES}{not_moving} AND {} AND {agg_clause}
+                "WITH g AS (SELECT id, addr, total, unread, effective_at FROM (
+                    SELECT id, addr, effective_at,
+                           COUNT(*) OVER (PARTITION BY addr) AS total,
+                           SUM(unread_flag) OVER (PARTITION BY addr) AS unread,
+                           ROW_NUMBER() OVER (PARTITION BY addr ORDER BY effective_at DESC, id DESC) AS rn
+                    FROM (
+                        SELECT m.id AS id, lower(m.from_address) AS addr,
+                               CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
+                               {group_sort_expr} AS effective_at
+                        {VISIBLE_MESSAGES}{not_moving} AND {} AND {agg_clause}
+                    )
                  ) WHERE rn = 1) ",
                 cte_clauses.join(" AND ")
             );
@@ -796,12 +806,14 @@ impl Storage {
                 clauses.push(format!("({AWAKENED_SORT_AT}, m.id) < (?, ?)"));
                 awakened_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
             }
-            arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, {AWAKENED_SORT_AT} {AWAKENED_MESSAGES}{not_moving} AND {} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?",
-                clauses.join(" AND ")
-            ));
-            values.extend(awakened_values);
-            values.push(page_limit.into());
+            let clause_sql = clauses.join(" AND ");
+            for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
+                arms.push(format!(
+                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, {AWAKENED_SORT_AT} {source}{not_moving} AND {clause_sql} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?"
+                ));
+                values.extend(awakened_values.iter().cloned());
+                values.push(page_limit.into());
+            }
         }
 
         if include_local {
@@ -843,12 +855,12 @@ impl Storage {
         if has_grouping {
             let cursor_sql = if let Some(cursor) = &validated.cursor {
                 values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
-                " AND (m.received_at, m.id) < (?, ?)"
+                " WHERE (g.effective_at, m.id) < (?, ?)"
             } else {
                 ""
             };
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, (SELECT addr FROM g WHERE g.id = m.id), (SELECT total FROM g WHERE g.id = m.id), (SELECT unread FROM g WHERE g.id = m.id), m.received_at {VISIBLE_MESSAGES} AND m.id IN (SELECT id FROM g){cursor_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                "SELECT {SUMMARY_COLUMNS}, g.addr, g.total, g.unread, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
             ));
             values.push(page_limit.into());
         }
@@ -942,14 +954,24 @@ impl Storage {
             clauses.push("(s.snoozed_until, m.id) > (?, ?)".into());
             values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
         }
+        let clause_sql = clauses.join(" AND ");
+        let mut all_values: Vec<Value> = Vec::with_capacity(values.len() * 2 + 3);
+        let mut snooze_arms = Vec::with_capacity(2);
+        for source in [SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID] {
+            snooze_arms.push(format!(
+                "SELECT * FROM (SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, s.snoozed_until {source}{not_moving} AND {clause_sql} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?)"
+            ));
+            all_values.extend(values.iter().cloned());
+            all_values.push(page_limit.into());
+        }
+        all_values.push(page_limit.into());
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, s.snoozed_until {SNOOZED_MESSAGES}{not_moving} AND {} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?",
-            clauses.join(" AND ")
+            "{} ORDER BY 25 ASC, 1 ASC LIMIT ?",
+            snooze_arms.join(" UNION ALL ")
         );
-        values.push(page_limit.into());
         let mut statement = self.db.prepare(&sql)?;
         let mapped = statement
-            .query_map(params_from_iter(values), list_summary)?
+            .query_map(params_from_iter(all_values), list_summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(statement);
         let mut items = Vec::with_capacity(mapped.len());
@@ -1049,14 +1071,24 @@ impl Storage {
             let mut values = scope.values;
             clauses.extend(content.clauses);
             values.extend(content.values);
+            let clause_sql = clauses.join(" AND ");
+            let mut all_values: Vec<Value> = Vec::with_capacity(values.len() * 2 + 3);
+            let mut snooze_arms = Vec::with_capacity(2);
+            for source in [SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID] {
+                snooze_arms.push(format!(
+                    "SELECT * FROM (SELECT {SNOOZED_SELECTED_COLUMNS} {source}{not_moving} AND {clause_sql} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?)"
+                ));
+                all_values.extend(values.iter().cloned());
+                all_values.push(page_limit.into());
+            }
+            all_values.push(page_limit.into());
             let sql = format!(
-                "SELECT {SNOOZED_SELECTED_COLUMNS} {SNOOZED_MESSAGES}{not_moving} AND {} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?",
-                clauses.join(" AND ")
+                "{} ORDER BY 4 ASC, 1 ASC LIMIT ?",
+                snooze_arms.join(" UNION ALL ")
             );
-            values.push(page_limit.into());
             let mut statement = self.db.prepare(&sql)?;
             let mut items = statement
-                .query_map(params_from_iter(values), selected_row)?
+                .query_map(params_from_iter(all_values), selected_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             let truncated = items.len() > limit as usize;
             items.truncate(limit as usize);
@@ -1128,12 +1160,14 @@ impl Storage {
             if has_grouping {
                 clauses.push(format!("NOT {SENDER_GROUPED}"));
             }
-            arms.push(format!(
-                "SELECT {AWAKENED_SELECTED_COLUMNS} {AWAKENED_MESSAGES}{not_moving} AND {} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?",
-                clauses.join(" AND ")
-            ));
-            values.extend(awakened_values);
-            values.push(page_limit.into());
+            let clause_sql = clauses.join(" AND ");
+            for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
+                arms.push(format!(
+                    "SELECT {AWAKENED_SELECTED_COLUMNS} {source}{not_moving} AND {clause_sql} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?"
+                ));
+                values.extend(awakened_values.iter().cloned());
+                values.push(page_limit.into());
+            }
         }
 
         if include_local {
@@ -1689,21 +1723,45 @@ impl Storage {
 const AWAKENED_SORT_AT: &str =
     "CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END";
 
-const SNOOZED_MESSAGES: &str = "FROM message_snoozes s
- JOIN messages m ON m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-   AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+ CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
  WHERE s.snoozed_until IS NOT NULL
+   AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
+   AND m.mailbox_source_id = s.mailbox_source_id
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
-const AWAKENED_MESSAGES: &str = "FROM message_snoozes s
- JOIN messages m ON m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-   AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+ CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE s.snoozed_until IS NOT NULL
+   AND s.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
+ CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
  WHERE s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
+   AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
+   AND m.mailbox_source_id = s.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
+ CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
+   AND s.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 

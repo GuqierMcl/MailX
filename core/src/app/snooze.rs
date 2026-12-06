@@ -184,7 +184,7 @@ async fn wake_and_next_due(service: Arc<Mutex<AccountService>>, events: Events) 
     )
     .await;
 
-    let Ok(Ok((items, next_due))) = step else {
+    let Ok(Ok((mut items, next_due))) = step else {
         return None;
     };
 
@@ -202,6 +202,7 @@ async fn wake_and_next_due(service: Arc<Mutex<AccountService>>, events: Events) 
             .map(|item| item.email_id.clone())
             .collect();
         let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        items.truncate(500);
         events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
             account_ids,
             email_ids,
@@ -315,11 +316,17 @@ impl MailxCore {
     /// Dismisses the pending-reminder cue on awakened inbox messages while
     /// preserving `awakened_at` so they stay in Today's Inbox without jumping.
     pub fn acknowledge_email_snooze(&self, email_ids: &[String]) -> Result<(), AppError> {
-        if email_ids.is_empty() || email_ids.len() > crate::mail::MAX_SELECTION as usize {
+        let mut seen = std::collections::HashSet::with_capacity(email_ids.len());
+        let unique: Vec<String> = email_ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect();
+        if unique.is_empty() || unique.len() > crate::mail::MAX_SELECTION as usize {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let mut service = self.accounts()?;
-        let affected = service.acknowledge_snooze_by_ids(email_ids)?;
+        let affected = service.acknowledge_snooze_by_ids(&unique)?;
         drop(service);
         self.emit_mail_state(
             affected,

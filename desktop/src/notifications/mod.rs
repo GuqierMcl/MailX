@@ -239,7 +239,9 @@ pub(crate) fn plan_snooze_due_localized(
     let (title, body) = delivered.summary_localized(settings.show_preview, locale);
     let (system_sound, own_sound) = sounds_for(settings.sound);
     let (account_id, email_id) = match delivered.items.as_slice() {
-        [item] if delivered.count == 1 => (item.account_id.clone(), Some(item.email_id.clone())),
+        [item] if delivered.count == 1 && settings.show_preview && !item.email_id.is_empty() => {
+            (item.account_id.clone(), Some(item.email_id.clone()))
+        }
         [first, ..] => (first.account_id.clone(), None),
         [] => return None,
     };
@@ -721,6 +723,43 @@ mod tests {
         let hidden = plan(&mail(1, &["e1"]), &private, false).unwrap();
         assert_eq!(hidden.email_id, None);
         assert_eq!(hidden.body, "1 封新邮件");
+    }
+
+    #[test]
+    fn snooze_due_respects_show_preview_and_privacy() {
+        let due = mailx_core::events::SnoozeDue {
+            count: 1,
+            items: vec![mailx_core::events::SnoozeDueItem {
+                account_id: "a1".into(),
+                account_name: "工作邮箱".into(),
+                email_id: "e1".into(),
+                from: mailx_core::MailAddress {
+                    name: Some("Lin".into()),
+                    address: "lin@example.com".into(),
+                },
+                subject: "机密合同".into(),
+            }],
+        };
+        let shown = plan_snooze_due_localized(
+            &due,
+            &NotificationSettings::default(),
+            false,
+            SupportedLocale::ZhCn,
+        )
+        .unwrap();
+        assert_eq!(shown.email_id.as_deref(), Some("e1"));
+        assert!(shown.body.contains("Lin"));
+        assert!(shown.body.contains("机密合同"));
+
+        let private = NotificationSettings {
+            show_preview: false,
+            ..NotificationSettings::default()
+        };
+        let hidden =
+            plan_snooze_due_localized(&due, &private, false, SupportedLocale::ZhCn).unwrap();
+        assert_eq!(hidden.email_id, None);
+        assert!(!hidden.body.contains("Lin"));
+        assert!(!hidden.body.contains("机密合同"));
     }
 
     fn change(state: OutboxState) -> OutboxChanged {

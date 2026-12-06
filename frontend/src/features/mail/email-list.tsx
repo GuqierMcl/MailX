@@ -123,7 +123,7 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   /** Cancels an active snooze and returns the message to the inbox. */
   onUnsnooze?: (email: EmailSummary) => void
   /** Opens the standalone snooze picker dialog for one message (context menu custom / swipe). */
-  onOpenCustomSnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
   /** Whether local snooze is available for this message. */
   canSnooze?: (email: EmailSummary) => boolean
   /** Deletes a server message through the existing undo / confirmation flow. */
@@ -396,7 +396,7 @@ type VirtualRowsProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
-  onOpenCustomSnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
   canSnooze?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
@@ -469,7 +469,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   }, [])
   // One right-click menu serves the whole list. The snapshot outlives the open
   // state so the closing animation keeps its content.
-  const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean } | null>(null)
+  const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean; openedAt: Date } | null>(null)
   // Where focus was when the menu opened; it goes back there when the menu closes.
   const menuReturnFocus = useRef<HTMLElement | null>(null)
   const menuOpenId = menu?.open ? menu.email.id : null
@@ -479,7 +479,15 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
   const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
     ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
-      { onFlag, onArchive, canArchive, onSnooze: onOpenCustomSnooze, onUnsnooze, canSnooze, onDelete }, swipe.onReaderAction)
+      {
+        onFlag,
+        onArchive,
+        canArchive,
+        onSnooze: onOpenCustomSnooze ? (target) => onOpenCustomSnooze(target, 'presets') : undefined,
+        onUnsnooze,
+        canSnooze,
+        onDelete,
+      }, swipe.onReaderAction)
     : undefined
   useInboxSwipe(viewportRef, swipeEnabled, (id, side) => {
     const index = rowIndexes.get(id)
@@ -685,7 +693,11 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
         open={menu?.open ?? false}
-        onOpenChange={(open) => setMenu((current) => current && { ...current, open })}
+        onOpenChange={(open) => setMenu((current) => current && {
+          ...current,
+          open,
+          openedAt: open ? new Date() : current.openedAt,
+        })}
       >
         <ContextMenuPrimitive.Trigger
           ref={listRef}
@@ -729,7 +741,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             if (anchorContextMenuAt(event, row)) return
             const active = document.activeElement
             menuReturnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null
-            setMenu({ email: item.email, open: false })
+            setMenu({ email: item.email, open: false, openedAt: new Date() })
           }}
         >
           {virtualItems.map((item) => {
@@ -814,6 +826,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
         {menu && (
           <EmailContextMenuContent
             email={menu.email}
+            openedAt={menu.openedAt}
             // A group row is no single message: only its contact items are offered.
             onOpen={menu.email.senderGroup ? undefined : onSelect}
             onRespond={menu.email.senderGroup ? undefined : onRespond}

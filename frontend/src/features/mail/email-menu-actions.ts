@@ -30,7 +30,7 @@ export type EmailMenuCallbacks = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
-  onOpenCustomSnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
   canSnooze?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   /** Opens the folder picker for the message. */

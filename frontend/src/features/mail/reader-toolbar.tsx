@@ -126,6 +126,38 @@ function computeMinVisibleTier(
  * on the right) never get clipped; when space tightens, lower-priority actions
  * progressively fold into a `···` menu in priority order.
  */
+function CollapsedSummaryMenuItem({ aiSummary }: { aiSummary: EmailSummaryState }) {
+  return (
+    <DropdownMenuItem
+      onClick={() => {
+        if (aiSummary.shown) aiSummary.toggleCollapsed()
+        else aiSummary.generate(aiSummary.preferredStyle, aiSummary.preferredLanguage)
+      }}
+    >
+      <AiMark className="size-4" />
+      <span>{t('mail:summaryButton')}</span>
+    </DropdownMenuItem>
+  )
+}
+
+function CollapsedTranslationMenuItem({ translation }: { translation: EmailTranslation }) {
+  return (
+    <DropdownMenuItem
+      onClick={() => {
+        if (translation.configured || translation.status?.translation) translation.toggle()
+        else translation.openSettings()
+      }}
+    >
+      <HugeiconsIcon icon={LanguagesIcon} />
+      <span>
+        {translation.translationVisible
+          ? t('mail:translationShowOriginal')
+          : t('mail:translateButton')}
+      </span>
+    </DropdownMenuItem>
+  )
+}
+
 export function ReaderToolbar({
   summary,
   backButton,
@@ -527,32 +559,12 @@ export function ReaderToolbar({
                 <DropdownMenuGroup>
                   {hasAiSummary && summary && aiSummary && (
                     <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
-                      <DropdownMenuItem
-                        onClick={() => {
-                          if (aiSummary.shown) aiSummary.toggleCollapsed()
-                          else aiSummary.generate(aiSummary.preferredStyle, aiSummary.preferredLanguage)
-                        }}
-                      >
-                        <AiMark className="size-4" />
-                        <span>{t('mail:summaryButton')}</span>
-                      </DropdownMenuItem>
+                      <CollapsedSummaryMenuItem aiSummary={aiSummary} />
                     </FailureBoundary>
                   )}
                   {hasTranslation && translation && (
                     <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}>
-                      <DropdownMenuItem
-                        onClick={() => {
-                          if (translation.configured || translation.status?.translation) translation.toggle()
-                          else translation.openSettings()
-                        }}
-                      >
-                        <HugeiconsIcon icon={LanguagesIcon} />
-                        <span>
-                          {translation.translationVisible
-                            ? t('mail:translationShowOriginal')
-                            : t('mail:translateButton')}
-                        </span>
-                      </DropdownMenuItem>
+                      <CollapsedTranslationMenuItem translation={translation} />
                     </FailureBoundary>
                   )}
                   {hasExpandAll && threadControls && (

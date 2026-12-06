@@ -136,12 +136,17 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('isolates a failing translation or summary addon inside FailureBoundary without breaking core buttons', () => {
+  it('isolates a failing translation or summary addon inside FailureBoundary both inline and inside the collapsed overflow menu', async () => {
+    const user = userEvent.setup()
     const report = vi.fn()
+    const onFlag = vi.fn()
     const brokenSummary = {
       available: true,
       get preferredStyle(): never {
         throw new Error('summary boom')
+      },
+      get shown(): never {
+        throw new Error('summary shown boom')
       },
     } as unknown as EmailSummaryState
     const brokenTranslation = {
@@ -158,7 +163,7 @@ describe('ReaderToolbar responsive overflow', () => {
           <ReaderToolbar
             summary={sampleSummary()}
             onClose={vi.fn()}
-            onFlag={vi.fn()}
+            onFlag={onFlag}
             onRespond={vi.fn()}
             onArchive={vi.fn()}
             onSnooze={vi.fn()}
@@ -170,12 +175,22 @@ describe('ReaderToolbar responsive overflow', () => {
         </TooltipProvider>,
       )
 
-      // Core reader buttons remain usable even though both addons threw.
+      // Inline mode: core reader buttons remain usable even though both addons threw.
       expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
       expect(report).toHaveBeenCalled()
+
+      // Narrow width: Tier 1 folds into `···`; opening the overflow menu must NOT crash
+      // even though translation.translationVisible throws inside the collapsed menu item.
+      fireToolbarWidth(210)
+      const more = screen.getByRole('button', { name: '更多操作' })
+      await user.click(more)
+      const starItem = await screen.findByRole('menuitem', { name: '加星标' })
+      await user.click(starItem)
+      expect(onFlag).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }), 'starred', true)
+      expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
     } finally {
       spy.mockRestore()
     }

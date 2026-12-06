@@ -11,7 +11,10 @@ CREATE TABLE message_snoozes (
     reminder_dismissed INTEGER NOT NULL DEFAULT 0 CHECK (reminder_dismissed IN (0, 1)),
     CHECK (snoozed_until IS NOT NULL OR awakened_at IS NOT NULL),
     PRIMARY KEY (account_id, mailbox_source_id, archive_key)
-) WITHOUT ROWID;
+) STRICT, WITHOUT ROWID;
 
 CREATE INDEX message_snoozes_due ON message_snoozes (snoozed_until)
     WHERE snoozed_until IS NOT NULL;
+
+CREATE INDEX message_snoozes_awakened ON message_snoozes (awakened_at DESC)
+    WHERE snoozed_until IS NULL AND awakened_at IS NOT NULL;

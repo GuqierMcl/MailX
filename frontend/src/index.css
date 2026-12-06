@@ -364,8 +364,8 @@ html[data-translucent].dark .app-canvas {
   transition: opacity 150ms ease-out;
 }
 .mail-list-divider[data-hidden],
-.mail-row:is(:hover, :focus-within, [data-swipe-side]) + .mail-list-divider,
-.mail-list-divider:has(+ .mail-row:is(:hover, :focus-within, [data-swipe-side])),
+.mail-row:is(:hover, :focus-within, [data-swipe-side], [data-menu-open]) + .mail-list-divider,
+.mail-list-divider:has(+ .mail-row:is(:hover, :focus-within, [data-swipe-side], [data-menu-open])),
 .mail-compose-row:is(:hover, :focus-visible) > .mail-list-divider,
 .mail-compose-row:has(+ .mail-compose-row:is(:hover, :focus-visible)) > .mail-list-divider {
   opacity: 0;

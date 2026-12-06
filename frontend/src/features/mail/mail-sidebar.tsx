@@ -213,7 +213,8 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
     : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
-      : mailbox.kind === 'snoozed' && mailbox.accountId && snoozedByAccount.length > 1 ? ['role:snoozed']
+      : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
+        ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
         : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
           : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
             : []
@@ -409,16 +410,34 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
-                              <SidebarMenuItem>
-                                <SidebarMenuButton
-                                  isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                  onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
-                                >
-                                  <HugeiconsIcon icon={Archive03Icon} />
-                                  <span>{t('mail:archivedFolder')}</span>
-                                </SidebarMenuButton>
-                                {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
-                              </SidebarMenuItem>
+                              <>
+                                <SidebarMenuItem>
+                                  <SidebarMenuButton
+                                    isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                                    onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
+                                  >
+                                    <HugeiconsIcon icon={Archive03Icon} />
+                                    <span>{t('mail:archivedFolder')}</span>
+                                  </SidebarMenuButton>
+                                  {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
+                                </SidebarMenuItem>
+                                {((node.folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) && (
+                                  <SidebarMenuItem>
+                                    <SidebarMenuButton
+                                      isActive={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
+                                      onClick={() => onSelect({ kind: 'snoozed', accountId: account.id })}
+                                    >
+                                      <HugeiconsIcon icon={Clock01Icon} />
+                                      <span>{t('mail:snoozedView')}</span>
+                                    </SidebarMenuButton>
+                                    {(node.folder.snoozedCount ?? 0) > 0 && (
+                                      <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count: node.folder.snoozedCount ?? 0 })}>
+                                        {node.folder.snoozedCount}
+                                      </SidebarMenuBadge>
+                                    )}
+                                  </SidebarMenuItem>
+                                )}
+                              </>
                             )}
                           </Fragment>
                         ))}

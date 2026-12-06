@@ -18,12 +18,14 @@ import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
 
 type EmailContextMenuContentProps = EmailMenuCallbacks & {
   email: EmailSummary
+  /** Timestamp when the context menu was opened, so snooze presets never go stale across reopens. */
+  openedAt?: Date
   /** Where focus goes when the menu closes; see Base UI `finalFocus`. */
   finalFocus?: React.ComponentProps<typeof ContextMenuContent>['finalFocus']
 }
 
 /** The popup of the message list's right-click menu, for one message. */
-export function EmailContextMenuContent({ email, finalFocus, ...callbacks }: EmailContextMenuContentProps) {
+export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callbacks }: EmailContextMenuContentProps) {
   useTranslation()
   const groups = emailMenuActions(email, callbacks)
   const canSnooze = Boolean(
@@ -32,8 +34,8 @@ export function EmailContextMenuContent({ email, finalFocus, ...callbacks }: Ema
     && callbacks.onSnooze
     && (callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email)),
   )
-  const openedAt = useMemo(() => new Date(), [])
-  const presets = useMemo(() => (canSnooze ? buildSnoozePresets(openedAt) : []), [canSnooze, openedAt])
+  const baseNow = useMemo(() => openedAt ?? new Date(), [openedAt])
+  const presets = useMemo(() => (canSnooze ? buildSnoozePresets(baseNow) : []), [canSnooze, baseNow])
   const snoozeGroupIndex = groups.findIndex((group) =>
     group.some((action) => action.kind === 'archive' || action.kind === 'unarchive' || action.kind === 'move' || action.kind === 'saveToLocal'),
   )
@@ -53,12 +55,12 @@ export function EmailContextMenuContent({ email, finalFocus, ...callbacks }: Ema
           >
             <span>{t(snoozePresetLabelKey(preset.id))}</span>
             <span className="text-xs text-muted-foreground tabular-nums">
-              {formatScheduledTime(preset.date, openedAt)}
+              {formatScheduledTime(preset.date, baseNow)}
             </span>
           </ContextMenuItem>
         ))}
         {callbacks.onOpenCustomSnooze && (
-          <ContextMenuItem onClick={() => callbacks.onOpenCustomSnooze?.(email)}>
+          <ContextMenuItem onClick={() => callbacks.onOpenCustomSnooze?.(email, 'custom')}>
             <HugeiconsIcon icon={Calendar03Icon} />
             {t('mail:snoozeCustom')}
           </ContextMenuItem>

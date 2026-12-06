@@ -539,6 +539,15 @@ export function ConversationView({
     ?? messages.find((m) => m.id === activeMessageId)
     ?? messages[messages.length - 1]
     ?? null
+  const expandedPendingKey = !hidden
+    ? expandedOrder
+      .filter((id) => messages.some((m) => m.id === id && m.snoozePending))
+      .join(',')
+    : ''
+  useEffect(() => {
+    if (!expandedPendingKey) return
+    void client.acknowledgeSnooze(expandedPendingKey.split(',')).catch(() => undefined)
+  }, [client, expandedPendingKey])
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))

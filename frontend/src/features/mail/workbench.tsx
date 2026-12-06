@@ -393,6 +393,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || totalSnoozedCount(folders, mailbox.accountId) === 0
   )
+  // Persist the fallback during render so React re-renders before painting and
+  // a vanished Snoozed/Outbox view cannot stay latent in `mailbox` state.
+  if (outboxGone || snoozedGone) {
+    setMailbox({ kind: 'unified', role: 'inbox' })
+  }
   const activeMailbox: Mailbox = outboxGone || snoozedGone
     ? { kind: 'unified', role: 'inbox' }
     : mailbox.kind === 'folder' && !treeLoading
@@ -447,6 +452,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     fromAddress: contactView.address,
     accountIds: contactView.accountId ? [contactView.accountId] : null,
     archive: 'include',
+    snooze: 'include',
     excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
     unread: filter === 'unread' ? true : null,
     text: queryText || null,
@@ -458,7 +464,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     folderRole,
     accountIds: (archivedView || snoozedView) && selectedAccountId ? [selectedAccountId] : null,
     archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
-    ...(snoozedView ? { snooze: 'only' as const } : {}),
+    ...(snoozedView ? { snooze: 'only' as const } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
     starred: starredView ? true : null,
     excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     unread: filter === 'unread' ? true : null,
@@ -893,9 +899,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }), [client, openNotification, queryClient])
 
-  // Dismiss the awakened pending-reminder cue once the user opens the email,
-  // while keeping its Today sort position intact in the inbox.
-  const pendingAckId = body.email?.summary.snoozePending ? body.email.summary.id : null
+  // Dismiss the awakened pending-reminder cue once the user actively views the
+  // email in the visible reader pane, while keeping its Today sort position.
+  const readerVisibleForAck = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
+  const pendingAckId = readerVisibleForAck && body.email?.summary.snoozePending ? body.email.summary.id : null
   useEffect(() => {
     if (!pendingAckId) return
     void client.acknowledgeSnooze([pendingAckId]).catch(() => undefined)
@@ -1121,7 +1128,12 @@ export function Workbench({ client }: { client: MailxClient }) {
               emailIds: eligible.map((item) => item.id),
               currentUntil: null,
               initialMode: 'presets',
-              onDone: () => selection.drop(eligible.map((item) => item.id)),
+              onDone: () => {
+                if (!snoozedView) {
+                  for (const item of eligible) hideOpened(item)
+                }
+                selection.drop(eligible.map((item) => item.id))
+              },
             })
           }
         }
@@ -1295,7 +1307,11 @@ export function Workbench({ client }: { client: MailxClient }) {
             partial: target.emailIds.length > 1,
             onSuccess: () => {
               if (snoozedView) {
-                for (const id of target.emailIds) hideOpened({ id })
+                if (target.emailIds.length === 1 && actionSummary?.id === target.emailIds[0]) {
+                  letGo(actionSummary)
+                } else {
+                  for (const id of target.emailIds) hideOpened({ id })
+                }
               }
             },
           })
@@ -1455,6 +1471,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             folderId: listQuery.folderId,
             folderRole: listQuery.folderRole,
             archive: listQuery.archive,
+            ...(listQuery.snooze ? { snooze: listQuery.snooze } : {}),
             starred: listQuery.starred,
             excludeFolderRoles: listQuery.excludeFolderRoles,
             fromAddress: listQuery.fromAddress,
@@ -1629,10 +1646,10 @@ export function Workbench({ client }: { client: MailxClient }) {
               onArchive={(email, archive) => void archiveEmail(email, archive)}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
-              onOpenCustomSnooze={(email) => setSnoozeDialog({
+              onOpenCustomSnooze={(email, mode) => setSnoozeDialog({
                 emailIds: [email.id],
                 currentUntil: email.snoozedUntil ?? null,
-                initialMode: email.snoozedUntil ? 'presets' : 'custom',
+                initialMode: mode ?? 'presets',
                 onDone: () => { if (!snoozedView) letGo(email) },
               })}
               canSnooze={(email) => canSnoozeEmail(email, folders)}

@@ -529,6 +529,9 @@ impl Storage {
             }
             tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
                 .execute([&landing.message_id])?;
+            if role != "inbox" {
+                super::snoozes::clear_orphaned_for_message(&tx, &landing.message_id)?;
+            }
             search_index::refresh_message(&tx, &landing.message_id)?;
         }
         for id in tombstones {
@@ -547,6 +550,7 @@ impl Storage {
             search_index::refresh_message(&tx, id)?;
             tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
                 .execute([id])?;
+            super::snoozes::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
