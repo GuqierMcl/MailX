@@ -357,10 +357,11 @@ impl MailxCore {
         };
         let mut wake = Vec::new();
         if trash_after_copy {
-            match service.schedule_deletion_with(
+            match service.schedule_deletion_with_mark_read(
                 &[email_id.to_owned()],
                 false,
                 false,
+                self.mark_read_on_archive_or_delete(),
                 Utc::now(),
                 DELETE_UNDO_WINDOW,
             ) {

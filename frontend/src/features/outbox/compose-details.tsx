@@ -4,7 +4,7 @@ import { t } from '@/i18n'
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Delete02Icon, File01Icon, MailUpload01Icon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, Delete02Icon, File01Icon, MailUpload01Icon, PencilEdit02Icon, RefreshIcon, SentIcon } from '@hugeicons/core-free-icons'
 import type { Account, MailAddress, OutboxItem } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -182,16 +182,30 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
   const queryClient = useQueryClient()
   const [confirmResend, setConfirmResend] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
+    void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
+  }
+  const draftId = item && item.state !== 'accepted' ? item.draftId : null
+  const draft = useQuery({
+    queryKey: [...composeKeys.drafts(), 'outbox-preview', draftId],
+    queryFn: () => client.getDraft(draftId!),
+    enabled: Boolean(draftId),
+    retry: false,
+  })
   const retryCopy = useMutation({
     mutationFn: (retry: () => Promise<OutboxItem>) => retry(),
     onSettled: refresh,
   })
   const act = useMutation({
-    mutationFn: (action: () => Promise<unknown>) => action(),
+    mutationFn: (action: { run: () => Promise<unknown>; sendNow?: boolean }) => action.run(),
     onSuccess: refresh,
-    onError: (cause) => {
+    onError: (cause, action) => {
       refresh()
+      if (action.sendNow && clientCode(cause) === 'alreadySending') {
+        toast.info(t('composer:send.sending'))
+        return
+      }
       toast.error(clientCode(cause) === 'alreadySending' ? t('composer:detail.alreadySending') : t('composer:detail.actionFailed'), {
         description: clientCode(cause) === 'alreadySending' ? undefined : errorText(cause),
       })
@@ -200,19 +214,133 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
   if (!item) return <OutboxPlaceholder />
 
   const account = accounts.find((row) => row.id === item.accountId)
+  const isScheduled = item.state === 'queued' && item.scheduledAt !== null
   const canRetry = item.state === 'queued' && item.nextAttemptAt !== null
   const error = item.error
-  const undo = () => act.mutate(async () => {
-    await client.cancelOutbox(item.id)
-    if (item.draftId) await client.openComposer(item.draftId)
+  const undo = () => act.mutate({
+    run: async () => {
+      await client.cancelOutbox(item.id)
+      if (item.draftId) await client.openComposer(item.draftId)
+    },
   })
-  const resolve = (resolution: 'markSent' | 'resend') => act.mutate(() => client.resolveUnknown({ id: item.id, resolution, clientMutationId: crypto.randomUUID() }))
+  const editScheduled = (intent?: OpenIntent) => act.mutate({
+    run: async () => {
+      await client.cancelOutbox(item.id)
+      if (item.draftId) onEdit(item.draftId, intent)
+    },
+  })
+  const cancelScheduled = () => act.mutate({
+    run: async () => {
+      await client.cancelOutbox(item.id)
+      toast.info(t('composer:toast.scheduleCanceled'))
+    },
+  })
+  const resolve = (resolution: 'markSent' | 'resend') => act.mutate({ run: () => client.resolveUnknown({ id: item.id, resolution, clientMutationId: crypto.randomUUID() }) })
+  const previewDraft = draftId ? draft.data ?? null : null
+  const showBodyPreview = Boolean(previewDraft && (previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml) || previewDraft.attachments.length > 0))
+  const statusLabel = isScheduled && !item.nextAttemptAt ? t('composer:state.scheduled') : STATE_LABELS[item.state]
+
+  const headerAndStatus = (
+    <div className="flex flex-col gap-4 p-4">
+      <h2 className="text-lg font-semibold">{item.subject || t('composer:list.noSubject')}</h2>
+      <div className="grid gap-0.5 text-xs text-muted-foreground">
+        <div>{t('composer:detail.status')}<span className="font-medium text-foreground">{statusLabel}</span></div>
+        {account && <div>{t('composer:detail.sendingAccount')}{account.displayName}（{account.emailAddress}）</div>}
+        <div>{t('composer:detail.to')}{recipientsPreview(item) || t('composer:detail.none')}</div>
+        <div>{t('composer:detail.queuedAt')}{formatFullTime(item.firstQueuedAt)}</div>
+        {item.attempts > 0 && <div>{t('composer:detail.attempts', { count: item.attempts })}</div>}
+      </div>
+      {item.state === 'accepted' && (
+        <section aria-label={t('composer:sentCopy.label')} className="grid gap-1 text-sm">
+          <h3 className="font-medium">{t('composer:sentCopy.label')}</h3>
+          {item.copyStatus === 'failed' ? (
+            <ErrorNotice message={copyStatusText(item)} detail={retryCopy.isError ? errorText(retryCopy.error) : copyErrorText(item.copyError)}
+              actionLabel={t('composer:sentCopy.retry')} actionDisabled={retryCopy.isPending}
+              onAction={onRetryCopy && (() => retryCopy.mutate(() => onRetryCopy(item.id)))} />
+          ) : <p className="text-muted-foreground">{copyStatusText(item)}</p>}
+        </section>
+      )}
+      {item.state === 'queued' && (
+        <Alert role="status">
+          <AlertTitle>
+            {item.nextAttemptAt
+              ? t('composer:detail.retryLater')
+              : isScheduled
+                ? t('composer:detail.scheduledTitle')
+                : t('composer:detail.waiting')}
+          </AlertTitle>
+          <AlertDescription>
+            {item.nextAttemptAt
+              ? t('composer:detail.nextAttempt', { previous: error ? t('composer:detail.previousAttempt', { reason: errorSummary(error) }) : '', date: formatFullTime(item.nextAttemptAt) })
+              : isScheduled
+                ? t('composer:detail.scheduledDescription', { date: formatFullTime(item.scheduledAt!) })
+                : t('composer:detail.scheduledSend', { date: formatFullTime(item.notBefore) })}
+          </AlertDescription>
+        </Alert>
+      )}
+      {item.state === 'sending' && <Alert role="status"><AlertDescription>{t('composer:detail.connecting')}</AlertDescription></Alert>}
+      {item.state === 'failed' && (
+        <ErrorNotice message={t('composer:detail.notSent')} detail={(
+          <div className="grid gap-1">
+            <p>{errorSummary(error)}</p>
+            {error?.text && error.reason !== 'unknown' && <p>{t('composer:detail.serverReply', { code: error.smtpCode ? `（${error.smtpCode}）` : '', text: error.text })}</p>}
+            {error && error.rejected.length > 0 && (
+              <ul aria-label={t('composer:detail.rejectedRecipients')} className="grid gap-1">
+                {error.rejected.map((entry) => (
+                  <li key={entry.address} className="break-words">
+                    <span className="font-medium">{entry.address}</span>（{entry.code}）{entry.text}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p>{t('composer:detail.editRetryDescription')}</p>
+          </div>
+        )} />
+      )}
+      {item.state === 'unknown' && (
+        <Alert role="alert">
+          <AlertTitle>{t('composer:detail.unknownTitle')}</AlertTitle>
+          <AlertDescription>
+            <p>{t('composer:detail.unknownDescription')}</p>
+            <p className="mt-1">{t('composer:detail.unknownInstructions')}</p>
+          </AlertDescription>
+        </Alert>
+      )}
+    </div>
+  )
 
   return (
-    <Frame actions={(
+    <Frame scrollable={false} actions={(
       <>
-        {item.state === 'queued' && <Button disabled={act.isPending} onClick={undo}>{t('composer:action.undo')}</Button>}
-        {canRetry && <Button variant="outline" disabled={act.isPending} onClick={() => act.mutate(() => client.retryOutboxNow(item.id))}>{t('composer:detail.retryNow')}</Button>}
+        {isScheduled && (
+          <>
+            <IconButton label={t('composer:schedule.edit')} disabled={act.isPending || !item.draftId} onClick={(event) => editScheduled(openIntent(event))}>
+              <HugeiconsIcon icon={PencilEdit02Icon} />
+            </IconButton>
+            <IconButton label={t('composer:schedule.cancel')} disabled={act.isPending} onClick={cancelScheduled}>
+              <HugeiconsIcon icon={Cancel01Icon} />
+            </IconButton>
+            {!canRetry && (
+              <IconButton label={t('composer:schedule.sendNow')} disabled={act.isPending} onClick={() => act.mutate({ run: () => client.sendOutboxNow(item.id), sendNow: true })}>
+                <HugeiconsIcon icon={SentIcon} />
+              </IconButton>
+            )}
+            {canRetry && (
+              <IconButton label={t('composer:detail.retryNow')} disabled={act.isPending} onClick={() => act.mutate({ run: () => client.retryOutboxNow(item.id) })}>
+                <HugeiconsIcon icon={RefreshIcon} />
+              </IconButton>
+            )}
+            <IconButton label={t('composer:action.delete')} disabled={act.isPending} onClick={() => setConfirmDelete(true)}>
+              <HugeiconsIcon icon={Delete02Icon} />
+            </IconButton>
+          </>
+        )}
+        {item.state === 'queued' && !isScheduled && (
+          <>
+            <Button disabled={act.isPending} onClick={undo}>{t('composer:action.undo')}</Button>
+            {canRetry && <Button variant="outline" disabled={act.isPending} onClick={() => act.mutate({ run: () => client.retryOutboxNow(item.id) })}>{t('composer:detail.retryNow')}</Button>}
+          </>
+        )}
         {item.state === 'failed' && (
           <>
             <Button disabled={!item.draftId} title={item.draftId ? undefined : t('composer:detail.draftGone')} onClick={(event) => item.draftId && onEdit(item.draftId, openIntent(event))}>{t('composer:detail.editResend')}</Button>
@@ -229,62 +357,19 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
         )}
       </>
     )}>
-      <article className="flex animate-in flex-col gap-4 p-4 duration-150 fade-in-0">
-        <h2 className="text-lg font-semibold">{item.subject || t('composer:list.noSubject')}</h2>
-        <div className="grid gap-0.5 text-xs text-muted-foreground">
-          <div>{t('composer:detail.status')}<span className="font-medium text-foreground">{STATE_LABELS[item.state]}</span></div>
-          {account && <div>{t('composer:detail.sendingAccount')}{account.displayName}（{account.emailAddress}）</div>}
-          <div>{t('composer:detail.to')}{recipientsPreview(item) || t('composer:detail.none')}</div>
-          <div>{t('composer:detail.queuedAt')}{formatFullTime(item.firstQueuedAt)}</div>
-          {item.attempts > 0 && <div>{t('composer:detail.attempts', { count: item.attempts })}</div>}
-        </div>
-        {item.state === 'accepted' && (
-          <section aria-label={t('composer:sentCopy.label')} className="grid gap-1 text-sm">
-            <h3 className="font-medium">{t('composer:sentCopy.label')}</h3>
-            {item.copyStatus === 'failed' ? (
-              <ErrorNotice message={copyStatusText(item)} detail={retryCopy.isError ? errorText(retryCopy.error) : copyErrorText(item.copyError)}
-                actionLabel={t('composer:sentCopy.retry')} actionDisabled={retryCopy.isPending}
-                onAction={onRetryCopy && (() => retryCopy.mutate(() => onRetryCopy(item.id)))} />
-            ) : <p className="text-muted-foreground">{copyStatusText(item)}</p>}
-          </section>
-        )}
-        {item.state === 'queued' && (
-          <Alert role="status">
-            <AlertTitle>{item.nextAttemptAt ? t('composer:detail.retryLater') : t('composer:detail.waiting')}</AlertTitle>
-            <AlertDescription>
-              {item.nextAttemptAt
-                ? t('composer:detail.nextAttempt', { previous: error ? t('composer:detail.previousAttempt', { reason: errorSummary(error) }) : '', date: formatFullTime(item.nextAttemptAt) })
-                : t('composer:detail.scheduledSend', { date: formatFullTime(item.notBefore) })}
-            </AlertDescription>
-          </Alert>
-        )}
-        {item.state === 'sending' && <Alert role="status"><AlertDescription>{t('composer:detail.connecting')}</AlertDescription></Alert>}
-        {item.state === 'failed' && (
-          <ErrorNotice message={t('composer:detail.notSent')} detail={(
-            <div className="grid gap-1">
-              <p>{errorSummary(error)}</p>
-              {error?.text && error.reason !== 'unknown' && <p>{t('composer:detail.serverReply', { code: error.smtpCode ? `（${error.smtpCode}）` : '', text: error.text })}</p>}
-              {error && error.rejected.length > 0 && (
-                <ul aria-label={t('composer:detail.rejectedRecipients')} className="grid gap-1">
-                  {error.rejected.map((entry) => (
-                    <li key={entry.address} className="break-words">
-                      <span className="font-medium">{entry.address}</span>（{entry.code}）{entry.text}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <p>{t('composer:detail.editRetryDescription')}</p>
+      <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
+        <ScrollArea className={showBodyPreview ? 'max-h-[45%] shrink-0' : 'min-h-0 flex-1'}>
+          {headerAndStatus}
+        </ScrollArea>
+        {showBodyPreview && previewDraft && (
+          <>
+            <div className="flex min-h-0 flex-1 flex-col p-4 pt-0 text-sm">
+              {previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml)
+                ? <DraftBodyPreview client={client} draft={previewDraft} onRefresh={() => { void draft.refetch() }} />
+                : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
             </div>
-          )} />
-        )}
-        {item.state === 'unknown' && (
-          <Alert role="alert">
-            <AlertTitle>{t('composer:detail.unknownTitle')}</AlertTitle>
-            <AlertDescription>
-              <p>{t('composer:detail.unknownDescription')}</p>
-              <p className="mt-1">{t('composer:detail.unknownInstructions')}</p>
-            </AlertDescription>
-          </Alert>
+            <DraftAttachmentList attachments={previewDraft.attachments} />
+          </>
         )}
       </article>
       <AlertDialog open={confirmResend} onOpenChange={setConfirmResend}>
@@ -302,12 +387,24 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('composer:detail.deleteFailedTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{item.draftId ? t('composer:detail.deleteFailedDescription') : t('composer:detail.deleteFailedNoDraftDescription')}</AlertDialogDescription>
+            <AlertDialogTitle>{item.state === 'queued' ? t('composer:detail.deleteQueuedTitle') : t('composer:detail.deleteFailedTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {item.state === 'queued'
+                ? t('composer:detail.deleteQueuedDescription')
+                : item.draftId ? t('composer:detail.deleteFailedDescription') : t('composer:detail.deleteFailedNoDraftDescription')}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('composer:action.cancel')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => { setConfirmDelete(false); act.mutate(() => client.deleteFailedOutbox(item.id)) }}>{t('composer:action.delete')}</AlertDialogAction>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setConfirmDelete(false)
+                act.mutate({ run: () => item.state === 'failed' ? client.deleteFailedOutbox(item.id) : client.deleteOutbox(item.id) })
+              }}
+            >
+              {t('composer:action.delete')}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

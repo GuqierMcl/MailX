@@ -160,6 +160,27 @@ impl SupportedLocale {
         Some(self.text(false, key, &[]))
     }
 
+    pub fn snooze_due_title(self) -> String {
+        self.text(false, "snoozeDueTitle", &[])
+    }
+
+    pub fn snooze_due_count(self, count: u32) -> String {
+        let key = if self == Self::En && count == 1 {
+            "snoozeDueCount_one"
+        } else {
+            "snoozeDueCount_other"
+        };
+        self.text(false, key, &[("count", &count.to_string())])
+    }
+
+    pub fn snooze_due_single(self, sender: &str, subject: &str) -> String {
+        self.text(
+            false,
+            "snoozeDueSingle",
+            &[("sender", sender), ("subject", subject)],
+        )
+    }
+
     pub(crate) fn reply_intro(self, date: &str, sender: &str) -> String {
         self.text(true, "replyIntro", &[("date", date), ("sender", sender)])
     }

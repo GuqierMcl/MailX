@@ -680,3 +680,48 @@ async fn parallel_sends_with_the_same_mutation_commit_once() {
         first_item.id
     );
 }
+
+#[tokio::test]
+async fn mcp_outbox_send_supports_scheduled_at_and_rejects_retry_with_scheduled_at() {
+    let f = fixture();
+    let tools = f.tools();
+    let ctx = &contexts()[0];
+    let draft = f.draft(&f.account);
+    let target = (chrono::Utc::now() + chrono::Duration::hours(4))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let sent = tools
+        .call(
+            ctx,
+            "outbox_send",
+            json!({
+                "action": "send",
+                "draftId": draft.id,
+                "expectedRevision": draft.revision,
+                "clientMutationId": id(),
+                "scheduledAt": target,
+            }),
+        )
+        .unwrap();
+    assert_eq!(sent["state"], "queued");
+    assert_eq!(sent["scheduledAt"], target);
+    assert_eq!(sent["notBefore"], target);
+
+    let read = tools
+        .call(ctx, "outbox_read", json!({ "outboxId": sent["id"] }))
+        .unwrap();
+    assert_eq!(read["item"]["scheduledAt"], target);
+
+    let retry_err = tools
+        .call(
+            ctx,
+            "outbox_send",
+            json!({
+                "action": "retry",
+                "outboxId": sent["id"],
+                "scheduledAt": target,
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(retry_err.code, ToolErrorCode::InvalidInput);
+}

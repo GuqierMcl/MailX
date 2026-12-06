@@ -28,6 +28,10 @@ export type EmailMenuCallbacks = {
   onRespond?: (email: EmailSummary, kind: RespondKind, intent?: OpenIntent) => void
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
+  canSnooze?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   /** Opens the folder picker for the message. */
   onMove?: (email: EmailSummary) => void

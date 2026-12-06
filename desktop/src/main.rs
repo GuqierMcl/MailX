@@ -68,6 +68,7 @@ const FLAG_EVENT: &str = "mailx://flags";
 const DELETIONS_EVENT: &str = "mailx://deletions";
 const MOVES_EVENT: &str = "mailx://moves";
 const MAIL_STATE_EVENT: &str = "mailx://mail-state-changed";
+const SNOOZE_DUE_EVENT: &str = "mailx://snooze-due";
 
 /// List previews fetched for rows the main window asked about.
 const PREVIEWS_EVENT: &str = "mailx://email-previews";
@@ -266,6 +267,19 @@ fn main() {
                             notification_accounts.clone(),
                         );
                     }
+                    mailx_core::CoreEvent::SnoozeDue(due) => {
+                        badge::refresh(&handle);
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            SNOOZE_DUE_EVENT,
+                            due,
+                        );
+                        notifications::snooze_due(
+                            &handle,
+                            due.clone(),
+                            notification_accounts.clone(),
+                        );
+                    }
                     // Run state, text, tools and confirmation requests; the
                     // main window is the only one that can answer them. A
                     // compose run's events go only to the window that has its
@@ -420,11 +434,16 @@ fn main() {
             commands::emails_archive,
             commands::emails_unarchive,
             commands::emails_set_flags,
+            commands::emails_mark_scope_read,
             commands::emails_select,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
             commands::contacts_suggest,
             commands::emails_undo_archive,
+            commands::emails_snooze,
+            commands::emails_unsnooze,
+            commands::emails_undo_snooze,
+            commands::emails_acknowledge_snooze,
             commands::attachments_save,
             commands::attachments_reveal,
             commands::avatars_get,
@@ -543,6 +562,8 @@ fn main() {
             compose::outbox_get,
             compose::outbox_cancel,
             compose::outbox_delete_failed,
+            compose::outbox_delete,
+            compose::outbox_send_now,
             compose::outbox_retry_now,
             compose::outbox_retry_sent_copy,
             compose::outbox_resolve_unknown,

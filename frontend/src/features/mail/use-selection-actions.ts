@@ -17,6 +17,8 @@ type Options = {
   folders: Folder[]
   /** The local archived view, where archiving turns into "move back to inbox". */
   archivedView: boolean
+  /** The snoozed view, where snoozing turns into "cancel snooze". */
+  snoozedView?: boolean
   deleteMany: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Opens the folder picker for the picked messages; absent where moving is not offered. */
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
@@ -27,19 +29,25 @@ type Options = {
   /** Whether at least one picked message can be copied locally. */
   canSaveMany?: (items: SelectedEmail[]) => boolean
   archiveMany: (items: SelectedEmail[], archive: boolean, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
+  snoozeMany?: (items: SelectedEmail[], until: Date, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
+  unsnoozeMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
+  weekStartsOn?: import('@/generated/accounts').WeekStartsOn
   flagMany: (items: SelectedEmail[], flag: 'read' | 'starred', wanted: boolean, settle: BatchSettle) => Promise<void>
 }
 
 /**
- * Connects the selection header to the batch variants of the delete, archive
- * and flag hooks. After an action the finished messages leave the selection
- * and the ones that could not be changed stay picked; the mode stays on.
+ * Connects the selection header to the batch variants of the delete, archive,
+ * snooze and flag hooks. After an action the finished messages leave the
+ * selection and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, deleteMany, moveMany, canMoveMany, saveMany, canSaveMany, archiveMany, flagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
     : !item.archived && canArchive(item, folders)
+  const canSnoozeItem = (item: SelectedEmail) => snoozedView
+    ? Boolean(item.snoozed) && !item.localOnly
+    : canArchive(item, folders)
 
   /** Starts an action unless one is running; `leave` says what drops out of the selection afterwards. */
   const run = (action: (settle: BatchSettle) => void, leave: (result: BatchResult) => void) => {
@@ -69,6 +77,11 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
       (result) => { if (result.failed.length > 0) selection.keep(result.failed) },
     ),
     onArchive: () => run((settle) => void archiveMany(selection.items, !archivedView, canArchiveItem, settle), leaveDone),
+    snoozeMode: snoozedView ? 'unsnooze' : 'snooze',
+    canSnoozeItem,
+    onSnooze: snoozeMany ? (until) => run((settle) => void snoozeMany(selection.items, until, canSnoozeItem, settle), leaveDone) : undefined,
+    onUnsnooze: unsnoozeMany ? () => run((settle) => void unsnoozeMany(selection.items, canSnoozeItem, settle), leaveDone) : undefined,
+    weekStartsOn,
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
@@ -83,11 +96,12 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
  * unread → mark read. With nothing picked the flags rest on "mark as read" and
  * "add star".
  */
-export function selectionAvailability(selection: Pick<ListSelection, 'items' | 'count'>, actions: Pick<SelectionActions, 'busy' | 'canArchiveItem'>) {
+export function selectionAvailability(selection: Pick<ListSelection, 'items' | 'count'>, actions: Pick<SelectionActions, 'busy' | 'canArchiveItem' | 'canSnoozeItem'>) {
   const { items, count } = selection
   const none = count === 0 || actions.busy
   const changeable = items.filter((item) => !item.localOnly)
   const archivable = items.filter(actions.canArchiveItem).length
+  const snoozable = actions.canSnoozeItem ? items.filter(actions.canSnoozeItem).length : 0
   return {
     none,
     changeable: changeable.length,
@@ -95,6 +109,8 @@ export function selectionAvailability(selection: Pick<ListSelection, 'items' | '
     anyUnstarred: changeable.length === 0 || changeable.some((item) => !item.isStarred),
     archivable,
     archiveBlocked: count > 0 && archivable === 0,
+    snoozable,
+    snoozeBlocked: count > 0 && snoozable === 0,
     deletable: changeable.length,
   }
 }

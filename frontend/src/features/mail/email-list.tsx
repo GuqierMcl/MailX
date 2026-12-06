@@ -15,7 +15,8 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGroup } from './date-groups'
-import { formatListTime } from './format'
+import { formatListTime, formatScheduledTime } from './format'
+import { effectiveInboxTime } from './snooze-presets'
 import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick, type RowHoverController } from './email-card'
@@ -76,6 +77,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   onScrollOffset?: (offset: number) => void
   /** A sent-role view (a Sent folder or the unified Sent): rows name the recipients, not the sender. */
   sentView?: boolean
+  /** The snoozed view: sorted ascending by due time, showing reminder times instead of date buckets. */
+  snoozedView?: boolean
   emails: EmailSummary[]
   /** When the list spans several accounts, each row names its owning mailbox (by name, not address) after the sender. */
   accounts: Account[] | null
@@ -115,6 +118,14 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   /** Archives or restores a message when the current row can be changed locally. */
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  /** Snoozes an inbox message locally until `until`. */
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  /** Cancels an active snooze and returns the message to the inbox. */
+  onUnsnooze?: (email: EmailSummary) => void
+  /** Opens the standalone snooze picker dialog for one message (context menu custom / swipe). */
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
+  /** Whether local snooze is available for this message. */
+  canSnooze?: (email: EmailSummary) => boolean
   /** Deletes a server message through the existing undo / confirmation flow. */
   onDelete?: (email: EmailSummary) => void
   /** Requests confirmation before removing a local-only sent copy. */
@@ -229,7 +240,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -306,9 +317,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
   }
   return (
     <VirtualRows
-      sentView={sentView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
-      groupByDate={groupByDate} weekStartsOn={weekStartsOn}
-      onFlag={onFlag} onArchive={onArchive} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
+      sentView={sentView} snoozedView={snoozedView} emails={emails} accounts={accounts} stale={stale} selectedId={selectedId} listDensity={listDensity} listDividers={listDividers} showOfflineMarker={showOfflineMarker} previewLines={previewLines} mailboxLabel={mailboxLabel} onRequestPreviews={onRequestPreviews}
+      groupByDate={snoozedView ? false : groupByDate} weekStartsOn={weekStartsOn}
+      onFlag={onFlag} onArchive={onArchive} onSnooze={onSnooze} onUnsnooze={onUnsnooze} onOpenCustomSnooze={onOpenCustomSnooze} canSnooze={canSnooze} onDelete={onDelete} onRemoveLocal={onRemoveLocal} canArchive={canArchive} onRespond={onRespond}
       swipe={swipe} moving={moving}
       hasMore={hasMore} loadingMore={loadingMore} refreshing={refreshing} loadMoreError={loadMoreError}
       windowCapped={syncStatus.windowCapped} searchHint={search ? t('mail:searchedBodies', { count: indexedBodies }) : null} onSelect={onSelect} onLoadMore={onLoadMore}
@@ -367,6 +378,7 @@ function useDateBoundaries(weekStartsOn: WeekStartsOn) {
 
 type VirtualRowsProps = {
   sentView: boolean
+  snoozedView: boolean
   emails: EmailSummary[]
   accounts: Account[] | null
   stale: boolean
@@ -382,6 +394,10 @@ type VirtualRowsProps = {
   verification?: VerificationCodes
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
+  canSnooze?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
@@ -408,7 +424,7 @@ type VirtualRowsProps = {
   moving?: MoveMenu
 } & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
 
-function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -417,7 +433,8 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
     const indexes = new Map<string, number>()
     let previousGroup: DateGroup | null = null
     for (const [position, email] of emails.entries()) {
-      const group = boundaries ? emailDateGroup(email.receivedAt, boundaries) : null
+      const groupTime = effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt)
+      const group = boundaries ? emailDateGroup(groupTime, boundaries) : null
       const startsGroup = group !== null && group !== previousGroup
       if (startsGroup) rows.push({ heading: group, key: `date:${group}:${email.id}` })
       indexes.set(email.id, rows.length)
@@ -452,7 +469,7 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
   }, [])
   // One right-click menu serves the whole list. The snapshot outlives the open
   // state so the closing animation keeps its content.
-  const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean } | null>(null)
+  const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean; openedAt: Date } | null>(null)
   // Where focus was when the menu opened; it goes back there when the menu closes.
   const menuReturnFocus = useRef<HTMLElement | null>(null)
   const menuOpenId = menu?.open ? menu.email.id : null
@@ -462,7 +479,15 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
   const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
   const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
     ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
-      { onFlag, onArchive, canArchive, onDelete }, swipe.onReaderAction)
+      {
+        onFlag,
+        onArchive,
+        canArchive,
+        onSnooze: onOpenCustomSnooze ? (target) => onOpenCustomSnooze(target, 'presets') : undefined,
+        onUnsnooze,
+        canSnooze,
+        onDelete,
+      }, swipe.onReaderAction)
     : undefined
   useInboxSwipe(viewportRef, swipeEnabled, (id, side) => {
     const index = rowIndexes.get(id)
@@ -668,7 +693,11 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
         open={menu?.open ?? false}
-        onOpenChange={(open) => setMenu((current) => current && { ...current, open })}
+        onOpenChange={(open) => setMenu((current) => current && {
+          ...current,
+          open,
+          openedAt: open ? new Date() : current.openedAt,
+        })}
       >
         <ContextMenuPrimitive.Trigger
           ref={listRef}
@@ -712,7 +741,7 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
             if (anchorContextMenuAt(event, row)) return
             const active = document.activeElement
             menuReturnFocus.current = active instanceof HTMLElement && active !== document.body ? active : null
-            setMenu({ email: item.email, open: false })
+            setMenu({ email: item.email, open: false, openedAt: new Date() })
           }}
         >
           {virtualItems.map((item) => {
@@ -748,11 +777,15 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
                   count={emails.length}
                   style={style}
                   email={email}
-                  timeLabel={group && boundaries
-                    ? formatGroupedListTime(email.receivedAt, group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
-                    : formatListTime(email.receivedAt, now)}
+                  timeLabel={snoozedView && email.snoozedUntil
+                    ? formatScheduledTime(new Date(email.snoozedUntil), now)
+                    : group && boundaries
+                      ? formatGroupedListTime(effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt), group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                      : formatListTime(email.receivedAt, now)}
                   dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                   sentView={sentView}
+                  snoozedView={snoozedView}
+                  weekStartsOn={weekStartsOn}
                   account={accounts?.find((account) => account.id === email.accountId) ?? null}
                   selected={!email.senderGroup && email.id === selectedId}
                   listDensity={listDensity}
@@ -761,10 +794,14 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
                   showOfflineMarker={showOfflineMarker}
                   onFlag={onFlag}
                   onArchive={onArchive}
+                  onSnooze={onSnooze}
+                  onUnsnooze={onUnsnooze}
+                  canSnooze={canSnooze}
                   onDelete={onDelete}
                   onRemoveLocal={onRemoveLocal}
                   canArchive={canArchive}
                   verification={verification}
+                  canSelect={Boolean(selection) && !stale}
                   selectionMode={selection?.active ?? false}
                   picked={selection?.isSelected(email.id) ?? false}
                   swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
@@ -790,11 +827,16 @@ function VirtualRows({ swipe, moving, sentView, emails, accounts, stale, selecte
         {menu && (
           <EmailContextMenuContent
             email={menu.email}
+            openedAt={menu.openedAt}
             // A group row is no single message: only its contact items are offered.
             onOpen={menu.email.senderGroup ? undefined : onSelect}
             onRespond={menu.email.senderGroup ? undefined : onRespond}
             onFlag={menu.email.senderGroup ? undefined : onFlag}
             onArchive={menu.email.senderGroup ? undefined : onArchive}
+            onSnooze={menu.email.senderGroup ? undefined : onSnooze}
+            onUnsnooze={menu.email.senderGroup ? undefined : onUnsnooze}
+            onOpenCustomSnooze={menu.email.senderGroup ? undefined : onOpenCustomSnooze}
+            canSnooze={canSnooze}
             onDelete={menu.email.senderGroup ? undefined : onDelete}
             onRemoveLocal={menu.email.senderGroup ? undefined : onRemoveLocal}
             canArchive={canArchive}

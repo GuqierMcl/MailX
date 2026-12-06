@@ -1,0 +1,620 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useTranslation } from 'react-i18next'
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import {
+  Archive02Icon,
+  ArchiveRestoreIcon,
+  ArrowLeft01Icon,
+  Calendar03Icon,
+  Cancel01Icon,
+  Clock01Icon,
+  Delete02Icon,
+  File01Icon,
+  Folder01Icon,
+  FolderExportIcon,
+  Forward01Icon,
+  InboxIcon,
+  LanguagesIcon,
+  Mail01Icon,
+  MailOpen01Icon,
+  MailReply01Icon,
+  MailReplyAll01Icon,
+  MoreHorizontalIcon,
+  SortByDown02Icon,
+  SortByUp02Icon,
+  StarIcon,
+  StarOffIcon,
+  UnfoldLessIcon,
+  UnfoldMoreIcon,
+} from '@hugeicons/core-free-icons'
+import type { EmailSummary, ThreadOrder, UiArea, WeekStartsOn } from '@/generated/accounts'
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { IconButton } from '@/components/icon-button'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { AiMark } from '@/features/ai/ai-mark'
+import { t } from '@/i18n'
+import { displayName, formatScheduledTime } from './format'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import { ReadStatusButton } from './read-status-button'
+import { MoveButtons } from './move-buttons'
+import type { MoveMenu } from './email-menu-actions'
+import { TranslationToolbarGroup } from './translation/translation-toolbar'
+import type { EmailTranslation } from './translation/use-email-translation'
+import { SummaryToolbarButton } from './summary/summary-panel'
+import type { EmailSummaryState } from './summary/use-email-summary'
+import type { EmailActionItemsState } from './action-items/use-email-action-items'
+import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+
+const ICON_SLOT_PX = 36
+const GROUP_GAP_PX = 12
+const TRANSLATION_SLOT_PX = 56
+const OVERFLOW_BUTTON_PX = 40
+
+export type ReaderToolbarThreadControls = {
+  canExpandAll: boolean
+  allExpanded: boolean
+  onToggleExpandAll: () => void
+  threadOrder?: ThreadOrder
+  onThreadOrderChange?: (order: ThreadOrder) => void
+}
+
+export type ReaderToolbarProps = {
+  summary: EmailSummary | null
+  backButton?: Ref<HTMLButtonElement>
+  onClose: () => void
+  onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
+  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onDelete?: (email: EmailSummary) => void
+  onRemoveLocal?: () => void
+  onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  weekStartsOn?: WeekStartsOn
+  moving?: MoveMenu
+  translation?: EmailTranslation
+  aiSummary?: EmailSummaryState
+  actionItems?: EmailActionItemsState
+  threadControls?: ReaderToolbarThreadControls
+  /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
+  pinnedRight?: ReactNode
+  report: (area: UiArea) => void
+}
+
+const RESPOND_ACTIONS = [
+  ['reply', 'mail:reply', MailReply01Icon],
+  ['replyAll', 'mail:replyAll', MailReplyAll01Icon],
+  ['forward', 'mail:forward', Forward01Icon],
+] as const satisfies readonly (readonly ['reply' | 'replyAll' | 'forward', string, IconSvgElement])[]
+
+/**
+ * Computes the lowest visible priority tier (`1` = show all tiers inline,
+ * `2` = collapse tier 1, `3` = collapse tiers 1-2, `4` = collapse tiers 1-3,
+ * `5` = collapse everything into `···`) for a given available width.
+ * When `availableWidth <= 0` (e.g. jsdom / before layout), returns `1` so all
+ * controls render inline.
+ */
+function computeMinVisibleTier(
+  availableWidth: number,
+  tierWidths: Record<1 | 2 | 3 | 4, number>,
+): 1 | 2 | 3 | 4 | 5 {
+  if (availableWidth <= 0) return 1
+  const totalAll = tierWidths[4] + tierWidths[3] + tierWidths[2] + tierWidths[1]
+  if (totalAll <= availableWidth) return 1
+  const budget = Math.max(0, availableWidth - OVERFLOW_BUTTON_PX)
+  if (tierWidths[4] + tierWidths[3] + tierWidths[2] <= budget) return 2
+  if (tierWidths[4] + tierWidths[3] <= budget) return 3
+  if (tierWidths[4] <= budget) return 4
+  return 5
+}
+
+/**
+ * Shared responsive top toolbar for single-email and conversation readers.
+ * Pinned controls (`← Back` on the left, `Single / Thread` tabs and `✕ Close`
+ * on the right) never get clipped; when space tightens, lower-priority actions
+ * progressively fold into a `···` menu in priority order.
+ */
+function CollapsedSummaryMenuItem({ aiSummary }: { aiSummary: EmailSummaryState }) {
+  return (
+    <DropdownMenuItem
+      onClick={() => {
+        if (aiSummary.shown) aiSummary.toggleCollapsed()
+        else aiSummary.generate(aiSummary.preferredStyle, aiSummary.preferredLanguage)
+      }}
+    >
+      <AiMark className="size-4" />
+      <span>{t('mail:summaryButton')}</span>
+    </DropdownMenuItem>
+  )
+}
+
+function CollapsedTranslationMenuItem({ translation }: { translation: EmailTranslation }) {
+  return (
+    <DropdownMenuItem
+      onClick={() => {
+        if (translation.configured || translation.status?.translation) translation.toggle()
+        else translation.openSettings()
+      }}
+    >
+      <HugeiconsIcon icon={LanguagesIcon} />
+      <span>
+        {translation.translationVisible
+          ? t('mail:translationShowOriginal')
+          : t('mail:translateButton')}
+      </span>
+    </DropdownMenuItem>
+  )
+}
+
+export function ReaderToolbar({
+  summary,
+  backButton,
+  onClose,
+  onFlag,
+  onRespond,
+  onDelete,
+  onRemoveLocal,
+  onArchive,
+  onSnooze,
+  onUnsnooze,
+  weekStartsOn = 'monday',
+  moving,
+  translation,
+  aiSummary,
+  actionItems,
+  threadControls,
+  pinnedRight,
+  report,
+}: ReaderToolbarProps) {
+  useTranslation()
+  const actionsAreaRef = useRef<HTMLDivElement>(null)
+  const [availableWidth, setAvailableWidth] = useState(0)
+  const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
+  const [menuOpenedAt, setMenuOpenedAt] = useState(() => new Date())
+
+  const localOnly = summary?.localOnly === true
+  const canMoveToInbox = Boolean(summary && !localOnly && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
+  const canMove = Boolean(summary && !localOnly && moving?.onMove)
+  const canSave = Boolean(summary && !localOnly && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
+  const canExport = Boolean(summary && !localOnly && moving?.onExportLocal && moving.canExportLocal?.(summary))
+  const hasAiSummary = Boolean(aiSummary?.available && summary)
+  const hasTranslation = Boolean(translation?.available && !localOnly && summary)
+  const hasExpandAll = Boolean(threadControls?.canExpandAll)
+  const hasThreadOrder = Boolean(threadControls?.onThreadOrderChange)
+  const showSnoozeControl = !localOnly
+
+  useEffect(() => {
+    const node = actionsAreaRef.current
+    if (!node) return
+    const update = () => setAvailableWidth(node.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth
+      setAvailableWidth(Math.floor(width))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
+  const tierWidths = useMemo((): Record<1 | 2 | 3 | 4, number> => {
+    // Tier 4 (highest priority — last to collapse): Archive, Snooze, Delete, Reply (or RemoveLocal + Reply)
+    const t4Count = localOnly ? (onRemoveLocal ? 2 : 1) : 4
+    const t4 = t4Count * ICON_SLOT_PX + GROUP_GAP_PX
+    // Tier 3: Move/Save/Export + ReplyAll + Forward
+    const moveCount = (canMoveToInbox ? 1 : 0) + (canMove ? 1 : 0) + (canSave ? 1 : 0) + (canExport ? 1 : 0)
+    const t3 = (moveCount + 2) * ICON_SLOT_PX
+    // Tier 2: Read/Unread + Star
+    const t2 = localOnly ? 0 : 2 * ICON_SLOT_PX + GROUP_GAP_PX
+    // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, ExpandAll, ThreadOrder
+    let t1 = 0
+    if (hasAiSummary) t1 += ICON_SLOT_PX + GROUP_GAP_PX
+    if (hasTranslation) t1 += TRANSLATION_SLOT_PX + GROUP_GAP_PX
+    if (hasExpandAll) t1 += ICON_SLOT_PX
+    if (hasThreadOrder) t1 += ICON_SLOT_PX
+    return { 1: t1, 2: t2, 3: t3, 4: t4 }
+  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasAiSummary, hasTranslation, hasExpandAll, hasThreadOrder])
+
+  const minTier = computeMinVisibleTier(availableWidth, tierWidths)
+  const showT4 = minTier <= 4
+  const showT3 = minTier <= 3
+  const showT2 = minTier <= 2
+  const showT1 = minTier <= 1
+
+  const hasCollapsedTier1 = !showT1 && (hasAiSummary || hasTranslation || hasExpandAll || hasThreadOrder)
+  const hasCollapsedTier2 = !showT2 && !localOnly
+  const hasCollapsedTier3 = !showT3
+  const hasCollapsedTier4 = !showT4
+  const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
+
+  const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
+  const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
+
+  return (
+    <div
+      className="flex h-12 shrink-0 items-center gap-1 px-3"
+      role="toolbar"
+      aria-label={t('mail:messageActions')}
+    >
+      {backButton && (
+        <Button
+          ref={backButton}
+          variant="ghost"
+          size="icon"
+          className="shrink-0"
+          aria-label={t('mail:backToMessageList')}
+          title={t('mail:backToMessageList')}
+          onClick={onClose}
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} />
+        </Button>
+      )}
+
+      <div ref={actionsAreaRef} className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+        {/* Triage group */}
+        {(showT4 || (showT3 && !localOnly && (canMoveToInbox || canMove || canSave || canExport))) && (
+          <div className="flex shrink-0 items-center gap-1">
+            {localOnly ? (
+              showT4 && onRemoveLocal && (
+                <IconButton label={t('mail:removeLocalCopy')} onClick={onRemoveLocal}>
+                  <HugeiconsIcon icon={Delete02Icon} />
+                </IconButton>
+              )
+            ) : (
+              <>
+                {showT4 && (
+                  <IconButton
+                    label={summary?.archived ? t('mail:unarchive') : t('mail:archive')}
+                    tip={summary && !onArchive ? t('mail:archiveInboxOnly') : undefined}
+                    disabled={!summary || !onArchive}
+                    onClick={() => summary && onArchive?.(summary, !summary.archived)}
+                  >
+                    <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                  </IconButton>
+                )}
+                {showT4 && showSnoozeControl && (
+                  <SnoozePopover
+                    disabled={!snoozeEnabled}
+                    tip={summary && !onSnooze ? t('mail:snoozeInboxOnly') : undefined}
+                    currentUntil={summary?.snoozedUntil ?? null}
+                    weekStartsOn={weekStartsOn}
+                    onPick={(date) => summary && onSnooze?.(summary, date)}
+                    onUnsnooze={summary?.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+                  />
+                )}
+                {showT3 && <MoveButtons summary={summary} moving={moving} />}
+                {showT4 && (
+                  <IconButton
+                    label={t('mail:delete')}
+                    disabled={!summary || !onDelete}
+                    onClick={() => summary && onDelete?.(summary)}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} />
+                  </IconButton>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Respond group */}
+        {(showT4 || showT3) && (
+          <div className="flex shrink-0 items-center gap-1 not-first:ml-2">
+            {RESPOND_ACTIONS.map(([kind, key, icon]) => {
+              const visible = kind === 'reply' ? showT4 : showT3
+              if (!visible) return null
+              return (
+                <IconButton
+                  key={kind}
+                  label={t(key)}
+                  disabled={!summary}
+                  onClick={(event) => onRespond(kind, openIntent(event))}
+                >
+                  <HugeiconsIcon icon={icon} />
+                </IconButton>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Flag group */}
+        {!localOnly && showT2 && (
+          <div className="flex shrink-0 items-center gap-1 not-first:ml-2">
+            <ReadStatusButton
+              disabled={!summary}
+              isRead={summary?.isRead ?? true}
+              onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
+            />
+            <IconButton
+              disabled={!summary}
+              label={summary?.isStarred ? t('mail:unstar') : t('mail:star')}
+              aria-pressed={summary?.isStarred ?? false}
+              onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
+              className={summary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
+            >
+              <HugeiconsIcon icon={StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
+            </IconButton>
+          </div>
+        )}
+
+        {/* Addons & thread helpers (Tier 1) */}
+        {showT1 && hasAiSummary && summary && aiSummary && (
+          <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
+            <SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(summary.from)} />
+          </FailureBoundary>
+        )}
+        {showT1 && hasTranslation && translation && (
+          <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}>
+            <TranslationToolbarGroup translation={translation} />
+          </FailureBoundary>
+        )}
+        {showT1 && (hasExpandAll || hasThreadOrder) && (
+          <div className="flex shrink-0 items-center gap-1 not-first:ml-2">
+            {hasExpandAll && threadControls && (
+              <IconButton
+                label={threadControls.allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
+                onClick={threadControls.onToggleExpandAll}
+              >
+                <HugeiconsIcon icon={threadControls.allExpanded ? UnfoldLessIcon : UnfoldMoreIcon} />
+              </IconButton>
+            )}
+            {hasThreadOrder && threadControls?.onThreadOrderChange && threadControls.threadOrder && (
+              <IconButton
+                label={t('mail:threadOrderToggle', {
+                  current: t(threadControls.threadOrder === 'newestFirst' ? 'mail:threadOrderNewestFirst' : 'mail:threadOrderOldestFirst'),
+                  next: t(threadControls.threadOrder === 'newestFirst' ? 'mail:threadOrderOldestFirst' : 'mail:threadOrderNewestFirst'),
+                })}
+                onClick={() =>
+                  threadControls.onThreadOrderChange?.(
+                    threadControls.threadOrder === 'newestFirst' ? 'oldestFirst' : 'newestFirst',
+                  )
+                }
+              >
+                <HugeiconsIcon icon={threadControls.threadOrder === 'newestFirst' ? SortByUp02Icon : SortByDown02Icon} />
+              </IconButton>
+            )}
+          </div>
+        )}
+
+        {/* Responsive overflow `···` menu */}
+        {hasOverflow && (
+          <DropdownMenu onOpenChange={(next) => { if (next) setMenuOpenedAt(new Date()) }}>
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <DropdownMenuTrigger
+                    render={(
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="shrink-0"
+                        aria-label={t('mail:moreActions')}
+                      />
+                    )}
+                  />
+                )}
+              >
+                <HugeiconsIcon icon={MoreHorizontalIcon} />
+              </TooltipTrigger>
+              <TooltipContent>{t('mail:moreActions')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" className="w-56">
+              {hasCollapsedTier4 && (
+                <>
+                  <DropdownMenuGroup>
+                    {localOnly ? (
+                      onRemoveLocal && (
+                        <DropdownMenuItem variant="destructive" onClick={onRemoveLocal}>
+                          <HugeiconsIcon icon={Delete02Icon} />
+                          <span>{t('mail:removeLocalCopy')}</span>
+                        </DropdownMenuItem>
+                      )
+                    ) : (
+                      <>
+                        <DropdownMenuItem
+                          disabled={!summary || !onArchive}
+                          onClick={() => summary && onArchive?.(summary, !summary.archived)}
+                        >
+                          <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                          <span>{summary?.archived ? t('mail:unarchive') : t('mail:archive')}</span>
+                        </DropdownMenuItem>
+                        {snoozeEnabled && summary ? (
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                              <HugeiconsIcon icon={Clock01Icon} />
+                              <span>{summary.snoozedUntil ? t('mail:snoozeChange') : t('mail:snooze')}</span>
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent className="w-56">
+                              {snoozePresets.map((preset) => (
+                                <DropdownMenuItem
+                                  key={preset.id}
+                                  onClick={() => onSnooze?.(summary, preset.date)}
+                                  className="justify-between"
+                                >
+                                  <span>{t(snoozePresetLabelKey(preset.id))}</span>
+                                  <span className="text-xs text-muted-foreground tabular-nums">
+                                    {formatScheduledTime(preset.date, menuOpenedAt)}
+                                  </span>
+                                </DropdownMenuItem>
+                              ))}
+                              <DropdownMenuItem onClick={() => setCustomSnoozeOpen(true)}>
+                                <HugeiconsIcon icon={Calendar03Icon} />
+                                <span>{t('mail:snoozeCustom')}</span>
+                              </DropdownMenuItem>
+                              {summary.snoozedUntil && onUnsnooze && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem variant="destructive" onClick={() => onUnsnooze(summary)}>
+                                    <HugeiconsIcon icon={Cancel01Icon} />
+                                    <span>{t('mail:unsnooze')}</span>
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
+                        ) : (
+                          <DropdownMenuItem disabled>
+                            <HugeiconsIcon icon={Clock01Icon} />
+                            <span>{t('mail:snooze')}</span>
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                          variant="destructive"
+                          disabled={!summary || !onDelete}
+                          onClick={() => summary && onDelete?.(summary)}
+                        >
+                          <HugeiconsIcon icon={Delete02Icon} />
+                          <span>{t('mail:delete')}</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('reply')}>
+                      <HugeiconsIcon icon={MailReply01Icon} />
+                      <span>{t('mail:reply')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  {(hasCollapsedTier3 || hasCollapsedTier2 || hasCollapsedTier1) && <DropdownMenuSeparator />}
+                </>
+              )}
+
+              {hasCollapsedTier3 && (
+                <>
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('replyAll')}>
+                      <HugeiconsIcon icon={MailReplyAll01Icon} />
+                      <span>{t('mail:replyAll')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled={!summary} onClick={() => onRespond('forward')}>
+                      <HugeiconsIcon icon={Forward01Icon} />
+                      <span>{t('mail:forward')}</span>
+                    </DropdownMenuItem>
+                    {canMoveToInbox && summary && (
+                      <DropdownMenuItem onClick={() => moving?.onMoveToInbox?.(summary)}>
+                        <HugeiconsIcon icon={InboxIcon} />
+                        <span>{t('mail:moveToInbox')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {canMove && summary && (
+                      <DropdownMenuItem
+                        disabled={!moving?.canMove?.(summary)}
+                        onClick={() => moving?.onMove?.(summary)}
+                      >
+                        <HugeiconsIcon icon={FolderExportIcon} />
+                        <span>{t('mail:moveTo')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {canSave && summary && (
+                      <DropdownMenuItem onClick={() => moving?.onSaveToLocal?.(summary)}>
+                        <HugeiconsIcon icon={Folder01Icon} />
+                        <span>{t('mail:saveToLocal')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {canExport && summary && (
+                      <DropdownMenuItem onClick={() => moving?.onExportLocal?.(summary)}>
+                        <HugeiconsIcon icon={File01Icon} />
+                        <span>{t('mail:exportEml')}</span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuGroup>
+                  {(hasCollapsedTier2 || hasCollapsedTier1) && <DropdownMenuSeparator />}
+                </>
+              )}
+
+              {hasCollapsedTier2 && (
+                <>
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem
+                      disabled={!summary}
+                      onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
+                    >
+                      <HugeiconsIcon icon={summary?.isRead ? Mail01Icon : MailOpen01Icon} />
+                      <span>{summary?.isRead ? t('mail:markUnread') : t('mail:markRead')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!summary}
+                      onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
+                    >
+                      <HugeiconsIcon icon={summary?.isStarred ? StarOffIcon : StarIcon} />
+                      <span>{summary?.isStarred ? t('mail:unstar') : t('mail:star')}</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  {hasCollapsedTier1 && <DropdownMenuSeparator />}
+                </>
+              )}
+
+              {hasCollapsedTier1 && (
+                <DropdownMenuGroup>
+                  {hasAiSummary && summary && aiSummary && (
+                    <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
+                      <CollapsedSummaryMenuItem aiSummary={aiSummary} />
+                    </FailureBoundary>
+                  )}
+                  {hasTranslation && translation && (
+                    <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}>
+                      <CollapsedTranslationMenuItem translation={translation} />
+                    </FailureBoundary>
+                  )}
+                  {hasExpandAll && threadControls && (
+                    <DropdownMenuItem onClick={threadControls.onToggleExpandAll}>
+                      <HugeiconsIcon icon={threadControls.allExpanded ? UnfoldLessIcon : UnfoldMoreIcon} />
+                      <span>{threadControls.allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {hasThreadOrder && threadControls?.onThreadOrderChange && threadControls.threadOrder && (
+                    <DropdownMenuItem
+                      onClick={() =>
+                        threadControls.onThreadOrderChange?.(
+                          threadControls.threadOrder === 'newestFirst' ? 'oldestFirst' : 'newestFirst',
+                        )
+                      }
+                    >
+                      <HugeiconsIcon icon={threadControls.threadOrder === 'newestFirst' ? SortByUp02Icon : SortByDown02Icon} />
+                      <span>
+                        {t(threadControls.threadOrder === 'newestFirst' ? 'mail:threadOrderOldestFirst' : 'mail:threadOrderNewestFirst')}
+                      </span>
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuGroup>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+
+      {/* Pinned right controls — NEVER pushed off-screen */}
+      <div className="flex shrink-0 items-center gap-1">
+        {pinnedRight}
+        {!backButton && (
+          <IconButton label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
+            <HugeiconsIcon icon={Cancel01Icon} />
+          </IconButton>
+        )}
+      </div>
+
+      {summary && onSnooze && (
+        <SnoozePickerDialog
+          open={customSnoozeOpen}
+          initialMode="custom"
+          currentUntil={summary.snoozedUntil ?? null}
+          weekStartsOn={weekStartsOn}
+          onOpenChange={setCustomSnoozeOpen}
+          onPick={(date) => onSnooze(summary, date)}
+          onUnsnooze={summary.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+        />
+      )}
+    </div>
+  )
+}

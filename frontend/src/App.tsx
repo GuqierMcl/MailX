@@ -30,7 +30,7 @@ import {
   subscribeWebComposer,
   type WebComposerModalState,
 } from '@/lib/http-client'
-import { windowRole } from '@/lib/composer-window'
+import { composerScheduledAt, windowRole } from '@/lib/composer-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { mockBackend, mockSeed, webBackend } from '@/lib/dev-mock'
 import { createQueryClient } from '@/lib/query-client'
@@ -51,11 +51,13 @@ const client: MailxClient = mockBackend
   ? createMockClient({
     seed: mockSeed(),
     resolveDraft: () => null,
-    onOpenComposer: (draft, fresh) => {
+    onOpenComposer: (draft, fresh, scheduledAt) => {
       const params = new URLSearchParams(window.location.search)
       params.set('composer', draft.id)
       if (fresh) params.set('fresh', '1')
       else params.delete('fresh')
+      if (scheduledAt) params.set('scheduledAt', scheduledAt)
+      else params.delete('scheduledAt')
       window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
     },
   })
@@ -123,7 +125,7 @@ function App() {
         <Toaster />
         <TitleBarSlotsProvider>
           <TooltipProvider>
-            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} host={windowHost} />
+            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </QueryClientProvider>
@@ -232,6 +234,7 @@ function WebComposerModalOverlay() {
               client={client}
               draftId={modalState.draftId}
               fresh={modalState.fresh}
+              initialScheduledAt={modalState.scheduledAt ?? null}
               host={modalHost}
             />
           </div>

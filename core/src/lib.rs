@@ -54,6 +54,7 @@ pub use app::{
     OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
     OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
     ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
+    SnoozeOutcome,
     TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
     TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
     VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
@@ -100,7 +101,8 @@ pub use drafts::variables::TemplateVariable;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
-    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
+    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged, SnoozeDue,
+    SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{

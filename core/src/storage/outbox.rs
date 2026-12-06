@@ -27,7 +27,7 @@ const COLUMNS: &str = "id, draft_id, account_id, message_id, subject, recipients
     COALESCE(json_extract(envelope, '$.explicitRecipientCount'), recipient_count), state, not_before, data_started_at, attempts, next_attempt_at,
     first_queued_at, last_error, accepted_at, server_reply, server_copy_message_id,
     resolution, superseded_by, created_at, updated_at, json_extract(envelope, '$.from'),
-    json_quote(copy_status), copy_error";
+    json_quote(copy_status), copy_error, scheduled_at";
 
 /// A draft is held by the queue while one of its items is in flight, waiting,
 /// or an `unknown` the user has not settled.
@@ -55,6 +55,7 @@ pub(crate) struct NewOutbox<'a> {
     /// Regular (non-inline) attachments frozen into the snapshot.
     pub attachment_count: u32,
     pub not_before: DateTime<Utc>,
+    pub scheduled_at: Option<DateTime<Utc>>,
     pub now: DateTime<Utc>,
 }
 
@@ -104,6 +105,7 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<OutboxItem, AppError>> {
     let sender_email_address: String = row.get(21)?;
     let copy_status: String = row.get(22)?;
     let copy_error = row.get(23)?;
+    let scheduled_at: Option<String> = row.get(24)?;
     let base = (
         row.get(0)?,
         row.get(1)?,
@@ -154,6 +156,7 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<OutboxItem, AppError>> {
             state: OutboxState::parse(&state)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
             not_before: base.6,
+            scheduled_at,
             data_started_at: base.7,
             attempts: base.8,
             next_attempt_at: base.9,
@@ -596,9 +599,9 @@ impl Storage {
         tx.execute(
             "INSERT INTO outbox (id, draft_id, account_id, client_mutation_id, queue_canonical,
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
-                recipient_count, state, not_before, attempts, first_queued_at, created_at,
+                recipient_count, state, not_before, scheduled_at, attempts, first_queued_at, created_at,
                 updated_at, preview, attachment_count, copy_folder_id, copy_source_id, copy_status, copy_error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?11, 'queued', ?12, 0, ?13, ?13, ?13,
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?11, 'queued', ?12, ?21, 0, ?13, ?13, ?13,
                 ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 new.id,
@@ -618,6 +621,7 @@ impl Storage {
                 new.preview,
                 i64::from(new.attachment_count),
                 target.folder, target.source, super::enum_name(&target.status)?, target.error,
+                new.scheduled_at.map(stamp),
             ],
         )?;
         if target.status == crate::SentCopyStatus::Pending {
@@ -759,7 +763,8 @@ impl Storage {
         let mut statement = self.db.prepare(&format!(
             "SELECT {COLUMNS} FROM outbox
              WHERE (?1 IS NULL OR account_id = ?1)
-               AND (?2 OR state IN ('queued', 'sending', 'failed')
+               AND (?2 OR state IN ('queued', 'sending')
+                    OR (state = 'failed' AND snapshot_released_at IS NULL)
                     OR (state = 'accepted' AND copy_status IN ('pending','failed'))
                     OR (state = 'unknown' AND resolution IS NULL))
              ORDER BY created_at DESC, id DESC"
@@ -783,7 +788,8 @@ impl Storage {
         let mut statement = self.db.prepare(&format!(
             "SELECT {COLUMNS} FROM outbox
              WHERE (?1 IS NULL OR account_id IN (SELECT value FROM json_each(?1)))
-               AND ((?2 IS NULL AND (state IN ('queued', 'sending', 'failed')
+               AND ((?2 IS NULL AND (state IN ('queued', 'sending')
+                    OR (state = 'failed' AND snapshot_released_at IS NULL)
                     OR (state = 'accepted' AND copy_status IN ('pending','failed'))
                     OR (state = 'unknown' AND resolution IS NULL)))
                     OR state IN (SELECT value FROM json_each(?2)))
@@ -1077,6 +1083,14 @@ impl Storage {
                 if live_for_draft(&tx, draft_id)? {
                     return Err(AppError::new(ErrorCode::DraftLocked));
                 }
+                let released: bool = tx.query_row(
+                    "SELECT snapshot_released_at IS NOT NULL FROM outbox WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if released {
+                    return Err(AppError::new(ErrorCode::Conflict));
+                }
                 if delete_draft_and_dead_sends(&tx, draft_id)? {
                     draft = Some(DraftChanged {
                         draft_id: draft_id.clone(),
@@ -1091,6 +1105,209 @@ impl Storage {
         }
         tx.commit()?;
         Ok(draft)
+    }
+
+    /// Atomically deletes an unsent (`queued` or `failed`) item from the outbox
+    /// together with its draft and snapshots. Fails with `alreadySending` if
+    /// the worker already claimed it, `conflict` for other states. Returns the
+    /// draft deletion to announce and, when a queued row was removed, the
+    /// account id so the caller can wake its worker.
+    pub(crate) fn delete_unsent(
+        &self,
+        id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(Option<DraftChanged>, Option<String>), AppError> {
+        let tx = self.db.unchecked_transaction()?;
+        let item = item_in(&tx, id)?;
+        let stamped = stamp(now);
+        let was_queued = match item.state {
+            OutboxState::Sending => return Err(AppError::new(ErrorCode::AlreadySending)),
+            OutboxState::Queued => {
+                let rows = tx.execute(
+                    "UPDATE outbox SET state = 'canceled', next_attempt_at = NULL, updated_at = ?2
+                     WHERE id = ?1 AND state = 'queued'",
+                    params![id, stamped],
+                )?;
+                if rows == 0 {
+                    let latest = item_in(&tx, id)?;
+                    return Err(AppError::new(if latest.state == OutboxState::Sending {
+                        ErrorCode::AlreadySending
+                    } else {
+                        ErrorCode::Conflict
+                    }));
+                }
+                true
+            }
+            OutboxState::Failed => false,
+            _ => return Err(AppError::new(ErrorCode::Conflict)),
+        };
+        let mut draft = None;
+        match &item.draft_id {
+            Some(draft_id) => {
+                if live_for_draft(&tx, draft_id)? {
+                    return Err(AppError::new(ErrorCode::DraftLocked));
+                }
+                if !was_queued {
+                    let released: bool = tx.query_row(
+                        "SELECT snapshot_released_at IS NOT NULL FROM outbox WHERE id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )?;
+                    if released {
+                        return Err(AppError::new(ErrorCode::Conflict));
+                    }
+                }
+                if delete_draft_and_dead_sends(&tx, draft_id)? {
+                    draft = Some(DraftChanged {
+                        draft_id: draft_id.clone(),
+                        account_id: item.account_id.clone(),
+                        change: DraftChange::Deleted,
+                    });
+                }
+            }
+            None => {
+                if let Some(hash) = tx
+                    .query_row(
+                        "SELECT snapshot_hash FROM outbox WHERE id = ?1",
+                        [id],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                {
+                    super::bodies::retire_blob_hashes(
+                        &tx,
+                        [hash.as_str()],
+                        "delete_unsent_outbox",
+                        &stamped,
+                    )?;
+                }
+                tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
+            }
+        }
+        tx.commit()?;
+        Ok((draft, was_queued.then_some(item.account_id)))
+    }
+
+    /// Reads the item and, when a scheduled item has not been attempted yet,
+    /// its snapshot so the caller can rewrite the `Date` header outside the
+    /// store lock before calling [`Self::commit_send_now`].
+    pub(crate) fn send_now_snapshot(
+        &self,
+        id: &str,
+    ) -> Result<(OutboxItem, Option<(StoredBlob, BlobStore)>), AppError> {
+        let item = item_in(&self.db, id)?;
+        if item.state == OutboxState::Sending {
+            return Err(AppError::new(ErrorCode::AlreadySending));
+        }
+        if item.state != OutboxState::Queued {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        let snapshot = if item.scheduled_at.is_some() && item.attempts == 0 {
+            let (hash, size): (Option<String>, Option<i64>) = self.db.query_row(
+                "SELECT snapshot_hash, snapshot_size FROM outbox WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            hash.zip(size.and_then(|size| u64::try_from(size).ok()))
+                .map(|(sha256, size)| (StoredBlob { sha256, size }, self.blobs.clone()))
+        } else {
+            None
+        };
+        Ok((item, snapshot))
+    }
+
+    /// Moves a `queued` item to be due immediately, clearing `scheduled_at` and
+    /// `next_attempt_at` and optionally swapping in an updated snapshot blob.
+    pub(crate) fn commit_send_now(
+        &self,
+        id: &str,
+        new_snapshot: Option<&StoredBlob>,
+        now: DateTime<Utc>,
+    ) -> Result<OutboxItem, AppError> {
+        let tx = self.db.unchecked_transaction()?;
+        let stamped = stamp(now);
+        let old_hash: Option<String> = tx
+            .query_row(
+                "SELECT snapshot_hash FROM outbox WHERE id = ?1 AND state = 'queued'",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let new_hash = new_snapshot.map(|blob| blob.sha256.as_str());
+        let new_size = new_snapshot.map(|blob| i64::try_from(blob.size).unwrap_or(i64::MAX));
+        let rows = tx.execute(
+            "UPDATE outbox SET not_before = ?2, scheduled_at = NULL, next_attempt_at = NULL,
+                snapshot_hash = COALESCE(?3, snapshot_hash),
+                snapshot_size = COALESCE(?4, snapshot_size),
+                retry_started_at = CASE WHEN attempts > 0 THEN ?2 ELSE NULL END,
+                authorization_blocked_at = CASE WHEN authorization_blocked_at IS NOT NULL THEN ?2 ELSE NULL END,
+                updated_at = ?2
+             WHERE id = ?1 AND state = 'queued'",
+            params![id, stamped, new_hash, new_size],
+        )?;
+        let item = item_in(&tx, id)?;
+        if rows == 0 {
+            return Err(AppError::new(if item.state == OutboxState::Sending {
+                ErrorCode::AlreadySending
+            } else {
+                ErrorCode::Conflict
+            }));
+        }
+        if let (Some(old), Some(new)) = (old_hash.as_deref(), new_hash)
+            && old != new
+        {
+            super::bodies::retire_blob_hashes(&tx, [old], "send_now_rewrite_date", &stamped)?;
+        }
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// Replaces the MIME snapshot of an in-flight pre-DATA `sending` item
+    /// (used when an overdue scheduled send refreshes its `Date` header).
+    pub(crate) fn refresh_sending_snapshot(
+        &self,
+        id: &str,
+        new_snapshot: &StoredBlob,
+        now: DateTime<Utc>,
+    ) -> Result<(), AppError> {
+        let tx = self.db.unchecked_transaction()?;
+        let stamped = stamp(now);
+        let old_hash: Option<String> = tx
+            .query_row(
+                "SELECT snapshot_hash FROM outbox
+                 WHERE id = ?1 AND state = 'sending' AND data_started_at IS NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let rows = tx.execute(
+            "UPDATE outbox SET snapshot_hash = ?2, snapshot_size = ?3, updated_at = ?4
+             WHERE id = ?1 AND state = 'sending' AND data_started_at IS NULL",
+            params![
+                id,
+                new_snapshot.sha256,
+                i64::try_from(new_snapshot.size).unwrap_or(i64::MAX),
+                stamped,
+            ],
+        )?;
+        if rows == 0 {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if let Some(old) = old_hash.as_deref()
+            && old != new_snapshot.sha256
+        {
+            super::bodies::retire_blob_hashes(
+                &tx,
+                [old],
+                "overdue_schedule_rewrite_date",
+                &stamped,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// "Delete" on a local Sent copy (sending.md section 9.4): hides the item
@@ -1156,7 +1373,10 @@ impl Storage {
     pub(crate) fn retry_now(&self, id: &str, now: DateTime<Utc>) -> Result<OutboxItem, AppError> {
         let tx = self.db.unchecked_transaction()?;
         let rows = tx.execute(
-            "UPDATE outbox SET next_attempt_at = NULL, retry_started_at = ?2, authorization_blocked_at = CASE WHEN authorization_blocked_at IS NOT NULL THEN ?2 ELSE NULL END, updated_at = ?2
+            "UPDATE outbox SET next_attempt_at = NULL,
+                retry_started_at = CASE WHEN attempts > 0 THEN ?2 ELSE NULL END,
+                authorization_blocked_at = CASE WHEN authorization_blocked_at IS NOT NULL THEN ?2 ELSE NULL END,
+                updated_at = ?2
              WHERE id = ?1 AND state = 'queued'",
             params![id, stamp(now)],
         )?;
@@ -1191,6 +1411,8 @@ impl Storage {
                     state = CASE WHEN data_started_at IS NULL THEN 'queued' ELSE 'unknown' END,
                     attempts = CASE WHEN data_started_at IS NULL
                         THEN MAX(attempts - 1, 0) ELSE attempts END,
+                    retry_started_at = CASE WHEN data_started_at IS NULL AND attempts <= 1
+                        THEN NULL ELSE retry_started_at END,
                     last_error = CASE WHEN data_started_at IS NULL THEN last_error ELSE ?2 END,
                     next_attempt_at = NULL, updated_at = ?3
                  WHERE id = ?1 AND state = 'sending'",
@@ -1200,6 +1422,31 @@ impl Storage {
                 item: item_in(&tx, &id)?,
                 draft: None,
             });
+        }
+        // Shift active retry windows forward by offline downtime so closing
+        // MailX across days does not burn the 24-hour active retry budget.
+        let retrying: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, retry_started_at, updated_at FROM outbox
+                 WHERE state = 'queued' AND retry_started_at IS NOT NULL",
+            )?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, started_raw, updated_raw) in retrying {
+            if let (Some(started), Some(updated)) = (
+                crate::send::clock::parse_stamp(&started_raw),
+                crate::send::clock::parse_stamp(&updated_raw),
+            ) {
+                let downtime = (now - updated).max(chrono::Duration::zero());
+                if downtime > chrono::Duration::zero() {
+                    tx.execute(
+                        "UPDATE outbox SET retry_started_at = ?2, updated_at = ?3
+                         WHERE id = ?1 AND state = 'queued'",
+                        params![id, stamp(started + downtime), stamp(now)],
+                    )?;
+                }
+            }
         }
         tx.commit()?;
         Ok(changed)

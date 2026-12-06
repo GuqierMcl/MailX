@@ -99,11 +99,34 @@ impl Storage {
     /// Without `partial` any message that cannot be deleted fails the whole
     /// request with `notFound`. With it such messages are skipped and listed;
     /// only when every one is skipped is the request `notFound`.
+    #[cfg(test)]
     pub(crate) fn schedule_deletion_with(
         &mut self,
         message_ids: &[String],
         confirmed_permanent: bool,
         partial: bool,
+        now: DateTime<Utc>,
+        delay: Duration,
+    ) -> Result<ScheduledDeletion, AppError> {
+        self.schedule_deletion_with_mark_read(
+            message_ids,
+            confirmed_permanent,
+            partial,
+            false,
+            now,
+            delay,
+        )
+    }
+
+    /// Like [`Self::schedule_deletion_with`]; when `mark_read_on_trash` is true,
+    /// non-permanent deletions (moves to Trash) mark unread messages as read in
+    /// the same transaction so Trash and the server both receive them read.
+    pub(crate) fn schedule_deletion_with_mark_read(
+        &mut self,
+        message_ids: &[String],
+        confirmed_permanent: bool,
+        partial: bool,
+        mark_read_on_trash: bool,
         now: DateTime<Utc>,
         delay: Duration,
     ) -> Result<ScheduledDeletion, AppError> {
@@ -220,6 +243,14 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::ConfirmationRequired));
             }
             permanent_any |= permanent;
+            if !permanent && mark_read_on_trash {
+                let _ = super::flag_changes::mark_unread_message_in_tx(
+                    &tx,
+                    &backends,
+                    id,
+                    &timestamp(now),
+                )?;
+            }
             tx.prepare_cached(
                 "INSERT INTO message_deletions (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
@@ -660,6 +691,7 @@ impl Storage {
                 .execute([id])?;
             tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
                 .execute([id])?;
+            super::snoozes::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;
         Ok(())

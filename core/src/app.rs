@@ -56,6 +56,7 @@ mod local_files;
 mod oauth;
 mod organize;
 mod overview;
+mod snooze;
 mod translation;
 pub use oauth::{
     BeginOAuthAccount, BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount,
@@ -79,6 +80,7 @@ pub use overview::{
     OverviewActivity, OverviewCode, OverviewContact, OverviewSender, RecentAttachment,
     TodayActivity,
 };
+pub use snooze::SnoozeOutcome;
 pub use translation::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest,
@@ -121,9 +123,12 @@ pub struct MailxCore {
     draft_verification: Arc<verification::VerificationRegistry>,
     ews_discovery: Arc<ews_discovery::DiscoveryRegistry>,
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
+    snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
+    snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
+    mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -140,6 +145,7 @@ struct Closing {
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
+    snooze: Arc<snooze::SnoozeManager>,
     /// Where the background tasks run.
     runtime: Handle,
 }
@@ -167,6 +173,7 @@ impl Drop for Closing {
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
+        stopped.extend(self.snooze.shutdown());
         if !self.can_wait() {
             return;
         }
@@ -222,16 +229,25 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
+        let snooze = Arc::new(snooze::SnoozeManager::new(
+            &service,
+            runtime.clone(),
+            events.clone(),
+        ));
         let sync = Arc::new(SyncManager::new(
             service.clone(),
             runtime.clone(),
             events.clone(),
         ));
-        let initial_window = SettingsStore::open(path)
+        let initial_mail = SettingsStore::open(path)
             .ok()
             .and_then(|store| store.get().ok())
-            .map_or(SyncWindow::Days30, |snap| snap.settings.mail.sync_window);
-        sync.set_global_sync_window(initial_window);
+            .map(|snap| snap.settings.mail)
+            .unwrap_or_default();
+        sync.set_global_sync_window(initial_mail.sync_window);
+        let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_mail.mark_read_on_archive_or_delete,
+        ));
         sync.watch_for_sleep();
         for account in &accounts {
             sync.restart(&account.id);
@@ -275,6 +291,7 @@ impl MailxCore {
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
+                snooze: snooze.clone(),
                 runtime: runtime.clone(),
             }),
             service,
@@ -289,9 +306,12 @@ impl MailxCore {
             draft_verification: Arc::default(),
             ews_discovery: Arc::default(),
             archive_undo: Arc::default(),
+            snooze_undo: Arc::default(),
+            snooze,
             oauth_sessions: Arc::default(),
             translation,
             notification_codes: Arc::default(),
+            mark_read_on_archive_or_delete,
         })
     }
 
@@ -380,7 +400,10 @@ impl MailxCore {
         &self,
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_save(request)
+        let account_id = request.account_id.clone();
+        let identities = self.accounts()?.identity_save(request)?;
+        self.outbox.wake(&account_id);
+        Ok(identities)
     }
 
     pub fn identity_save_primary(
@@ -391,8 +414,20 @@ impl MailxCore {
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        let identities = self.accounts()?.identity_delete(id)?;
+        let (account_id, identities) = {
+            let mut accounts = self.accounts()?;
+            let account_id = accounts
+                .identities_of(&[])?
+                .into_iter()
+                .find(|identity| identity.id.as_deref() == Some(id))
+                .map(|identity| identity.account_id);
+            let identities = accounts.identity_delete(id)?;
+            (account_id, identities)
+        };
         self.verification.invalidate_identity(id);
+        if let Some(account_id) = account_id {
+            self.outbox.wake(&account_id);
+        }
         Ok(identities)
     }
 
@@ -736,10 +771,12 @@ impl MailxCore {
         confirmed_permanent: bool,
         partial: bool,
     ) -> Result<EmailDeletion, AppError> {
-        let scheduled = self.accounts()?.schedule_deletion_with(
+        let mark_read_on_trash = self.mark_read_on_archive_or_delete();
+        let scheduled = self.accounts()?.schedule_deletion_with_mark_read(
             email_ids,
             confirmed_permanent,
             partial,
+            mark_read_on_trash,
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
@@ -1260,9 +1297,13 @@ impl MailxCore {
     ) -> Result<OutboxItem, AppError> {
         // The store lock is held to read the draft and again to commit; reading
         // attachment blobs and building the MIME happen in between, without it.
-        let plan =
-            self.accounts()?
-                .prepare_send_scoped(&request, undo_send_seconds, allowed_accounts)?;
+        let now = self.outbox.now();
+        let plan = self.accounts()?.prepare_send_scoped(
+            &request,
+            undo_send_seconds,
+            now,
+            allowed_accounts,
+        )?;
         let (item, locked) = match plan {
             SendPlan::Replay(item) => (*item, None),
             SendPlan::Build(build) => {
@@ -1341,6 +1382,48 @@ impl MailxCore {
             self.events.emit(&CoreEvent::DraftChanged(draft));
         }
         Ok(())
+    }
+
+    /// Atomically deletes an unsent (`queued` or `failed`) outbox item together
+    /// with its draft (and that draft's dead sends). Fails with `alreadySending`
+    /// if the worker already started submitting it.
+    pub fn outbox_delete(&self, id: &str) -> Result<(), AppError> {
+        let (draft, wake_account) = self.accounts()?.outbox_delete(id, self.outbox.now())?;
+        if let Some(draft) = draft {
+            self.events.emit(&CoreEvent::DraftChanged(draft));
+        }
+        if let Some(account_id) = wake_account {
+            self.outbox.wake(&account_id);
+        }
+        Ok(())
+    }
+
+    /// Sends a `queued` item immediately, clearing any scheduled send time and
+    /// rewriting the frozen MIME `Date` header to `now` when the item has not
+    /// yet been attempted.
+    pub fn outbox_send_now(&self, id: &str) -> Result<OutboxItem, AppError> {
+        let (_, snapshot) = self.accounts()?.outbox_send_now_snapshot(id)?;
+        let now = self.outbox.now();
+        let rewritten = match snapshot {
+            Some((blob, blobs)) => {
+                let bytes = blobs.read(&blob)?;
+                let updated = crate::smtp::message::replace_date_header(
+                    &bytes,
+                    crate::smtp::message::local_at(now),
+                );
+                Some(blobs.put(&updated)?)
+            }
+            None => None,
+        };
+        let item =
+            self.accounts()?
+                .outbox_commit_send_now(id, rewritten.as_ref(), self.outbox.now())?;
+        self.outbox.shared.announce(vec![Changed {
+            item: item.clone(),
+            draft: None,
+        }]);
+        self.outbox.wake(&item.account_id);
+        Ok(item)
     }
 
     /// Deletes a local Sent copy (`local-sent:` id) from this device: the item
@@ -1528,6 +1611,18 @@ impl MailxCore {
         }
         self.events.emit(&CoreEvent::Backfill(tasks.clone()));
         Ok(tasks)
+    }
+
+    /// Updates whether user-initiated local archive and non-permanent delete
+    /// automatically mark unread messages as read.
+    pub fn set_mark_read_on_archive_or_delete(&self, enabled: bool) {
+        self.mark_read_on_archive_or_delete
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_read_on_archive_or_delete(&self) -> bool {
+        self.mark_read_on_archive_or_delete
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

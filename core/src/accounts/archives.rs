@@ -14,6 +14,7 @@ impl AccountService {
         self.storage.unarchive_messages(message_ids)
     }
 
+    #[cfg(test)]
     pub(crate) fn change_archive(
         &mut self,
         ids: &[String],
@@ -21,6 +22,17 @@ impl AccountService {
         partial: bool,
     ) -> Result<ArchiveChange, AppError> {
         self.storage.change_archive(ids, archive, partial)
+    }
+
+    pub(crate) fn change_archive_with(
+        &mut self,
+        ids: &[String],
+        archive: bool,
+        partial: bool,
+        mark_read: bool,
+    ) -> Result<ArchiveChange, AppError> {
+        self.storage
+            .change_archive_with(ids, archive, partial, mark_read)
     }
 
     pub(crate) fn restore_archive(

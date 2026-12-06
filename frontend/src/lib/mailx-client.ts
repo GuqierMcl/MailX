@@ -51,7 +51,11 @@ import type {
   EmailMove,
   MessagesMoved,
   MailStateChanged,
+  MarkReadScope,
+  MarkScopeReadOutcome,
   ArchiveOutcome,
+  SnoozeOutcome,
+  SnoozeDue,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -305,6 +309,8 @@ export interface MailxClient {
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */
   setFlags(emailIds: string[], flag: 'read' | 'starred', wanted: boolean): Promise<FlagBatchOutcome>
+  /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
+  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
@@ -318,6 +324,16 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
+  snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels snooze and returns inbox emails immediately. */
+  unsnoozeEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a snooze operation's changes; newer changes are never overwritten. */
+  undoSnooze(undoToken: string): Promise<void>
+  /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
+  acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Fires when one or more snoozed emails reach their reminder time. */
+  onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -566,6 +582,10 @@ export interface MailxClient {
   cancelOutbox(id: string): Promise<OutboxItem>
   /** Main window. Deletes a `failed` item and its draft (`draftLocked` once the draft is queued again). */
   deleteFailedOutbox(id: string): Promise<void>
+  /** Main window. Atomically deletes an unsent (`queued` or `failed`) item and its draft (`alreadySending` once in flight). */
+  deleteOutbox(id: string): Promise<void>
+  /** Main window. Sends a `queued` (including scheduled) item immediately. */
+  sendOutboxNow(id: string): Promise<OutboxItem>
   retryOutboxNow(id: string): Promise<OutboxItem>
   retrySentCopy(id: string): Promise<OutboxItem>
   /** Main window. Removes a local-only sent copy (`local-sent:` id) from this device; the server is untouched. */
@@ -573,7 +593,7 @@ export interface MailxClient {
   /** Settles an `unknown` item; `resend` is an explicit new attempt and returns the new item. */
   resolveUnknown(request: ResolveUnknownRequest): Promise<OutboxItem>
   /** Main window. Opens or focuses the draft's composer window; `fresh` marks a draft created for it. */
-  openComposer(draftId: string, fresh?: boolean): Promise<void>
+  openComposer(draftId: string, fresh?: boolean, scheduledAt?: string | null): Promise<void>
   /** Main window. Focuses the draft's composer window if one is open; false when none is (nothing is opened). */
   focusComposer(draftId: string): Promise<boolean>
   /** Main window. Reports the inline composer's draft (`null`: none), so agents leave it alone while it is edited. */
@@ -864,11 +884,19 @@ export function createDesktopClient(): MailxClient {
     archiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
     unarchiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
+    markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
     undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
+    snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
+      call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
+    unsnoozeEmails: (emailIds, partial = false) =>
+      call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
+    undoSnooze: (undoToken) => call<void>('emails_undo_snooze', { undoToken }),
+    acknowledgeSnooze: (emailIds) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    onSnoozeDue: (listener) => subscribe<SnoozeDue>('mailx://snooze-due', listener),
     onMailStateChanged: (listener) => subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
     onDeletions(listener) {
       if (!available) return () => undefined
@@ -1098,18 +1126,26 @@ export function createDesktopClient(): MailxClient {
     removeAttachment: (request) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onFilesDropped: (listener) => subscribe<FileDragEvent>(HOST_EVENTS.filesDropped, listener),
-    queueSend: ({ draftId, expectedRevision, clientMutationId }) =>
-      call<OutboxItem>('outbox_queue_send', { draftId, expectedRevision, clientMutationId }),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }) =>
+      call<OutboxItem>('outbox_queue_send', scheduledAt != null
+        ? { draftId, expectedRevision, clientMutationId, scheduledAt }
+        : { draftId, expectedRevision, clientMutationId }),
     listOutbox: ({ accountId = null, includeAll = false } = {}) => call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id) => call<OutboxItem>('outbox_get', { id }),
     cancelOutbox: (id) => call<OutboxItem>('outbox_cancel', { id }),
     deleteFailedOutbox: (id) => call<void>('outbox_delete_failed', { id }),
+    deleteOutbox: (id) => call<void>('outbox_delete', { id }),
+    sendOutboxNow: (id) => call<OutboxItem>('outbox_send_now', { id }),
     retryOutboxNow: (id) => call<OutboxItem>('outbox_retry_now', { id }),
     retrySentCopy: (id) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
     removeLocalCopy: (emailId) => call<void>('outbox_remove_local_copy', { emailId }),
     resolveUnknown: ({ id, resolution, clientMutationId }) =>
       call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
-    openComposer: (draftId, fresh = false) => call<void>('composer_open', fresh ? { draftId, fresh } : { draftId }),
+    openComposer: (draftId, fresh = false, scheduledAt = null) => call<void>('composer_open', {
+      draftId,
+      ...(fresh ? { fresh } : {}),
+      ...(scheduledAt ? { scheduledAt } : {}),
+    }),
     focusComposer: (draftId) => call<boolean>('composer_focus', { draftId }),
     setInlineComposer: (draftId) => call<void>('composer_set_inline', { draftId }),
     closeComposer: (force = false, generation) => call<void>('composer_close', { force, generation: generation ?? null }),

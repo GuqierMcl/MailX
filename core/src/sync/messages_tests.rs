@@ -89,6 +89,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::Previews(_)
             | CoreEvent::AccountRemoved(_)
             | CoreEvent::MailStateChanged(_)
+            | CoreEvent::SnoozeDue(_)
             | CoreEvent::Backfill(_) => {}
         }),
     });

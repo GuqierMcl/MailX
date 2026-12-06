@@ -154,6 +154,7 @@
         "subject": "Subject",
         "body": "Message",
         "attachments": "Attachments",
+        "scheduledAt": "Scheduled for",
         "emails": "Emails",
         "draft": "Draft",
         "change": "Change"

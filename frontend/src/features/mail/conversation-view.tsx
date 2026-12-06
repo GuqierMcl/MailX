@@ -4,22 +4,16 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive02Icon,
   ArchiveRestoreIcon,
-  ArrowLeft01Icon,
   ArrowUp01Icon,
   Attachment01Icon,
-  Cancel01Icon,
+  Clock01Icon,
   Delete02Icon,
   Forward01Icon,
   MailReply01Icon,
   MailReplyAll01Icon,
   MoreHorizontalIcon,
-  SortByDown02Icon,
-  SortByUp02Icon,
   StarIcon,
-  UnfoldLessIcon,
-  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
-import { MoveButtons } from './move-buttons'
 import type { MoveMenu } from './email-menu-actions'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -33,6 +27,7 @@ import type {
   MailAddress,
   AttachmentDisplay,
   ThreadOrder,
+  WeekStartsOn,
 } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -72,15 +67,15 @@ import {
 } from './conversation-state'
 import { RemoveLocalCopyDialog } from './email-view'
 import { ReceivedAs } from './received-as'
-import { displayName, formatFullTime, formatListTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { LocalOnlyMarker } from './local-only-marker'
-import { ReadStatusButton } from './read-status-button'
+import { ReaderToolbar } from './reader-toolbar'
+import { SnoozePopover } from './snooze-picker'
 import { SenderAvatar } from './sender-avatar'
-import { SummaryCard, SummaryToolbarButton } from './summary/summary-panel'
+import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
-import { TranslationToolbarGroup } from './translation/translation-toolbar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
 import { useCloseOnEscape } from './use-close-on-escape'
@@ -172,6 +167,9 @@ export type ConversationViewProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
+  onSnooze?: (email: EmailSummary, until: Date) => void
+  onUnsnooze?: (email: EmailSummary) => void
+  weekStartsOn?: WeekStartsOn
   /** Moves the active message to another folder; see `useMoveEmail`. */
   moving?: MoveMenu
   onRequestPreviews: (ids: string[]) => void
@@ -210,6 +208,9 @@ export function ConversationView({
   onDelete,
   onRemoveLocal,
   onArchive,
+  onSnooze,
+  onUnsnooze,
+  weekStartsOn,
   moving,
   onRequestPreviews,
   translation,
@@ -538,139 +539,87 @@ export function ConversationView({
     ?? messages.find((m) => m.id === activeMessageId)
     ?? messages[messages.length - 1]
     ?? null
+  const expandedPendingKey = !hidden
+    ? expandedOrder
+      .filter((id) => messages.some((m) => m.id === id && m.snoozePending))
+      .join(',')
+    : ''
+  useEffect(() => {
+    if (!expandedPendingKey) return
+    void client.acknowledgeSnooze(expandedPendingKey.split(',')).catch(() => undefined)
+  }, [client, expandedPendingKey])
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
+  const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
   const subjectText = threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-mail-list dark:bg-background">
-      {/* Unified fixed top toolbar — acts on the active card, matching single-message muscle memory. */}
-      <div className="flex h-12 shrink-0 items-center gap-1 px-3" role="toolbar" aria-label={t('mail:messageActions')}>
-        {backButton && (
-          <Button
-            ref={backButton}
-            variant="ghost"
-            size="icon"
-            aria-label={t('mail:backToMessageList')}
-            title={t('mail:backToMessageList')}
-            onClick={onClose}
-          >
-            <HugeiconsIcon icon={ArrowLeft01Icon} />
-          </Button>
-        )}
-        <div className="flex items-center gap-1 not-first:ml-2">
-          {activeLocalOnly ? (
-            activeSummary && onRemoveLocal && (
-              <IconButton label={t('mail:removeLocalCopy')} onClick={() => setConfirmRemoveLocal(activeSummary)}>
-                <HugeiconsIcon icon={Delete02Icon} />
-              </IconButton>
-            )
-          ) : (
-            <>
-              <IconButton
-                label={activeSummary?.archived ? t('mail:unarchive') : t('mail:archive')}
-                tip={activeSummary && !activeArchivable ? t('mail:archiveInboxOnly') : undefined}
-                disabled={!activeSummary || !activeArchivable}
-                onClick={() => activeSummary && onArchive?.(activeSummary, !activeSummary.archived)}
-              >
-                <HugeiconsIcon icon={activeSummary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
-              </IconButton>
-              <MoveButtons summary={activeSummary ?? null} moving={moving} />
-              <IconButton
-                label={t('mail:delete')}
-                disabled={!activeSummary || !onDelete}
-                onClick={() => activeSummary && onDelete?.(activeSummary)}
-              >
-                <HugeiconsIcon icon={Delete02Icon} />
-              </IconButton>
-            </>
-          )}
-        </div>
-        <div className="flex items-center gap-1 not-first:ml-2">
-          <IconButton
-            label={t('mail:reply')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'reply', openIntent(event))}
-          >
-            <HugeiconsIcon icon={MailReply01Icon} />
-          </IconButton>
-          <IconButton
-            label={t('mail:replyAll')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'replyAll', openIntent(event))}
-          >
-            <HugeiconsIcon icon={MailReplyAll01Icon} />
-          </IconButton>
-          <IconButton
-            label={t('mail:forward')}
-            disabled={!activeSummary}
-            onClick={(event) => activeSummary && onRespond(activeSummary.id, 'forward', openIntent(event))}
-          >
-            <HugeiconsIcon icon={Forward01Icon} />
-          </IconButton>
-        </div>
-        {!activeLocalOnly && (
-          <div className="flex items-center gap-1 not-first:ml-2">
-            <ReadStatusButton
-              disabled={!activeSummary}
-              isRead={activeSummary?.isRead ?? true}
-              onClick={() => activeSummary && onFlag(activeSummary, 'read', !activeSummary.isRead)}
-            />
-            <IconButton
-              disabled={!activeSummary}
-              label={activeSummary?.isStarred ? t('mail:unstar') : t('mail:star')}
-              aria-pressed={activeSummary?.isStarred ?? false}
-              onClick={() => activeSummary && onFlag(activeSummary, 'starred', !activeSummary.isStarred)}
-              className={activeSummary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
-            >
-              <HugeiconsIcon icon={StarIcon} fill={activeSummary?.isStarred ? 'currentColor' : 'none'} />
-            </IconButton>
-          </div>
-        )}
-        {aiSummary?.available && activeSummary && (
-          <FailureBoundary area="summary" onFailure={report} resetKey={activeSummary.id}>
-            <SummaryToolbarButton summary={aiSummary} actionItems={actionItems} senderName={displayName(activeSummary.from)} />
-          </FailureBoundary>
-        )}
-        {translation?.available && !activeLocalOnly && activeSummary && (
-          <FailureBoundary area="translation" onFailure={report} resetKey={activeSummary.id}>
-            <TranslationToolbarGroup translation={translation} />
-          </FailureBoundary>
-        )}
-
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {messages.length >= 3 && (
-            <IconButton
-              label={allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
-              onClick={toggleExpandAll}
-            >
-              <HugeiconsIcon icon={allExpanded ? UnfoldLessIcon : UnfoldMoreIcon} />
-            </IconButton>
-          )}
-          {onThreadOrderChange && (
-            <IconButton
-              label={t('mail:threadOrderToggle', {
-                current: t(threadOrder === 'newestFirst' ? 'mail:threadOrderNewestFirst' : 'mail:threadOrderOldestFirst'),
-                next: t(threadOrder === 'newestFirst' ? 'mail:threadOrderOldestFirst' : 'mail:threadOrderNewestFirst'),
-              })}
-              onClick={() => onThreadOrderChange(threadOrder === 'newestFirst' ? 'oldestFirst' : 'newestFirst')}
-            >
-              <HugeiconsIcon icon={threadOrder === 'newestFirst' ? SortByUp02Icon : SortByDown02Icon} />
-            </IconButton>
-          )}
+      {/* Unified responsive top toolbar — acts on the active card, pinning Single/Thread tabs and Close right. */}
+      <ReaderToolbar
+        summary={activeSummary}
+        backButton={backButton}
+        onClose={onClose}
+        onFlag={onFlag}
+        onRespond={(kind, intent) => {
+          if (activeSummary) onRespond(activeSummary.id, kind, intent)
+        }}
+        onDelete={onDelete}
+        onRemoveLocal={activeSummary && onRemoveLocal ? () => setConfirmRemoveLocal(activeSummary) : undefined}
+        onArchive={activeArchivable ? onArchive : undefined}
+        onSnooze={activeSnoozable ? onSnooze : undefined}
+        onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+        weekStartsOn={weekStartsOn}
+        moving={moving}
+        translation={translation}
+        aiSummary={aiSummary}
+        actionItems={actionItems}
+        threadControls={{
+          canExpandAll: messages.length >= 3,
+          allExpanded,
+          onToggleExpandAll: toggleExpandAll,
+          threadOrder,
+          onThreadOrderChange,
+        }}
+        pinnedRight={(
           <Tabs className="ml-0.5 shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
             <TabsList aria-label={t('mail:threadViewLabel')}>
               <TabsTrigger value="single">{t('mail:threadViewSingle')}</TabsTrigger>
               <TabsTrigger value="thread">{t('mail:threadViewConversation')}</TabsTrigger>
             </TabsList>
           </Tabs>
-          {!backButton && (
-            <IconButton label={t('mail:closeMessage')} tip={t('mail:closeMessageShortcut')} onClick={onClose}>
-              <HugeiconsIcon icon={Cancel01Icon} />
-            </IconButton>
-          )}
+        )}
+        report={report}
+      />
+
+      {activeSummary?.snoozedUntil && (
+        <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <span className="flex items-center gap-1.5 text-foreground">
+            <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
+            <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(activeSummary.snoozedUntil)) })}</span>
+          </span>
+          <div className="flex items-center gap-1">
+            {activeSnoozable && onSnooze && (
+              <SnoozePopover
+                currentUntil={activeSummary.snoozedUntil}
+                weekStartsOn={weekStartsOn}
+                onPick={(date) => onSnooze(activeSummary, date)}
+                onUnsnooze={onUnsnooze ? () => onUnsnooze(activeSummary) : undefined}
+                trigger={(
+                  <Button type="button" variant="ghost" size="xs">
+                    {t('mail:snoozeChange')}
+                  </Button>
+                )}
+              />
+            )}
+            {onUnsnooze && (
+              <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(activeSummary)}>
+                {t('mail:unsnooze')}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Single unified scroll container for the thread subject and all message cards. */}
       <div

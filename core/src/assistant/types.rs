@@ -547,6 +547,9 @@ pub enum ConfirmationDetails {
         body_preview: String,
         attachments: Vec<ConfirmAttachment>,
         warnings: Vec<ConfirmWarning>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        scheduled_at: Option<String>,
     },
     /// A queued send: retried now (`retry`) or canceled.
     Outbox {
@@ -632,7 +635,7 @@ pub enum AssistantEventKind {
     Confirm {
         request_id: String,
         call_id: String,
-        request: ConfirmationRequest,
+        request: Box<ConfirmationRequest>,
     },
     Finished {
         reason: FinishedReason,

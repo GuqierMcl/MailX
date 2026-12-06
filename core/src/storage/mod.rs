@@ -44,6 +44,7 @@ pub(crate) mod previews;
 mod removal;
 pub(crate) mod search_index;
 pub(crate) mod signatures;
+pub(crate) mod snoozes;
 pub(crate) mod summaries;
 pub(crate) mod templates;
 pub(crate) mod translations;

@@ -43,11 +43,13 @@ import { useAppMenuCommands } from '@/features/app-menu/commands'
 import { currentMenuWindow, forwardMenuCommand } from '@/features/app-menu/desktop'
 import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
+import { useSettings } from '@/features/settings/settings-queries'
 import { extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
+import { ScheduleSendMenu } from './schedule-send-menu'
 import { TemplateMenu } from './template-menu'
 import { useTemplateFollow } from './use-template-follow'
 import { useTemplates } from '@/features/settings/template-queries'
@@ -80,6 +82,8 @@ export type ComposerController = {
   discard: () => Promise<void>
   /** Whether the send queue holds the draft, so it cannot be changed or deleted. */
   isReadOnly: () => boolean
+  /** Current unconfirmed scheduled send time as an ISO string, or null when sending immediately. */
+  getScheduledAt: () => string | null
 }
 
 type ComposerProps = {
@@ -103,9 +107,11 @@ type ComposerProps = {
   dropAnywhere?: boolean
   /** Opens the assistant's island about this draft, from writing help ("继续问"); the inline composer only. */
   onAskAi?: () => void
+  /** Optional initial scheduled send ISO timestamp carried when popping out an inline composer. */
+  initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -116,7 +122,7 @@ const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return
  * main window's island (sending.md section 2). Closing and window titles belong to
  * the host, which reaches in through `controllerRef`.
  */
-export function Composer({ client, draftId, accounts, onSubjectChange, onSent, onDiscarded, controllerRef, headerActions, onAskAi, dropAnywhere = false }: ComposerProps) {
+export function Composer({ client, draftId, accounts, onSubjectChange, onSent, onDiscarded, controllerRef, headerActions, onAskAi, initialScheduledAt = null, dropAnywhere = false }: ComposerProps) {
   useTranslation('composer')
   // Also load on mount for other hosts, independently of the draft's response.
   const { Component: MailBodyEditor, failed: editorLoadFailed, retry: retryEditor } = useMailBodyEditor()
@@ -130,6 +136,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const [error, setError] = useState<ComposerProblem | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [scheduledAt, setScheduledAt] = useState<Date | null>(() => {
+    if (!initialScheduledAt) return null
+    const parsed = new Date(initialScheduledAt)
+    return Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() ? null : parsed
+  })
+  const weekStartsOn = useSettings(client).data?.settings.appearance.weekStartsOn ?? 'monday'
 
   useImperativeHandle(controllerRef, () => ({
     flush: () => editor.flush(),
@@ -139,7 +151,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     restoreBaseline: () => editor.restoreBaseline(),
     discard: () => editor.remove(),
     isReadOnly: () => editor.readOnly,
-  }), [editor])
+    getScheduledAt: () => (scheduledAt ? scheduledAt.toISOString() : null),
+  }), [editor, scheduledAt])
 
   useEffect(() => {
     if (fields) onSubjectChange?.(fields.subject)
@@ -437,6 +450,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       setError({ key: identity?.smtp ? 'composer:validation.aliasCredentials' : 'composer:validation.credentials' })
       return null
     }
+    if (scheduledAt !== null) {
+      const nowMs = Date.now()
+      if (scheduledAt.getTime() <= nowMs + 5_000) {
+        setError({ key: 'composer:schedule.pastError' })
+        return null
+      }
+      if (scheduledAt.getTime() > nowMs + 366 * 86_400_000) {
+        setError({ key: 'composer:schedule.tooFarError' })
+        return null
+      }
+    }
     if (!skipAttachmentCheck && regularAttachments === 0
       && draftMentionsAttachment(latest, editor.kind)) {
       setReminderKind({ kind: 'attachment' })
@@ -444,7 +468,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       return null
     }
     const { ok } = await editor.flush()
-    if (!editor.isAvailable()) return null
+    if (!editor.isAvailable() || editor.isLocked()) return null
     if (!ok) {
       setError({ key: 'composer:validation.unsaved' })
       return null
@@ -466,9 +490,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // Second press: queue at the revision that was saved when the button asked.
   const send = async (expectedRevision: number) => {
     if (!editor.isAvailable()) return
+    if (scheduledAt && scheduledAt.getTime() <= Date.now()) {
+      setError({ key: 'composer:schedule.pastError' })
+      return
+    }
     setBusy(true)
     try {
-      await client.queueSend({ draftId, expectedRevision, clientMutationId: crypto.randomUUID() })
+      await client.queueSend(
+        scheduledAt
+          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString() }
+          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID() },
+      )
       if (!editor.isAvailable()) return
       onSent()
     } catch (cause) {
@@ -734,6 +766,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <ScheduleSendMenu
+          value={scheduledAt}
+          weekStartsOn={weekStartsOn}
+          disabled={!canAttach}
+          onChange={(next) => { setScheduledAt(next); setError(null) }}
+        />
         <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
           {/* The width and height are reserved so the status coming and going never moves the buttons. */}
           <span
@@ -762,8 +800,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           {t('composer:action.discard')}</Button>
         <SendButton
           subjectEmpty={!fields.subject.trim()}
+          scheduled={scheduledAt !== null}
           disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-          resetToken={wildcard?.id ?? editor.changeToken}
+          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}`}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}

@@ -554,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true },
+                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -1961,6 +1961,51 @@ fn auto_mark_as_read_defaults_on_repairs_invalid_values_and_persists() {
             .settings
             .mail
             .auto_mark_as_read
+    );
+}
+
+#[test]
+fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persists() {
+    assert!(!MailSettings::default().mark_read_on_archive_or_delete);
+
+    for invalid in [
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": null})),
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": "yes"})),
+        Some(serde_json::json!({"markReadOnArchiveOrDelete": 1})),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let raw = serde_json::json!({
+            "version": 1,
+            "settings": { "mail": invalid }
+        });
+        fs::write(directory.path().join(SETTINGS_FILE_NAME), raw.to_string()).unwrap();
+        let snapshot = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snapshot.settings.mail.mark_read_on_archive_or_delete);
+    }
+
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                mark_read_on_archive_or_delete: true,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(updated.settings.mail.mark_read_on_archive_or_delete);
+    assert!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .mark_read_on_archive_or_delete
     );
 }
 

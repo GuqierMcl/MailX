@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Cancel01Icon,
   Copy01Icon,
+  MailOpen01Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
   RefreshIcon,
@@ -27,6 +28,7 @@ import { AccountBar } from '@/features/accounts/account-mark'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { t } from '@/i18n'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
+import type { MarkAllReadMenuAction } from './folder-context-menu'
 
 type AccountContextMenuProps = {
   account: Account
@@ -35,6 +37,7 @@ type AccountContextMenuProps = {
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  markAllRead?: MarkAllReadMenuAction
   children: ReactElement
 }
 
@@ -46,6 +49,7 @@ export function AccountContextMenu({
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
+  markAllRead,
   children,
 }: AccountContextMenuProps) {
   useTranslation()
@@ -74,6 +78,12 @@ export function AccountContextMenu({
           <HugeiconsIcon icon={RefreshIcon} className={syncing ? 'animate-spin motion-reduce:animate-none' : undefined} />
           {syncing ? t('mail:accountMenu.syncing') : t('mail:accountMenu.syncNow')}
         </ContextMenuItem>
+        {markAllRead && (
+          <ContextMenuItem disabled={!markAllRead.enabled} onClick={markAllRead.onTrigger}>
+            <HugeiconsIcon icon={MailOpen01Icon} />
+            {t('mail:folderMenu.markAllRead')}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onClick={(event) => onCompose({ ...openIntent(event), accountId: account.id })}>
           <HugeiconsIcon icon={PencilEdit02Icon} />
           {t('mail:accountMenu.composeFrom')}

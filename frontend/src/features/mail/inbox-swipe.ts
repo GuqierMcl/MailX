@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, LanguagesIcon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, Clock01Icon, LanguagesIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailSettings, SwipeAction } from '@/generated/accounts'
 import { emailMenuActions, type EmailMenuAction, type EmailMenuCallbacks } from './email-menu-actions'
 
@@ -9,13 +9,17 @@ export type InboxSwipe = Pick<MailSettings, 'swipeLeft' | 'swipeRight'> & {
   onReaderAction: (email: EmailSummary, action: SwipeReaderAction) => void
 }
 
-type ActionLabel = EmailMenuAction['label'] | `settings:swipeOption.${SwipeReaderAction}`
+type ActionLabel = EmailMenuAction['label'] | `settings:swipeOption.${SwipeReaderAction}` | 'mail:snooze' | 'mail:unsnooze'
 type Action = { label: ActionLabel; icon: IconSvgElement; destructive?: boolean; run: () => void }
 type Side = 'left' | 'right'
 export type SwipeActions = Partial<Record<Side, Action>>
 type TrackpadPhase = { phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel'; dx?: number }
 
-export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: EmailMenuCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
+export type SwipeCallbacks = Omit<EmailMenuCallbacks, 'onSnooze'> & {
+  onSnooze?: (email: EmailSummary) => void
+}
+
+export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
   if (email.senderGroup || email.localOnly || choice === 'none') return
   if (choice === 'summary' || choice === 'aiTranslate') {
     return {
@@ -24,13 +28,32 @@ export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, cal
       run: () => onReaderAction(email, choice),
     }
   }
+  if (choice === 'snooze') {
+    const canSnooze = callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+    if (!canSnooze) return
+    if (email.snoozedUntil && callbacks.onUnsnooze) {
+      return {
+        label: 'mail:unsnooze',
+        icon: Clock01Icon,
+        run: () => callbacks.onUnsnooze?.(email),
+      }
+    }
+    if (callbacks.onSnooze) {
+      return {
+        label: 'mail:snooze',
+        icon: Clock01Icon,
+        run: () => callbacks.onSnooze?.(email),
+      }
+    }
+    return
+  }
   const kind = {
     read: email.isRead ? 'unread' : 'read',
     archive: email.archived ? 'unarchive' : 'archive',
     star: email.isStarred ? 'unstar' : 'star',
     delete: 'delete',
   }[choice]
-  return emailMenuActions(email, callbacks).flat().find((action) => action.kind === kind)
+  return emailMenuActions(email, { ...callbacks, onSnooze: undefined }).flat().find((action) => action.kind === kind)
 }
 
 const COMMIT_DISTANCE = 88

@@ -238,6 +238,16 @@ fn send_details(
     if !attachments.is_empty() {
         warnings.push(ConfirmWarning::HasAttachments);
     }
+    let scheduled_at = match str_arg(arguments, "scheduledAt")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(crate::accounts::outbox::validate_scheduled_at(
+            value,
+            chrono::Utc::now(),
+        )?),
+        None => None,
+    };
     Ok(ConfirmationDetails::Send {
         account_name: identity.display_name,
         account_address: identity.email_address,
@@ -248,6 +258,7 @@ fn send_details(
         body_preview: clip(draft.body_text.trim(), BODY_PREVIEW_CHARS),
         attachments,
         warnings,
+        scheduled_at,
     })
 }
 

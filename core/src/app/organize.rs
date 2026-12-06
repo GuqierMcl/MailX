@@ -76,7 +76,7 @@ impl ArchiveUndoRegistry {
         self.receipts.retain(|r| r.expires_at > now);
     }
 
-    fn invalidate(&mut self, keys: &BTreeSet<ArchiveKey>) {
+    pub(super) fn invalidate(&mut self, keys: &BTreeSet<ArchiveKey>) {
         self.prune();
         self.receipts.retain(|r| r.keys.is_disjoint(keys));
     }
@@ -125,6 +125,9 @@ impl MailxCore {
         }
         let mut service = self.accounts()?;
         let outcome = service.set_messages_flags(email_ids, is_read, is_starred)?;
+        if source == MailChangeSource::User {
+            let _ = service.acknowledge_snooze_by_ids(email_ids);
+        }
         drop(service);
         for account in outcome.wake {
             self.sync.changes_waiting(&account);
@@ -186,6 +189,27 @@ impl MailxCore {
         Ok(FlagBatchOutcome { results })
     }
 
+    /// Marks every cached visible unread message matching `scope` as read in a
+    /// single transaction, waking write-back workers and emitting one state change.
+    pub fn mark_scope_read(
+        &self,
+        scope: crate::mail::MarkReadScope,
+    ) -> Result<crate::mail::MarkScopeReadOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let (changed_count, affected, wake) = service.mark_scope_read(&scope)?;
+        drop(service);
+        for account in wake {
+            self.sync.changes_waiting(&account);
+        }
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::Flags,
+            None,
+        );
+        Ok(crate::mail::MarkScopeReadOutcome { changed_count })
+    }
+
     /// Change all archive targets atomically. The receipt counts visible
     /// messages changed, including copies sharing the same archive key.
     pub fn change_email_archive(
@@ -207,15 +231,23 @@ impl MailxCore {
         partial: bool,
         source: MailChangeSource,
     ) -> Result<ArchiveOutcome, AppError> {
-        // Every archive and restoration path takes these locks in this order.
+        // Every archive / snooze and restoration path takes these locks in fixed order:
+        // service -> archive_undo -> snooze_undo.
         let mut service = self.accounts()?;
         let mut registry = self
             .archive_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let changed = service.change_archive(email_ids, archive, partial)?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mark_read =
+            archive && source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
+        let changed = service.change_archive_with(email_ids, archive, partial, mark_read)?;
         // A later explicit operation, even a no-op, supersedes old undo intent.
         registry.invalidate(&changed.touched_keys);
+        snooze_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(registry.add(changed.entries))
         } else {
@@ -227,8 +259,13 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(snooze_registry);
         drop(registry);
         drop(service);
+        for account in changed.wake_accounts {
+            self.sync.changes_waiting(&account);
+        }
+        self.snooze.wake();
         self.emit_mail_state(
             changed.effects,
             source,
@@ -253,6 +290,10 @@ impl MailxCore {
             .archive_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         registry.prune();
         let receipt = registry
             .receipts
@@ -262,8 +303,11 @@ impl MailxCore {
         let affected = service.restore_archive(&receipt.entries)?;
         let keys = receipt.keys.clone();
         registry.invalidate(&keys);
+        snooze_registry.invalidate(&keys);
+        drop(snooze_registry);
         drop(registry);
         drop(service);
+        self.snooze.wake();
         self.emit_mail_state(
             affected,
             MailChangeSource::User,
@@ -273,7 +317,7 @@ impl MailxCore {
         Ok(())
     }
 
-    fn emit_mail_state(
+    pub(super) fn emit_mail_state(
         &self,
         effects: ArchiveEffects,
         source: MailChangeSource,

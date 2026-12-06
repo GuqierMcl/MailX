@@ -32,6 +32,9 @@ pub struct SendEmailInput {
     /// Required only for retry; the item must still be queued.
     #[serde(default, deserialize_with = "non_null")]
     pub outbox_id: Option<String>,
+    /// Optional RFC 3339 future timestamp for scheduled sending (only for send).
+    #[serde(default, deserialize_with = "non_null")]
+    pub scheduled_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -103,6 +106,8 @@ pub struct OutboxInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_error: Option<String>,
     pub not_before: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<String>,
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_attempt_at: Option<String>,
@@ -190,6 +195,7 @@ impl From<OutboxItem> for OutboxInfo {
                 .as_deref()
                 .map(|reason| safe_reason(reason).to_owned()),
             not_before: item.not_before,
+            scheduled_at: item.scheduled_at,
             attempts: item.attempts,
             next_attempt_at: item.next_attempt_at,
             accepted_at: item.accepted_at,
@@ -208,8 +214,9 @@ impl From<OutboxItem> for OutboxInfo {
 pub(super) fn register(tools: &mut Tools) {
     let send = ToolSpec::new::<SendEmailInput, OutboxInfo>(
         "outbox_send", "Send email",
-        "Send a saved draft automatically, or retry a queued item without bypassing its undo window. \
-         Reuse clientMutationId when repeating the same send request. Failed or unknown items cannot be retried.",
+        "Send a saved draft immediately or at a future scheduledAt (RFC 3339), or retry a queued item \
+         without bypassing its undo or scheduled window. Reuse clientMutationId when repeating the same \
+         send request. Failed or unknown items cannot be retried.",
         Annotations {
             writes_server_data: true,
             destructive: true,
@@ -305,6 +312,7 @@ fn outbox_send(call: &ToolCall<'_>, input: SendEmailInput) -> Result<OutboxInfo,
                 draft_id,
                 expected_revision,
                 client_mutation_id,
+                scheduled_at: input.scheduled_at,
             };
             // A successful send deletes its draft. Look up the scoped mutation
             // first so a lost response cannot cause a second delivery attempt.
@@ -332,6 +340,7 @@ fn outbox_send(call: &ToolCall<'_>, input: SendEmailInput) -> Result<OutboxInfo,
             if input.draft_id.is_some()
                 || input.expected_revision.is_some()
                 || input.client_mutation_id.is_some()
+                || input.scheduled_at.is_some()
             {
                 return Err(ToolError::invalid(
                     "input",

@@ -20,7 +20,18 @@ export function windowRole(search: string = globalThis.location?.search ?? ''): 
   return draftId ? { kind: 'composer', draftId, fresh: new URLSearchParams(search).get('fresh') === '1' } : { kind: 'main' }
 }
 
+/** Optional ISO timestamp carried when popping out an inline composer with a pending schedule. */
+export function composerScheduledAt(search: string = globalThis.location?.search ?? ''): string | null {
+  const value = new URLSearchParams(search).get('scheduledAt')
+  if (!value) return null
+  const ms = Date.parse(value)
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString()
+}
+
 /** The query string the host appends to `index.html` for a draft's window. */
-export function composerSearch(draftId: string, fresh = false): string {
-  return fresh ? `?composer=${draftId}&fresh=1` : `?composer=${draftId}`
+export function composerSearch(draftId: string, fresh = false, scheduledAt?: string | null): string {
+  const params = new URLSearchParams({ composer: draftId })
+  if (fresh) params.set('fresh', '1')
+  if (scheduledAt) params.set('scheduledAt', scheduledAt)
+  return `?${params}`
 }

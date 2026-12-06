@@ -188,6 +188,7 @@ impl Fx {
             draft_id: draft.id.clone(),
             expected_revision: draft.revision,
             client_mutation_id: id(),
+            scheduled_at: None,
         }
     }
 
@@ -1967,4 +1968,265 @@ async fn wildcard_auto_bcc_is_frozen_and_deduplicated_in_the_envelope_only() {
             "RCPT TO:<archive@example.org>"
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_send_holds_until_time_stamps_date_hides_draft_and_delivers() {
+    let fx = fixture();
+    let (port, seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let draft = fx.draft(&account);
+    assert_eq!(fx.core.draft_list(None).unwrap().len(), 1);
+
+    let target = t0() + chrono::Duration::hours(5);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    // Even with a 30s undo setting, scheduled_at controls not_before directly.
+    let item = fx
+        .core
+        .queue_send(Caller::Composer, req.clone(), 30)
+        .unwrap();
+    assert_eq!(item.state, OutboxState::Queued);
+    assert_eq!(
+        item.scheduled_at.as_deref(),
+        Some(crate::send::clock::stamp(target).as_str())
+    );
+    assert_eq!(item.not_before, crate::send::clock::stamp(target));
+    // Queued draft leaves the UI drafts list while in Outbox.
+    assert!(fx.core.draft_list(None).unwrap().is_empty());
+
+    // Frozen MIME Date header carries the scheduled timestamp, not enqueue time.
+    let mime = fx.core.outbox_mime_for_tests(&item.id);
+    let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
+    assert_eq!(parsed.date().unwrap().to_timestamp(), target.timestamp());
+
+    // Advance partway: still queued and untouched on SMTP.
+    fx.clock.advance(Duration::from_secs(4 * 3600));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        fx.core.outbox_read(&item.id).unwrap().state,
+        OutboxState::Queued
+    );
+    assert!(seen.lock().unwrap().log.is_empty());
+
+    // Advance past scheduled time: delivers cleanly.
+    fx.clock.advance(Duration::from_secs(3600));
+    fx.reaches(&item.id, OutboxState::Accepted).await;
+    assert!(!seen.lock().unwrap().log.is_empty());
+
+    // Idempotent replay with the same clientMutationId still succeeds after scheduledAt passed.
+    let replayed = fx.core.queue_send(Caller::Composer, req, 30).unwrap();
+    assert_eq!(replayed.id, item.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_send_rejects_past_malformed_and_far_future_times() {
+    let fx = fixture();
+    let account = fx.account("lin@example.com", 1);
+    let draft = fx.draft(&account);
+
+    for bad in [
+        "not-a-timestamp".to_owned(),
+        t0().to_rfc3339(),
+        (t0() - chrono::Duration::minutes(1)).to_rfc3339(),
+        (t0() + chrono::Duration::days(367)).to_rfc3339(),
+    ] {
+        let mut req = Fx::request(&draft);
+        req.scheduled_at = Some(bad);
+        let err = fx.core.queue_send(Caller::Composer, req, 0).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some("scheduledAt"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scheduled_cancel_unlocks_draft_and_outbox_delete_removes_both() {
+    let fx = fixture();
+    let account = fx.account("lin@example.com", 1);
+    let draft = fx.draft(&account);
+
+    let target = t0() + chrono::Duration::hours(3);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let first = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+    assert!(fx.core.draft_list(None).unwrap().is_empty());
+
+    // Canceling restores the draft to draft_list.
+    let canceled = fx.core.outbox_cancel(&first.id).unwrap();
+    assert_eq!(canceled.state, OutboxState::Canceled);
+    assert_eq!(fx.core.draft_list(None).unwrap().len(), 1);
+
+    // Reschedule, then delete via outbox_delete: both outbox row and draft vanish.
+    let mut req2 = Fx::request(&draft);
+    req2.scheduled_at = Some(target.to_rfc3339());
+    let second = fx.core.queue_send(Caller::Composer, req2, 0).unwrap();
+    fx.core.outbox_delete(&second.id).unwrap();
+    assert!(fx.core.draft_list(None).unwrap().is_empty());
+    assert!(fx.core.list_outbox(None, false).unwrap().is_empty());
+    assert_eq!(
+        fx.core.get_draft(&draft.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outbox_send_now_clears_schedule_rewrites_date_and_delivers_immediately() {
+    let fx = fixture();
+    let (port, _seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let draft = fx.draft(&account);
+
+    let target = t0() + chrono::Duration::days(2);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let queued = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+    assert!(queued.scheduled_at.is_some());
+
+    let updated = fx.core.outbox_send_now(&queued.id).unwrap();
+    assert!(updated.scheduled_at.is_none());
+    assert_eq!(updated.not_before, crate::send::clock::stamp(t0()));
+
+    let mime = fx.core.outbox_mime_for_tests(&queued.id);
+    let parsed = mail_parser::MessageParser::default().parse(&mime).unwrap();
+    assert_eq!(parsed.date().unwrap().to_timestamp(), t0().timestamp());
+
+    fx.reaches(&queued.id, OutboxState::Accepted).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_now_on_future_scheduled_item_does_not_exhaust_retry_window() {
+    let fx = fixture();
+    let account = fx.account("lin@example.com", dead_port().await);
+    let draft = fx.draft(&account);
+
+    let target = t0() + chrono::Duration::hours(72);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let queued = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+
+    // Calling retry_now days before scheduled_at must not stamp retry_started_at early.
+    fx.core.retry_outbox_now(&queued.id).unwrap();
+    fx.clock.advance(Duration::from_secs(72 * 3600 + 5));
+
+    let retried = fx
+        .until(&queued.id, "requeued after first transient error", |i| {
+            i.state == OutboxState::Queued && i.attempts == 1 && i.next_attempt_at.is_some()
+        })
+        .await;
+    assert_eq!(retried.state, OutboxState::Queued);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_data_crash_on_first_attempt_and_offline_downtime_preserve_retry_window() {
+    let fx = fixture();
+    let account = fx.account("lin@example.com", dead_port().await);
+    let draft = fx.draft(&account);
+    let target = t0() + chrono::Duration::hours(1);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let queued = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+
+    let Fx {
+        dir,
+        core,
+        clock,
+        tls,
+        secrets,
+        ..
+    } = fx;
+    drop(core);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    {
+        let mut service =
+            crate::accounts::AccountService::open(dir.path(), secrets.clone()).unwrap();
+        service
+            .force_sending_for_tests(&[(&queued.id, false)], target)
+            .unwrap();
+    }
+
+    // Reopen 30 hours later; first pre-DATA crash must reset retry_started_at so
+    // a transient failure at startup requeues instead of immediately failing.
+    clock.advance(Duration::from_secs(31 * 3600));
+    let (core, _events) = open_core(
+        dir.path(),
+        secrets,
+        clock.clone(),
+        &tls,
+        Timeouts::for_tests(Duration::from_millis(500)),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let item = core.outbox_read(&queued.id).unwrap();
+        if item.state == OutboxState::Queued && item.attempts == 1 && item.next_attempt_at.is_some()
+        {
+            break;
+        }
+        assert_ne!(
+            item.state,
+            OutboxState::Failed,
+            "recovered pre-DATA attempt must not fail with retryExhausted: {:?}",
+            item.error
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out: {item:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overdue_scheduled_send_refreshes_date_header_on_catchup() {
+    let fx = fixture();
+    let (port, seen) = fx.server(|_| {}).await;
+    let account = fx.account("lin@example.com", port);
+    let draft = fx.draft(&account);
+
+    let target = t0() + chrono::Duration::hours(1);
+    let mut req = Fx::request(&draft);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let queued = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+
+    // Advance 2 days past scheduled_at (simulating app closed across the weekend).
+    fx.clock.advance(Duration::from_secs(49 * 3600));
+    let expected_send_time = fx.clock.now();
+    fx.reaches(&queued.id, OutboxState::Accepted).await;
+
+    let delivered = seen.lock().unwrap().body.clone();
+    let parsed = mail_parser::MessageParser::default()
+        .parse(&delivered)
+        .unwrap();
+    let date_ts = parsed.date().unwrap().to_timestamp();
+    assert!(
+        (date_ts - expected_send_time.timestamp()).abs() <= 2,
+        "overdue catch-up Date header should reflect actual send time, got {date_ts} vs {}",
+        expected_send_time.timestamp()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn superseded_failed_item_stays_hidden_after_reschedule_cancel_and_cannot_delete_draft() {
+    let fx = fixture();
+    let (draft, old_failed) = failed_item(&fx).await;
+
+    let editable = fx.core.get_draft(&draft.id).unwrap();
+    let target = t0() + chrono::Duration::hours(4);
+    let mut req = Fx::request(&editable);
+    req.scheduled_at = Some(target.to_rfc3339());
+    let scheduled = fx.core.queue_send(Caller::Composer, req, 0).unwrap();
+
+    // Canceling the newer scheduled send must NOT resurrect the superseded failed row.
+    fx.core.outbox_cancel(&scheduled.id).unwrap();
+    assert!(fx.core.list_outbox(None, false).unwrap().is_empty());
+    assert_eq!(fx.core.draft_list(None).unwrap().len(), 1);
+
+    // Deleting the stale failed id must fail with Conflict and keep the draft intact.
+    assert_eq!(
+        fx.core
+            .outbox_delete_failed(&old_failed.id)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert!(fx.core.get_draft(&draft.id).is_ok());
 }

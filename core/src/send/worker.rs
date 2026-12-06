@@ -404,7 +404,7 @@ async fn run(shared: Arc<Shared>, account_id: String, wake: Arc<Notify>, copy_wa
             }
             Next::Job { job } => {
                 let item_id = job.item.id.clone();
-                let outcome = send_claimed(&shared, &service, &job).await;
+                let outcome = send_claimed(&shared, &service, &job, clock.now()).await;
                 let first_queued = job.retry_started_at;
                 record(
                     &shared,
@@ -434,10 +434,36 @@ async fn send_claimed(
     shared: &Arc<Shared>,
     service: &Arc<Mutex<AccountService>>,
     job: &ClaimedJob,
+    now: DateTime<Utc>,
 ) -> Result<SubmitOutcome, OutboxError> {
-    let mime = read_snapshot(job)
+    let mut mime = read_snapshot(job)
         .await
         .ok_or_else(|| OutboxError::reason("snapshotMissing"))?;
+    if job.item.attempts == 1
+        && let Some(scheduled) = job
+            .item
+            .scheduled_at
+            .as_deref()
+            .and_then(crate::send::clock::parse_stamp)
+        && now - scheduled > chrono::Duration::minutes(5)
+    {
+        let rewritten =
+            crate::smtp::message::replace_date_header(&mime, crate::smtp::message::local_at(now));
+        let blobs = job.blobs.clone();
+        if let Ok(Ok((stored, rewritten_bytes))) =
+            tokio::task::spawn_blocking(move || blobs.put(&rewritten).map(|b| (b, rewritten))).await
+        {
+            let refresh_id = job.item.id.clone();
+            if blocking(service, move |service| {
+                service.refresh_sending_snapshot(&refresh_id, &stored, now)
+            })
+            .await
+            .is_ok()
+            {
+                mime = rewritten_bytes;
+            }
+        }
+    }
     let id = job.item.account_id.clone();
     let from = job.envelope.from.clone();
     let item_id = job.item.id.clone();
