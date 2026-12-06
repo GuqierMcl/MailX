@@ -7,6 +7,7 @@ import {
   AtSignIcon,
   Calendar03Icon,
   Cancel01Icon,
+  CircleArrowUp01Icon,
   Clock01Icon,
   Delete02Icon,
   File01Icon,
@@ -38,6 +39,8 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import { useShell } from '@/features/shell/shell-context'
+import { useOptionalUpdater } from '@/features/updater/updater-context'
+import { updateVersion } from '@/features/updater/types'
 import { useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
@@ -124,6 +127,7 @@ function PaletteBody({
   const [activeItem, setActiveItem] = useState<string>()
   const inputRef = useRef<HTMLInputElement>(null)
   const shell = useShell()
+  const updater = useOptionalUpdater()
   const settings = useSettings(client)
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
@@ -221,6 +225,36 @@ function PaletteBody({
         // Without a service there is nothing to run: go to where it is set up.
         run: () => translation.configured ? translation.translate() : onOpenSettings({ section: 'translation' }),
       }]
+  const updateCommand: Entry[] = (() => {
+    if (!updater || updater.snapshot.phase === 'checking') return []
+    const version = updateVersion(updater.snapshot)
+    const keywords = 'update upgrade check version release changelog 更新 检查更新 升级 版本 更新日志'
+    if (updater.snapshot.phase === 'ready' && updater.snapshot.canInstall) {
+      return [{
+        id: 'cmd:update',
+        title: t('updater:indicatorReady', { version: updater.snapshot.version }),
+        keywords: `${keywords} restart 重启`,
+        icon: CircleArrowUp01Icon,
+        run: updater.openDialog,
+      }]
+    }
+    if (version) {
+      return [{
+        id: 'cmd:update',
+        title: t('mail:viewUpdateCommand', { version }),
+        keywords,
+        icon: CircleArrowUp01Icon,
+        run: updater.openDialog,
+      }]
+    }
+    return [{
+      id: 'cmd:update',
+      title: t('updater:checkNow'),
+      keywords,
+      icon: CircleArrowUp01Icon,
+      run: () => { void updater.check() },
+    }]
+  })()
   const commands: Entry[] = [
     ...(accounts.length > 0 && trimmed ? [{
       id: 'cmd:choose-date', title: t('mail:chooseSearchDate'), keywords: 'date calendar time 日期 日历 时间 筛选',
@@ -233,6 +267,7 @@ function PaletteBody({
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
+    ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
     { id: 'cmd:add-account', title: t('mail:addAccount'), keywords: 'account 新增', icon: UserAdd01Icon, run: onAddAccount },
     ...(['light', 'dark', 'system'] as const).filter((mode) => mode !== theme).map((mode): Entry => ({

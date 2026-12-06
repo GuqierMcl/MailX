@@ -77,4 +77,35 @@ describe('the About page', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '重试' }))
     expect(client.checkForUpdates).toHaveBeenCalledOnce()
   })
+
+  it('shows stage-linked actions for downloading and ready states and opens installed notes', async () => {
+    const { client, dialog, emit } = renderAbout({
+      canInstall: true,
+      phase: 'downloading',
+      version: '0.2.0',
+      current: '0.1.0',
+      notes: '### 🩹 Fixed\n\n- Fix sync. / 修复同步。 ([#9](https://github.com/GuqierMcl/MailX/pull/9))',
+      date: null,
+      downloaded: 45,
+      total: 100,
+      installedUpdate: {
+        version: '0.1.0',
+        current: '0.0.9',
+        notes: '### 🚀 Feature\n\n- Hello. / 你好。 ([#1](https://github.com/GuqierMcl/MailX/pull/1))',
+        date: null,
+      },
+    })
+    expect(await within(dialog).findByText('正在下载 0.2.0（45%）…')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '查看进度' }))
+    expect(await screen.findByRole('dialog', { name: 'MailX 0.2.0' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '本次更新内容' }))
+    expect(await screen.findByRole('dialog', { name: '已更新至 MailX 0.1.0' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    act(() => emit({ canInstall: true, phase: 'ready', version: '0.2.0', current: '0.1.0', notes: null, date: null }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: '立即重启' }))
+    expect(client.restartToUpdate).toHaveBeenCalledOnce()
+  })
 })

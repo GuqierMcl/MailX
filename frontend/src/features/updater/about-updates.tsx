@@ -3,18 +3,20 @@ import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
 import { SettingsRow } from '@/features/settings/settings-layout'
 import { useUpdater } from './updater-context'
-import { failureText } from './details'
-import { updateVersion } from './types'
+import { failureText, restartBlockedText, retry as retryUpdate } from './details'
+import { downloadPercent, updateVersion } from './types'
 
-/** What the About page says about the last check, with a way to check again. */
-export function UpdateStatusRow() {
+/** What the About page says about the last check, with stage-linked actions. */
+export function UpdateStatusRow({ client }: { client: MailxClient }) {
   useTranslation()
   const { snapshot, checked, check, openDialog } = useUpdater()
   const version = updateVersion(snapshot)
+  const percent = downloadPercent(snapshot)
   const status = (() => {
     switch (snapshot.phase) {
       case 'checking':
@@ -22,7 +24,14 @@ export function UpdateStatusRow() {
       case 'available':
         return <span className="text-primary">{t('updater:statusAvailable', { version })}</span>
       case 'downloading':
-        return <span className="text-muted-foreground">{t('updater:statusDownloading', { version: snapshot.version })}</span>
+        return (
+          <span className="flex items-center gap-2 text-muted-foreground tabular-nums">
+            <Spinner className="size-3" />
+            {percent === null
+              ? t('updater:statusDownloading', { version: snapshot.version })
+              : t('updater:statusDownloadingPercent', { version: snapshot.version, percent })}
+          </span>
+        )
       case 'ready':
         return <span className="text-primary">{t('updater:statusReady', { version: snapshot.version })}</span>
       case 'failed':
@@ -36,11 +45,37 @@ export function UpdateStatusRow() {
     <SettingsRow label={t('updater:statusLabel')} description={status && (version
       ? <button type="button" className="text-left text-xs underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" onClick={openDialog}>{status}</button>
       : <span role="status">{status}</span>)}>
+      {snapshot.phase === 'available' && (
+        <Button size="sm" onClick={openDialog}>{t(snapshot.canInstall ? 'updater:updateNow' : 'updater:viewUpdate')}</Button>
+      )}
+      {snapshot.phase === 'downloading' && (
+        <Button variant="outline" size="sm" onClick={openDialog}>{t('updater:viewProgress')}</Button>
+      )}
+      {snapshot.phase === 'ready' && snapshot.canInstall && (
+        <Button size="sm" onClick={() => void client.restartToUpdate().catch((error: unknown) => {
+          toast.error(restartBlockedText(error) ?? t('updater:restartFailed'))
+        })}>{t('updater:restartNow')}</Button>
+      )}
       {snapshot.phase === 'failed' && snapshot.stage === 'check' && (
         <Button variant="outline" size="sm" onClick={() => void check()}>{t('updater:retry')}</Button>
       )}
+      {snapshot.phase === 'failed' && snapshot.stage !== 'check' && snapshot.canInstall && (
+        <Button size="sm" onClick={() => void retryUpdate(client, snapshot.stage).catch(() => undefined)}>{t('updater:retry')}</Button>
+      )}
       <Button variant="outline" size="sm" disabled={busy} onClick={() => void check()}>{t('updater:checkNow')}</Button>
     </SettingsRow>
+  )
+}
+
+/** Opens the offline localized "What's new" dialog for a recently installed version. */
+export function InstalledReleaseNotesButton() {
+  useTranslation()
+  const { installedUpdate, openInstalledNotes } = useUpdater()
+  if (!installedUpdate?.notes) return null
+  return (
+    <Button variant="outline" size="sm" className="shrink-0" onClick={openInstalledNotes}>
+      {t('updater:whatsNew')}
+    </Button>
   )
 }
 

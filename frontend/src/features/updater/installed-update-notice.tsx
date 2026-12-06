@@ -10,8 +10,12 @@ const NOTICE_DURATION_MS = 8000
 
 /** Mounted once the workbench is ready; waits for a silent launch to come forward. */
 export function InstalledUpdateNotice({ client, host }: { client: MailxClient; host: WindowHost | null }) {
-  const { snapshot: { installedUpdateVersion: version } } = useUpdater()
+  const { snapshot: { installedUpdateVersion: version }, installedUpdate, openInstalledNotes } = useUpdater()
   const shown = useRef<string | null>(null)
+  const installedRef = useRef(installedUpdate)
+  useEffect(() => {
+    installedRef.current = installedUpdate
+  }, [installedUpdate])
 
   useEffect(() => {
     if (!version || !host) return
@@ -26,9 +30,16 @@ export function InstalledUpdateNotice({ client, host }: { client: MailxClient; h
           timeout: NOTICE_DURATION_MS,
           action: {
             label: t('updater:releaseNotes'),
-            onClick: () => void client.openExternalLink(releaseUrl(version)).catch(() => {
-              toast.error(t('updater:releaseNotesOpenFailed'))
-            }),
+            onClick: () => {
+              const details = installedRef.current
+              if (details?.version === version && details.notes) {
+                openInstalledNotes()
+                return
+              }
+              void client.openExternalLink(releaseUrl(version)).catch(() => {
+                toast.error(t('updater:releaseNotesOpenFailed'))
+              })
+            },
           },
         })
       }
@@ -43,7 +54,7 @@ export function InstalledUpdateNotice({ client, host }: { client: MailxClient; h
       if (!observed) present(state.focused)
     }, () => undefined)
     return () => { disposed = true; stop() }
-  }, [client, host, version])
+  }, [client, host, version, openInstalledNotes])
 
   return null
 }

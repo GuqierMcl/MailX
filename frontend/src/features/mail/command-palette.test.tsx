@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
+import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
@@ -297,5 +298,18 @@ describe('command palette', () => {
     const { input } = await openPalette()
     await userEvent.type(input, 'zzzzqqqq')
     expect(await screen.findByText('没有匹配的邮件、邮箱或命令')).toBeInTheDocument()
+  })
+
+  it('offers a dynamic update command when UpdaterProvider is mounted', async () => {
+    const client = createMockClient()
+    const checkSpy = vi.spyOn(client, 'checkForUpdates').mockResolvedValue({ canInstall: true, phase: 'idle' })
+    vi.spyOn(client, 'getUpdateState').mockResolvedValue({ canInstall: true, phase: 'idle' })
+    render(withTitleBar(<UpdaterProvider client={client}><Workbench client={client} /></UpdaterProvider>))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    const input = await screen.findByRole('combobox')
+    await userEvent.type(input, '更新')
+    await userEvent.click(await screen.findByRole('option', { name: '检查更新' }))
+    await waitFor(() => expect(checkSpy).toHaveBeenCalledOnce())
   })
 })

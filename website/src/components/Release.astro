@@ -19,7 +19,7 @@ const { release, locale, open = false } = Astro.props
           <h3>{emoji && <span class="emoji" aria-hidden="true">{emoji}</span>}{label}</h3>
           <ul>
             {section.entries.map((entry) => (
-              <li><Fragment set:html={renderInline(entry[locale])} />{entry.link && <Fragment> <a class="muted pr" href={entry.link.url}>{entry.link.label}</a></Fragment>}</li>
+              <li><Fragment set:html={renderInline(entry[locale])} />{entry.links.map((link) => <Fragment> <a class="muted pr" href={link.url}>{link.label}</a></Fragment>)}</li>
             ))}
           </ul>
         </section>

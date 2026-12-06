@@ -1,17 +1,15 @@
-import { t } from '@/i18n'
+import { i18n, t } from '@/i18n'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { downloadPercent, type UpdateFailureStage, type UpdateSnapshot } from './types'
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 
 /** Where the release page lives; the "view on GitHub" link under the notes. */
 export function releaseUrl(version: string): string {
   return `https://github.com/GuqierMcl/MailX/releases/tag/v${encodeURIComponent(version)}`
 }
 
-export function releaseDate(date: number | null): string | null {
+export function releaseDate(date: number | null, locale = i18n.language): string | null {
   if (date === null) return null
-  return dateFormat.format(new Date(date * 1000))
+  return new Intl.DateTimeFormat(locale || undefined, { dateStyle: 'medium' }).format(new Date(date * 1000))
 }
 
 /** The label doubles as the aria-label and the tooltip; it always names the version. */

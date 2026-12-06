@@ -28,11 +28,23 @@ describe('splitEntry', () => {
   })
 })
 
-test('parseEntry keeps the trailing pull request link apart', () => {
+test('parseEntry keeps single and multiple trailing pull request links apart', () => {
   expect(parseEntry('- Fix it. / 修复。 ([#25](https://github.com/GuqierMcl/MailX/pull/25))')).toEqual({
     en: 'Fix it.',
     'zh-CN': '修复。',
-    link: { label: '#25', url: 'https://github.com/GuqierMcl/MailX/pull/25' },
+    links: [{ label: '#25', url: 'https://github.com/GuqierMcl/MailX/pull/25' }],
+  })
+  expect(
+    parseEntry(
+      '- Add a switch. / 新增开关。 ([#366](https://github.com/GuqierMcl/MailX/pull/366), [#373](https://github.com/GuqierMcl/MailX/pull/373))',
+    ),
+  ).toEqual({
+    en: 'Add a switch.',
+    'zh-CN': '新增开关。',
+    links: [
+      { label: '#366', url: 'https://github.com/GuqierMcl/MailX/pull/366' },
+      { label: '#373', url: 'https://github.com/GuqierMcl/MailX/pull/373' },
+    ],
   })
 })
 

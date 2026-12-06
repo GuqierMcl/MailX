@@ -326,3 +326,22 @@ fn restart_preflight_cannot_arm_a_replaced_or_withdrawn_package() {
     assert!(current.arm_restart(current.generation));
     assert!(current.restart_after_install);
 }
+
+#[test]
+fn schedule_in_inner_retries_failed_startup_once_and_resets_after_manual_success() {
+    let start = Instant::now();
+    let mut inner = Inner {
+        schedule: Some(CheckSchedule::new(start)),
+        ..Default::default()
+    };
+    let schedule = inner.schedule.as_mut().unwrap();
+    assert_eq!(schedule.next_at(), start + Duration::from_secs(5));
+
+    let after_launch = start + Duration::from_secs(5);
+    schedule.record_check(after_launch, false, false);
+    assert_eq!(schedule.next_at(), after_launch + Duration::from_secs(60));
+
+    let after_manual = after_launch + Duration::from_secs(10);
+    schedule.record_check(after_manual, true, true);
+    assert_eq!(schedule.next_at(), after_manual + Duration::from_secs(3600));
+}

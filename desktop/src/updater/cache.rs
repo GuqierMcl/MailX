@@ -50,7 +50,18 @@ impl InstallAttempt {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum InstallRecovery {
     Failed(InstallAttempt),
-    Installed(String),
+    Installed {
+        attempt: InstallAttempt,
+        acknowledged: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+struct InstalledNotice {
+    version: String,
+    details: ReleaseDetails,
+    #[serde(default)]
+    acknowledged: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -180,11 +191,15 @@ impl Cache {
         let receipt = self.directory.join(INSTALL_RECEIPT);
         let notice = self.directory.join(INSTALLED_NOTICE);
         match read_json::<InstallAttempt>(&receipt) {
-            Ok(Some(attempt)) if attempt.upgraded_to(current_version) => {
+            Ok(Some(mut attempt)) if attempt.upgraded_to(current_version) => {
+                attempt.details.notes = cap_notes(attempt.details.notes);
                 fs::rename(&receipt, &notice)?;
                 // Package cleanup must not suppress a confirmed update.
                 let _ = self.clear_package_unlocked();
-                return Ok(Some(InstallRecovery::Installed(attempt.version)));
+                return Ok(Some(InstallRecovery::Installed {
+                    attempt,
+                    acknowledged: false,
+                }));
             }
             Ok(Some(mut attempt)) if is_newer(current_version, &attempt.version) => {
                 // The most recent install attempt takes precedence.
@@ -197,12 +212,25 @@ impl Cache {
             Err(_) => self.clear_failure_unlocked()?,
             Ok(None) => {}
         }
-        match read_json::<InstallAttempt>(&notice) {
-            Ok(Some(attempt)) if attempt.upgraded_to(current_version) => {
-                Ok(Some(InstallRecovery::Installed(attempt.version)))
+        match read_json::<InstalledNotice>(&notice) {
+            Ok(Some(record)) => {
+                let mut attempt = InstallAttempt {
+                    version: record.version,
+                    details: record.details,
+                };
+                if attempt.upgraded_to(current_version) {
+                    attempt.details.notes = cap_notes(attempt.details.notes);
+                    Ok(Some(InstallRecovery::Installed {
+                        attempt,
+                        acknowledged: record.acknowledged,
+                    }))
+                } else {
+                    remove_if_present(&notice)?;
+                    Ok(None)
+                }
             }
             Ok(None) => Ok(None),
-            _ => {
+            Err(_) => {
                 remove_if_present(&notice)?;
                 Ok(None)
             }
@@ -211,7 +239,18 @@ impl Cache {
 
     pub(crate) fn acknowledge_installed(&self) -> io::Result<()> {
         let _guard = self.lock();
-        remove_if_present(&self.directory.join(INSTALLED_NOTICE))
+        let notice = self.directory.join(INSTALLED_NOTICE);
+        match read_json::<InstalledNotice>(&notice) {
+            Ok(Some(mut record)) => {
+                if !record.acknowledged {
+                    record.acknowledged = true;
+                    write_json(&notice, &record)?;
+                }
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(_) => remove_if_present(&notice),
+        }
     }
 
     pub(crate) fn clear_failure(&self) -> io::Result<()> {
@@ -501,19 +540,35 @@ mod tests {
         let cache = Cache::new(directory.path().into());
         cache.store(&update(), b"test", false).unwrap();
         cache.mark_install_attempt("2.0.0", &details()).unwrap();
-        let installed = Some(InstallRecovery::Installed("2.0.0".into()));
-        assert_eq!(cache.recover_installation("2.0.0").unwrap(), installed);
+        let expected_attempt = InstallAttempt {
+            version: "2.0.0".into(),
+            details: details(),
+        };
+        let unacked = Some(InstallRecovery::Installed {
+            attempt: InstallAttempt {
+                version: expected_attempt.version.clone(),
+                details: expected_attempt.details.clone(),
+            },
+            acknowledged: false,
+        });
+        assert_eq!(cache.recover_installation("2.0.0").unwrap(), unacked);
         assert!(!cache.directory.join(INSTALL_RECEIPT).exists());
         assert!(!cache.directory.join(PACKAGE_METADATA).exists());
         cache.clear().unwrap();
         cache.clear_failure().unwrap();
 
         let reopened = Cache::new(directory.path().into());
-        assert_eq!(reopened.recover_installation("2.0.0").unwrap(), installed);
+        assert_eq!(reopened.recover_installation("2.0.0").unwrap(), unacked);
         reopened.acknowledge_installed().unwrap();
         reopened.acknowledge_installed().unwrap();
         let reopened = Cache::new(directory.path().into());
-        assert_eq!(reopened.recover_installation("2.0.0").unwrap(), None);
+        assert_eq!(
+            reopened.recover_installation("2.0.0").unwrap(),
+            Some(InstallRecovery::Installed {
+                attempt: expected_attempt,
+                acknowledged: true,
+            })
+        );
     }
 
     #[test]
@@ -540,7 +595,13 @@ mod tests {
             cache.mark_install_attempt("2.0.0", &details()).unwrap();
             assert_eq!(
                 cache.recover_installation("2.0.0").unwrap(),
-                Some(InstallRecovery::Installed("2.0.0".into()))
+                Some(InstallRecovery::Installed {
+                    attempt: InstallAttempt {
+                        version: "2.0.0".into(),
+                        details: details(),
+                    },
+                    acknowledged: false,
+                })
             );
             assert_eq!(cache.recover_installation(running).unwrap(), None);
             assert_eq!(cache.recover_installation("2.0.0").unwrap(), None);
