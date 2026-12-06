@@ -87,30 +87,57 @@ impl Storage {
         if messages.is_empty() {
             return Ok(Vec::new());
         }
+        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let tx = self.db.transaction()?;
-        if !Self::sequenced_folder(&tx, account_id, mailbox_source_id, folder_id)? {
+        let uids = Self::store_sequenced_batch_in(
+            &tx,
+            account_id,
+            mailbox_source_id,
+            folder_id,
+            defaults,
+            messages,
+            &timestamp,
+        )?;
+        tx.commit()?;
+        self.thread_stored(folder_id, crate::mail::PROXY_GENERATION.get(), &uids);
+        Ok(uids)
+    }
+
+    /// The body of [`Self::store_sequenced_message_batch`], inside a caller's
+    /// transaction. POP3 stores a message and its ledger row atomically, so
+    /// the two paths share this instead of each opening its own transaction.
+    pub(crate) fn store_sequenced_batch_in(
+        tx: &rusqlite::Connection,
+        account_id: &str,
+        mailbox_source_id: &str,
+        folder_id: &str,
+        defaults: BatchDefaults,
+        messages: &[SequencedMessage],
+        timestamp: &str,
+    ) -> Result<Vec<u32>, AppError> {
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !Self::sequenced_folder(tx, account_id, mailbox_source_id, folder_id)? {
             return Ok(Vec::new());
         }
         // A folder whose allocator belongs to another generation cannot be
         // written at all: its UIDs would collide with the ones already issued.
-        folder_seq::read_highest(&tx, folder_id, crate::mail::PROXY_GENERATION)?;
-        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        folder_seq::read_highest(tx, folder_id, crate::mail::PROXY_GENERATION)?;
         let mut uids = Vec::with_capacity(messages.len());
         for message in messages {
             let uid = Self::store_sequenced_message(
-                &tx,
+                tx,
                 account_id,
                 mailbox_source_id,
                 folder_id,
                 defaults,
                 message,
-                &timestamp,
+                timestamp,
             )?;
             uids.push(uid);
         }
-        Self::recount_sequenced_folder(&tx, folder_id, &timestamp)?;
-        tx.commit()?;
-        self.thread_stored(folder_id, crate::mail::PROXY_GENERATION.get(), &uids);
+        Self::recount_sequenced_folder(tx, folder_id, timestamp)?;
         Ok(uids)
     }
 

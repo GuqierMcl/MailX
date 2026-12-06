@@ -20,6 +20,7 @@ fn main() {
         EwsBackend,
         LocalBackend,
         Pop3Backend,
+        LeaveOnServerPolicy,
         Pop3Connection,
         MailConnection,
         SecretUpdate,

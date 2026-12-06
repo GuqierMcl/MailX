@@ -301,6 +301,53 @@ fn changing_the_pop3_endpoint_creates_a_new_mailbox_source() {
 }
 
 #[test]
+fn a_pop3_account_keeps_every_leaving_policy_even_without_uidl() {
+    // The server's UIDL support is a fact about the server, and the policy is
+    // the user's choice: neither implies the other. A probe recorded
+    // `supports_uidl = 0` must not stop a deleting policy from being saved.
+    let (directory, _, mut service) = setup();
+    let mut account = create_value(&mut service, receive_only());
+    let database = db(directory.path());
+    database
+        .execute(
+            "UPDATE pop3_connections SET supports_uidl = 0 WHERE account_id = ?1",
+            params![account.id],
+        )
+        .unwrap();
+
+    for (policy, days, expected_days) in [
+        ("deleteAfterFetch", None, None),
+        ("deleteAfterDays", Some(14), Some(14)),
+        ("keepForever", None, None),
+    ] {
+        let value = {
+            let mut value = receive_only();
+            value["authentication"]["password"] = json!({"action":"keep"});
+            value["pop3"]["leaveOnServer"] = json!(policy);
+            if let Some(days) = days {
+                value["pop3"]["leaveOnServerDays"] = json!(days);
+            }
+            value["pop3"]["deleteOnServerWhenDeletedLocally"] = json!(policy != "keepForever");
+            value
+        };
+        let saved = service
+            .update_connection(update_request(&account, value))
+            .unwrap();
+        let pop3 = saved.connection.pop3().unwrap();
+        assert_eq!(pop3.leave_on_server.as_db_str(), policy);
+        assert_eq!(pop3.leave_on_server_days, expected_days, "{policy}");
+        // The stored row, not just the response, holds the choice.
+        let stored = service.get(&saved.id).unwrap();
+        let stored = stored.connection.pop3().unwrap();
+        assert_eq!(stored.leave_on_server.as_db_str(), policy);
+        assert_eq!(stored.leave_on_server_days, expected_days, "{policy}");
+        // And the probe is still the fact the server reported.
+        assert_eq!(stored.supports_uidl, Some(false), "{policy}");
+        account = saved;
+    }
+}
+
+#[test]
 fn a_new_pop3_account_gets_an_inbox_and_its_own_sent_and_trash() {
     let (_, _, mut service) = setup();
     let account = create_value(&mut service, with_smtp());

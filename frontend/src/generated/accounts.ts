@@ -39,13 +39,38 @@ export type LocalBackend = "local";
 
 export type Pop3Backend = "pop3";
 
+export type LeaveOnServerPolicy = "keepForever" | "deleteAfterFetch" | "deleteAfterDays";
+
 export type Pop3Connection = { host: string, port: number, tls: TlsMode, username: string,
 /**
  * SHA-256 (64 lower-case hex characters) of a server certificate the
  * user chose to trust although the system refuses it. Only that exact
  * certificate is accepted; absent means system verification only.
  */
-trustedCertificate?: string, };
+trustedCertificate?: string,
+/**
+ * What happens to the server's copy after a message is stored locally.
+ */
+leaveOnServer: LeaveOnServerPolicy,
+/**
+ * Days the server keeps a message under [`LeaveOnServerPolicy::DeleteAfterDays`].
+ * Required by that policy and absent for every other one.
+ */
+leaveOnServerDays?: number,
+/**
+ * Delete the server's copy when the user deletes the local one.
+ */
+deleteOnServerWhenDeletedLocally: boolean,
+/**
+ * What the last CAPA probe said about `UIDL`. A probe result, not a
+ * setting: written by the sync round and ignored on input. Absent means
+ * not probed yet.
+ */
+supportsUidl?: boolean,
+/**
+ * What the last CAPA probe said about `TOP`. Same rules as `supports_uidl`.
+ */
+supportsTop?: boolean, };
 
 export type MailConnection = { backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**

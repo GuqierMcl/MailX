@@ -244,6 +244,7 @@ impl MailxCore {
         let pop3 = Arc::new(crate::sync::pop3::Pop3Manager::new(
             &service,
             runtime.clone(),
+            events.clone(),
         ));
         let initial_mail = SettingsStore::open(path)
             .ok()

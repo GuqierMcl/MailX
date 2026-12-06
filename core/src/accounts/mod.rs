@@ -29,6 +29,7 @@ pub(crate) use outbox::{Next, SendAdmission};
 mod body_fixture;
 pub(crate) mod messages;
 pub(crate) mod model;
+pub(crate) mod pop3;
 pub(crate) mod sync_plan;
 pub mod types;
 
@@ -1053,6 +1054,20 @@ fn validate_pop3_endpoint(
     }
     if !valid_text(&connection.username, 320) {
         return Err(AppError::validation("pop3.username"));
+    }
+    // The two fields describe one policy: days only exist for the policy that
+    // measures them. The database enforces the same rule.
+    match connection.leave_on_server {
+        LeaveOnServerPolicy::DeleteAfterDays => match connection.leave_on_server_days {
+            Some(days) if (1..=3650).contains(&days) => {}
+            Some(_) => return Err(AppError::validation("pop3.leaveOnServerDays")),
+            None => return Err(AppError::validation("pop3.leaveOnServerDays")),
+        },
+        _ => {
+            if connection.leave_on_server_days.is_some() {
+                return Err(AppError::validation("pop3.leaveOnServerDays"));
+            }
+        }
     }
     Ok(())
 }

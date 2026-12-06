@@ -844,8 +844,20 @@ impl Storage {
                         )?;
                     }
                 }
+                // A ledger entry identifies one message on one server. Nothing
+                // it says is true of the server the account now points at, so
+                // the old server's records leave with it rather than growing
+                // without bound.
+                tx.execute(
+                    "DELETE FROM pop3_uidl_state
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2",
+                    params![account.id, previous_source],
+                )?;
             }
         }
+        // A UIDL/TOP probe describes the server, not the settings the user
+        // just saved, so it survives the rewrite of the connection rows below.
+        let pop3_probe = Storage::pop3_probe_in(&tx, &account.id)?;
         tx.execute(
             "DELETE FROM mail_connections WHERE account_id=?1",
             [&account.id],
@@ -886,6 +898,7 @@ impl Storage {
                     smtp.as_ref(),
                     &account.authentication.receive().id,
                     smtp_profile.as_deref(),
+                    pop3_probe,
                 )?;
                 // POP3 has no folder commands: the account's Inbox, Sent and
                 // Trash are created here, in the same transaction, and are

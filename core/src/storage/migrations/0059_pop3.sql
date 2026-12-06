@@ -6,11 +6,14 @@
 -- `COALESCE(protocol_kind, mail_backend)` in Rust. SMTP, when configured,
 -- still uses `mail_connections(protocol = 'smtp')`.
 --
--- The last CHECK is the data-safety floor: a server that cannot report stable
--- UIDLs may never delete mail on the server, so `supports_uidl = 0` can only
--- coexist with `keepForever` and no local-delete mirroring. When CAPA first
--- reports no UIDL, the same UPDATE must reset the policy values, because
--- SQLite cannot defer a row CHECK to the next statement.
+-- The user chooses what happens to the server's copy, including on a server
+-- that cannot report stable UIDLs. That is a deliberate decision: the account
+-- belongs to them, and the settings screen warns about the consequences of
+-- deleting where identity relies on a fingerprint (possible duplicate fetches,
+-- and a delete aimed at the wrong message). The table therefore only enforces
+-- what is a fact rather than a choice: a days policy carries its days, and no
+-- other policy does. `supports_uidl` records the probe and never rewrites the
+-- policy.
 CREATE TABLE pop3_connections (
     account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     host TEXT NOT NULL,
@@ -37,12 +40,6 @@ CREATE TABLE pop3_connections (
     ),
     delete_on_server_when_deleted_locally INTEGER NOT NULL DEFAULT 0
         CHECK (delete_on_server_when_deleted_locally IN (0, 1)),
-    CHECK (
-        supports_uidl IS NULL OR supports_uidl = 1 OR (
-            leave_on_server_policy = 'keepForever'
-            AND delete_on_server_when_deleted_locally = 0
-        )
-    ),
     FOREIGN KEY(account_id, auth_profile_id) REFERENCES auth_profiles(account_id, id)
         DEFERRABLE INITIALLY DEFERRED
 ) STRICT;

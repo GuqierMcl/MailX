@@ -22,35 +22,16 @@ pub(crate) struct Pop3ServerCapabilities {
     pub supports_top: Option<bool>,
 }
 
-/// The account-level server-delete policy. `keepForever` is the default and
-/// the only value a server without UIDL may use. Reading it is the next
-/// slice's job; the table CHECK already enforces it.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeaveOnServerPolicy {
-    KeepForever,
-    DeleteAfterFetch,
-    DeleteAfterDays,
-}
-
-impl LeaveOnServerPolicy {
-    #[allow(dead_code)]
-    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
-        match value {
-            "keepForever" => Some(Self::KeepForever),
-            "deleteAfterFetch" => Some(Self::DeleteAfterFetch),
-            "deleteAfterDays" => Some(Self::DeleteAfterDays),
-            _ => None,
-        }
-    }
-}
+/// The account-level server-delete policy as stored. It is the same type the
+/// user chooses in settings, so nothing here can quietly reinterpret a choice.
+use crate::accounts::types::LeaveOnServerPolicy;
 
 /// The persisted policy, without the endpoint.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pop3Policy {
     pub supports_uidl: Option<bool>,
     pub leave_on_server: LeaveOnServerPolicy,
+    pub leave_on_server_days: Option<u16>,
     pub delete_on_server_when_deleted_locally: bool,
 }
 
@@ -68,29 +49,88 @@ impl StoredPop3Connection {
     }
 }
 
+/// What the last CAPA probe found, kept across a connection rewrite.
+pub(crate) type Pop3Probe = (Option<bool>, Option<bool>);
+
+/// One `pop3_connections` row, as the driver returns it.
+struct Pop3Row {
+    host: String,
+    port: u16,
+    tls: String,
+    username: String,
+    auth_profile_id: String,
+    trusted_certificate: Option<String>,
+    policy: String,
+    days: Option<i64>,
+    delete_locally: bool,
+    supports_uidl: Option<bool>,
+    supports_top: Option<bool>,
+}
+
 impl Storage {
+    /// The stored probe result for an account, if it has a POP3 row.
+    pub(crate) fn pop3_probe_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<Option<Pop3Probe>, AppError> {
+        conn.query_row(
+            "SELECT supports_uidl, supports_top FROM pop3_connections WHERE account_id = ?1",
+            [account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(AppError::from)
+    }
+
+    pub(crate) fn pop3_connection(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<StoredPop3Connection>, AppError> {
+        Self::pop3_connection_in(&self.db, account_id)
+    }
+
     pub(crate) fn pop3_connection_in(
         conn: &Connection,
         account_id: &str,
     ) -> Result<Option<StoredPop3Connection>, AppError> {
-        let row: Option<(String, u16, String, String, String, Option<String>)> = conn
+        let row: Option<Pop3Row> = conn
             .query_row(
-                "SELECT host,port,tls,username,auth_profile_id,trusted_certificate
+                "SELECT host,port,tls,username,auth_profile_id,trusted_certificate,
+                        leave_on_server_policy,leave_on_server_days,
+                        delete_on_server_when_deleted_locally,supports_uidl,supports_top
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
                 |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
+                    Ok(Pop3Row {
+                        host: row.get(0)?,
+                        port: row.get(1)?,
+                        tls: row.get(2)?,
+                        username: row.get(3)?,
+                        auth_profile_id: row.get(4)?,
+                        trusted_certificate: row.get(5)?,
+                        policy: row.get(6)?,
+                        days: row.get(7)?,
+                        delete_locally: row.get(8)?,
+                        supports_uidl: row.get(9)?,
+                        supports_top: row.get(10)?,
+                    })
                 },
             )
             .optional()?;
-        let Some((host, port, tls, username, pop3_profile_id, trusted_certificate)) = row else {
+        let Some(Pop3Row {
+            host,
+            port,
+            tls,
+            username,
+            auth_profile_id: pop3_profile_id,
+            trusted_certificate,
+            policy,
+            days,
+            delete_locally,
+            supports_uidl,
+            supports_top,
+        }) = row
+        else {
             return Ok(None);
         };
         let smtp: Option<(String, u16, String, String, String, Option<String>)> = conn
@@ -133,33 +173,43 @@ impl Storage {
                 tls: decode_tls(&tls)?,
                 username,
                 trusted_certificate,
+                leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
+                delete_on_server_when_deleted_locally: delete_locally,
+                supports_uidl,
+                supports_top,
             },
             pop3_profile_id,
             smtp,
         }))
     }
 
-    /// The policy row, without the endpoint. The message work reads it; the
-    /// CAPA reset keeps the table consistent until then.
-    #[allow(dead_code)]
+    /// The policy row, without the endpoint. The round reads it to decide
+    /// whether anything on the server may ever be deleted.
+    pub(crate) fn pop3_policy(&self, account_id: &str) -> Result<Option<Pop3Policy>, AppError> {
+        Self::pop3_policy_in(&self.db, account_id)
+    }
+
     pub(crate) fn pop3_policy_in(
         conn: &Connection,
         account_id: &str,
     ) -> Result<Option<Pop3Policy>, AppError> {
-        let row: Option<(Option<bool>, String, bool)> = conn
+        let row: Option<(Option<bool>, String, Option<i64>, bool)> = conn
             .query_row(
-                "SELECT supports_uidl, leave_on_server_policy,
+                "SELECT supports_uidl, leave_on_server_policy, leave_on_server_days,
                         delete_on_server_when_deleted_locally
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        row.map(|(supports_uidl, policy, delete_locally)| {
+        row.map(|(supports_uidl, policy, days, delete_locally)| {
             Ok(Pop3Policy {
                 supports_uidl,
                 leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
                 delete_on_server_when_deleted_locally: delete_locally,
             })
         })
@@ -175,9 +225,12 @@ impl Storage {
         Self::record_pop3_capabilities_in(&self.db, account_id, capabilities)
     }
 
-    /// Records what CAPA reported. When UIDL support first becomes `0`, the
-    /// policy is reset to the only value the table's CHECK allows in the same
-    /// statement: SQLite validates the row CHECK immediately.
+    /// Records what CAPA reported and nothing else. The user's delete policy
+    /// is theirs: probing a server must never silently change what happens to
+    /// its mail, so a server without UIDL keeps whatever policy the account
+    /// already had (the settings screen warns before one that deletes is
+    /// chosen). This also means an old database with no probe yet keeps its
+    /// default `keepForever`.
     pub(crate) fn record_pop3_capabilities_in(
         conn: &Connection,
         account_id: &str,
@@ -188,13 +241,7 @@ impl Storage {
         conn.execute(
             "UPDATE pop3_connections
              SET supports_uidl = COALESCE(?2, supports_uidl),
-                 supports_top = COALESCE(?3, supports_top),
-                 leave_on_server_policy = CASE
-                     WHEN ?2 = 0 THEN 'keepForever' ELSE leave_on_server_policy END,
-                 leave_on_server_days = CASE
-                     WHEN ?2 = 0 THEN NULL ELSE leave_on_server_days END,
-                 delete_on_server_when_deleted_locally = CASE
-                     WHEN ?2 = 0 THEN 0 ELSE delete_on_server_when_deleted_locally END
+                 supports_top = COALESCE(?3, supports_top)
              WHERE account_id = ?1",
             params![account_id, supports_uidl, supports_top],
         )?;
@@ -203,6 +250,8 @@ impl Storage {
 
     /// Writes the endpoint rows of a POP3 account. Profile ids come from the
     /// authentication summary the caller is committing in the same journal.
+    /// `probe` carries the stored `UIDL`/`TOP` verdict, which belongs to the
+    /// server rather than to the settings being saved.
     pub(crate) fn write_pop3_connection(
         tx: &rusqlite::Transaction<'_>,
         account_id: &str,
@@ -210,11 +259,15 @@ impl Storage {
         smtp: Option<&ConnectionConfig>,
         pop3_profile_id: &str,
         smtp_profile_id: Option<&str>,
+        probe: Option<Pop3Probe>,
     ) -> Result<(), AppError> {
+        let (supports_uidl, supports_top) = probe.unwrap_or((None, None));
         tx.execute(
             "INSERT INTO pop3_connections(
-                account_id,host,port,tls,username,auth_profile_id,trusted_certificate)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                account_id,host,port,tls,username,auth_profile_id,trusted_certificate,
+                leave_on_server_policy,leave_on_server_days,
+                delete_on_server_when_deleted_locally,supports_uidl,supports_top)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 account_id,
                 pop3.host,
@@ -223,6 +276,11 @@ impl Storage {
                 pop3.username,
                 pop3_profile_id,
                 pop3.trusted_certificate,
+                pop3.leave_on_server.as_db_str(),
+                pop3.leave_on_server_days.map(i64::from),
+                pop3.delete_on_server_when_deleted_locally,
+                supports_uidl.map(i64::from),
+                supports_top.map(i64::from),
             ],
         )?;
         if let (Some(smtp), Some(profile)) = (smtp, smtp_profile_id) {
@@ -244,6 +302,460 @@ impl Storage {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
         Ok(())
+    }
+}
+
+/// One row of the UIDL ledger: what the server has offered and what MailX did
+/// with it. `state` moves only along the transitions in the architecture note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pop3LedgerRow {
+    pub id: String,
+    pub uidl: String,
+    pub uidl_kind: String,
+    pub size: Option<u64>,
+    pub message_id_header: Option<String>,
+    pub message_id: Option<String>,
+    pub state: Pop3LedgerState,
+    pub first_seen_at: String,
+    pub delete_issued_at: Option<String>,
+    /// Set when the user moved this mail into a local folder; the row then
+    /// stops the server copy from being fetched back into Inbox.
+    pub deleted_locally_at: Option<String>,
+}
+
+/// The ledger's state machine. `delete_issued` is deliberately not `deleted`:
+/// RFC 1939 applies `DELE` only when the session ends with `QUIT`, so a
+/// deletion is confirmed by the next `UIDL` listing, not by its own reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pop3LedgerState {
+    Seen,
+    Fetched,
+    BodySkipped,
+    DeletePending,
+    DeleteIssued,
+    Deleted,
+    Gone,
+}
+
+impl Pop3LedgerState {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Seen => "seen",
+            Self::Fetched => "fetched",
+            Self::BodySkipped => "body_skipped",
+            Self::DeletePending => "delete_pending",
+            Self::DeleteIssued => "delete_issued",
+            Self::Deleted => "deleted",
+            Self::Gone => "gone",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "seen" => Some(Self::Seen),
+            "fetched" => Some(Self::Fetched),
+            "body_skipped" => Some(Self::BodySkipped),
+            "delete_pending" => Some(Self::DeletePending),
+            "delete_issued" => Some(Self::DeleteIssued),
+            "deleted" => Some(Self::Deleted),
+            "gone" => Some(Self::Gone),
+            _ => None,
+        }
+    }
+}
+
+/// The outcome of one reconciliation: how many issued deletions the server
+/// confirmed, how many it rolled back, and how many messages left the server
+/// without MailX deleting them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pop3DeletionConfirmation {
+    pub confirmed: u32,
+    pub reverted: u32,
+    pub gone: u32,
+}
+
+/// What to write for one fetched message: its server identity and where it
+/// landed. Nothing here is server text.
+pub(crate) struct Pop3MessageStore {
+    /// The ledger row this message merged into, when a UIDL drifted.
+    pub ledger_id: Option<String>,
+    pub uidl: String,
+    /// `uidl` or `fingerprint`.
+    pub uidl_kind: &'static str,
+    pub size: Option<u64>,
+    pub message_id_header: Option<String>,
+    /// `fetched`, or `body_skipped` when only the header could be stored.
+    pub state: Pop3LedgerState,
+}
+
+impl Storage {
+    /// The account's remote Inbox, which is where a POP3 round stores mail.
+    /// `None` means the account or its container is gone; the caller stops.
+    /// The account's remote Inbox, which is where a POP3 round stores mail.
+    /// `None` means the account or its container is gone; the caller stops.
+    pub(crate) fn pop3_inbox(
+        &self,
+        account_id: &str,
+        source_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        Self::pop3_inbox_in(&self.db, account_id, source_id)
+    }
+
+    pub(crate) fn pop3_inbox_in(
+        conn: &Connection,
+        account_id: &str,
+        source_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        Ok(conn
+            .query_row(
+                "SELECT f.id FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
+                   AND f.origin = 'remote' AND f.role = 'inbox' AND f.selectable = 1
+                 LIMIT 1",
+                params![account_id, source_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Every ledger row of the account's current server.
+    pub(crate) fn pop3_ledger(
+        &self,
+        account_id: &str,
+        source_id: &str,
+    ) -> Result<Vec<Pop3LedgerRow>, AppError> {
+        Self::pop3_ledger_in(&self.db, account_id, source_id)
+    }
+
+    pub(crate) fn pop3_ledger_in(
+        conn: &Connection,
+        account_id: &str,
+        source_id: &str,
+    ) -> Result<Vec<Pop3LedgerRow>, AppError> {
+        let mut statement = conn.prepare(
+            "SELECT id, uidl, uidl_kind, size, message_id_header, message_id, state,
+                    first_seen_at, delete_issued_at, deleted_locally_at
+             FROM pop3_uidl_state
+             WHERE account_id = ?1 AND mailbox_source_id = ?2",
+        )?;
+        let rows = statement
+            .query_map(params![account_id, source_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(
+                |(
+                    id,
+                    uidl,
+                    uidl_kind,
+                    size,
+                    message_id_header,
+                    message_id,
+                    state,
+                    first_seen_at,
+                    delete_issued_at,
+                    deleted_locally_at,
+                )| {
+                    Ok(Pop3LedgerRow {
+                        id,
+                        uidl,
+                        uidl_kind,
+                        size: size.and_then(|size| u64::try_from(size).ok()),
+                        message_id_header,
+                        message_id,
+                        state: Pop3LedgerState::from_db_str(&state)
+                            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                        first_seen_at,
+                        delete_issued_at,
+                        deleted_locally_at,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Stores one fetched message and its ledger row in one transaction, so a
+    /// crash can never leave a `fetched` row pointing at a message that was
+    /// never written, nor a stored message the next round fetches again.
+    pub(crate) fn store_pop3_message(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        folder_id: &str,
+        store: Pop3MessageStore,
+        message: super::sequenced::SequencedMessage,
+        now: &str,
+    ) -> Result<Vec<u32>, AppError> {
+        let tx = self.db.transaction()?;
+        let defaults = super::sequenced::BatchDefaults {
+            sync_link_state: crate::mail::SyncLinkState::Linked,
+            body_retention: crate::mail::BodyRetention::Authoritative,
+        };
+        let uids = Self::store_sequenced_batch_in(
+            &tx,
+            account_id,
+            source_id,
+            folder_id,
+            defaults,
+            std::slice::from_ref(&message),
+            now,
+        )?;
+        if uids.is_empty() {
+            // The folder left with the account; writing a ledger row would
+            // record mail that no longer exists anywhere.
+            return Ok(uids);
+        }
+        Self::write_ledger_row(
+            &tx,
+            account_id,
+            source_id,
+            &store,
+            Some(&message.message_id),
+            now,
+        )?;
+        tx.commit()?;
+        self.thread_stored(folder_id, PROXY_GENERATION.get(), &uids);
+        Ok(uids)
+    }
+
+    /// Records a message the round could not store at all — a body over the
+    /// limit on a server without `TOP`. The ledger row keeps it from being
+    /// fetched again every round while nothing local refers to it.
+    pub(crate) fn record_pop3_skipped(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        store: Pop3MessageStore,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        Self::write_ledger_row(&tx, account_id, source_id, &store, None, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts or updates the ledger row of one server message. `message_id`
+    /// is `None` when nothing local was stored for it.
+    fn write_ledger_row(
+        tx: &rusqlite::Connection,
+        account_id: &str,
+        source_id: &str,
+        store: &Pop3MessageStore,
+        message_id: Option<&str>,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let size = store.size.and_then(|size| i64::try_from(size).ok());
+        // A fingerprint identity is always written with its own prefix, and
+        // only a fingerprint is ever stored as one. That keeps a session's
+        // message number from reaching the unique key by accident.
+        if store.uidl_kind == "fingerprint" && !crate::pop3::identity::is_fingerprint(&store.uidl) {
+            return Err(AppError::new(ErrorCode::StorageIncompatible));
+        }
+        match store.ledger_id.as_deref() {
+            Some(id) => tx.execute(
+                "UPDATE pop3_uidl_state SET
+                    uidl = ?2, size = ?3, message_id_header = ?4,
+                    message_id = COALESCE(?5, message_id),
+                    state = ?6, last_seen_at = ?7, fetched_at = ?7, last_error = NULL
+                 WHERE id = ?1",
+                params![
+                    id,
+                    store.uidl,
+                    size,
+                    store.message_id_header,
+                    message_id,
+                    store.state.as_db_str(),
+                    now,
+                ],
+            )?,
+            None => tx.execute(
+                "INSERT INTO pop3_uidl_state(
+                    id, account_id, mailbox_source_id, uidl, uidl_kind, size,
+                    message_id_header, message_id, state, first_seen_at, last_seen_at, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    account_id,
+                    source_id,
+                    store.uidl,
+                    store.uidl_kind,
+                    size,
+                    store.message_id_header,
+                    message_id,
+                    store.state.as_db_str(),
+                    now,
+                ],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Reconciles the ledger with one round's server listing.
+    ///
+    /// A `delete_issued` row the server no longer lists is `deleted` and its
+    /// message is detached from the server; one the server still lists was
+    /// rolled back by a failed `QUIT` and returns to `delete_pending`. Any
+    /// other row that was present before and is gone now was removed by
+    /// something other than MailX: it becomes `gone` and its local copy is
+    /// detached, so it is neither fetched back nor treated as still on the
+    /// server.
+    ///
+    /// Only rows of the same identity kind take part: a `UIDL` listing says
+    /// nothing about rows keyed by a fingerprint, and vice versa.
+    pub(crate) fn pop3_reconcile_absences(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        uidl_kind: &str,
+        present: &std::collections::HashSet<String>,
+        now: &str,
+    ) -> Result<Pop3DeletionConfirmation, AppError> {
+        let tx = self.db.transaction()?;
+        let known: Vec<(String, String, String, Option<String>)> = tx
+            .prepare(
+                "SELECT id, uidl, state, message_id FROM pop3_uidl_state
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND uidl_kind = ?3
+                   AND state IN ('seen', 'fetched', 'body_skipped',
+                                 'delete_pending', 'delete_issued')
+                   AND deleted_locally_at IS NULL",
+            )?
+            .query_map(params![account_id, source_id, uidl_kind], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut reconciliation = Pop3DeletionConfirmation::default();
+        let mut detached = Vec::new();
+        for (id, uidl, state, message_id) in known {
+            if present.contains(&uidl) {
+                if state == "delete_issued" {
+                    // The server still has it: `QUIT` never committed the DELE.
+                    tx.execute(
+                        "UPDATE pop3_uidl_state SET state = 'delete_pending',
+                            delete_issued_at = NULL
+                         WHERE id = ?1",
+                        [&id],
+                    )?;
+                    reconciliation.reverted = reconciliation.reverted.saturating_add(1);
+                }
+                continue;
+            }
+            match state.as_str() {
+                "delete_issued" => {
+                    tx.execute(
+                        "UPDATE pop3_uidl_state SET state = 'deleted', server_deleted_at = ?2,
+                            last_seen_at = ?2 WHERE id = ?1",
+                        params![id, now],
+                    )?;
+                    reconciliation.confirmed = reconciliation.confirmed.saturating_add(1);
+                }
+                // Never fetch it again, and never hold the local copy as if the
+                // server still had it.
+                _ => {
+                    tx.execute(
+                        "UPDATE pop3_uidl_state SET state = 'gone', last_seen_at = ?2
+                         WHERE id = ?1",
+                        params![id, now],
+                    )?;
+                    reconciliation.gone = reconciliation.gone.saturating_add(1);
+                }
+            }
+            if let Some(message_id) = message_id {
+                detached.push(message_id);
+            }
+        }
+        for message_id in &detached {
+            tx.execute(
+                "UPDATE messages SET sync_link_state = 'detached', updated_at = ?2
+                 WHERE id = ?1 AND sync_link_state = 'linked'",
+                params![message_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(reconciliation)
+    }
+
+    /// Gives a drifted message its new server identity. The row keeps its
+    /// `first_seen_at`, fetched state and delete clock: to the user it is the
+    /// same mail, and a server renumbering its maildrop must not cause a
+    /// second download of it.
+    pub(crate) fn pop3_relabel_uidl(
+        &mut self,
+        id: &str,
+        uidl: &str,
+        size: Option<u64>,
+        message_id_header: Option<&str>,
+        now: &str,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pop3_uidl_state SET
+                uidl = ?2, size = ?3,
+                message_id_header = COALESCE(?4, message_id_header),
+                last_seen_at = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                uidl,
+                size.and_then(|size| i64::try_from(size).ok()),
+                message_id_header,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records that the round saw these identities again.
+    pub(crate) fn touch_pop3_ledger(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        uidls: &[String],
+        now: &str,
+    ) -> Result<(), AppError> {
+        if uidls.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        {
+            let mut statement = tx.prepare(
+                "UPDATE pop3_uidl_state SET last_seen_at = ?4
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND uidl = ?3",
+            )?;
+            for uidl in uidls {
+                statement.execute(params![account_id, source_id, uidl, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops tombstones older than `cutoff`, so the ledger stays bounded.
+    /// Rows still on the server, or still pending a deletion, are never
+    /// touched.
+    pub(crate) fn cleanup_pop3_tombstones(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        cutoff: &str,
+    ) -> Result<usize, AppError> {
+        Ok(self.db.execute(
+            "DELETE FROM pop3_uidl_state
+             WHERE account_id = ?1 AND mailbox_source_id = ?2
+               AND state IN ('deleted', 'gone') AND last_seen_at < ?3",
+            params![account_id, source_id, cutoff],
+        )?)
     }
 }
 
@@ -434,8 +946,9 @@ mod tests {
     }
 
     #[test]
-    fn a_server_without_uidl_resets_the_policy_in_the_same_statement() {
+    fn a_server_without_uidl_keeps_the_policy_the_user_chose() {
         let (_directory, db) = database();
+        // The row starts with the user's explicit `deleteAfterDays`.
         Storage::record_pop3_capabilities_in(
             &db,
             "a",
@@ -447,10 +960,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             row(&db),
-            (Some(false), Some(true), "keepForever".into(), None, false),
-            "a no-UIDL server may never delete on the server"
+            (
+                Some(false),
+                Some(true),
+                "deleteAfterDays".into(),
+                Some(30),
+                true
+            ),
+            "a probe must never rewrite the delete policy"
         );
-        // A later probe cannot revive the policy by itself; only the user can.
+        // A later probe records its own result and leaves the policy alone too.
         Storage::record_pop3_capabilities_in(
             &db,
             "a",
@@ -462,8 +981,46 @@ mod tests {
         .unwrap();
         assert_eq!(
             row(&db),
-            (Some(true), Some(true), "keepForever".into(), None, false)
+            (
+                Some(true),
+                Some(true),
+                "deleteAfterDays".into(),
+                Some(30),
+                true
+            )
         );
+    }
+
+    #[test]
+    fn a_server_without_uidl_can_still_delete_when_the_user_asks() {
+        let (_directory, db) = database();
+        // Every deleting combination the user may choose must be writeable on
+        // a server that cannot report UIDLs.
+        for (policy, days) in [
+            ("keepForever", None),
+            ("deleteAfterFetch", None),
+            ("deleteAfterDays", Some(7)),
+        ] {
+            db.execute(
+                "UPDATE pop3_connections SET supports_uidl = 0,
+                    leave_on_server_policy = ?1, leave_on_server_days = ?2,
+                    delete_on_server_when_deleted_locally = 1
+                 WHERE account_id = 'a'",
+                rusqlite::params![policy, days.map(i64::from)],
+            )
+            .unwrap_or_else(|error| panic!("{policy} was refused: {error}"));
+            let policy_read: String = db
+                .query_row(
+                    "SELECT leave_on_server_policy FROM pop3_connections WHERE account_id = 'a'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(policy_read, policy);
+            let stored = Storage::pop3_connection_in(&db, "a").unwrap().unwrap();
+            assert_eq!(stored.pop3.leave_on_server_days, days);
+            assert!(stored.pop3.delete_on_server_when_deleted_locally);
+        }
     }
 
     #[test]

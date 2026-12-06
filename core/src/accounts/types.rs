@@ -64,6 +64,49 @@ pub enum EwsBackend {
     Ews,
 }
 
+/// What a POP3 account leaves on the server after its mail has been fetched.
+///
+/// A server that cannot report stable UIDLs (`UIDL`) makes deleting unsafe to
+/// confirm: session message numbers move as soon as anything is removed. MailX
+/// still lets the user choose a deleting policy there, because the server is
+/// theirs, but the settings screen warns about the consequences first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LeaveOnServerPolicy {
+    /// The default. The server keeps every message; deleting locally never
+    /// deletes it there.
+    #[default]
+    KeepForever,
+    /// Delete each message from the server once it has been stored locally.
+    DeleteAfterFetch,
+    /// Delete it once it has been on the server for `leave_on_server_days`.
+    DeleteAfterDays,
+}
+
+impl LeaveOnServerPolicy {
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::KeepForever => "keepForever",
+            Self::DeleteAfterFetch => "deleteAfterFetch",
+            Self::DeleteAfterDays => "deleteAfterDays",
+        }
+    }
+
+    pub(crate) fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "keepForever" => Some(Self::KeepForever),
+            "deleteAfterFetch" => Some(Self::DeleteAfterFetch),
+            "deleteAfterDays" => Some(Self::DeleteAfterDays),
+            _ => None,
+        }
+    }
+
+    /// Whether this policy ever asks the server to delete a message.
+    pub const fn deletes_on_server(self) -> bool {
+        !matches!(self, Self::KeepForever)
+    }
+}
+
 /// A POP3 receive endpoint. The optional outgoing server is a separate
 /// `ConnectionConfig` on [`MailConnection::Pop3`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -79,6 +122,27 @@ pub struct Pop3Connection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub trusted_certificate: Option<String>,
+    /// What happens to the server's copy after a message is stored locally.
+    #[serde(default)]
+    pub leave_on_server: LeaveOnServerPolicy,
+    /// Days the server keeps a message under [`LeaveOnServerPolicy::DeleteAfterDays`].
+    /// Required by that policy and absent for every other one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub leave_on_server_days: Option<u16>,
+    /// Delete the server's copy when the user deletes the local one.
+    #[serde(default)]
+    pub delete_on_server_when_deleted_locally: bool,
+    /// What the last CAPA probe said about `UIDL`. A probe result, not a
+    /// setting: written by the sync round and ignored on input. Absent means
+    /// not probed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_uidl: Option<bool>,
+    /// What the last CAPA probe said about `TOP`. Same rules as `supports_uidl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub supports_top: Option<bool>,
 }
 
 impl Pop3Connection {

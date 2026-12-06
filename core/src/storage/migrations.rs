@@ -2180,25 +2180,37 @@ mod tests {
         insert("", "").unwrap();
         db.execute("DELETE FROM pop3_connections", []).unwrap();
 
-        // `supports_uidl = 0` alone is legal: it is exactly the state the CAPA
-        // reset leaves behind (keep forever, no local-delete mirroring).
+        // `supports_uidl = 0` alone is legal: it is exactly the state a probe
+        // leaves behind before any policy is chosen.
         insert(",supports_uidl", ",0").unwrap();
         db.execute("DELETE FROM pop3_connections", []).unwrap();
-        // But a server without UIDL can never be told to delete on the server.
+        // A server without UIDL may still be told to delete, because the
+        // account and its mail belong to the user; the settings screen warns
+        // about the fingerprint identity's limits instead of refusing.
         assert!(
             insert(
                 ",supports_uidl,delete_on_server_when_deleted_locally",
                 ",0,1"
             )
-            .is_err()
+            .is_ok()
         );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
         assert!(
             insert(
                 ",supports_uidl,leave_on_server_policy",
                 ",0,'deleteAfterFetch'"
             )
-            .is_err()
+            .is_ok()
         );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
+        assert!(
+            insert(
+                ",supports_uidl,leave_on_server_policy,leave_on_server_days",
+                ",0,'deleteAfterDays',14"
+            )
+            .is_ok()
+        );
+        db.execute("DELETE FROM pop3_connections", []).unwrap();
         // `deleteAfterDays` needs a day count in range; other policies forbid one.
         assert!(
             insert(

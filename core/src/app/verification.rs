@@ -636,7 +636,9 @@ async fn verify_pop3(route: &NetRoute, login: &crate::pop3::Pop3Login) -> Protoc
     // session without asking the server to change anything.
     match crate::pop3::connect(route, login).await {
         Ok((session, _)) => {
-            session.quit().await;
+            // The session is over either way; a refused QUIT changes nothing
+            // about whether the login worked.
+            let _ = session.quit().await;
             ProtocolVerification::verified()
         }
         Err(error) => pop3_failure(error),
@@ -657,7 +659,11 @@ fn pop3_failure(error: crate::pop3::Pop3Error) -> ProtocolVerification {
         Pop3Error::Authentication => (S::Authentication, C::Authentication),
         Pop3Error::CredentialMissing => (S::Configuration, C::CredentialMissing),
         Pop3Error::Net(NetError::Connect(_)) | Pop3Error::Io => (S::Connection, C::Network),
-        Pop3Error::Protocol => (S::Connection, C::Protocol),
+        // A refused greeting or STLS is the server's answer, not a timeout;
+        // verification never fetches a message, so it cannot see `TooLarge`.
+        Pop3Error::Protocol | Pop3Error::Refused | Pop3Error::TooLarge => {
+            (S::Connection, C::Protocol)
+        }
     };
     ProtocolVerification::failed(stage, code)
 }
