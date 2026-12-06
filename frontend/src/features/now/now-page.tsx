@@ -2,10 +2,13 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, CodeCandidate, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
+import { IconButton } from '@/components/icon-button'
+import { Button } from '@/components/ui/button'
+import { AiMark } from '@/features/ai/ai-mark'
 import { toast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
 import { errorDetail } from '@/i18n/errors'
@@ -70,6 +73,8 @@ export type NowPageProps = {
   onOpenEmail: (email: { id: string; accountId: string }) => void
   /** Opens a draft the assistant wrote, in the compose window. */
   onOpenDraft?: (draftId: string) => void
+  /** Opens the quick AI connection dialog when the user clicks the gentle setup strip. */
+  onConnectAi?: () => void
   /** Changes when something outside (the command palette) asks to start typing to the assistant. */
   focusInputToken?: number
   /** Open on the conversation rather than the overview: the assistant's island just handed it over. */
@@ -84,7 +89,13 @@ export type NowPageProps = {
  * column, vertically centred while it is shorter than the island and
  * scrolling when taller. Sections appear only with content.
  */
-export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export const NOW_AI_PROMPT_DISMISSED_KEY = 'mailx.now.aiPromptDismissed'
+
+function readAiPromptDismissed(): boolean {
+  try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
+}
+
+export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const { i18n } = useTranslation()
   const language = i18n.language
   const now = useDayClock()
@@ -98,6 +109,13 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   // The conversation lives above this page (it survives leaving it); the input shows only while the assistant is usable.
   const chat = useSharedAssistantChat()
   const assistant = useAssistantUsable(client)
+  const assistantEnabled = settings.data?.settings.assistant.enabled ?? true
+  const [aiPromptDismissed, setAiPromptDismissed] = useState(readAiPromptDismissed)
+  const dismissAiPrompt = () => {
+    setAiPromptDismissed(true)
+    try { localStorage.setItem(NOW_AI_PROMPT_DISMISSED_KEY, '1') } catch { /* ignore storage errors */ }
+  }
+  const showAiPrompt = Boolean(onConnectAi && assistantEnabled && !assistant.usable && !aiPromptDismissed)
   const chatOn = chat !== null && assistant.usable
   // Recomputed when the day clock passes midnight; the key changes with it.
   const starts = dayStarts(now)
@@ -339,6 +357,24 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
               </header>
 
               {blocks}
+
+              {showAiPrompt && (
+                <div
+                  data-slot="now-ai-prompt"
+                  {...motionProps(mode, next(), 'flex flex-wrap items-center gap-2.5 rounded-2xl bg-muted/45 px-4 py-2.5 text-xs text-muted-foreground lg:col-span-2')}
+                >
+                  <AiMark className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 leading-relaxed">{t('now:aiPrompt')}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button type="button" variant="ghost" size="sm" onClick={onConnectAi} className="h-7 px-2.5 text-xs font-medium text-foreground">
+                      {t('now:aiPromptConnect')}
+                    </Button>
+                    <IconButton label={t('now:aiPromptDismiss')} size="icon-xs" onClick={dismissAiPrompt} className="text-muted-foreground hover:text-foreground">
+                      <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                </div>
+              )}
 
               {sync && (
                 <p data-slot="now-sync" {...motionProps(mode, next(), 'flex items-center gap-1.5 px-3 text-xs text-muted-foreground lg:col-span-2')}>

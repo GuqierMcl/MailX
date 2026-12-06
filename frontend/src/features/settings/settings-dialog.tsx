@@ -43,10 +43,11 @@ type SettingsDialogProps = {
   client: MailxClient
   target: SettingsTarget | null
   onClose: () => void
+  onReplayOnboarding?: () => void
 }
 
 /** Application preferences. Email accounts have their own dialog. */
-export function SettingsDialog({ client, target, onClose }: SettingsDialogProps) {
+export function SettingsDialog({ client, target, onClose, onReplayOnboarding }: SettingsDialogProps) {
   useTranslation()
   type NavItem = { id: SettingsSection; name: string; icon: IconSvgElement }
   const GROUPS: { id: string; heading: string; items: NavItem[] }[] = [
@@ -159,7 +160,7 @@ export function SettingsDialog({ client, target, onClose }: SettingsDialogProps)
               {section === 'translation' && <TranslationPane client={client} onNavigate={setSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat />}
               {section === 'mcp' && <McpPane client={client} />}
-              {section === 'about' && <AboutPane client={client} />}
+              {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}
             </div>
           </main>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">

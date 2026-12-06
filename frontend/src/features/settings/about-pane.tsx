@@ -1,7 +1,7 @@
 import { useId, useState, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, UpdateStatusRow } from '@/features/updater/about-updates'
@@ -15,7 +15,7 @@ const PROJECT_LINKS = [
   { key: 'releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
 ] as const
 
-export function AboutPane({ client }: { client: MailxClient }) {
+export function AboutPane({ client, onReplayOnboarding }: { client: MailxClient; onReplayOnboarding?: () => void }) {
   const { t } = useTranslation('settings')
   const id = useId()
 
@@ -46,6 +46,22 @@ export function AboutPane({ client }: { client: MailxClient }) {
         </div>
         <span id={`${id}-external`} className="sr-only">{t('aboutPage.external')}</span>
       </section>
+      {onReplayOnboarding && (
+        <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
+          <button
+            type="button"
+            onClick={onReplayOnboarding}
+            className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
+            <HugeiconsIcon icon={SunriseIcon} size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-sm font-medium">{t('aboutPage.replayOnboarding.title')}</span>
+              <span className="text-xs text-muted-foreground">{t('aboutPage.replayOnboarding.description')}</span>
+            </span>
+            <HugeiconsIcon icon={ArrowRight01Icon} size={16} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
+          </button>
+        </div>
+      )}
     </SettingsPage>
   )
 }

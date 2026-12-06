@@ -30,6 +30,7 @@ type Props = {
   onDirtyChange(dirty: boolean): void
   onBack?(): void
   onReload?(): void
+  onVerifiedChange?(verified: boolean): void
 }
 
 type FormFailure = { operation: 'discover' | 'test' | 'save'; failure: ClientFailure }
@@ -78,7 +79,7 @@ function unconfirmedPlaintext(draft: AccountDraft): string | null {
 }
 
 /** An independent EWS path. Address edits never reconfigure another protocol. */
-export function EwsConnectionForm({ client, account, initialDraft: resume, initialError = null, submitLabel, submittingLabel, onSubmit, onBusyChange, onDirtyChange, onBack, onReload }: Props) {
+export function EwsConnectionForm({ client, account, initialDraft: resume, initialError = null, submitLabel, submittingLabel, onSubmit, onBusyChange, onDirtyChange, onBack, onReload, onVerifiedChange }: Props) {
   useTranslation()
   const [draft, setDraft] = useState(() => resume ?? ewsDraft(account))
   const [problem, setProblem] = useState<FormFailure | null>(initialError && { operation: 'save', failure: initialError })
@@ -113,6 +114,7 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
     if (!keepGrant) setLookup(null)
     setProblem(null)
     onBusyChange(false)
+    onVerifiedChange?.(false)
   }
   function change<K extends keyof AccountDraft>(key: K, value: AccountDraft[K]) {
     invalidate(key === 'sharedPassword')
@@ -187,10 +189,12 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
     setTesting(true)
     setProblem(null)
     setReport(null)
+    onVerifiedChange?.(false)
     try {
       const result = await client.verifyDraftConnection(connection, controller.signal)
       if (alive.current && test.current === controller && !controller.signal.aborted) {
         const passed = result.ews ? result.ews.status === 'verified' : result.imap.status === 'verified' && result.smtp.status === 'verified'
+        onVerifiedChange?.(passed)
         if (passed) {
           toast.success(t('accounts:verificationPassed'), { description: t('accounts:ewsVerificationSucceeded') })
           setReport(null)
@@ -201,6 +205,7 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
       }
     } catch (cause) {
       if (alive.current && test.current === controller && !controller.signal.aborted) {
+        onVerifiedChange?.(false)
         toast.error(errorText(clientFailure(cause)))
         reportFailure('test', cause)
       }

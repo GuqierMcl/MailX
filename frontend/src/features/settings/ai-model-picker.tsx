@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -22,8 +24,8 @@ function groupByOwner(models: AiModel[] | null | undefined) {
 }
 
 /** A picker always chooses a model for an existing connection, regardless of the list source. */
-export function ModelList({ client, connections, onPick, leading }: {
-  client: MailxClient; connections: ModelPickerConnection[]; onPick: (model: AiModelRef) => void; leading?: ReactNode
+export function ModelList({ client, connections, onPick, leading, selectedModelId }: {
+  client: MailxClient; connections: ModelPickerConnection[]; onPick: (model: AiModelRef) => void; leading?: ReactNode; selectedModelId?: string | null
 }) {
   useTranslation()
   const [source, setSource] = useState<AiModelSource>('provider')
@@ -63,6 +65,7 @@ export function ModelList({ client, connections, onPick, leading }: {
                       {model.id !== model.name && <span className="truncate text-[11px] text-muted-foreground" title={model.id}>{model.id}</span>}
                     </span>
                     {model.contextLength !== null && <span className="shrink-0 text-muted-foreground">{t('settings:aiContextHint', { size: formatTokens(model.contextLength) })}</span>}
+                    {selectedModelId === model.id && <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.2} className="size-3.5 shrink-0 text-primary" aria-hidden="true" />}
                   </CommandItem>
                 ))}
                 {owner === null && <>

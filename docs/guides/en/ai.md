@@ -7,9 +7,11 @@ AI in MailX is completely optional. If you don't add a provider, AI stays off an
 
 ## Step 1: Connect an AI provider
 
-1. Open **Settings → Integrations → AI** and click **Add provider**.
-2. Pick a provider from the list (or choose **Custom** for a compatible endpoint), paste your key and click **Connect**.
-3. Choose your **Default model** and click **Test** to send one short test message (no mail content is sent).
+You can connect AI during the last step of the welcome guide, or anytime later from **Settings → Integrations → AI**, the **Connect AI** strip at the bottom of **Now**, or by pressing `Cmd/Ctrl + J`:
+
+1. Pick a popular cloud provider, choose a local **Ollama / LM Studio / Magpie** service, or search the catalog and **Custom** endpoints.
+2. For preset cloud providers, just paste your API key (local services need no key) and click **Connect**; expand **Customize name & base URL** only if you need to override the defaults.
+3. Pick your **Default model**. In the welcome guide or quick setup dialog you can review the disclosure and optionally enable AI translation in one step, or save first and approve consent when you first use AI. In Settings you can also click **Test** to send one short test message (no mail content is sent).
 
 Under **Model reasoning**, choose separate preferences for translation and the assistant. Translation requests **Off** when the model offers it. Chat follows the provider default until you choose a level. The available options come from the selected model. If it was saved in an earlier version, reselect it to refresh those options. Your provider can adjust the requested level.
 

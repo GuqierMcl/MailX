@@ -50,6 +50,10 @@
       "title": "Release notes",
       "description": "See what changed in each release"
     },
+    "replayOnboarding": {
+      "title": "Replay welcome guide",
+      "description": "Open the first-run welcome and setup guide"
+    },
     "external": "Opens in your system browser",
     "openFailed": "Could not open the link",
     "openFailedHint": "Copy the link and open it in your browser.",
@@ -470,6 +474,16 @@
   "aiDone": "Done",
   "aiChooseModel": "Choose the default model",
   "aiSkip": "Later",
+  "aiFeaturedProviders": "Popular cloud providers",
+  "aiLocalProviders": "Local services · No key needed",
+  "aiLocalHint": "Connects to a local model or gateway running on this computer without an API key.",
+  "aiMoreProviders": "More & custom",
+  "aiCustomizeEndpoint": "Customize name & base URL",
+  "aiLocalReadyHint": "Connects to local service at {{host}}. No API key is usually required.",
+  "aiQuickEnable": "Enable AI",
+  "aiSaveWithoutConsent": "Save only, ask later",
+  "aiUseForTranslation": "Also use this model for email translation",
+  "aiConsentInline": "When needed, the AI assistant sends the subject, sender, recipients and plain text of relevant messages or drafts to {{service}}. Attachments and images are never sent, and you can revoke this anytime in Settings.",
   "aiReadFailed": "Can't read the AI settings",
   "aiModel": "Model",
   "shortcuts": "Keyboard shortcuts",

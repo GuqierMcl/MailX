@@ -28,6 +28,8 @@ type ShellLayoutProps = {
    */
   aside?: (overlay: boolean) => ReactNode
   asideRoom?: { aside: number; content: number }
+  /** Plays a one-shot entrance slide on the navigation rail when leaving onboarding. */
+  animateNavEntrance?: boolean
   children: ReactNode
 }
 
@@ -61,7 +63,7 @@ function useWindowWidth() {
  * user's choice is saved; a narrow window shows the rail on its own, and opening
  * the sidebar there lasts only until the window widens, leaving the choice as it was.
  */
-export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, navActions, onNavChange, aside, asideRoom, children }: ShellLayoutProps) {
+export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuBlocked, navActions, onNavChange, aside, asideRoom, animateNavEntrance = false, children }: ShellLayoutProps) {
   const narrow = useNarrowWindow()
   const windowWidth = useWindowWidth()
   const [narrowOpen, setNarrowOpen] = useState(false)
@@ -140,6 +142,7 @@ export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuB
         onResize={resize}
         onResizeEnd={resizeEnd}
         rail={rail}
+        className={animateNavEntrance ? 'onboarding-nav-enter' : undefined}
       >
         {nav}
       </NavRail>

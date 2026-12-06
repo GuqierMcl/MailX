@@ -299,6 +299,7 @@
   "starredView": "星标",
   "nowView": "此刻",
   "askAi": "问 AI",
+  "connectAi": "连接 AI",
   "more": "更多",
   "toggleAccounts": "{{action}}{{folder}}的各账号",
   "mailboxes": "邮箱",

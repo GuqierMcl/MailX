@@ -208,5 +208,8 @@
   "suggestCleanup": "Summarize the senders with the most unread mail",
   "suggestAttachments": "What important files came in recently?",
   "suggestToday": "What stands out in today's mail?",
-  "suggestDeadlines": "Are there any upcoming deadlines in my mail?"
+  "suggestDeadlines": "Are there any upcoming deadlines in my mail?",
+  "aiPrompt": "Connect an AI model to ask about your mail and get briefings here",
+  "aiPromptConnect": "Connect AI",
+  "aiPromptDismiss": "Dismiss"
 }

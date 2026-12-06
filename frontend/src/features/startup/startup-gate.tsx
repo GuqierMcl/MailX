@@ -103,7 +103,7 @@ function StartupShell({ children }: { children: React.ReactNode }) {
   )
 }
 
-function StartupLoadingScreen() {
+export function StartupLoadingScreen() {
   useTranslation()
   return (
     <div

@@ -5,14 +5,10 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
@@ -37,6 +33,7 @@ import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { ShellLayout } from '@/features/shell/shell-layout'
 import { useSettingsRequests } from '@/features/settings/settings-requests'
 import { SettingsDialog, type SettingsTarget } from '@/features/settings/settings-dialog'
+import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
@@ -86,6 +83,9 @@ import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
 import { NowPage } from '@/features/now/now-page'
+import { StartupLoadingScreen } from '@/features/startup/startup-gate'
+import { OnboardingStage, type OnboardingAct, type OnboardingMode } from '@/features/onboarding/onboarding-stage'
+import { hasOnboardingPreviewParam, isOnboardingCompleted, markOnboardingCompleted } from '@/features/onboarding/onboarding-storage'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
 import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/features/ai/assistant-island'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
@@ -129,6 +129,19 @@ export function Workbench({ client }: { client: MailxClient }) {
   const saveLayout = useDebouncedLayoutSave(client)
   const [accountsTarget, setAccountsTarget] = useState<AccountsTarget | null>(null)
   const [addingAccount, setAddingAccount] = useState(false)
+  const [aiSetupOpen, setAiSetupOpen] = useState(false)
+  const [hadAccounts, setHadAccounts] = useState(false)
+  const [onboarding, setOnboarding] = useState<{ mode: OnboardingMode; initialAct: OnboardingAct } | null>(() => (
+    hasOnboardingPreviewParam() ? { mode: 'replay', initialAct: 'welcome' } : null
+  ))
+  const [onboardingLeaving, setOnboardingLeaving] = useState(false)
+  const [navEntrance, setNavEntrance] = useState(false)
+  const onboardingExitTimer = useRef<number | null>(null)
+  const navEntranceTimer = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (onboardingExitTimer.current !== null) window.clearTimeout(onboardingExitTimer.current)
+    if (navEntranceTimer.current !== null) window.clearTimeout(navEntranceTimer.current)
+  }, [])
   const [mailbox, setMailbox] = useState<Mailbox>(INITIAL_MAILBOX)
   const [filter, setFilter] = useState<ListFilter>('all')
   // Messages opened in one Unread view; see `keptIds` below.
@@ -251,6 +264,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [readerChoice, saveLayout])
   const treeLoading = tree.isPending
   const accounts = useMemo(() => tree.data?.accounts ?? [], [tree.data])
+  if (!treeLoading && !tree.isError && accounts.length > 0 && !hadAccounts) {
+    setHadAccounts(true)
+  }
+  if (!treeLoading && !tree.isError && accounts.length === 0 && !onboarding) {
+    const mode: OnboardingMode = hadAccounts || isOnboardingCompleted() ? 'readd' : 'firstRun'
+    setOnboarding({ mode, initialAct: mode === 'firstRun' ? 'welcome' : 'account' })
+  }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
   const displayAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
   const folders = useMemo(() => tree.data?.folders ?? [], [tree.data])
@@ -1022,18 +1042,24 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [accounts.length, nowPageShown, openAssistant, showMailbox])
   const assistantUsable = assistant.usable
+  const assistantEnabled = settingsQuery.data?.settings.assistant.enabled ?? true
   useEffect(() => {
-    if (!assistantUsable) return
+    if (!assistantUsable && !assistantEnabled) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
         event.defaultPrevented || event.isComposing) return
+      if (onboarding || accounts.length === 0) return
       event.preventDefault()
+      if (!assistantUsable) {
+        if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
+        return
+      }
       if (assistantShown) setAssistantOpen(false)
       else openAssistant()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [assistantShown, assistantUsable, openAssistant])
+  }, [accounts.length, accountsTarget, addingAccount, aiSetupOpen, assistantEnabled, assistantShown, assistantUsable, onboarding, openAssistant, paletteOpen, settings])
 
   // A listed message opened in the Unread view stays in it once read; see `keptIds`.
   const keepListed = useCallback((id: string) => {
@@ -1221,7 +1247,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }
   useMailShortcuts(singleKeys, runShortcut)
-  const menuBlocked = Boolean(settings || accountsTarget || addingAccount || paletteOpen || helpOpen || snoozeDialog ||
+  const menuBlocked = Boolean(settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
   const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
@@ -1240,8 +1266,12 @@ export function Workbench({ client }: { client: MailxClient }) {
       checked: !nowPage && !readerHidden,
     },
     toggleAssistant: {
-      run: () => { if (assistantShown) setAssistantOpen(false); else openAssistant() },
-      enabled: !menuBlocked && assistantUsable && accounts.length > 0,
+      run: () => {
+        if (!assistantUsable) { setAiSetupOpen(true); return }
+        if (assistantShown) setAssistantOpen(false)
+        else openAssistant()
+      },
+      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0,
       checked: assistantShown,
     },
     reply: { run: () => { runShortcut('reply') }, enabled: responseEnabled },
@@ -1264,9 +1294,47 @@ export function Workbench({ client }: { client: MailxClient }) {
   })
 
   const refreshAccounts = () => void queryClient.invalidateQueries({ queryKey: mailKeys.all })
+  const finishOnboarding = useCallback(() => {
+    markOnboardingCompleted()
+    if (onboarding?.mode === 'firstRun' && settingsQuery.data?.settings.general.startupView !== 'inbox') {
+      setMailbox({ kind: 'now' })
+    }
+    if (reducedMotion) {
+      setOnboarding(null)
+      setOnboardingLeaving(false)
+      return
+    }
+    if (onboardingExitTimer.current !== null) return
+    setOnboardingLeaving(true)
+    onboardingExitTimer.current = window.setTimeout(() => {
+      onboardingExitTimer.current = null
+      setOnboarding(null)
+      setOnboardingLeaving(false)
+      setNavEntrance(true)
+      if (navEntranceTimer.current !== null) window.clearTimeout(navEntranceTimer.current)
+      navEntranceTimer.current = window.setTimeout(() => {
+        navEntranceTimer.current = null
+        setNavEntrance(false)
+      }, 460)
+    }, 420)
+  }, [onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView])
+
   const dialog = (
     <>
-      <SettingsDialog client={client} target={settings} onClose={() => setSettings(null)} />
+      <SettingsDialog
+        client={client}
+        target={settings}
+        onClose={() => setSettings(null)}
+        onReplayOnboarding={() => {
+          setSettings(null)
+          setOnboarding({ mode: 'replay', initialAct: 'welcome' })
+        }}
+      />
+      <QuickAiSetupDialog
+        client={client}
+        open={aiSetupOpen}
+        onClose={() => setAiSetupOpen(false)}
+      />
       <AccountsDialog
         client={client}
         target={accountsTarget}
@@ -1322,10 +1390,31 @@ export function Workbench({ client }: { client: MailxClient }) {
       />
     </>
   )
-  if (!treeLoading && !tree.isError && accounts.length === 0) {
+  const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
+    ? { mode: (hadAccounts || isOnboardingCompleted() ? 'readd' : 'firstRun') as OnboardingMode, initialAct: (hadAccounts || isOnboardingCompleted() ? 'account' : 'welcome') as OnboardingAct }
+    : null)
+  if (activeOnboarding) {
     return (
       <>
-        <NoAccounts onAddAccount={() => setAddingAccount(true)} onSettings={() => setSettings({ section: 'general' })} />
+        <OnboardingStage
+          client={client}
+          initialAct={activeOnboarding.initialAct}
+          mode={activeOnboarding.mode}
+          accounts={displayAccounts}
+          syncStates={currentSyncStates}
+          leaving={onboardingLeaving}
+          onAccountCreated={() => { refreshAccounts() }}
+          onOpenSettings={setSettings}
+          onComplete={finishOnboarding}
+        />
+        {dialog}
+      </>
+    )
+  }
+  if ((treeLoading || settingsQuery.isPending) && !hadAccounts) {
+    return (
+      <>
+        <StartupLoadingScreen />
         {dialog}
       </>
     )
@@ -1432,6 +1521,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         navWidth={navWidth}
         navCollapsed={navCollapsed}
         menuBlocked={menuBlocked}
+        animateNavEntrance={navEntrance}
         navActions={<RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />}
         onNavChange={saveLayout}
         nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
@@ -1503,6 +1593,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onDone: () => { if (!snoozedView) letGo(actionSummary) },
           }) : undefined}
           onUnsnoozeCurrent={actionSummary?.snoozedUntil ? () => handleUnsnoozeOne(actionSummary) : undefined}
+          onConnectAi={() => setAiSetupOpen(true)}
           onSelectMailbox={selectMailbox}
           onOpenAccounts={() => setAccountsTarget({})}
           onAddAccount={() => setAddingAccount(true)}
@@ -1528,6 +1619,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
             onOpenEmail={openFromNow}
             onOpenDraft={(id) => void compose.openDraft(id)}
+            onConnectAi={() => setAiSetupOpen(true)}
             focusInputToken={askToken}
             openConversation={nowHandoff}
             verification={verification ?? NO_VERIFICATION_CODES}
@@ -1914,28 +2006,5 @@ function listSlideClass(slide: 'forward' | 'back') {
   return cn(
     'animate-in fade-in-0 duration-200 ease-out',
     slide === 'forward' ? 'slide-in-from-right-6' : 'slide-in-from-left-6',
-  )
-}
-
-function NoAccounts({ onAddAccount, onSettings }: { onAddAccount: () => void; onSettings: () => void }) {
-  useTranslation()
-  return (
-    <Empty className="h-full">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <HugeiconsIcon icon={Mail01Icon} />
-        </EmptyMedia>
-        <EmptyTitle>{t('mail:noAccounts')}</EmptyTitle>
-        <EmptyDescription>{t('mail:addAccountHint')}</EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent>
-        <Button onClick={onAddAccount}>
-          <HugeiconsIcon icon={Add01Icon} />
-
-          {t('mail:addAccount')}
-        </Button>
-        <Button variant="ghost" onClick={onSettings}>{t('settings:title')}</Button>
-      </EmptyContent>
-    </Empty>
   )
 }
