@@ -20,6 +20,8 @@ fn embed_windows_resources() {
         .set_icon(icon.to_str().expect("UTF-8 icon path"))
         .set("FileDescription", "MailX MCP Bridge")
         .set("ProductName", "MailX")
+        .set("CompanyName", "MailX")
+        .set("LegalCopyright", "Copyright © MailX Contributors")
         .set("InternalName", "mailx-mcp")
         .set("OriginalFilename", "mailx-mcp.exe");
     resource

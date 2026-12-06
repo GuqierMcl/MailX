@@ -2,9 +2,11 @@
 name = "mailx-mcp-bridge"
 description = "Stdio-to-local-IPC bridge that lets MCP clients reach a running MailX"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 
