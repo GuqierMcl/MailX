@@ -33,6 +33,7 @@ mod identity_suggestions;
 pub(crate) mod image_cache;
 pub(crate) mod import_export;
 mod local;
+pub(crate) mod pop3;
 pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
@@ -191,9 +192,24 @@ impl Storage {
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let backend = MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        // POP3's ability to send depends on the account, not the protocol: the
+        // optional SMTP row is the only evidence. Server deletion stays off
+        // until the POP3 worker and its UIDL ledger are wired (Phase 4 T9).
+        let capabilities = match backend {
+            MailBackend::Pop3 => {
+                let has_smtp: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mail_connections
+                       WHERE account_id = ?1 AND protocol = 'smtp')",
+                    [account_id],
+                    |row| row.get(0),
+                )?;
+                BackendCapabilities::for_pop3(has_smtp, false)
+            }
+            _ => backend.capabilities(),
+        };
         Ok(AccountBackend {
             backend,
-            capabilities: backend.capabilities(),
+            capabilities,
         })
     }
 
@@ -450,7 +466,42 @@ impl Storage {
                 String::new(),
             ),
             MailBackend::Pop3 => {
-                return Err(AppError::new(ErrorCode::StorageIncompatible));
+                let stored = Storage::pop3_connection_in(&self.db, id)?
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let profile = profiles
+                    .iter()
+                    .find(|p| p.id == stored.pop3_profile_id && p.oauth.is_none())
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let smtp_summary = match &stored.smtp {
+                    Some((config, profile_id)) => {
+                        let profile = profiles
+                            .iter()
+                            .find(|p| &p.id == profile_id && p.oauth.is_none())
+                            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                        Some(profile.protocol_summary(&TrustEndpoint::mail("smtp", config)))
+                    }
+                    None => None,
+                };
+                let authentication =
+                    AccountAuthenticationSummary::Pop3(Pop3AuthenticationSummary {
+                        pop3: profile.protocol_summary(&stored.receive_endpoint()),
+                        smtp: smtp_summary,
+                    });
+                let smtp_id = stored
+                    .smtp
+                    .as_ref()
+                    .map(|(_, profile_id)| profile_id.clone())
+                    .unwrap_or_default();
+                (
+                    MailConnection::Pop3 {
+                        backend: Pop3Backend::Pop3,
+                        pop3: stored.pop3,
+                        smtp: stored.smtp.map(|(config, _)| config),
+                    },
+                    authentication,
+                    stored.pop3_profile_id,
+                    smtp_id,
+                )
             }
         };
         // The local container has no proxy or server route of its own; keep it
@@ -803,6 +854,10 @@ impl Storage {
             [&account.id],
         )?;
         tx.execute(
+            "DELETE FROM pop3_connections WHERE account_id=?1",
+            [&account.id],
+        )?;
+        tx.execute(
             "DELETE FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)",
             [&account.id],
         )?;
@@ -820,6 +875,17 @@ impl Storage {
             }
             MailConnection::Ews { ews, .. } => {
                 tx.execute("INSERT INTO ews_connections(account_id,url,username,auth_profile_id,trusted_certificate) VALUES (?1,?2,?3,?4,?5)",params![account.id,ews.url,ews.username,account.authentication.receive().id,ews.trusted_certificate])?;
+            }
+            MailConnection::Pop3 { pop3, smtp, .. } => {
+                let smtp_profile = smtp.as_ref().map(|_| account.authentication.submit().id);
+                Storage::write_pop3_connection(
+                    &tx,
+                    &account.id,
+                    pop3,
+                    smtp.as_ref(),
+                    &account.authentication.receive().id,
+                    smtp_profile.as_deref(),
+                )?;
             }
             MailConnection::Local { .. } => {
                 // The local container has no server connection rows.

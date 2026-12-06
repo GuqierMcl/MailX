@@ -22,7 +22,7 @@ impl RoundDiagnostics {
             context: DiagnosticContext {
                 account: ALIASES.hash_one(&token.account_id),
                 round: NEXT_ROUND.fetch_add(1, Ordering::Relaxed),
-                backend: if token.is_ews {
+                backend: if token.is_ews() {
                     DiagnosticBackend::Exchange
                 } else {
                     DiagnosticBackend::Imap

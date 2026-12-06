@@ -973,6 +973,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
         return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
       }
+      if (account.authentication.kind === 'pop3') {
+        // POP3 is checked on its receive endpoint; without an outgoing server
+        // there is no SMTP result to report.
+        const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
+        return {
+          accountId, revision: account.revision,
+          imap: verifyCredential(account.authentication.pop3.credentialConfigured, account.authentication.pop3.trust),
+          smtp: account.authentication.smtp
+            ? verifyCredential(account.authentication.smtp.credentialConfigured, account.authentication.smtp.trust)
+            : unused,
+        }
+      }
       return { accountId, revision: account.revision, imap: verifyCredential((account.authentication.kind === 'password' ? account.authentication.imap.passwordConfigured : account.authentication.imap.credentialConfigured), account.authentication.imap.trust), smtp: verifyCredential((account.authentication.kind === 'password' ? account.authentication.smtp.passwordConfigured : account.authentication.smtp.credentialConfigured), account.authentication.smtp.trust) }
     },
     async verifyDraftConnection(connection, signal) {
@@ -981,7 +993,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (authentication.kind !== 'password') throw new MailxClientError({ code: 'unsupported', message: '', field: 'authentication' })
       const secrets: [import('@/generated/accounts').SecretUpdate, string][] = authentication.mode === 'shared'
         ? [[authentication.password, 'sharedPassword']]
-        : [[authentication.imapPassword, 'imapPassword'], [authentication.smtpPassword, 'smtpPassword']]
+        : authentication.mode === 'pop3'
+          ? ([[authentication.password, 'pop3Password']] as [import('@/generated/accounts').SecretUpdate, string][])
+            .concat(authentication.smtpPassword ? [[authentication.smtpPassword, 'smtpPassword']] : [])
+          : [[authentication.imapPassword, 'imapPassword'], [authentication.smtpPassword, 'smtpPassword']]
       if (connection.route.kind === 'custom' && connection.route.authentication) secrets.push([connection.route.authentication.password, 'proxyPassword'])
       for (const [secret, field] of secrets) {
         if (secret.action !== 'replace' || !secret.value) throw new MailxClientError({ code: 'validation', message: '', field })
@@ -2707,6 +2722,14 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
       : config.route
   const separate = config.authentication.kind === 'password' && config.authentication.mode === 'separate'
   const auth = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, passwordConfigured: true, trust: 'trusted' as const })
+  const protocolAuth = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, credentialConfigured: true, trust: 'trusted' as const })
+  const pop3 = 'pop3' in config
+    ? {
+        kind: 'pop3' as const,
+        pop3: protocolAuth('pop3'),
+        ...(config.smtp ? { smtp: protocolAuth('smtp') } : {}),
+      }
+    : null
   return {
     id,
     revision,
@@ -2718,8 +2741,10 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     emailAddress: config.emailAddress,
     providerId: config.providerId,
     mailboxSourceId: `mock-${id}`,
-    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
-    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : 'imap' in config ? (separate
+    ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'pop3' in config
+      ? { backend: 'pop3' as const, pop3: config.pop3, ...(config.smtp ? { smtp: config.smtp } : {}) }
+      : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
+    authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : pop3 ? pop3 : 'imap' in config ? (separate
       ? { kind: 'password', mode: 'separate', imap: auth('imap'), smtp: auth('smtp') }
       : { kind: 'password', mode: 'shared', imap: auth('shared'), smtp: auth('shared') }) : { kind: 'local' },
     route,

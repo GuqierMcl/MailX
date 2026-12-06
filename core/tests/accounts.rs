@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 #[path = "accounts/ews.rs"]
 mod ews;
+#[path = "accounts/pop3.rs"]
+mod pop3;
 
 #[derive(Default)]
 struct MemorySecrets {

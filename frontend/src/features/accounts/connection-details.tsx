@@ -26,7 +26,17 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
           {account.ews.url.startsWith('http:') && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="ews" host={hostOf(account.ews.url)}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('ews', sha256))} />
-        </DetailRow> : 'imap' in account ? <>
+        </DetailRow> : 'pop3' in account ? <>
+        <DetailRow label={t('accounts:incomingServer')} value={server('POP3', account.pop3)}>
+          {account.pop3.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+          <ProtocolOutcome state={verification} protocol="imap" host={account.pop3.host} />
+        </DetailRow>
+        {account.smtp && <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
+          {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
+          <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
+            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
+        </DetailRow>}
+        </> : 'imap' in account ? <>
         <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
           {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="imap" host={account.imap.host}
@@ -76,6 +86,11 @@ function credentials(account: Account, trustNeeded: boolean) {
   if (account.authentication.kind === 'local') return t('accounts:localContainerDetail')
   if (account.authentication.kind === 'oauth2') return `${t('accounts:signedInThroughBrowser')} · ${t(account.authentication.state === 'connected' ? 'accounts:oauthConnected' : 'accounts:oauthNeedsReauthorization')}`
   if (account.authentication.kind === 'ewsNtlm') return `${t('accounts:ewsPasswordLabel')} · ${trustNeeded ? t('accounts:needsConfirmation') : account.authentication.credential.passwordConfigured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
+  if (account.authentication.kind === 'pop3') {
+    const smtp = account.authentication.smtp
+    const configured = account.authentication.pop3.credentialConfigured && (smtp?.credentialConfigured ?? true)
+    return `${t(smtp ? 'accounts:separatePasswords' : 'accounts:pop3ReceiveOnly')} · ${trustNeeded ? t('accounts:needsConfirmation') : configured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`
+  }
   const mode = account.authentication.mode === 'shared' ? t('accounts:sharedPassword') : t('accounts:separatePasswords')
   const configured = account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured
   return `${mode} · ${trustNeeded ? t('accounts:needsConfirmation') : configured ? t('accounts:storedInCredentialStore') : t('accounts:missingPassword')}`

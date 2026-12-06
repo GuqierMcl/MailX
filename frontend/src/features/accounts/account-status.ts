@@ -8,9 +8,15 @@ import { visibleSyncFailure } from './sync-quiet'
 export function needsTrust(account: Account): boolean {
   if (account.authentication.kind === 'local') return false
   if (account.authentication.kind === 'ewsNtlm') return account.authentication.credential.trust === 'needsConfirmation' || (account.route.kind === 'custom' && account.route.authentication?.trust === 'needsConfirmation')
+  const routeNeedsTrust = account.route.kind === 'custom' && account.route.authentication?.trust === 'needsConfirmation'
+  if (account.authentication.kind === 'pop3') {
+    return account.authentication.pop3.trust === 'needsConfirmation'
+      || account.authentication.smtp?.trust === 'needsConfirmation'
+      || routeNeedsTrust
+  }
   return account.authentication.imap.trust === 'needsConfirmation'
     || account.authentication.smtp.trust === 'needsConfirmation'
-    || (account.route.kind === 'custom' && account.route.authentication?.trust === 'needsConfirmation')
+    || routeNeedsTrust
 }
 
 /** `stopped` needs the user; `retrying` is a failure the worker will try again on its own. */
@@ -46,6 +52,7 @@ export function accountIssues(account: Account, sync: AccountSyncState | undefin
 export function connectionMethod(account: Account): string {
   if ('ews' in account) return t('accounts:ewsConnection')
   if (account.authentication.kind === 'local') return t('accounts:localContainer')
+  if (account.authentication.kind === 'pop3') return t(account.authentication.smtp ? 'accounts:methodPop3Smtp' : 'accounts:methodPop3')
   return account.authentication.kind === 'oauth2'
     ? t('accounts:browserSignInMethod', { name: providerOf(account.providerId).name })
     : t('accounts:methodImapSmtp')
@@ -55,6 +62,7 @@ export function connectionMethod(account: Account): string {
 export function credentialProblem(account: Account): string | null {
   if (needsTrust(account)) return t('accounts:credentialsNeedConfirmationShort')
   if (account.authentication.kind === 'ewsNtlm' && !account.authentication.credential.passwordConfigured) return t('accounts:missingPassword')
+  if (account.authentication.kind === 'pop3' && !(account.authentication.pop3.credentialConfigured && (account.authentication.smtp?.credentialConfigured ?? true))) return t('accounts:missingPassword')
   if (account.authentication.kind === 'password' && !(account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured)) return t('accounts:missingPassword')
   return null
 }

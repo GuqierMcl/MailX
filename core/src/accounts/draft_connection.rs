@@ -22,6 +22,13 @@ pub(crate) enum DraftConnectionPlan {
         user: String,
         password: SecretValue,
     },
+    /// POP3 with an optional outgoing server. `smtp` is `None` for a
+    /// receive-only account.
+    Pop3 {
+        route: NetRoute,
+        pop3: crate::pop3::Pop3Login,
+        smtp: Option<SmtpLogin>,
+    },
 }
 
 pub(crate) fn route_from_input(mut input: RouteInput) -> Result<NetRoute, AppError> {
@@ -57,12 +64,22 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
     let (receive_password, submit_password) = match credentials {
         PasswordAuthenticationInput::Shared { password } => {
             let password = replacement(password)?;
-            (password.clone(), password)
+            (password.clone(), Some(password))
         }
         PasswordAuthenticationInput::Separate {
             imap_password,
             smtp_password,
-        } => (replacement(imap_password)?, replacement(smtp_password)?),
+        } => (
+            replacement(imap_password)?,
+            Some(replacement(smtp_password)?),
+        ),
+        PasswordAuthenticationInput::Pop3 {
+            password,
+            smtp_password,
+        } => (
+            replacement(password)?,
+            smtp_password.map(replacement).transpose()?,
+        ),
     };
     let route = route_from_input(input.route)?;
     Ok(match input.connection {
@@ -82,7 +99,9 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
                 port: smtp.port,
                 tls: smtp.tls,
                 username: smtp.username,
-                credential: crate::imap::ProtocolCredential::Password(submit_password),
+                credential: crate::imap::ProtocolCredential::Password(
+                    submit_password.expect("IMAP/SMTP always has a submit password"),
+                ),
             },
         },
         super::MailConnection::Ews { ews, .. } => DraftConnectionPlan::Ews {
@@ -94,6 +113,32 @@ pub(crate) fn prepare(mut input: ConnectionInput) -> Result<DraftConnectionPlan,
             .map_err(|_| AppError::validation("ews.url"))?,
             user: ews.username,
             password: receive_password,
+        },
+        super::MailConnection::Pop3 { pop3, smtp, .. } => DraftConnectionPlan::Pop3 {
+            route,
+            pop3: crate::pop3::Pop3Login {
+                trusted_certificate: pop3.certificate_pin(),
+                host: pop3.host,
+                port: pop3.port,
+                tls: pop3.tls,
+                username: pop3.username,
+                credential: crate::imap::ProtocolCredential::Password(receive_password),
+            },
+            smtp: smtp
+                .map(|smtp| {
+                    Ok::<_, AppError>(SmtpLogin {
+                        trusted_certificate: smtp.certificate_pin(),
+                        host: smtp.host,
+                        port: smtp.port,
+                        tls: smtp.tls,
+                        username: smtp.username,
+                        credential: crate::imap::ProtocolCredential::Password(
+                            submit_password
+                                .ok_or_else(|| AppError::validation("authentication"))?,
+                        ),
+                    })
+                })
+                .transpose()?,
         },
         super::MailConnection::Local { .. } => {
             return Err(AppError::new(ErrorCode::Unsupported));
