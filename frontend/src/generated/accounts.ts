@@ -898,6 +898,10 @@ whenFocused: boolean, sound: NotificationSound,
  */
 mutedAccounts: Array<string>,
 /**
+ * Lowercased sender addresses whose new mail never notifies.
+ */
+mutedSenders: Array<string>,
+/**
  * Flash the tray icon when new mail arrives while the MailX window is
  * not in front, until the window is opened. Only hosts with a tray that
  * can flash use it (Windows).
@@ -1966,7 +1970,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard";
 
 export type StartRun = { kind: RunKind, };
 

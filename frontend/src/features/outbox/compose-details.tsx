@@ -77,12 +77,14 @@ type DraftDetailProps = {
   accounts: Account[]
   /** `intent` carries a Shift-click (open the other way this once). */
   onEdit: (draftId: string, intent?: OpenIntent) => void
+  /** Opens a composer when a verified `mailto:` link in the draft preview is activated. */
+  onMailto?: (mailtoUrl: string, accountId: string) => void
   /** The draft is gone (deleted here or sent elsewhere). */
   onGone: () => void
 }
 
 /** A saved draft: what it says so far, "继续编辑" (opens the composer) and 删除. */
-export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: DraftDetailProps) {
+export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGone }: DraftDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -142,7 +144,7 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onGone }: Draft
           </ScrollArea>
           <div className="flex min-h-0 flex-1 flex-col p-4 text-sm">
             {data.bodyText.trim() || /<img\b/i.test(data.bodyHtml)
-              ? <DraftBodyPreview client={client} draft={data} onRefresh={() => { void draft.refetch() }} />
+              ? <DraftBodyPreview client={client} draft={data} onRefresh={() => { void draft.refetch() }} onMailto={onMailto ? (url) => onMailto(url, data.accountId) : undefined} />
               : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
           </div>
           <DraftAttachmentList attachments={data.attachments} />
@@ -174,10 +176,12 @@ type OutboxDetailProps = {
   onEdit: (draftId: string, intent?: OpenIntent) => void
   /** Only the main window supplies this action. */
   onRetryCopy?: (id: string) => Promise<OutboxItem>
+  /** Routes `mailto:` links clicked in outbox draft previews to the in-app composer. */
+  onMailto?: (mailtoUrl: string, accountId: string) => void
 }
 
 /** One unfinished send: status, who and what, why it stopped, and what can be done now. */
-export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: OutboxDetailProps) {
+export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMailto }: OutboxDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirmResend, setConfirmResend] = useState(false)
@@ -365,7 +369,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy }: Ou
           <>
             <div className="flex min-h-0 flex-1 flex-col p-4 pt-0 text-sm">
               {previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml)
-                ? <DraftBodyPreview client={client} draft={previewDraft} onRefresh={() => { void draft.refetch() }} />
+                ? <DraftBodyPreview client={client} draft={previewDraft} onRefresh={() => { void draft.refetch() }} onMailto={onMailto ? (url) => onMailto(url, previewDraft.accountId) : undefined} />
                 : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
             </div>
             <DraftAttachmentList attachments={previewDraft.attachments} />

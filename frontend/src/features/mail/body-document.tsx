@@ -1,7 +1,7 @@
 import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -61,7 +61,7 @@ export type BodyTranslation = {
   onFailed: (failure: unknown) => void
 }
 
-export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus }: {
+export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
   client: MailxClient; emailId: string; hasRemoteImages?: boolean
   /** Auto-size the iframe to its rendered content height (used in conversation card stream). */
   autoHeight?: boolean
@@ -74,6 +74,8 @@ export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHei
   onHeightChange?: (height: number) => void
   /** Fired when the user clicks or focuses inside the auto-sized body frame. */
   onFocus?: () => void
+  /** Fired when a verified `mailto:` link in the body is activated. */
+  onMailto?: (mailtoUrl: string) => void
 }) {
   const { visible, settings, dark } = useBodyEnvironment(client)
   const [version, setVersion] = useState(0)
@@ -84,17 +86,18 @@ export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHei
   const detect = settings.data?.settings.mail.detectActionItems ?? true
   return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}`} client={client} emailId={emailId} policy={policy} dark={dark}
     hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} banner={banner} translated={translated}
-    onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={onHeightChange} onFocus={onFocus}
+    onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={onHeightChange} onFocus={onFocus} onMailto={onMailto}
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onReload }: {
+function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; policy: RemoteImagePolicy; dark: boolean; hasRemoteImages: boolean; autoHeight: boolean; banner: ReactNode
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
   onHeightChange?: (height: number) => void
   onFocus?: () => void
+  onMailto?: (mailtoUrl: string) => void
   onReload: () => void
 }) {
   useTranslation()
@@ -141,12 +144,12 @@ function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, ba
     <div className={autoHeight ? 'relative' : 'grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]'}>
       <div className={originalClass} inert={showTranslated}>
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} showing={!showTranslated} dark={dark} autoHeight={autoHeight} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} onReload={onReload} />}
+          <BodySession key={String(allowImages)} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages} showing={!showTranslated} dark={dark} autoHeight={autoHeight} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={!showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
       </div>
       {translationMounted && <div className={translatedClass} inert={!showTranslated}>
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated autoHeight={autoHeight} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
           <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} allowImages={allowImages} hasRemoteImages={hasRemoteImages}
-            dark={dark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} onReload={onReload}
+            dark={dark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
     </div>
@@ -154,7 +157,7 @@ function Reader({ client, emailId, policy, dark, hasRemoteImages, autoHeight, ba
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, draftRevision, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onReload }: {
+export function BodySession({ client, emailId, allowImages = false, hasRemoteImages = false, showing = true, dark, autoHeight = false, draftRevision, translation, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; dark: boolean; autoHeight?: boolean; draftRevision?: number
   /** Target language of the translated variant of the email body; the original when absent. */
   translation?: string
@@ -166,6 +169,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   onActionItemClick?: (item: DetectedActionItem) => void
   onHeightChange?: (height: number) => void
   onFocus?: () => void
+  onMailto?: (mailtoUrl: string) => void
   onReload: () => void
 }) {
   useTranslation()
@@ -195,6 +199,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const [heightClamped, setHeightClamped] = useState(false)
   const [heightTimedOut, setHeightTimedOut] = useState(false)
   const [linkMenu, setLinkMenu] = useState<ActiveBodyLinkMenu | null>(null)
+  const linkMenuSeq = useRef(0)
   const [prevShowing, setPrevShowing] = useState(showing)
   if (prevShowing !== showing) {
     setPrevShowing(showing)
@@ -209,24 +214,51 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   const handleActionClick = useEffectEvent((item: DetectedActionItem) => {
     onActionItemClick?.(item)
   })
+  const handleMailto = useEffectEvent((mailtoUrl: string) => {
+    onMailto?.(mailtoUrl)
+  })
+  const dismissLinkMenu = useCallback(() => {
+    linkMenuSeq.current += 1
+    setLinkMenu(null)
+  }, [])
+  const handleDismissMenu = useEffectEvent(() => {
+    dismissLinkMenu()
+  })
   const handleLinkMenu = useEffectEvent((payload: BodyLinkMenuPayload) => {
     const token = currentToken.current
     if (!active.current || !showing || document.visibilityState === 'hidden' || !token) return
     if (payload.kind === 'action' && payload.selection.length === 0) {
-      setLinkMenu(null)
+      dismissLinkMenu()
       return
     }
     const rect = iframeRef.current?.getBoundingClientRect()
     const localX = rect && rect.width > 0 ? Math.min(Math.max(payload.x, 0), rect.width) : payload.x
     const localY = rect && rect.height > 0 ? Math.min(Math.max(payload.y, 0), rect.height) : payload.y
+    const menuId = ++linkMenuSeq.current
     setLinkMenu({
       kind: payload.kind,
+      linkKind: 'web',
       index: payload.index,
       x: (rect?.left ?? 0) + localX,
       y: (rect?.top ?? 0) + localY,
       selection: payload.selection,
       documentToken: token,
     })
+    if (payload.kind === 'link' && client.linkKind) {
+      void client.linkKind({ emailId, index: payload.index, documentToken: token }).then(
+        (outcome) => {
+          if (!outcome || !active.current || currentToken.current !== token || linkMenuSeq.current !== menuId) return
+          if (outcome.kind === 'mailto') {
+            setLinkMenu((current) => (
+              current && current.documentToken === token && current.index === payload.index && current.kind === 'link'
+                ? { ...current, linkKind: 'mailto' }
+                : current
+            ))
+          }
+        },
+        () => undefined,
+      )
+    }
   })
   useEffect(() => {
     let live = true
@@ -243,8 +275,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       latestLinkRequest = requestId
       const isCurrent = () => live && active.current && currentToken.current === documentToken && latestLinkRequest === requestId
       void client.openLink({ emailId: id, index, documentToken, requestId }).then(
-        () => {
-          if (isCurrent()) setError((current) => current?.operation === 'link' ? null : current)
+        (outcome) => {
+          if (isCurrent()) {
+            setError((current) => current?.operation === 'link' ? null : current)
+            if (outcome?.mailto) handleMailto(outcome.mailto)
+          }
         },
         (failure: unknown) => {
           if (isCurrent()) setError({ operation: 'link', cause: clientFailure(failure) })
@@ -292,7 +327,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     setMeasuredHeight(null)
     setHeightClamped(false)
     setHeightTimedOut(false)
-    setLinkMenu(null)
+    dismissLinkMenu()
     setImageStatuses([])
     setImagesSettled(false)
     setDocumentToken(null)
@@ -324,7 +359,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
             : undefined,
           onFocus: effectiveAutoHeight ? () => { handleFrameFocus() } : undefined,
           onLinkMenu: (payload) => { handleLinkMenu(payload) },
-          onDismissMenu: () => { setLinkMenu(null) },
+          onDismissMenu: () => { handleDismissMenu() },
         })
       : () => undefined
     const container = effectiveAutoHeight ? containerRef.current : null
@@ -345,7 +380,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     return () => {
       stopMessages()
       observer?.disconnect()
-      setLinkMenu(null)
+      handleDismissMenu()
     }
   }, [effectiveAutoHeight, documentToken])
 
@@ -353,14 +388,14 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   useEffect(() => {
     if (!visibleLinkMenu) return
-    const dismiss = () => setLinkMenu(null)
+    const dismiss = () => dismissLinkMenu()
     window.addEventListener('scroll', dismiss, true)
     window.addEventListener('resize', dismiss)
     return () => {
       window.removeEventListener('scroll', dismiss, true)
       window.removeEventListener('resize', dismiss)
     }
-  }, [visibleLinkMenu])
+  }, [visibleLinkMenu, dismissLinkMenu])
 
   useEffect(() => {
     if (!effectiveAutoHeight || !frameReady || measuredHeight !== null || !documentToken) return
@@ -409,7 +444,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
       setFrameReady(false)
       setMeasuredHeight(null)
       setHeightTimedOut(false)
-      setLinkMenu(null)
+      dismissLinkMenu()
       setImageStatuses([])
       setImagesSettled(false)
       setError(null)
@@ -487,10 +522,14 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const copyMenuLink = () => {
     const target = visibleLinkMenu
-    setLinkMenu(null)
+    dismissLinkMenu()
     if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
+    const initialKind = target.linkKind ?? 'web'
     void client.copyLink?.({ emailId, index: target.index, documentToken: target.documentToken }).then(
-      () => { toast.success(t('mail:bodyLinkCopied')) },
+      (outcome) => {
+        const kind = outcome?.kind ?? initialKind
+        toast.success(t(kind === 'mailto' ? 'mail:emailAddressCopied' : 'mail:bodyLinkCopied'))
+      },
       (failure: unknown) => {
         if (active.current && currentToken.current === target.documentToken) {
           toast.error(t('mail:copyBodyLinkFailed'), { description: errorDetail(clientFailure(failure)) })
@@ -501,12 +540,13 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const openMenuLink = () => {
     const target = visibleLinkMenu
-    setLinkMenu(null)
+    dismissLinkMenu()
     if (!target || target.kind !== 'link' || !active.current || currentToken.current !== target.documentToken) return
     void client.openContextLink?.({ emailId, index: target.index, documentToken: target.documentToken }).then(
-      () => {
+      (outcome) => {
         if (active.current && currentToken.current === target.documentToken) {
           setError((current) => current?.operation === 'link' ? null : current)
+          if (outcome?.mailto) onMailto?.(outcome.mailto)
         }
       },
       (failure: unknown) => {
@@ -519,7 +559,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const copyMenuSelection = () => {
     const text = visibleLinkMenu?.selection ?? ''
-    setLinkMenu(null)
+    dismissLinkMenu()
     if (!text) return
     const clipboard = globalThis.navigator?.clipboard
     if (!clipboard?.writeText) {
@@ -553,7 +593,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={documentToken}>
       <BodyLinkMenu
         menu={visibleLinkMenu}
-        onClose={() => setLinkMenu(null)}
+        onClose={dismissLinkMenu}
         onOpenLink={openMenuLink}
         onCopyLink={copyMenuLink}
         onCopySelection={copyMenuSelection}

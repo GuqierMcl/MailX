@@ -865,4 +865,13 @@ mod tests {
         let quiet = with(NotificationSound::None);
         assert_eq!((quiet.system_sound, quiet.own_sound), (None, None));
     }
+
+    #[test]
+    fn muted_senders_suppress_ordinary_notifications() {
+        let settings = NotificationSettings {
+            muted_senders: vec!["lin@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        assert!(plan(&mail(2, &["e1", "e2"]), &settings, false).is_none());
+    }
 }

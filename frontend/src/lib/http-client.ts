@@ -699,7 +699,9 @@ export function createHttpClient(): MailxClient {
       rpc<void>('links_request', { emailId, index, documentToken }),
     async openLink({ emailId, index, documentToken, requestId }: BodyLinkIdentity & { requestId: string }) {
       const res = await rpc<{ url: string }>('links_open', { emailId, index, documentToken, requestId })
+      if (/^mailto:/i.test(res.url)) return { mailto: res.url }
       openSafeExternalTab(res.url)
+      return { mailto: null }
     },
     onLinkRequest: (listener) => sse.subscribe<BodyLinkRequest>('mailx://link-request', listener),
     getCalendarItems: (emailId) => rpc<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),

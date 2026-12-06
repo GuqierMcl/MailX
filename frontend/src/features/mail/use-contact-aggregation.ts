@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { EmailSummary } from '@/generated/accounts'
+import type { EmailSummary, MailAddress } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
@@ -23,13 +23,18 @@ export function useContactAggregation(client: MailxClient) {
     () => new Set((rules.data ?? []).map((rule) => rule.address.trim().toLowerCase())),
     [rules.data],
   )
-  const isAggregated = useCallback(
-    (email: EmailSummary) => grouped.has(email.from.address.trim().toLowerCase()),
+  const isAddressAggregated = useCallback(
+    (address: string) => grouped.has(address.trim().toLowerCase()),
     [grouped],
   )
-  const setAggregated = useCallback((email: EmailSummary, aggregate: boolean) => {
-    const address = email.from.address
-    const name = displayName(email.from)
+  const isAggregated = useCallback(
+    (email: EmailSummary) => isAddressAggregated(email.from.address),
+    [isAddressAggregated],
+  )
+  const setAddressAggregated = useCallback((person: MailAddress, aggregate: boolean) => {
+    const address = person.address.trim()
+    if (!address) return
+    const name = displayName(person)
     const apply = async (wanted: boolean, canUndo: boolean) => {
       try {
         await client.setContactAggregation(address, wanted)
@@ -45,5 +50,8 @@ export function useContactAggregation(client: MailxClient) {
     }
     void apply(aggregate, true)
   }, [client, queryClient])
-  return { isAggregated, setAggregated }
+  const setAggregated = useCallback((email: EmailSummary, aggregate: boolean) => {
+    setAddressAggregated(email.from, aggregate)
+  }, [setAddressAggregated])
+  return { isAggregated, setAggregated, isAddressAggregated, setAddressAggregated }
 }

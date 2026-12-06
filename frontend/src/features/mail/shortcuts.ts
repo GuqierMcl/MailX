@@ -84,8 +84,8 @@ const TEXT_ENTRY = [
  */
 const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
 
-/** An open dialog, menu or popup owns the keyboard while it is up. */
-const OPEN_LAYER = '[role="dialog"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
+/** An open dialog, menu, popover or popup owns the keyboard while it is up. */
+const OPEN_LAYER = '[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
 
 /** Controls that act on Enter themselves (a focused row's button opens it already). */
 const ACTS_ON_ENTER = 'button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="menuitem"]'

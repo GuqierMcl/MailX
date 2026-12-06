@@ -66,8 +66,9 @@ import {
   type ThreadMode,
 } from './conversation-state'
 import { RemoveLocalCopyDialog } from './email-view'
+import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
 import { ReceivedAs } from './received-as'
-import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, distinctReplyTo, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { LocalOnlyMarker } from './local-only-marker'
 import { ReaderToolbar } from './reader-toolbar'
@@ -178,6 +179,8 @@ export type ConversationViewProps = {
   verification?: VerificationCodes
   onAskAi?: () => void
   onOpenAiSettings?: () => void
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string, accountId: string) => void
 }
 
 export function ConversationView({
@@ -218,6 +221,8 @@ export function ConversationView({
   verification,
   onAskAi,
   onOpenAiSettings,
+  addressActions,
+  onMailto,
 }: ConversationViewProps) {
   useTranslation()
   useCloseOnEscape(!hidden, onClose)
@@ -701,6 +706,8 @@ export function ConversationView({
                   verification={verification}
                   onAskAi={onAskAi}
                   onOpenAiSettings={onOpenAiSettings}
+                  addressActions={addressActions}
+                  onMailto={onMailto}
                   onActivate={() => onActivate(message)}
                   onCollapse={() => collapseCard(message)}
                   onFlag={onFlag}
@@ -796,10 +803,6 @@ function CollapsedRow({
   )
 }
 
-function addressList(addresses: MailAddress[]) {
-  return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
-}
-
 function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: string; expandable: boolean } | null {
   const all = [...to, ...cc]
   if (all.length === 0) return null
@@ -842,6 +845,8 @@ function ExpandedCard({
   onActionItemClick,
   onHeightDelta,
   registerElement,
+  addressActions,
+  onMailto,
 }: {
   message: EmailSummary
   mine: boolean
@@ -873,6 +878,8 @@ function ExpandedCard({
   onActionItemClick: (item: DetectedActionItem) => void
   onHeightDelta: (delta: number) => void
   registerElement: (el: HTMLElement | null) => void
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string, accountId: string) => void
 }) {
   useTranslation()
   const report = reportFailureTo(client)
@@ -981,7 +988,6 @@ function ExpandedCard({
   const hasCode = !localOnly && Boolean(verification && readyVerificationCode(verification.status(summary.id)))
   const showVerification = !localOnly && Boolean(verification) && (isActive || hasCode)
   const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
-  const senderTitle = summary.from.name ? `${summary.from.name} <${summary.from.address}>` : summary.from.address
 
   const setRef = (el: HTMLElement | null) => {
     articleRef.current = el
@@ -1029,9 +1035,25 @@ function ExpandedCard({
         <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
           <SenderAvatar sender={summary.from} accountId={summary.accountId} size="default" />
           <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
-            <span className="max-w-[45%] shrink-0 truncate text-sm font-medium" title={senderTitle}>
-              {senderLabel}
-            </span>
+            <div className="flex max-w-[45%] min-w-0 shrink-0 items-baseline text-sm font-medium">
+              <AddressBoundary
+                client={client}
+                address={summary.from}
+                label={senderLabel}
+                resetKey={summary.id}
+                className="truncate"
+              >
+                <AddressChip
+                  client={client}
+                  accountId={summary.accountId}
+                  address={summary.from}
+                  label={senderLabel}
+                  variant="sender"
+                  actions={addressActions}
+                  onOpen={() => { if (!isActive) onActivate() }}
+                />
+              </AddressBoundary>
+            </div>
             {localOnly && <LocalOnlyMarker />}
             {recipients && (
               <button
@@ -1136,12 +1158,52 @@ function ExpandedCard({
         </div>
       </div>
 
-      {/* Expandable full sender + recipient details (To / Cc) */}
+      {/* Expandable full sender + recipient details (To / Cc / Reply-To) */}
       {recipientsOpen && email && (
         <div className="flex flex-col gap-0.5 px-4 pb-2 pl-[52px] text-xs text-muted-foreground">
-          <div className="break-words">{senderTitle}</div>
-          {email.to.length > 0 && <div className="break-words">{t('mail:toLabel')}{addressList(email.to)}</div>}
-          {email.cc.length > 0 && <div className="break-words">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+          <div className="flex flex-wrap items-baseline">
+            <AddressBoundary
+              client={client}
+              address={summary.from}
+              resetKey={summary.id}
+              className="break-words"
+            >
+              <AddressChip
+                client={client}
+                accountId={summary.accountId}
+                address={summary.from}
+                actions={addressActions}
+                onOpen={() => { if (!isActive) onActivate() }}
+              />
+            </AddressBoundary>
+          </div>
+          <AddressListRow
+            label={t('mail:toLabel')}
+            addresses={email.to}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={() => { if (!isActive) onActivate() }}
+            resetKey={summary.id}
+          />
+          <AddressListRow
+            label={t('mail:ccLabel')}
+            addresses={email.cc}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={() => { if (!isActive) onActivate() }}
+            resetKey={summary.id}
+          />
+          <AddressListRow
+            label={t('mail:replyToLabel')}
+            addresses={distinctReplyTo(summary.from, email.replyTo)}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={() => { if (!isActive) onActivate() }}
+            resetKey={summary.id}
+          />
           <ReceivedAs email={email} client={client} />
         </div>
       )}
@@ -1198,6 +1260,7 @@ function ExpandedCard({
               onActionItemClick={onActionItemClick}
               onHeightChange={handleHeightChange}
               onFocus={() => { if (!isActive) onActivate() }}
+              onMailto={onMailto ? (url) => onMailto(url, summary.accountId) : undefined}
             />
           ) : null}
         </ImageDetailsSlot.Provider>
@@ -1236,6 +1299,7 @@ function CardBodyContent({
   onActionItemClick,
   onHeightChange,
   onFocus,
+  onMailto,
 }: {
   email: EmailDetail
   providerId: string | null
@@ -1247,6 +1311,7 @@ function CardBodyContent({
   onActionItemClick: (item: DetectedActionItem) => void
   onHeightChange: (height: number) => void
   onFocus: () => void
+  onMailto?: (mailtoUrl: string) => void
 }) {
   useTranslation()
   const { body, summary, bodyFailure } = email
@@ -1284,6 +1349,7 @@ function CardBodyContent({
           autoHeight
           onHeightChange={onHeightChange}
           onFocus={onFocus}
+          onMailto={onMailto}
           onDocumentActions={actionItems?.setL1Items}
           onActionItemClick={onActionItemClick}
           banner={translation?.available ? (

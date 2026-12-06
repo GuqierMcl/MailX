@@ -27,6 +27,15 @@ export function displayName(address: MailAddress) {
   return address.name?.trim() || address.address
 }
 
+/** Returns `replyTo` only when it contains a non-empty address distinct from `from`. */
+export function distinctReplyTo(from: MailAddress, replyTo: MailAddress[]): MailAddress[] {
+  const fromKey = from.address.trim().toLowerCase()
+  const nonEmpty = replyTo.filter((entry) => entry.address.trim() !== '')
+  if (nonEmpty.length === 0) return []
+  const hasDistinct = nonEmpty.some((entry) => entry.address.trim().toLowerCase() !== fromKey)
+  return hasDistinct ? nonEmpty : []
+}
+
 /** The sent-row line: "致：first", plus "等 N 人" once more than one recipient was addressed. */
 export function recipientsLabel(to: EmailRecipients) {
   const first = to.addresses[0]

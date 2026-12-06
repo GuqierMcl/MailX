@@ -420,6 +420,7 @@ fn main() {
             commands::links_open,
             commands::links_copy,
             commands::links_open_context,
+            commands::links_kind,
             commands::links_open_external,
             commands::sync_states,
             commands::sync_refresh,

@@ -95,15 +95,15 @@ describe('isolated body, inline links and image policy', () => {
 
   it('keeps the document readable after a link fails and clears the notice when a link opens', async () => {
     const { client, emit } = setup()
-    let resolveFirst!: () => void
-    client.openLink.mockReturnValueOnce(new Promise<void>((resolve) => { resolveFirst = resolve }))
+    let resolveFirst!: (outcome: { mailto: string | null }) => void
+    client.openLink.mockReturnValueOnce(new Promise<{ mailto: string | null }>((resolve) => { resolveFirst = resolve }))
     client.openLink.mockRejectedValueOnce(new Error('open failed'))
     render(<BodyDocument client={client} emailId="one" />)
     const body = await frame()
     emit('token-1', 'slow-request')
     emit('token-1')
     expect(await screen.findByRole('alert')).toHaveTextContent('无法打开此链接。')
-    await act(async () => resolveFirst())
+    await act(async () => resolveFirst({ mailto: null }))
     expect(screen.getByRole('alert')).toHaveTextContent('无法打开此链接。')
     expect(screen.getByTitle('邮件 HTML 正文')).toBe(body)
     emit('token-1', 'next-request')
@@ -652,6 +652,71 @@ describe('auto-height body document and feedback guard', () => {
       }))
     })
     await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
+  })
+
+  it('routes confirmed mailto body links to onMailto instead of leaving the app', async () => {
+    const client = testClient()
+    let serial = 0
+    client.prepareBody.mockImplementation(async () => ({ documentToken: `token-${++serial}` }))
+    const listeners = new Set<(event: BodyLinkRequest) => void>()
+    client.onLinkRequest.mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener) } })
+    client.openLink.mockResolvedValue({ mailto: 'mailto:alice@example.com?subject=Hi' })
+    const onMailto = vi.fn()
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    await frame()
+
+    act(() => {
+      listeners.forEach((listener) => listener({
+        emailId: 'one', documentToken: 'token-1', requestId: 'req-mailto', index: 3, url: 'mailto:alice@example.com?subject=Hi',
+      }))
+    })
+
+    await waitFor(() => expect(onMailto).toHaveBeenCalledExactlyOnceWith('mailto:alice@example.com?subject=Hi'))
+  })
+
+  it('shows compose and copy email address in context menu for mailto links', async () => {
+    const { client } = setup()
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
+    const onMailto = vi.fn()
+    client.linkKind.mockResolvedValue({ kind: 'mailto' })
+    client.copyLink.mockResolvedValue({ kind: 'mailto' })
+    client.openContextLink.mockResolvedValue({ mailto: 'mailto:alice@example.com' })
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+
+    expect(await screen.findByRole('menuitem', { name: '撰写邮件' })).toBeInTheDocument()
+    const copyEmailItem = await screen.findByRole('menuitem', { name: '复制邮箱地址' })
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+
+    fireEvent.click(copyEmailItem)
+    await waitFor(() => expect(client.copyLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(successToast).toHaveBeenCalledWith('已复制邮箱地址'))
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '撰写邮件' }))
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(onMailto).toHaveBeenCalledWith('mailto:alice@example.com'))
   })
 
   it('opens the link menu before iframe load finishes, reports copy/open failures, and copies selection text', async () => {

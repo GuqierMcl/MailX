@@ -253,8 +253,9 @@ impl SnoozeDue {
 
 impl NewMail {
     /// What may leave the core under the user's notification settings, for
-    /// every host alike: `None` when notifications are off or the account is
-    /// muted; without sender and subject when previews are off.
+    /// every host alike: `None` when notifications are off, the account is
+    /// muted, or every arrival is from a muted sender; without sender and
+    /// subject when previews are off.
     pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<NewMail> {
         if !settings.enabled
             || self.count == 0
@@ -263,6 +264,17 @@ impl NewMail {
             return None;
         }
         let mut delivered = self.clone();
+        if !settings.muted_senders.is_empty() && !delivered.messages.is_empty() {
+            let before = delivered.messages.len();
+            delivered
+                .messages
+                .retain(|message| !settings.is_sender_muted(&message.from.address));
+            let muted = before.saturating_sub(delivered.messages.len()) as u32;
+            delivered.count = delivered.count.saturating_sub(muted);
+            if delivered.count == 0 || delivered.messages.is_empty() {
+                return None;
+            }
+        }
         if !settings.show_preview {
             delivered.messages.clear();
         }
@@ -442,5 +454,47 @@ mod tests {
         let text = serde_json::to_string(&hidden).unwrap();
         assert!(!text.contains("Lin") && !text.contains("周报"), "{text}");
         assert_eq!(hidden.summary(), ("工作".into(), "1 封新邮件".into()));
+    }
+
+    #[test]
+    fn delivery_filters_muted_senders_in_single_and_mixed_batches() {
+        let muted_settings = NotificationSettings {
+            muted_senders: vec!["lin@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        let one_muted = mail(1, vec![message("e", Some("Lin"), "LIN@x.io", "周报")]);
+        assert_eq!(one_muted.for_delivery(&muted_settings), None);
+
+        let all_muted = mail(
+            2,
+            vec![
+                message("1", Some("Lin"), "lin@x.io", "a"),
+                message("2", Some("Lin"), "lin@x.io", "b"),
+            ],
+        );
+        assert_eq!(all_muted.for_delivery(&muted_settings), None);
+
+        let mixed = mail(
+            3,
+            vec![
+                message("1", Some("Lin"), "lin@x.io", "muted"),
+                message("2", Some("Bob"), "bob@x.io", "kept 1"),
+                message("3", Some("Lin"), "LIN@x.io", "muted 2"),
+            ],
+        );
+        let kept = mixed.for_delivery(&muted_settings).unwrap();
+        assert_eq!(kept.count, 1);
+        assert_eq!(kept.messages.len(), 1);
+        assert_eq!(kept.messages[0].email_id, "2");
+        assert_eq!(kept.summary(), ("Bob".into(), "kept 1".into()));
+
+        let private_muted = NotificationSettings {
+            show_preview: false,
+            ..muted_settings
+        };
+        let private_kept = mixed.for_delivery(&private_muted).unwrap();
+        assert_eq!(private_kept.count, 1);
+        assert!(private_kept.messages.is_empty());
+        assert_eq!(private_kept.summary(), ("工作".into(), "1 封新邮件".into()));
     }
 }

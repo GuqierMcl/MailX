@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Copy01Icon, Link01Icon, SquareArrowUpRightIcon } from '@hugeicons/core-free-icons'
+import { Copy01Icon, Link01Icon, PencilEdit02Icon, SquareArrowUpRightIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { BodyLinkKind } from '@/lib/mailx-client'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,6 +13,7 @@ import { t } from '@/i18n'
 
 export type ActiveBodyLinkMenu = {
   kind: 'link' | 'action'
+  linkKind?: BodyLinkKind
   index: number
   x: number
   y: number
@@ -59,6 +61,7 @@ export function BodyLinkMenu({
     [menu],
   )
   const hasLink = menu?.kind === 'link'
+  const isMailto = hasLink && menu?.linkKind === 'mailto'
   const hasSelection = (menu?.selection.length ?? 0) > 0
   const open = menu !== null && (hasLink || hasSelection)
 
@@ -82,12 +85,12 @@ export function BodyLinkMenu({
         {hasLink && (
           <>
             <DropdownMenuItem onClick={onOpenLink}>
-              <HugeiconsIcon icon={SquareArrowUpRightIcon} />
-              {t('mail:openBodyLink')}
+              <HugeiconsIcon icon={isMailto ? PencilEdit02Icon : SquareArrowUpRightIcon} />
+              {isMailto ? t('mail:composeToAddress') : t('mail:openBodyLink')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onCopyLink}>
-              <HugeiconsIcon icon={Link01Icon} />
-              {t('mail:copyBodyLink')}
+              <HugeiconsIcon icon={isMailto ? Copy01Icon : Link01Icon} />
+              {isMailto ? t('mail:copyEmailAddress') : t('mail:copyBodyLink')}
             </DropdownMenuItem>
           </>
         )}

@@ -195,6 +195,7 @@ pub enum UiArea {
     ImageStatus,
     ProviderHelp,
     Assistant,
+    ContactCard,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

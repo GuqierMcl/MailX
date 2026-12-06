@@ -88,6 +88,7 @@ fn main() {
             "links_open",
             "links_copy",
             "links_open_context",
+            "links_kind",
             "links_open_external",
             "sync_states",
             "sync_refresh",
