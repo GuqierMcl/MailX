@@ -31,9 +31,12 @@ export function McpPane({ client }: { client: MailxClient }) {
   const settings = useSettings(client)
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
+  const allowTrash = settings.data?.settings.mcp.allowTrash ?? false
   const [confirming, setConfirming] = useState(false)
+  const [confirmingTrash, setConfirmingTrash] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  const [errorAction, setErrorAction] = useState<'mcp' | 'trash'>('mcp')
   const config = useQuery({
     queryKey: ['mcp', 'clientConfig'],
     queryFn: () => client.getMcpClientConfig(),
@@ -46,8 +49,23 @@ export function McpPane({ client }: { client: MailxClient }) {
     setConfirming(false)
     setPending(true)
     setError(null)
+    setErrorAction('mcp')
     try {
       await client.setMcpEnabled(next)
+      await queryClient.invalidateQueries({ queryKey: settingsKeys.all })
+    } catch (cause) {
+      setError(cause)
+    } finally {
+      setPending(false)
+    }
+  }
+  const applyAllowTrash = async (next: boolean) => {
+    setConfirmingTrash(false)
+    setPending(true)
+    setError(null)
+    setErrorAction('trash')
+    try {
+      await client.setMcpAllowTrash(next)
       await queryClient.invalidateQueries({ queryKey: settingsKeys.all })
     } catch (cause) {
       setError(cause)
@@ -77,7 +95,7 @@ export function McpPane({ client }: { client: MailxClient }) {
   return <SettingsPage>
     <SettingsGroup title={t('mcp')}>
       {(settings.isError || error !== null) && <McpFeedback tone="error">
-        <span className="block">{t(settings.isError ? 'readFailed' : 'mcpToggleFailed')}</span>
+        <span className="block">{t(settings.isError ? 'readFailed' : errorAction === 'trash' ? 'mcpAllowTrashToggleFailed' : 'mcpToggleFailed')}</span>
         {errorText(settings.error ?? error)}
       </McpFeedback>}
       {security && <WebInstanceSecuritySummary security={security} />}
@@ -88,6 +106,13 @@ export function McpPane({ client }: { client: MailxClient }) {
         <Switch id="mcp.enabled" checked={enabled} disabled={remoteDisabled || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
+      <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash">
+        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={(remoteDisabled && !allowTrash) || (!enabled && !allowTrash) || !settings.data || pending}
+          onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
+      </SettingsRow>
+      {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
+        {t('mcpAllowTrashEnabledNotice')}
+      </p>}
       <SettingsRow label={t('mcpStatus')}>
         <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">{mcpStatusText(status, enabled)}</span>
       </SettingsRow>
@@ -142,6 +167,22 @@ export function McpPane({ client }: { client: MailxClient }) {
         <AlertDialogFooter>
           <AlertDialogCancel>{t('mcpConfirmCancel')}</AlertDialogCancel>
           <AlertDialogAction onClick={() => void apply(true)}>{t('mcpConfirmEnable')}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    <AlertDialog open={confirmingTrash} onOpenChange={setConfirmingTrash}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t('mcpAllowTrashConfirmTitle')}</AlertDialogTitle>
+          <AlertDialogDescription render={<div />} className="space-y-2">
+            <p>{t('mcpAllowTrashConfirmScope')}</p>
+            <p>{t('mcpAllowTrashConfirmLimits')}</p>
+            <p>{t('mcpAllowTrashConfirmOff')}</p>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t('mcpConfirmCancel')}</AlertDialogCancel>
+          <AlertDialogAction onClick={() => void applyAllowTrash(true)}>{t('mcpAllowTrashConfirmEnable')}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

@@ -40,7 +40,7 @@ Each mail account can have its own proxy. If the proxy cannot be reached, MailX 
 
 ## Letting other AI tools use your mail
 
-MailX can let other AI tools on this computer read and handle your mail. This is off by default. Once on, connected tools can access all accounts, manage drafts, add and export attachments, and send mail directly without asking for each message; they may pass mail content to their own AI provider. They cannot delete mail. Turn it off in Settings to stop access.
+MailX can let other AI tools on this computer read and handle your mail. This is off by default. Once on, connected tools can access all accounts, manage drafts, add and export attachments, and send mail directly without asking for each message; they may pass mail content to their own AI provider. Moving received mail to Trash is also off by default and requires a separate confirmation dialog; even when enabled, connected tools can only move messages outside Trash into each account’s Trash folder and can never empty Trash or permanently delete mail. You can turn off either permission in Settings at any time (turning off MCP also clears the Trash permission so re-enabling requires confirming again).
 
 ## When you self-host MailX Server
 

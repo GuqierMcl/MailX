@@ -74,6 +74,9 @@ pub enum Action {
     MailArchive,
     #[serde(rename = "mail:move")]
     MailMove,
+    /// Move received mail into the account's Trash folder (never permanent delete).
+    #[serde(rename = "mail:trash")]
+    MailTrash,
     #[serde(rename = "mail:sync")]
     MailSync,
     #[serde(rename = "mail:send")]
@@ -147,17 +150,31 @@ impl Grant {
         )
     }
 
+    /// Local MCP grant parameterized by whether moving mail to Trash is allowed.
+    pub fn mcp_for(allow_trash: bool) -> Self {
+        let mut grant = Self::mcp_default();
+        if allow_trash {
+            grant.actions.insert(Action::MailTrash);
+        }
+        grant
+    }
+
     /// Hosted Remote MCP grant for `mailx-server`: permits mail, draft, and outbox
-    /// operations within the tenant's isolated store while strictly forbidding host
+    /// operations within the tenant's isolated store (and `mail:trash` only when
+    /// explicitly enabled in user settings) while strictly forbidding host
     /// filesystem reads (`files:read`) and exports (`files:write`).
-    pub fn remote_mcp_default() -> Self {
+    pub fn remote_mcp_for(allow_trash: bool) -> Self {
         Self::new(
             AccountScope::All,
-            Self::mcp_default()
+            Self::mcp_for(allow_trash)
                 .actions
                 .into_iter()
                 .filter(|action| !matches!(action, Action::FilesRead | Action::FilesWrite)),
         )
+    }
+
+    pub fn remote_mcp_default() -> Self {
+        Self::remote_mcp_for(false)
     }
 
     pub fn allows(&self, action: Action) -> bool {

@@ -209,7 +209,7 @@ describe('MCP settings page', () => {
     expect(confirm).toHaveTextContent('已读和星标会尝试同步到服务器')
     expect(confirm).toHaveTextContent('移动会写回服务器')
     expect(confirm).toHaveTextContent('归档仅在本机生效')
-    expect(confirm).toHaveTextContent('不能删除收到的邮件')
+    expect(confirm).toHaveTextContent('默认不能删除收到的邮件')
     expect(confirm).toHaveTextContent('同一系统用户下的程序都可连接')
     expect(confirm).toHaveTextContent('读取本机文件作为附件')
     expect(confirm).toHaveTextContent('随时在这里关闭')
@@ -242,6 +242,101 @@ describe('MCP settings page', () => {
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
     expect(await screen.findByText('无法更改 MCP 服务器设置')).toBeInTheDocument()
     expect(toggle).not.toBeChecked()
+  })
+
+  it('keeps Trash permission off by default, confirms before enabling, shows persistent notice, and turns off cleanly', async () => {
+    const { client } = renderMcp()
+    const mcpToggle = await screen.findByRole('switch', { name: '开启 MCP 服务器' })
+    const trashToggle = screen.getByRole('switch', { name: '允许外部 Agent 将邮件移入废纸篓' })
+    expect(trashToggle).not.toBeChecked()
+    expect(trashToggle).toHaveAttribute('aria-disabled', 'true')
+
+    await userEvent.click(mcpToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(trashToggle).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+
+    await userEvent.click(trashToggle)
+    const confirm = await screen.findByRole('alertdialog')
+    expect(confirm).toHaveTextContent('移入对应废纸篓')
+    expect(confirm).toHaveTextContent('不会开放清空废纸篓、永久删除')
+    expect(client.setMcpAllowTrash).not.toHaveBeenCalled()
+    await userEvent.click(within(confirm).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(client.setMcpAllowTrash).not.toHaveBeenCalled()
+    expect(trashToggle).not.toBeChecked()
+
+    await userEvent.click(trashToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '允许移入废纸篓' }))
+    await waitFor(() => expect(client.setMcpAllowTrash).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(trashToggle).toBeChecked())
+    expect(await screen.findByRole('note')).toHaveTextContent('当前已允许已连接的外部程序将邮件移入废纸篓')
+
+    await userEvent.click(trashToggle)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.setMcpAllowTrash).toHaveBeenLastCalledWith(false))
+    await waitFor(() => expect(trashToggle).not.toBeChecked())
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+
+    // Turning the MCP server off clears allowTrash so re-enabling requires confirming again.
+    await userEvent.click(trashToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '允许移入废纸篓' }))
+    await waitFor(() => expect(trashToggle).toBeChecked())
+    await userEvent.click(mcpToggle)
+    await waitFor(() => expect(client.setMcpEnabled).toHaveBeenLastCalledWith(false))
+    await waitFor(() => expect(trashToggle).not.toBeChecked())
+    expect(trashToggle).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    await userEvent.click(mcpToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(mcpToggle).toBeChecked())
+    expect(trashToggle).not.toBeChecked()
+  })
+
+  it('allows turning off a lingering Trash permission even when the MCP server is off', async () => {
+    const client = testClient()
+    const base = await client.getSettings()
+    let allowTrash = true
+    let revision = base.revision
+    client.getSettings.mockImplementation(async () => ({
+      ...base,
+      revision,
+      settings: { ...base.settings, mcp: { enabled: false, allowTrash } },
+    }))
+    client.setMcpAllowTrash.mockImplementation(async (next) => {
+      allowTrash = next
+      revision += 1
+      return { state: 'off' }
+    })
+    renderMcp(client)
+    const mcpToggle = await screen.findByRole('switch', { name: '开启 MCP 服务器' })
+    const trashToggle = screen.getByRole('switch', { name: '允许外部 Agent 将邮件移入废纸篓' })
+    expect(mcpToggle).not.toBeChecked()
+    expect(trashToggle).toBeChecked()
+    expect(trashToggle).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('note')).toBeInTheDocument()
+
+    await userEvent.click(trashToggle)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.setMcpAllowTrash).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(trashToggle).not.toBeChecked())
+    expect(trashToggle).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  it('shows a failed Trash permission change and keeps the switch off', async () => {
+    const client = testClient()
+    client.setMcpAllowTrash.mockRejectedValue(new Error('denied'))
+    renderMcp(client)
+    await userEvent.click(await screen.findByRole('switch', { name: '开启 MCP 服务器' }))
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    const trashToggle = screen.getByRole('switch', { name: '允许外部 Agent 将邮件移入废纸篓' })
+    await waitFor(() => expect(trashToggle).not.toHaveAttribute('aria-disabled', 'true'))
+
+    await userEvent.click(trashToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '允许移入废纸篓' }))
+    expect(await screen.findByText('无法更改 MCP 废纸篓权限')).toBeInTheDocument()
+    expect(trashToggle).not.toBeChecked()
   })
 
   it('renders off, running with the client name, and every failure reason', async () => {
