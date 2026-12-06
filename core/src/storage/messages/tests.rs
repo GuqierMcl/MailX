@@ -2827,3 +2827,34 @@ fn selection_stops_at_five_hundred_and_says_so() {
     assert!(!exact.truncated);
     assert_eq!(exact.items.len(), 501);
 }
+
+// The coverage count drives from `search_docs`, so its partial index is what
+// keeps a large mailbox from scanning header-only index rows. If this plan ever
+// changes, the index in migration 55 has stopped earning its write cost.
+#[test]
+fn coverage_count_reads_the_body_partial_index() {
+    let mut f = setup();
+    let records: Vec<MessageRecord> = (1..=20).map(record).collect();
+    put(&mut f, &records);
+    f.db.execute("UPDATE search_docs SET has_body = 1", [])
+        .unwrap();
+    let query = EmailListQuery {
+        folder_role: Some(FolderRole::Inbox),
+        ..Default::default()
+    };
+    // EXPLAIN never reads the values; the placeholder count must still match.
+    let planned = indexed_bodies_sql(&ScopeFilter::new(&query).unwrap()).replace('?', "NULL");
+    let mut stmt =
+        f.db.prepare(&format!("EXPLAIN QUERY PLAN {planned}"))
+            .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("search_docs_with_body")),
+        "coverage count no longer uses the partial index: {plan:?}"
+    );
+}

@@ -2,9 +2,11 @@
 name = "mailx-core"
 description = "Host-independent mail engine for MailX"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage.workspace = true
 repository.workspace = true
 publish.workspace = true
 

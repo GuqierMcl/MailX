@@ -155,7 +155,7 @@ impl McpManager {
         match plan(wanted, core.is_some(), slot.handle.is_some()) {
             Action::Keep => {
                 if let Some(handle) = slot.handle.as_ref() {
-                    handle.set_allow_trash(allow_trash);
+                    handle.set_allow_trash(allow_trash).await;
                 }
             }
             Action::Stop => self.stop_slot(app, &mut slot, true).await,
@@ -258,7 +258,7 @@ impl McpManager {
     pub(crate) async fn set_allow_trash_live(&self, allow_trash: bool) {
         let slot = self.0.slot.lock().await;
         if let Some(handle) = slot.handle.as_ref() {
-            handle.set_allow_trash(allow_trash);
+            handle.set_allow_trash(allow_trash).await;
         }
     }
 

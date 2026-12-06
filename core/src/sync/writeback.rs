@@ -32,10 +32,12 @@ enum WritePlan {
 /// Changes taken from the queue per round, matching the maximum UI batch
 /// selection size while still bounding how long one connection is held.
 const BATCH: usize = 500;
-/// Maximum UIDs per `UID STORE` / `UID FETCH` command, keeping command lines
-/// comfortably under RFC 2683's ~1000-octet recommendation even for
-/// non-contiguous 8–10 digit UIDs.
-const STORE_CHUNK: usize = 100;
+/// Maximum UIDs per `UID STORE` / `UID FETCH` command, and the share of RFC
+/// 2683's ~1000-octet command-line budget the UID set may use. A non-contiguous
+/// set of 10-digit UIDs spends 11 octets each, so for large mailboxes the byte
+/// budget binds long before the count does.
+const STORE_CHUNK_UIDS: usize = 100;
+const STORE_CHUNK_BYTES: usize = 800;
 /// How many individual star rejections are needed on a folder without
 /// `PERMANENTFLAGS` before deciding the folder cannot keep `\Flagged`.
 const STAR_PROBE_LIMIT: usize = 2;
@@ -114,6 +116,33 @@ pub(crate) trait Queue: Send + Sync {
     fn flaggable(&self, folder_id: &str) -> Result<(), AppError>;
 }
 
+/// Splits one `(flag, wanted)` group into `UID STORE` chunks whose UID set stays
+/// inside the command-line budget. The IMAP encoder compresses contiguous runs,
+/// so counting every UID in full is an upper bound on the bytes sent.
+fn store_chunks(changes: &[PendingChange]) -> Vec<&[PendingChange]> {
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut bytes = 0usize;
+    for (index, change) in changes.iter().enumerate() {
+        let digits = change.uid.to_string().len();
+        // A comma only appears between UIDs, so the first one in a chunk is free.
+        let separator = usize::from(index > start);
+        if index > start
+            && (index - start >= STORE_CHUNK_UIDS || bytes + digits + separator > STORE_CHUNK_BYTES)
+        {
+            chunks.push(&changes[start..index]);
+            start = index;
+            bytes = digits;
+        } else {
+            bytes += digits + separator;
+        }
+    }
+    if start < changes.len() {
+        chunks.push(&changes[start..]);
+    }
+    chunks
+}
+
 /// Sends `changes` over `session`, one folder at a time, batching same-flag
 /// operations into a single `UID STORE` per `(flag, wanted)` group.
 pub(crate) async fn push_changes(
@@ -187,7 +216,7 @@ pub(crate) async fn push_changes(
             }
             let mut group_done: Vec<PendingChange> = Vec::new();
             let mut group_unconfirmed: Vec<PendingChange> = Vec::new();
-            for chunk in group.chunks(STORE_CHUNK) {
+            for chunk in store_chunks(&group) {
                 if flag == Flag::Flagged && folder_unflaggable {
                     break;
                 }
@@ -536,6 +565,9 @@ pub(crate) async fn run_round(service: &Arc<Mutex<AccountService>>, account_id: 
     };
     let Some(plan) = plan else {
         report.next_deletion_in = next_deletion_in(service, account_id).await;
+        // Nothing was sent, so a backlog is not being drained: leaving
+        // `has_more` set would make the worker spin without a wait.
+        report.has_more = false;
         return RoundEnd::Done(report);
     };
     let plan = match plan {
@@ -631,6 +663,50 @@ mod tests {
     use super::*;
     use crate::imap::{ImapError, test_writable_session, test_writable_session_with};
     use std::sync::Mutex;
+
+    /// Worst case the IMAP encoder could send: every UID in full, comma joined.
+    fn set_bytes(chunk: &[PendingChange]) -> usize {
+        chunk
+            .iter()
+            .map(|change| change.uid.to_string().len())
+            .sum::<usize>()
+            + chunk.len().saturating_sub(1)
+    }
+
+    #[test]
+    fn store_chunks_keep_long_uid_sets_inside_the_command_line_budget() {
+        // Ten-digit, non-contiguous UIDs: the byte budget, not the count, binds.
+        let changes: Vec<PendingChange> = (1_000_000_000u32..1_000_000_250)
+            .map(|uid| change(uid, Flag::Seen, true))
+            .collect();
+        let chunks = store_chunks(&changes);
+        assert_eq!(
+            chunks.iter().map(|chunk| chunk.len()).sum::<usize>(),
+            changes.len()
+        );
+        assert!(chunks.len() > 2, "the byte budget should split this group");
+        for chunk in &chunks {
+            assert!(chunk.len() <= STORE_CHUNK_UIDS);
+            assert!(
+                set_bytes(chunk) <= STORE_CHUNK_BYTES,
+                "{} bytes in one UID set",
+                set_bytes(chunk)
+            );
+        }
+    }
+
+    #[test]
+    fn store_chunks_keep_short_uids_count_grouped_and_never_split_a_single_change() {
+        let changes: Vec<PendingChange> =
+            (1..=250).map(|uid| change(uid, Flag::Seen, true)).collect();
+        let chunks = store_chunks(&changes);
+        assert_eq!(
+            chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
+            vec![STORE_CHUNK_UIDS, STORE_CHUNK_UIDS, 50]
+        );
+        assert!(store_chunks(&changes[..1])[0].len() == 1);
+        assert!(store_chunks(&[]).is_empty());
+    }
 
     #[derive(Default)]
     struct Recorder {

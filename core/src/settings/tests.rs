@@ -2276,6 +2276,13 @@ fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
     let turned_off = stale_store.set_mcp_allow_trash(false).unwrap();
     assert!(!turned_off.settings.mcp.enabled);
     assert!(!turned_off.settings.mcp.allow_trash);
+
+    // A leftover allowTrash never becomes live: enabling MCP starts clean, so
+    // the Trash permission can only come back through its own confirmation.
+    let stale_again = SettingsStore::open(stale_dir.path()).unwrap();
+    let enabled_clean = stale_again.set_mcp_enabled(true).unwrap();
+    assert!(enabled_clean.settings.mcp.enabled);
+    assert!(!enabled_clean.settings.mcp.allow_trash);
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

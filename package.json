@@ -1,9 +1,11 @@
 {
   "name": "mailx",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "MailX workspace entrypoint",
   "license": "Apache-2.0",
+  "author": "GuqierMcl",
+  "homepage": "https://mailxapp.com",
   "repository": "https://github.com/GuqierMcl/MailX.git",
   "packageManager": "bun@1.3.12",
   "workspaces": [

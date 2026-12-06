@@ -111,7 +111,7 @@ export function McpPane({ client }: { client: MailxClient }) {
           onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
       </SettingsRow>
       {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
-        {t('mcpAllowTrashEnabledNotice')}
+        {t(enabled ? 'mcpAllowTrashEnabledNotice' : 'mcpAllowTrashIdleNotice')}
       </p>}
       <SettingsRow label={t('mcpStatus')}>
         <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">{mcpStatusText(status, enabled)}</span>

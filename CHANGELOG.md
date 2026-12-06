@@ -13,6 +13,28 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-06
+
+### 🚀 Feature
+
+- Redesign first-run onboarding as a three-act Welcome Island with inline mailbox setup, interactive AI capability previews, streamlined AI provider connection, and a replay option under Settings → About. / 将首次启动引导升级为三幕式「欢迎岛」，支持内联添加首个邮箱、预览并快速接入 AI 服务商，并可在「设置 → 关于」中重温引导。 ([#372](https://github.com/GuqierMcl/MailX/pull/372))
+- Schedule messages to send later from the composer with presets or a custom date and time, and preview, reschedule, send immediately, edit or cancel scheduled mail from the Outbox (and via AI tools). / 写信窗口支持「定时发送」（提供快捷预设与自定义日期时间），发件箱可查看已排期邮件并支持预览、重新编辑、取消定时或立即发送（同时支持通过 AI 工具定时发信）。 ([#367](https://github.com/GuqierMcl/MailX/pull/367))
+- Snooze inbox messages until later with quick presets or a custom time (via the reading toolbar, hover actions, right-click menu, swipe gestures, shortcut `B`, or AI tools), browse them in the Snoozed view, and get notified when they resurface at the top of your inbox. / 收件箱邮件支持「延后提醒」（可通过阅读工具栏、悬停操作、右键菜单、横滑手势、快捷键 `B` 或 AI 工具设置快捷预设与自定义时间），提供独立的「已延后」视图，到期自动回到收件箱顶部并发送提醒通知。 ([#369](https://github.com/GuqierMcl/MailX/pull/369))
+- Right-click any folder, unified view, or mailbox in the sidebar to Mark all as read, and optionally turn on "Mark as read when archiving or deleting" under Settings → Mail → Enhancements. / 侧边栏文件夹、聚合视图与邮箱右键菜单新增「全部标为已读」，并在「设置 → 邮件 → 增强」中新增可选的「归档或删除时自动标为已读」开关。 ([#370](https://github.com/GuqierMcl/MailX/pull/370))
+- Start and toggle multi-select directly by clicking sender avatars in the message list, automatically exiting selection mode when the last item is unchecked. / 支持在邮件列表中直接点击发件人头像开启或切换多选，取消最后一个选中项后自动退出多选模式。 ([#368](https://github.com/GuqierMcl/MailX/pull/368))
+- Add an opt-in "Allow external agents to move mail to Trash" switch under Settings → MCP (exposing `mailx_mail_trash` without allowing permanent deletion or emptying Trash), pushing tool-list updates to connected MCP clients immediately. / 在「设置 → MCP」中新增默认关闭的「允许外部 Agent 将邮件移入废纸篓」开关（开放 `mailx_mail_trash` 工具，仍禁止清空废纸篓与永久删除），切换开关时向已连接的 MCP 客户端实时推送工具列表变更。 ([#366](https://github.com/GuqierMcl/MailX/pull/366), [#373](https://github.com/GuqierMcl/MailX/pull/373))
+- Add a "Show offline marker" switch under Settings → Local storage to hide the green offline-ready check in message lists while keeping local copies and offline reading intact. / 在「设置 → 本机存储」中新增「显示离线标记」开关，可隐藏邮件列表中的绿色离线圆勾而不影响本机副本与离线阅读。 ([#364](https://github.com/GuqierMcl/MailX/pull/364))
+
+### ✨ Optimization
+
+- Collapse lower-priority actions in narrow reading and multi-select toolbars into a `···` overflow menu instead of crowding or clipping buttons. / 阅读区与多选工具栏在较窄宽度下自动将次要操作收纳进 `···` 更多菜单，避免按钮拥挤或裁切。 ([#369](https://github.com/GuqierMcl/MailX/pull/369))
+- Speed up unified-inbox queries across accounts with many folders and bound IMAP flag write-back command lengths on large batches. / 优化多文件夹账号在统一视图下的列表查询性能，并限制大批量标记写回时的单条 IMAP 命令长度。 ([#376](https://github.com/GuqierMcl/MailX/pull/376))
+- Add Simplified Chinese language support and publisher website links to the Windows installer. / 为 Windows 安装与卸载向导新增简体中文界面，并在系统已安装应用列表中补充官网链接。 ([#374](https://github.com/GuqierMcl/MailX/pull/374))
+
+### 🩹 Fixed
+
+- Ensure exported `.eml`, `.mbox` and `.ics` files always keep their file extension when the message subject or chosen filename does not include one. / 修复导出 `.eml`、`.mbox` 与 `.ics` 文件时若邮件主题或自定义文件名未带后缀会导致保存文件缺失扩展名的问题。 ([#377](https://github.com/GuqierMcl/MailX/pull/377))
+
 ## [0.7.0] - 2026-12-05
 
 ### 🚀 Feature
@@ -466,7 +488,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/GuqierMcl/MailX/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/GuqierMcl/MailX/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/GuqierMcl/MailX/compare/v0.5.5...v0.6.0

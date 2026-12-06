@@ -121,6 +121,18 @@ pub fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
     }
 }
 
+/// Appends `.{extension}` unless the name already ends with it. A subject is
+/// not a file name, so `报告.pdf` becomes `报告.pdf.eml`: the file holds a
+/// message and should open as one.
+pub fn ensure_extension(name: String, extension: &str) -> String {
+    let suffix = format!(".{extension}");
+    if name.to_ascii_lowercase().ends_with(&suffix) {
+        name
+    } else {
+        format!("{name}{suffix}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +235,26 @@ mod tests {
             "attachment"
         );
         assert_eq!(safe_file_name(None, ""), "attachment");
+    }
+
+    #[test]
+    fn an_exported_name_keeps_exactly_one_extension() {
+        for (subject, expected) in [
+            ("测试邮件", "测试邮件.eml"),
+            ("报告.pdf", "报告.pdf.eml"),
+            ("Already.EML", "Already.EML"),
+            ("Photo.EmL", "Photo.EmL"),
+            ("", "attachment.eml"),
+            ("...", "attachment.eml"),
+            ("dir/", "attachment.eml"),
+            ("../../etc/passwd", "passwd.eml"),
+        ] {
+            let named = ensure_extension(safe_file_name(Some(subject), "message/rfc822"), "eml");
+            assert_eq!(named, expected, "{subject:?}");
+        }
+        let long = ensure_extension(name(&"报".repeat(500)), "eml");
+        assert!(long.ends_with(".eml"), "{}", long.len());
+        assert!(long.len() <= MAX_NAME_BYTES + ".eml".len());
     }
 
     #[test]
