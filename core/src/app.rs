@@ -127,6 +127,7 @@ pub struct MailxCore {
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
+    mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -237,11 +238,15 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
-        let initial_window = SettingsStore::open(path)
+        let initial_mail = SettingsStore::open(path)
             .ok()
             .and_then(|store| store.get().ok())
-            .map_or(SyncWindow::Days30, |snap| snap.settings.mail.sync_window);
-        sync.set_global_sync_window(initial_window);
+            .map(|snap| snap.settings.mail)
+            .unwrap_or_default();
+        sync.set_global_sync_window(initial_mail.sync_window);
+        let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_mail.mark_read_on_archive_or_delete,
+        ));
         sync.watch_for_sleep();
         for account in &accounts {
             sync.restart(&account.id);
@@ -305,6 +310,7 @@ impl MailxCore {
             oauth_sessions: Arc::default(),
             translation,
             notification_codes: Arc::default(),
+            mark_read_on_archive_or_delete,
         })
     }
 
@@ -764,10 +770,12 @@ impl MailxCore {
         confirmed_permanent: bool,
         partial: bool,
     ) -> Result<EmailDeletion, AppError> {
-        let scheduled = self.accounts()?.schedule_deletion_with(
+        let mark_read_on_trash = self.mark_read_on_archive_or_delete();
+        let scheduled = self.accounts()?.schedule_deletion_with_mark_read(
             email_ids,
             confirmed_permanent,
             partial,
+            mark_read_on_trash,
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
@@ -1602,6 +1610,18 @@ impl MailxCore {
         }
         self.events.emit(&CoreEvent::Backfill(tasks.clone()));
         Ok(tasks)
+    }
+
+    /// Updates whether user-initiated local archive and non-permanent delete
+    /// automatically mark unread messages as read.
+    pub fn set_mark_read_on_archive_or_delete(&self, enabled: bool) {
+        self.mark_read_on_archive_or_delete
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn mark_read_on_archive_or_delete(&self) -> bool {
+        self.mark_read_on_archive_or_delete
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

@@ -81,6 +81,8 @@ pub(crate) struct ArchiveChange {
     pub touched_keys: BTreeSet<ArchiveKey>,
     pub entries: Vec<ArchiveEntry>,
     pub effects: ArchiveEffects,
+    /// Accounts whose flag write-back worker should wake (e.g. `mark_read_on_archive`).
+    pub wake_accounts: BTreeSet<String>,
 }
 
 fn stored(tx: &Transaction<'_>, key: &ArchiveKey) -> Result<Option<String>, AppError> {
@@ -217,11 +219,24 @@ impl Storage {
     /// Without `partial` an id that is not a visible inbox message fails the
     /// whole batch with `notFound`. With it such ids are skipped and listed in
     /// input order; only when every id is skipped is the batch `notFound`.
+    #[cfg(test)]
     pub(crate) fn change_archive(
         &mut self,
         message_ids: &[String],
         archive: bool,
         partial: bool,
+    ) -> Result<ArchiveChange, AppError> {
+        self.change_archive_with(message_ids, archive, partial, false)
+    }
+
+    /// Like [`Self::change_archive`]; when `archive && mark_read`, also marks
+    /// matching visible unread inbox copies as read in the same transaction.
+    pub(crate) fn change_archive_with(
+        &mut self,
+        message_ids: &[String],
+        archive: bool,
+        partial: bool,
+        mark_read: bool,
     ) -> Result<ArchiveChange, AppError> {
         let mut seen: HashSet<&str> = HashSet::with_capacity(message_ids.len());
         let mut ids: Vec<&str> = Vec::with_capacity(message_ids.len());
@@ -233,6 +248,11 @@ impl Storage {
         if ids.is_empty() || ids.len() > MAX_ARCHIVE_BATCH {
             return Err(AppError::new(ErrorCode::Validation));
         }
+        let backends = if archive && mark_read {
+            Some(self.account_backend_map()?)
+        } else {
+            None
+        };
         let tx = self.db.transaction()?;
         let mut keys = BTreeSet::new();
         let mut skipped_ids = Vec::new();
@@ -256,12 +276,14 @@ impl Storage {
         // The application also invalidates receipts on every later operation
         // touching a key, including no-ops and archive/unarchive round trips.
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut change = ArchiveChange {
             processed_count: (ids.len() - skipped_ids.len()) as u32,
             skipped_ids,
             touched_keys: keys,
             entries: Vec::new(),
             effects: ArchiveEffects::default(),
+            wake_accounts: BTreeSet::new(),
         };
         for key in &change.touched_keys {
             let before = stored(&tx, key)?;
@@ -270,6 +292,40 @@ impl Storage {
             }
             let after = archive.then(|| now.clone());
             collect_effects(&tx, key, &mut change.effects)?;
+            if let Some(backends) = &backends {
+                let copy_ids: Vec<String> = if let Some(header) = key.key.strip_prefix("m:") {
+                    if header.is_empty() {
+                        Vec::new()
+                    } else {
+                        let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_HEADER_IDS)?;
+                        stmt.query_map(
+                            params![key.account_id, key.source_id, header, 500u32],
+                            |r| r.get::<_, String>(0),
+                        )?
+                        .collect::<Result<Vec<_>, _>>()?
+                    }
+                } else if let Some(id) = key.key.strip_prefix("i:") {
+                    let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_ID_IDS)?;
+                    stmt.query_map(params![key.account_id, key.source_id, id, 500u32], |r| {
+                        r.get::<_, String>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    Vec::new()
+                };
+                for copy_id in copy_ids {
+                    if let Some((account_id, super::flag_changes::LocalChange::Queued)) =
+                        super::flag_changes::mark_unread_message_in_tx(
+                            &tx,
+                            backends,
+                            &copy_id,
+                            &flag_stamp,
+                        )?
+                    {
+                        change.wake_accounts.insert(account_id);
+                    }
+                }
+            }
             write_state(&tx, key, after.as_deref())?;
             let removed_snooze = if archive {
                 let existing = super::snoozes::stored(&tx, key)?;

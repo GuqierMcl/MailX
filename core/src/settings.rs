@@ -1078,6 +1078,8 @@ pub struct MailSettings {
     pub swipe_right: SwipeAction,
     /// Automatically mark unread messages as read when opened in the reader.
     pub auto_mark_as_read: bool,
+    /// Automatically mark unread messages as read when archived locally or moved to Trash.
+    pub mark_read_on_archive_or_delete: bool,
 }
 
 impl Default for MailSettings {
@@ -1090,6 +1092,7 @@ impl Default for MailSettings {
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
+            mark_read_on_archive_or_delete: false,
         }
     }
 }
@@ -1861,6 +1864,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
+                    "markReadOnArchiveOrDelete",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

@@ -181,6 +181,8 @@ fn main() {
         FlagBatchItemOutcome,
         FlagBatchItem,
         FlagBatchOutcome,
+        MarkReadScope,
+        MarkScopeReadOutcome,
         NewMailMessage,
         NewMail,
         EmailPreviewItem,

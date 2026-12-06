@@ -977,7 +977,11 @@ swipeRight: SwipeAction,
 /**
  * Automatically mark unread messages as read when opened in the reader.
  */
-autoMarkAsRead: boolean, };
+autoMarkAsRead: boolean,
+/**
+ * Automatically mark unread messages as read when archived locally or moved to Trash.
+ */
+markReadOnArchiveOrDelete: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 
@@ -1108,6 +1112,10 @@ export type FlagBatchItem = { emailId: string, outcome: FlagBatchItemOutcome,
 code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
+
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, };
+
+export type MarkScopeReadOutcome = { changedCount: number, };
 
 export type NewMailMessage = { emailId: string, from: MailAddress, subject: string,
 /**

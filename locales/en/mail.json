@@ -231,7 +231,6 @@
   "localFolderFailed": "That didn't work",
   "localFolderCreate": "New folder",
   "localFolderCreateTitle": "New local folder",
-  "localFolderMenu": "Local folder menu",
   "localFolderMenuImport": "Import .eml / mbox…",
   "localFolderMenuRename": "Rename…",
   "localFolderMenuDelete": "Delete folder…",
@@ -640,5 +639,21 @@
     "color": "Identification color",
     "colorUpdateFailed": "Could not update identification color",
     "settings": "Account settings…"
-  }
+  },
+  "folderMenu": {
+    "label": "{{label}} folder menu",
+    "open": "Open",
+    "markAllRead": "Mark all as read"
+  },
+  "markedScopeRead_one": "Marked {{count}} message as read",
+  "markedScopeRead_other": "Marked {{count}} messages as read",
+  "markedScopeReadNone": "No unread messages",
+  "markScopeReadFailed": "Could not mark all as read",
+  "markScopeReadConfirmTitle": "Mark all in “{{label}}” as read?",
+  "markScopeReadConfirmDescription_one": "This will mark {{count}} unread message in “{{label}}” (including subfolders) as read.",
+  "markScopeReadConfirmDescription_other": "This will mark {{count}} unread messages in “{{label}}” (including subfolders) as read.",
+  "markScopeReadConfirmDescriptionUnknown": "This will mark all synced unread messages in “{{label}}” (including subfolders) as read.",
+  "markScopeReadConfirmScopeDescription_one": "This will mark {{count}} unread message in “{{label}}” as read.",
+  "markScopeReadConfirmScopeDescription_other": "This will mark {{count}} unread messages in “{{label}}” as read.",
+  "markScopeReadConfirmScopeDescriptionUnknown": "This will mark all synced unread messages in “{{label}}” as read."
 }

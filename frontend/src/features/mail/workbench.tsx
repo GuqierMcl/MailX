@@ -52,6 +52,8 @@ import { folderLabel, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, t
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, type OpenedEmail } from './use-email-body'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
+import { MarkScopeReadDialog } from './mark-scope-read-dialog'
+import { useMarkScopeRead } from './use-mark-scope-read'
 import { useEmailPreviews } from './use-email-previews'
 import { loadMailTree } from './mail-tree'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
@@ -756,6 +758,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }), [canMoveItems, folders, isEws, moveEmail, saveLocal, canSaveToLocal, exportLocal])
   const archiveEmail = useArchiveEmail(client, letGo)
   const snoozeAction = useSnoozeEmail(client)
+  const markScopeRead = useMarkScopeRead(client)
   const [snoozeDialog, setSnoozeDialog] = useState<{
     emailIds: string[]
     currentUntil: string | null
@@ -1416,6 +1419,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onChangeAccountColor: changeAccountColor,
     client,
     onFoldersChanged: refreshAccounts,
+    onMarkScopeRead: markScopeRead.requestMarkScopeRead,
   }
 
   return (
@@ -1893,6 +1897,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         open={removeLocalChoice !== null}
         onOpenChange={(open) => { if (!open) setRemoveLocalChoice(null) }}
         onConfirm={confirmRemoveLocal}
+      />
+      <MarkScopeReadDialog
+        pending={markScopeRead.pending}
+        busy={markScopeRead.busy}
+        onCancel={markScopeRead.cancel}
+        onConfirm={markScopeRead.confirm}
       />
       </AssistantChatProvider>
     </>

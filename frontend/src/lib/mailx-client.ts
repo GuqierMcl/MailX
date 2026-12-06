@@ -51,6 +51,8 @@ import type {
   EmailMove,
   MessagesMoved,
   MailStateChanged,
+  MarkReadScope,
+  MarkScopeReadOutcome,
   ArchiveOutcome,
   SnoozeOutcome,
   SnoozeDue,
@@ -296,6 +298,8 @@ export interface MailxClient {
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */
   setFlags(emailIds: string[], flag: 'read' | 'starred', wanted: boolean): Promise<FlagBatchOutcome>
+  /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
+  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
@@ -868,6 +872,7 @@ export function createDesktopClient(): MailxClient {
     archiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
     unarchiveEmails: (emailIds, partial = false) => call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
+    markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),

@@ -35,6 +35,7 @@ import { buildFolderTree, countedUnread, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
+import { FolderContextMenu } from './folder-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 
 /** A small number on an icon; past 99 it stops growing. */
@@ -111,10 +112,11 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, onMarkScopeRead }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
+  const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
   const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
@@ -129,11 +131,36 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
       <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
       <div className="mt-3 flex flex-col items-center gap-1">
         <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
-        <RailItem
-          icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
-          active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
-          mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
-        />
+        {onMarkScopeRead ? (
+          <FolderContextMenu
+            label={t('mail:inbox')}
+            onOpen={choose({ kind: 'unified', role: 'inbox' })}
+            markAllRead={{
+              enabled: !unifiedCountsKnown || unifiedUnread > 0,
+              onTrigger: () => onMarkScopeRead({
+                scope: { kind: 'unifiedRole', role: 'inbox' },
+                label: t('mail:inbox'),
+                unreadCount: unifiedUnread,
+                countsKnown: unifiedCountsKnown,
+                alwaysConfirm: true,
+              }),
+            }}
+          >
+            <div className="flex items-center justify-center">
+              <RailItem
+                icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
+                active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
+                mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
+              />
+            </div>
+          </FolderContextMenu>
+        ) : (
+          <RailItem
+            icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
+            active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
+            mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
+          />
+        )}
         <RailItem icon={StarIcon} label={t('mail:starredView')} active={mailbox.kind === 'starred'} onClick={choose({ kind: 'starred' })} />
         {showSnoozed && (
           <RailItem
@@ -178,8 +205,14 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
       {/* Accounts scroll on their own, so compose and the footer stay put. */}
       <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
         {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
-          const tree = buildFolderTree(folders.filter((folder) => folder.accountId === account.id))
+          const own = folders.filter((folder) => folder.accountId === account.id)
+          const tree = buildFolderTree(own)
           const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
+          const countsKnown = tree.every((node) => node.countsKnown)
+          const accountArchivedUnread = own
+            .filter((folder) => folder.selectable && folder.role === 'inbox')
+            .reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+          const accountTotalUnread = unread + accountArchivedUnread
           const failure = Boolean(visibleSyncFailure(syncStates[account.id]))
           const active = (mailbox.kind === 'folder' && mailbox.folder.accountId === account.id) || ((mailbox.kind === 'archived' || mailbox.kind === 'snoozed') && mailbox.accountId === account.id)
           const name = failure ? `${account.displayName} · ${t('mail:mailSyncFailed')}` : withUnread(account.displayName, unread)
@@ -192,6 +225,16 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
               onCompose={onCompose}
               onOpenAccounts={onOpenAccounts}
               onChangeAccountColor={onChangeAccountColor}
+              markAllRead={onMarkScopeRead ? {
+                enabled: own.length > 0 && (!countsKnown || accountTotalUnread > 0),
+                onTrigger: () => onMarkScopeRead({
+                  scope: { kind: 'account', accountId: account.id },
+                  label: account.displayName,
+                  unreadCount: accountTotalUnread,
+                  countsKnown,
+                  alwaysConfirm: true,
+                }),
+              } : undefined}
             >
               <div className="relative flex w-full items-center justify-center">
                 <AccountBar color={account.color} className="pointer-events-none absolute top-1/2 left-0 h-[14px] w-[3px] -translate-y-1/2 rounded-l-none rounded-r-full" />

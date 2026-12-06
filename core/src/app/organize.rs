@@ -189,6 +189,27 @@ impl MailxCore {
         Ok(FlagBatchOutcome { results })
     }
 
+    /// Marks every cached visible unread message matching `scope` as read in a
+    /// single transaction, waking write-back workers and emitting one state change.
+    pub fn mark_scope_read(
+        &self,
+        scope: crate::mail::MarkReadScope,
+    ) -> Result<crate::mail::MarkScopeReadOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let (changed_count, affected, wake) = service.mark_scope_read(&scope)?;
+        drop(service);
+        for account in wake {
+            self.sync.changes_waiting(&account);
+        }
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::Flags,
+            None,
+        );
+        Ok(crate::mail::MarkScopeReadOutcome { changed_count })
+    }
+
     /// Change all archive targets atomically. The receipt counts visible
     /// messages changed, including copies sharing the same archive key.
     pub fn change_email_archive(
@@ -221,7 +242,9 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let changed = service.change_archive(email_ids, archive, partial)?;
+        let mark_read =
+            archive && source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
+        let changed = service.change_archive_with(email_ids, archive, partial, mark_read)?;
         // A later explicit operation, even a no-op, supersedes old undo intent.
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
@@ -239,6 +262,9 @@ impl MailxCore {
         drop(snooze_registry);
         drop(registry);
         drop(service);
+        for account in changed.wake_accounts {
+            self.sync.changes_waiting(&account);
+        }
         self.snooze.wake();
         self.emit_mail_state(
             changed.effects,

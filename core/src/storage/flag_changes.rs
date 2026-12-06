@@ -2,12 +2,14 @@
 //! server later. The local copy is authoritative for as long as a change is
 //! waiting, so a sync round that still sees the old server value never makes a
 //! toggle snap back.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::Value};
 
 use super::Storage;
 use super::archives::ArchiveEffects;
+use super::messages::{archived_sql, snoozed_sql};
+use crate::mail::{FolderRole, MarkReadScope};
 use crate::{AppError, ErrorCode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,6 +160,58 @@ fn apply_flag_in_tx(
     } else {
         LocalChange::Queued
     })
+}
+
+/// Marks a single visible unread message read inside an existing transaction,
+/// updating its effective folder's unread count and queueing server writeback
+/// when supported. Returns the account id to wake when queued.
+pub(super) fn mark_unread_message_in_tx(
+    tx: &Transaction<'_>,
+    backends: &HashMap<String, super::AccountBackend>,
+    message_id: &str,
+    timestamp: &str,
+) -> Result<Option<(String, LocalChange)>, AppError> {
+    let Some((
+        account_id,
+        cur_read,
+        _cur_flagged,
+        folder_can_flag,
+        folder_origin,
+        sync_link_state,
+        effective_folder_id,
+    )) = lookup_flag_target(tx, message_id)?
+    else {
+        return Ok(None);
+    };
+    if cur_read {
+        return Ok(None);
+    }
+    let folder_origin = crate::mail::FolderOrigin::from_db_str(&folder_origin)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    let sync_link = crate::mail::SyncLinkState::from_db_str(&sync_link_state)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    let capabilities = backends
+        .get(&account_id)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
+        .capabilities;
+    let supports_writeback = folder_origin == crate::mail::FolderOrigin::Remote
+        && sync_link == crate::mail::SyncLinkState::Linked
+        && capabilities.supports_flag_writeback;
+    let owns_count =
+        folder_origin == crate::mail::FolderOrigin::Local || !capabilities.supports_flag_writeback;
+    let change = apply_flag_in_tx(
+        tx,
+        message_id,
+        Flag::Seen,
+        cur_read,
+        true,
+        &effective_folder_id,
+        folder_can_flag,
+        supports_writeback,
+        owns_count,
+        timestamp,
+    )?;
+    Ok(Some((account_id, change)))
 }
 
 const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flagged, f.can_flag, f.origin, m.sync_link_state,
@@ -387,6 +441,223 @@ impl Storage {
             affected,
             wake,
         })
+    }
+
+    /// Marks every cached visible unread message matching `scope` as read in
+    /// one transaction (without the 500-item selection cap), queueing server
+    /// `\Seen` write-back for remote linked messages and updating folder unread
+    /// counts immediately.
+    pub(crate) fn mark_scope_read(
+        &mut self,
+        scope: &MarkReadScope,
+    ) -> Result<(u32, ArchiveEffects, BTreeSet<String>), AppError> {
+        let backends = self.account_backend_map()?;
+        let tx = self.db.transaction()?;
+        let timestamp = now();
+
+        let target_ids: Vec<String> = match scope {
+            MarkReadScope::Folder { folder_id } => {
+                let root: Option<(String, String, String)> = tx
+                    .prepare_cached(
+                        "SELECT f.account_id, f.mailbox_source_id, f.role
+                         FROM folders f
+                         JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                         WHERE f.id = ?1",
+                    )?
+                    .query_row([folder_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .optional()?;
+                let Some((account_id, source_id, root_role)) = root else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                if root_role == "drafts" || root_role == "sent" {
+                    return Err(AppError::new(ErrorCode::Validation));
+                }
+                let child_guard = match root_role.as_str() {
+                    "junk" => "c.role NOT IN ('trash', 'drafts', 'sent')",
+                    "trash" => "c.role NOT IN ('junk', 'drafts', 'sent')",
+                    _ => "c.role NOT IN ('junk', 'trash', 'drafts', 'sent')",
+                };
+                let folder_ids: Vec<String> = {
+                    let sql = format!(
+                        "WITH RECURSIVE subtree(id, role, selectable, depth) AS (
+                            SELECT id, role, selectable, 0
+                            FROM folders
+                            WHERE id = ?1 AND account_id = ?2 AND mailbox_source_id = ?3
+                            UNION ALL
+                            SELECT c.id, c.role, c.selectable, s.depth + 1
+                            FROM folders c
+                            JOIN subtree s ON c.parent_id = s.id
+                            WHERE c.account_id = ?2 AND c.mailbox_source_id = ?3
+                              AND s.depth < 32 AND {child_guard}
+                         )
+                         SELECT DISTINCT s.id FROM subtree s
+                         WHERE s.selectable = 1"
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    stmt.query_map(params![folder_id, account_id, source_id], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                if folder_ids.is_empty() {
+                    Vec::new()
+                } else {
+                    let encoded = super::encode(&folder_ids)?;
+                    let sql = format!(
+                        "SELECT m.id
+                         FROM messages m
+                         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                         JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                           AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
+                           AND f.id IN (SELECT value FROM json_each(?3))
+                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                           AND NOT {}
+                           AND NOT {}",
+                        archived_sql!(),
+                        snoozed_sql!()
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    stmt.query_map(params![account_id, source_id, encoded], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+            }
+            MarkReadScope::Account { account_id } => {
+                let source_id: Option<String> = tx
+                    .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+                    .query_row([account_id], |r| r.get(0))
+                    .optional()?;
+                let Some(source_id) = source_id else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                let sql = format!(
+                    "SELECT m.id
+                     FROM messages m
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                          AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                       AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
+                       AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT {}",
+                    snoozed_sql!()
+                );
+                let mut stmt = tx.prepare(&sql)?;
+                stmt.query_map(params![account_id, source_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            MarkReadScope::Archived { account_id } => {
+                let mut sql = format!(
+                    "SELECT m.id
+                     FROM messages m
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                          AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                       AND f.selectable = 1 AND f.role = 'inbox' AND f.origin = 'remote'
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                       AND {}",
+                    archived_sql!()
+                );
+                let mut values: Vec<Value> = Vec::new();
+                if let Some(aid) = account_id {
+                    let exists: bool = tx
+                        .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
+                        .query_row([aid], |r| r.get(0))?;
+                    if !exists {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    sql.push_str(" AND m.account_id = ?1");
+                    values.push(aid.clone().into());
+                }
+                let mut stmt = tx.prepare(&sql)?;
+                stmt.query_map(params_from_iter(values), |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            MarkReadScope::UnifiedRole { role } => {
+                if !matches!(
+                    role,
+                    FolderRole::Inbox | FolderRole::Archive | FolderRole::Junk | FolderRole::Trash
+                ) {
+                    return Err(AppError::new(ErrorCode::Validation));
+                }
+                let inbox_guard = if *role == FolderRole::Inbox {
+                    format!(" AND NOT {} AND NOT {}", archived_sql!(), snoozed_sql!())
+                } else {
+                    String::new()
+                };
+                let sql = format!(
+                    "SELECT m.id
+                     FROM messages m
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                          AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                       AND f.selectable = 1 AND f.origin = 'remote' AND f.role = ?1
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id){inbox_guard}"
+                );
+                let mut stmt = tx.prepare(&sql)?;
+                stmt.query_map([role.as_db_str()], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+
+        let mut affected = ArchiveEffects::default();
+        let mut wake = BTreeSet::new();
+        let mut seen_accounts: HashSet<String> = HashSet::new();
+        let mut changed_ids: Vec<String> = Vec::new();
+
+        for id in target_ids {
+            let Some((account_id, change)) =
+                mark_unread_message_in_tx(&tx, &backends, &id, &timestamp)?
+            else {
+                continue;
+            };
+            if change == LocalChange::Queued {
+                wake.insert(account_id.clone());
+            }
+            if change != LocalChange::Unchanged {
+                if seen_accounts.insert(account_id.clone()) {
+                    affected.account_ids.push(account_id);
+                }
+                if affected.email_ids.len() < 500 {
+                    affected.email_ids.push(id.clone());
+                }
+                affected.changed_count = affected.changed_count.saturating_add(1);
+                changed_ids.push(id);
+            }
+        }
+
+        if !changed_ids.is_empty() {
+            let has_pending_snooze: bool = tx
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM message_snoozes WHERE snoozed_until IS NULL AND awakened_at IS NOT NULL AND reminder_dismissed = 0)",
+                )?
+                .query_row([], |r| r.get(0))?;
+            if has_pending_snooze {
+                let encoded = super::encode(&changed_ids)?;
+                tx.prepare_cached(
+                    "UPDATE message_snoozes
+                     SET reminder_dismissed = 1
+                     WHERE snoozed_until IS NULL AND awakened_at IS NOT NULL AND reminder_dismissed = 0
+                       AND (account_id, mailbox_source_id, archive_key) IN (
+                         SELECT m.account_id, m.mailbox_source_id,
+                                CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header
+                                     ELSE 'i:' || m.id END
+                         FROM messages m
+                         JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                         WHERE f.role = 'inbox'
+                           AND m.id IN (SELECT value FROM json_each(?1))
+                       )",
+                )?
+                .execute([encoded])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok((affected.changed_count, affected, wake))
     }
 
     /// Changes still waiting for the server, oldest first, for one account.
