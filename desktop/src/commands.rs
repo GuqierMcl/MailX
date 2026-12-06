@@ -717,7 +717,7 @@ pub(crate) async fn local_export_message(
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
-    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
     use tauri_plugin_dialog::DialogExt;
     let args = authorize(&window, "local_export_message")
         .and_then(|_| parse::<EmailGetArgs>(request.body()));
@@ -745,6 +745,7 @@ pub(crate) async fn local_export_message(
         let destination = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "eml");
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
@@ -762,7 +763,7 @@ pub(crate) async fn local_export_folder(
     state: State<'_, DesktopState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::SaveOutcome>, ()> {
-    use crate::attachment_save::{SaveOutcome, write_atomically};
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
     use tauri_plugin_dialog::DialogExt;
     let args = authorize(&window, "local_export_folder")
         .and_then(|_| parse::<LocalFolderArgs>(request.body()));
@@ -790,6 +791,7 @@ pub(crate) async fn local_export_folder(
         let destination = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "mbox");
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;

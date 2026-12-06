@@ -14,7 +14,7 @@ use super::MailxCore;
 use crate::accounts::AccountService;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::LocalImportReport;
-use crate::mail::filename::safe_file_name;
+use crate::mail::filename::{ensure_extension, safe_file_name};
 use crate::mail::mbox::{MboxrdReader, write_mboxrd};
 use crate::mail::render::{MAX_MESSAGE_BYTES, render};
 use crate::storage::import_export::LocalImportOutcome;
@@ -171,7 +171,10 @@ impl MailxCore {
         let bytes = service.read_export_blob(&blob)?;
         let summary = service.email_summary(email_id)?;
         Ok((
-            safe_file_name(Some(&summary.subject), "message/rfc822"),
+            ensure_extension(
+                safe_file_name(Some(&summary.subject), "message/rfc822"),
+                "eml",
+            ),
             bytes,
         ))
     }
@@ -193,7 +196,10 @@ impl MailxCore {
             write_mboxrd(&mut out, &envelope, &raw);
         }
         Ok((
-            safe_file_name(Some(&format!("{name}.mbox")), "application/octet-stream"),
+            ensure_extension(
+                safe_file_name(Some(&name), "application/octet-stream"),
+                "mbox",
+            ),
             out,
         ))
     }

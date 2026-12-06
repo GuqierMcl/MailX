@@ -299,6 +299,7 @@ async fn save_ics_with_dialog(
     let path = picked
         .into_path()
         .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let path = attachment_save::with_extension_if_missing(path, "ics");
     let bytes = ics.as_bytes().to_vec();
     tokio::task::spawn_blocking(move || attachment_save::write_atomically(&path, &bytes))
         .await
