@@ -19,19 +19,32 @@ export function UpdateIndicator({ snapshot, onOpen }: { snapshot: UpdateSnapshot
   // A notify-only edition never downloads: it only ever shows the found state.
   const phase = snapshot.canInstall ? snapshot.phase : 'available'
   const percent = downloadPercent(snapshot)
+  const iconTone = phase === 'ready'
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : phase === 'failed'
+      ? 'text-destructive'
+      : 'text-sky-600 dark:text-sky-400'
   return (
     <TitleBarActions side="trailing" order={-1}>
       <Tooltip>
         <TooltipTrigger
-          render={<Button variant="ghost" size="icon-sm" aria-label={label} onClick={onOpen} />}
+          render={(
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={phase === 'ready' ? 'bg-emerald-500/10 hover:bg-emerald-500/15 dark:bg-emerald-400/10 dark:hover:bg-emerald-400/15' : undefined}
+              aria-label={label}
+              onClick={onOpen}
+            />
+          )}
         >
           {phase === 'downloading'
             ? <ProgressRing percent={percent ?? 0} />
             : (
               <span className="relative flex">
-                <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={phase === 'ready' ? 'text-primary' : phase === 'failed' ? 'text-destructive' : undefined} />
+                <HugeiconsIcon icon={CircleArrowUp01Icon} strokeWidth={2} className={iconTone} />
                 {phase === 'available' && (
-                  <span aria-hidden className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-primary ring-2 ring-background" />
+                  <span aria-hidden className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-sky-500 ring-2 ring-background dark:bg-sky-400" />
                 )}
               </span>
             )}
@@ -48,12 +61,12 @@ function ProgressRing({ percent }: { percent: number }) {
   const circumference = 2 * Math.PI * radius
   return (
     <svg viewBox="0 0 16 16" aria-hidden className="size-4 -rotate-90">
-      <circle cx="8" cy="8" r={radius} fill="none" strokeWidth="2" className="stroke-muted" />
+      <circle cx="8" cy="8" r={radius} fill="none" strokeWidth="2" className="stroke-sky-500/20 dark:stroke-sky-400/20" />
       <circle
         cx="8" cy="8" r={radius} fill="none" strokeWidth="2" strokeLinecap="round"
         strokeDasharray={circumference}
         strokeDashoffset={circumference * (1 - Math.min(100, Math.max(0, percent)) / 100)}
-        className="stroke-primary"
+        className="stroke-sky-500 dark:stroke-sky-400"
       />
     </svg>
   )
