@@ -150,7 +150,7 @@ impl McpManager {
         }
 
         let wanted = state.mcp_enabled();
-        let allow_trash = state.mcp_allow_trash();
+        let allow_trash = wanted && state.mcp_allow_trash();
         let core = state.core().ok();
         match plan(wanted, core.is_some(), slot.handle.is_some()) {
             Action::Keep => {

@@ -266,7 +266,7 @@ Setup retains a backup beside an existing client configuration. If MailX stops u
 
 Clients can search exact sender addresses, inspect locally known conversations, find recipient suggestions from cached correspondence and paginate drafts. Received attachments can be exported to MailX's local export directory; each export creates a new file and returns its location for a client on the same computer. Exported files remain on disk until you remove them. Search and conversation results describe local coverage and may omit older or uncached server history.
 
-A client may send the mail it reads to the AI service it uses, so choose clients and models with your privacy in mind. There is no per-client or per-account authorization yet, and MCP cannot delete mail. How compatibility of clients, platforms and tools is verified is described in the [validation guidance](../development/validation.md).
+A client may send the mail it reads to the AI service it uses, so choose clients and models with your privacy in mind. There is no per-client or per-account authorization yet. Moving received mail to Trash is off by default, requires a confirmation dialog to enable, and even when enabled can only move messages outside Trash into Trash (never empty Trash or delete mail permanently; turning off MCP clears this permission and turning it off is always allowed). How compatibility of clients, platforms and tools is verified is described in the [validation guidance](../development/validation.md).
 
 ## Verification codes
 

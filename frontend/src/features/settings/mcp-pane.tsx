@@ -92,10 +92,10 @@ export function McpPane({ client }: { client: MailxClient }) {
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
       <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash">
-        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={!enabled || !settings.data || pending}
+        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={(!enabled && !allowTrash) || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
       </SettingsRow>
-      {enabled && allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
+      {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
         {t('mcpAllowTrashEnabledNotice')}
       </p>}
       <SettingsRow label={t('mcpStatus')}>

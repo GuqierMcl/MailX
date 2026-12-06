@@ -2167,9 +2167,15 @@ fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
     let initial = store.get().unwrap();
     assert!(!initial.settings.mcp.allow_trash);
 
+    // Enabling allowTrash while MCP is off must be rejected without writing.
+    let denied = store.set_mcp_allow_trash(true).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Conflict);
+    assert_eq!(store.get().unwrap(), initial);
+
+    let mcp_on = store.set_mcp_enabled(true).unwrap();
     let allowed = store.set_mcp_allow_trash(true).unwrap();
     assert!(allowed.settings.mcp.allow_trash);
-    assert_eq!(allowed.revision, initial.revision + 1);
+    assert_eq!(allowed.revision, mcp_on.revision + 1);
 
     let mut sent = allowed.settings.clone();
     sent.mcp.allow_trash = false;
@@ -2190,6 +2196,15 @@ fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
             .allow_trash
     );
 
+    // Turning MCP off clears allowTrash so re-enabling MCP requires explicit re-confirmation.
+    let _ = store.set_mcp_allow_trash(true).unwrap();
+    let mcp_off = store.set_mcp_enabled(false).unwrap();
+    assert!(!mcp_off.settings.mcp.enabled);
+    assert!(!mcp_off.settings.mcp.allow_trash);
+    let re_enabled = store.set_mcp_enabled(true).unwrap();
+    assert!(re_enabled.settings.mcp.enabled);
+    assert!(!re_enabled.settings.mcp.allow_trash);
+
     // Legacy settings.json without allowTrash loads with false.
     let legacy_dir = TempDir::new().unwrap();
     fs::write(
@@ -2202,6 +2217,19 @@ fn mcp_allow_trash_is_off_by_default_and_only_its_own_setter_changes_it() {
         .get()
         .unwrap();
     assert!(legacy.settings.mcp.enabled && !legacy.settings.mcp.allow_trash);
+
+    // If a file already has enabled: false and allowTrash: true, turning allowTrash off still works.
+    let stale_dir = TempDir::new().unwrap();
+    fs::write(
+        stale_dir.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mcp":{"enabled":false,"allowTrash":true}}}"#,
+    )
+    .unwrap();
+    let stale_store = SettingsStore::open(stale_dir.path()).unwrap();
+    assert!(stale_store.set_mcp_allow_trash(true).is_err());
+    let turned_off = stale_store.set_mcp_allow_trash(false).unwrap();
+    assert!(!turned_off.settings.mcp.enabled);
+    assert!(!turned_off.settings.mcp.allow_trash);
 }
 
 fn translation(edit: impl FnOnce(&mut TranslationSettings)) -> TranslationSettings {

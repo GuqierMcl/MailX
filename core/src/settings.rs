@@ -1707,11 +1707,16 @@ impl SettingsStore {
     }
 
     /// Turns local MCP access on or off. This is the only writer of
-    /// `mcp.enabled`; `patch` and `update` keep the stored value.
+    /// `mcp.enabled`; `patch` and `update` keep the stored value. Turning MCP
+    /// off also clears `mcp.allowTrash`, so re-enabling requires explicit
+    /// confirmation again before Trash is allowed.
     pub fn set_mcp_enabled(&self, enabled: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
         settings.mcp.enabled = enabled;
+        if !enabled {
+            settings.mcp.allow_trash = false;
+        }
         write_file(&self.directory, &settings)?;
         *state = State {
             revision: state.revision.saturating_add(1),
@@ -1724,9 +1729,13 @@ impl SettingsStore {
 
     /// Turns MCP Trash access on or off. Only the desktop host's dedicated
     /// command changes it; `patch` and `update` keep the stored value.
+    /// Enabling requires `mcp.enabled` to be on; disabling is always permitted.
     pub fn set_mcp_allow_trash(&self, allow_trash: bool) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut settings = state.settings.clone();
+        if allow_trash && !settings.mcp.enabled {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
         settings.mcp.allow_trash = allow_trash;
         write_file(&self.directory, &settings)?;
         *state = State {

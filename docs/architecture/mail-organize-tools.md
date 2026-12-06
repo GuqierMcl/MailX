@@ -38,7 +38,7 @@ core 返回真实变更回执；MCP 结果不包含界面撤销凭据。可信�
 
 ### 移入废纸篓（可选开启）
 
-`mail_trash({ emailIds })` 仅对 MCP 开放，由单独权限 `mail:trash` 授权；不进入 `Grant::mcp_default()`，仅在用户于“设置 → MCP”确认开启 `mcp.allowTrash`（默认 `false`）后可见并可调用，设置页面在开启期间持续显示醒目提示。工具注解标记 `destructiveHint: true` 与 `writesServerData: true`。
+`mail_trash({ emailIds })` 仅对 MCP 开放，由单独权限 `mail:trash` 授权；不进入 `Grant::mcp_default()`，仅在 MCP 总开关开启且用户于“设置 → MCP”弹窗确认开启 `mcp.allowTrash`（默认 `false`）后可见并可调用，设置页面在开启期间持续显示醒目提示。开启后也只能将邮件移入废纸篓，始终不能清空废纸篓或永久删除；关闭 MCP 总开关时自动将 `mcp.allowTrash` 重置为 `false`，且总开关关闭期间界面仍允许将残留的开启状态拨回关闭。工具注解标记 `destructiveHint: true` 与 `writesServerData: true`。
 
 单批接受 1–50 个非重复邮件 ID，且故意不暴露 `permanent` 或 `confirmed` 参数；底层复用 `storage/deletions` 队列（跨 IMAP、Gmail 与 Exchange），固定传 `confirmed_permanent = false, partial = false`。对废纸篓外的可见邮件，入队移至账号 `Trash` 文件夹并返回 `batchId, undoUntil`（支持撤销窗口，不会执行 `EXPUNGE`）；若批次中任意邮件已在废纸篓中，或所在账号缺少废纸篓文件夹，整批原子拒绝并报 `invalidInput`，绝不触发永久删除。
 

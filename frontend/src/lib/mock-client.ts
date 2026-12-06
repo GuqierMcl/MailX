@@ -2002,12 +2002,22 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     getAutostart: async () => ({ enabled: false, available: false }),
     setAutostart: async () => { throw new MailxClientError({ code: 'hostUnavailable', message: '', field: null }) },
     async setMcpEnabled(enabled) {
-      settings = { ...settings, revision: settings.revision + 1, settings: { ...settings.settings, mcp: { ...settings.settings.mcp, enabled } } }
+      settings = {
+        ...settings,
+        revision: settings.revision + 1,
+        settings: {
+          ...settings.settings,
+          mcp: { ...settings.settings.mcp, enabled, ...(enabled ? {} : { allowTrash: false }) },
+        },
+      }
       mcpStatus = enabled ? { state: 'running', clients: [] } : { state: 'off' }
       for (const listener of mcpListeners) listener(structuredClone(mcpStatus))
       return structuredClone(mcpStatus)
     },
     async setMcpAllowTrash(allowTrash) {
+      if (allowTrash && !settings.settings.mcp.enabled) {
+        throw new MailxClientError({ code: 'conflict', message: '', field: null })
+      }
       settings = { ...settings, revision: settings.revision + 1, settings: { ...settings.settings, mcp: { ...settings.settings.mcp, allowTrash } } }
       return structuredClone(mcpStatus)
     },

@@ -277,6 +277,51 @@ describe('MCP settings page', () => {
     await waitFor(() => expect(client.setMcpAllowTrash).toHaveBeenLastCalledWith(false))
     await waitFor(() => expect(trashToggle).not.toBeChecked())
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
+
+    // Turning the MCP server off clears allowTrash so re-enabling requires confirming again.
+    await userEvent.click(trashToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '允许移入废纸篓' }))
+    await waitFor(() => expect(trashToggle).toBeChecked())
+    await userEvent.click(mcpToggle)
+    await waitFor(() => expect(client.setMcpEnabled).toHaveBeenLastCalledWith(false))
+    await waitFor(() => expect(trashToggle).not.toBeChecked())
+    expect(trashToggle).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    await userEvent.click(mcpToggle)
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '开启' }))
+    await waitFor(() => expect(mcpToggle).toBeChecked())
+    expect(trashToggle).not.toBeChecked()
+  })
+
+  it('allows turning off a lingering Trash permission even when the MCP server is off', async () => {
+    const client = testClient()
+    const base = await client.getSettings()
+    let allowTrash = true
+    let revision = base.revision
+    client.getSettings.mockImplementation(async () => ({
+      ...base,
+      revision,
+      settings: { ...base.settings, mcp: { enabled: false, allowTrash } },
+    }))
+    client.setMcpAllowTrash.mockImplementation(async (next) => {
+      allowTrash = next
+      revision += 1
+      return { state: 'off' }
+    })
+    renderMcp(client)
+    const mcpToggle = await screen.findByRole('switch', { name: '开启 MCP 服务器' })
+    const trashToggle = screen.getByRole('switch', { name: '允许外部 Agent 将邮件移入废纸篓' })
+    expect(mcpToggle).not.toBeChecked()
+    expect(trashToggle).toBeChecked()
+    expect(trashToggle).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('note')).toBeInTheDocument()
+
+    await userEvent.click(trashToggle)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(client.setMcpAllowTrash).toHaveBeenCalledWith(false))
+    await waitFor(() => expect(trashToggle).not.toBeChecked())
+    expect(trashToggle).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
   })
 
   it('shows a failed Trash permission change and keeps the switch off', async () => {
