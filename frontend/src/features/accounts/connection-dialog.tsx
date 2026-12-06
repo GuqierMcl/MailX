@@ -8,6 +8,7 @@ import { SettingsLoadError, SettingsPage } from '@/features/settings/settings-la
 import type { MailxClient } from '@/lib/mailx-client'
 import { ConnectionForm } from './connection-form'
 import { EwsConnectionForm } from './ews-connection-form'
+import { Pop3ConnectionForm } from './pop3-connection-form'
 import { useLeaveGuard } from './leave-guard'
 import { ProviderBadge } from './provider-badge'
 import { useAccount } from './use-account'
@@ -58,6 +59,17 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
                 onBusyChange={guard.setBusy} onDirtyChange={guard.setDirty} onReload={() => { guard.setDirty(false); void reload() }}
                 onSubmit={async (connection) => {
                   const saved = await client.updateConnection({ accountId: account.id, expectedRevision: account.revision, connection })
+                  onSaved(saved)
+                }} />
+            ) : 'pop3' in account ? (
+              <Pop3ConnectionForm key={version} client={client} account={account}
+                submitLabel={t('accounts:saveAndReconnect')} submittingLabel={t('accounts:savingEllipsis')}
+                onBusyChange={guard.setBusy} onDirtyChange={guard.setDirty} onReload={() => { guard.setDirty(false); void reload() }}
+                onSubmit={async (connection, _draft, options) => {
+                  const saved = await client.updateConnection({
+                    accountId: account.id, expectedRevision: account.revision, connection,
+                    ...(options?.confirmAuthoritativeDestroy ? { confirmAuthoritativeDestroy: true } : {}),
+                  })
                   onSaved(saved)
                 }} />
             ) : (

@@ -2,7 +2,7 @@ import { act, render, screen } from '@/test/render'
 import { i18n } from '@/i18n'
 import { describe, expect, it } from 'vitest'
 import { ProviderBadge, ProviderIcon } from './provider-badge'
-import { FEISHU_PROVIDER, filterProviders, GENERIC_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, PROVIDERS, providerOf, QQ_PROVIDER, SINA_PROVIDER } from './providers'
+import { FEISHU_PROVIDER, filterProviders, GENERIC_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, POP3_PROVIDER, PROVIDERS, providerOf, QQ_PROVIDER, SINA_PROVIDER } from './providers'
 
 describe('mail providers', () => {
   it('puts Gmail first, iCloud second and manual setup last in the default provider list', () => {
@@ -14,8 +14,17 @@ describe('mail providers', () => {
   it('lists each new provider once ahead of the manual paths without moving existing presets', () => {
     expect(PROVIDERS.map((provider) => provider.id)).toEqual([
       'gmail', 'icloud', 'microsoft-personal', 'microsoft-work', 'qq', 'netease163', 'netease126', 'neteaseYeah', '139',
-      'sina', 'feishu', 'lark', 'exchange-self-hosted', null,
+      'sina', 'feishu', 'lark', 'exchange-self-hosted', 'pop3', null,
     ])
+  })
+
+  it('offers POP3 as its own receive-first entry next to the manual paths', () => {
+    expect(POP3_PROVIDER.connectionKind).toBe('pop3')
+    expect(POP3_PROVIDER.preset).toBeUndefined()
+    expect(POP3_PROVIDER.signIn).toBeUndefined()
+    // Receive-only is the default; SMTP is an explicit choice inside its form.
+    expect(providerOf('pop3')).toBe(POP3_PROVIDER)
+    expect(filterProviders(PROVIDERS, 'POP3')).toEqual([POP3_PROVIDER])
   })
 
   it.each([

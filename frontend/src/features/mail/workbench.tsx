@@ -37,6 +37,7 @@ import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
+import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { MailRail } from './mail-rail'
@@ -578,7 +579,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   // A view across accounts with no fixed sender: write from the open message's account.
   // With no message open, `null` lets the core pick the account last sent from.
   const fixedSender = settingsQuery.data?.settings.compose.defaultAccountId
-  const automaticSender = settingsQuery.isSuccess && !accounts.some((account) => account.id === fixedSender)
+  // A receive-only default (a POP3 account without SMTP) sends no mail; treat it as automatic.
+  const automaticSender = settingsQuery.isSuccess && !accounts.some((account) => account.id === fixedSender && canSend(account))
   const composeAccountId = selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
   const compose = useComposeActions(client, accounts, composeAccountId, { mode: openMode, inline })
   useEffect(() => { composeActions.current = compose })

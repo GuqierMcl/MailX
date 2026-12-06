@@ -1,11 +1,13 @@
 import { t } from '@/i18n'
-import type { Account, AuthenticationMode, ConnectionConfig, ConnectionInput, ProxyKind, RouteInput, SecretUpdate } from '@/generated/accounts'
+import type { Account, AuthenticationMode, ConnectionConfig, ConnectionInput, Pop3Connection, ProxyKind, RouteInput, SecretUpdate } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { providerEmailRequired, type MailProvider } from './providers'
 
 export type ConnectionDraft = Omit<ConnectionConfig, 'port'> & { port: string; plaintextApproval?: string }
 export type SecretDraft = { replace: boolean; value: string }
-type Protocol = 'imap' | 'smtp'
+type Protocol = 'imap' | 'smtp' | 'pop3'
+/** Protocols whose defaults a provider preset can describe. */
+type PresetProtocol = 'imap' | 'smtp'
 type EndpointField = 'host' | 'port' | 'tls'
 
 // Transient connection form state, intentionally distinct from the Rust-generated wire types.
@@ -23,12 +25,18 @@ export type AccountDraft = {
   }
   imap: ConnectionDraft
   smtp: ConnectionDraft
+  /** Only used by the POP3 form; the optional outgoing server lives in `smtp`. */
+  pop3: ConnectionDraft
+  /** Whether a new POP3 account also sends through SMTP. */
+  pop3Smtp: boolean
   /** Track explicit edits only for new presets with domain-specific defaults. */
   endpointOverrides?: Partial<Record<Protocol, Partial<Record<EndpointField, true>>>>
   mode: AuthenticationMode
   sharedPassword: SecretDraft
   imapPassword: SecretDraft
   smtpPassword: SecretDraft
+  /** The receiving password of a POP3 account. */
+  pop3Password: SecretDraft
   routeKind: ConnectionInput['route']['kind']
   proxyKind: ProxyKind
   proxyHost: string
@@ -57,17 +65,25 @@ export function needsPlaintextApproval(endpoint: ConnectionDraft) {
 
 export function initialDraft(account: Account | null, provider?: MailProvider): AccountDraft {
   const password = account?.authentication.kind === 'password' ? account.authentication : null
+  const pop3Auth = account?.authentication.kind === 'pop3' ? account.authentication : null
   const proxy = account?.route.kind === 'custom' ? account.route : null
   const secret = (configured?: boolean): SecretDraft => ({ replace: !configured, value: '' })
+  const savedPop3 = account && 'pop3' in account ? savedEndpointDraft(account.pop3) : null
   return {
     emailAddress: account?.emailAddress ?? '',
     imap: account && 'imap' in account ? savedEndpointDraft(account.imap) : { host: '', tls: 'implicit', ...provider?.preset?.imap, port: String(provider?.preset?.imap.port ?? 993), username: '' },
-    smtp: account && 'smtp' in account && account.smtp ? savedEndpointDraft(account.smtp) : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
+    // POP3 keeps its own endpoint; `smtp` is only filled in when the account may send.
+    smtp: account && 'smtp' in account && account.smtp
+      ? savedEndpointDraft(account.smtp)
+      : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
+    pop3: savedPop3 ?? { host: '', tls: 'implicit', port: '995', username: '' },
+    pop3Smtp: Boolean(account && 'pop3' in account && account.smtp),
     ...(!account && provider?.preset?.serversByDomain ? { endpointOverrides: {} } : {}),
     mode: password?.mode ?? 'shared',
     sharedPassword: secret(password?.imap.passwordConfigured),
     imapPassword: secret(password?.imap.passwordConfigured),
-    smtpPassword: secret(password?.smtp.passwordConfigured),
+    smtpPassword: secret(pop3Auth ? pop3Auth.smtp?.credentialConfigured : password?.smtp.passwordConfigured),
+    pop3Password: secret(pop3Auth?.pop3.credentialConfigured),
     routeKind: account?.route.kind ?? 'direct',
     proxyKind: proxy?.proxyKind ?? 'socks5',
     proxyHost: proxy?.host ?? '',
@@ -117,7 +133,7 @@ function emailDomain(emailAddress: string): string | undefined {
 }
 
 /** Domain-based defaults never change saved connections or explicit field edits. */
-export function draftServer(draft: AccountDraft, protocol: Protocol, newProvider?: MailProvider): ConnectionDraft {
+export function draftServer(draft: AccountDraft, protocol: PresetProtocol, newProvider?: MailProvider): ConnectionDraft {
   const value = draft[protocol]
   const preset = newProvider?.preset
   if (!preset) return value
@@ -183,6 +199,25 @@ export function connection(value: ConnectionDraft, protocol: Protocol, emailAddr
   return endpoint
 }
 
+/**
+ * A POP3 receive endpoint keeps its saved server-copy policy: this form edits
+ * the connection, not what happens to the server's copy afterwards.
+ */
+export function pop3Connection(value: ConnectionDraft, emailAddress: string, saved: Pop3Connection | null): Pop3Connection {
+  const endpoint = connection(value, 'pop3', emailAddress)
+  return {
+    ...endpoint,
+    leaveOnServer: saved?.leaveOnServer ?? 'keepForever',
+    ...(saved?.leaveOnServerDays != null ? { leaveOnServerDays: saved.leaveOnServerDays } : {}),
+    deleteOnServerWhenDeletedLocally: saved?.deleteOnServerWhenDeletedLocally ?? false,
+  }
+}
+
+/** Whether the draft describes a POP3 mailbox: the chosen entry or the saved account decide. */
+export function isPop3Draft(account: Account | null, provider?: MailProvider): boolean {
+  return provider?.connectionKind === 'pop3' || Boolean(account && 'pop3' in account)
+}
+
 export function secret(value: SecretDraft, field: string): SecretUpdate {
   if (!value.replace) return { action: 'keep' }
   if (!value.value) invalid(field, t('accounts:passwordRequired'))
@@ -199,6 +234,24 @@ export function draftToConnection(draft: AccountDraft, account: Account | null, 
   if (provider && domains && (domains === 'organization' ? !validOrganizationAddress(emailAddress, domain) : !domains.includes(domain))) {
     invalid('emailAddress', providerEmailRequired(provider))
   }
+  const route = draftToRoute(draft)
+  const providerId = account ? account.providerId : provider?.id ?? null
+  if (isPop3Draft(account, provider)) {
+    const saved = account && 'pop3' in account ? account.pop3 : null
+    const pop3 = pop3Connection(draft.pop3, emailAddress, saved)
+    // Without an outgoing server the account is receive-only; the outbox never starts.
+    const smtp = draft.pop3Smtp ? connection(draft.smtp, 'smtp', emailAddress) : null
+    return {
+      emailAddress, providerId, backend: 'pop3', pop3,
+      ...(smtp ? { smtp } : {}),
+      authentication: {
+        kind: 'password', mode: 'pop3',
+        password: secret(draft.pop3Password, 'pop3Password'),
+        smtpPassword: smtp ? secret(draft.smtpPassword, 'smtpPassword') : null,
+      },
+      route,
+    }
+  }
   const imap = connection(draftServer(draft, 'imap', newProvider), 'imap', emailAddress)
   const smtp = connection(draftServer(draft, 'smtp', newProvider), 'smtp', emailAddress)
   const authentication: ConnectionInput['authentication'] = account?.authentication.kind === 'oauth2'
@@ -206,8 +259,7 @@ export function draftToConnection(draft: AccountDraft, account: Account | null, 
     : draft.mode === 'shared'
     ? { kind: 'password', mode: 'shared', password: secret(draft.sharedPassword, 'sharedPassword') }
     : { kind: 'password', mode: 'separate', imapPassword: secret(draft.imapPassword, 'imapPassword'), smtpPassword: secret(draft.smtpPassword, 'smtpPassword') }
-  const route = draftToRoute(draft)
-  return { emailAddress, providerId: account ? account.providerId : provider?.id ?? null, imap, smtp, authentication, route }
+  return { emailAddress, providerId, imap, smtp, authentication, route }
 }
 
 /** The network route a draft describes. Sign-in has a route but no servers or address yet. */

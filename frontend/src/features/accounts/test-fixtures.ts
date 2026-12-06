@@ -27,6 +27,24 @@ export function exampleFolderSyncState(folderId: string, overrides: Partial<Fold
   return { folderId, phase: 'idle', lastSyncedAt: '2026-10-18T08:00:00.000Z', failure: null, failureSince: null, dataRevision: 0, ...overrides }
 }
 
+/** A POP3 mailbox: `smtp` present makes it a sender, absent keeps it receive-only. */
+export function examplePop3Account(overrides: Partial<Extract<Account, { backend: 'pop3' }>> = {}): Extract<Account, { backend: 'pop3' }> {
+  const base: Account = {
+    id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: 4,
+    displayName: '旧邮箱', color: null, senderName: null, useProviderIcon: false, syncWindow: null,
+    emailAddress: 'me@pop3.example.com', providerId: 'pop3', mailboxSourceId: 'source-p',
+    backend: 'pop3',
+    pop3: {
+      host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'me',
+      leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false, supportsUidl: true,
+    },
+    authentication: { kind: 'pop3', pop3: { id: 'auth-p', generation: 1, credentialConfigured: true, trust: 'trusted' } },
+    route: { kind: 'direct' }, routeRevision: 1, defaultRouteRevision: null,
+    connectionStatus: 'unverified', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+  }
+  return { ...base, ...overrides } as Extract<Account, { backend: 'pop3' }>
+}
+
 export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): AccountSyncState {
   return {
     accountId: exampleAccount().id, mailboxSourceId: 'source-a', generation: 1, sequence: 1, folderRevision: 0,

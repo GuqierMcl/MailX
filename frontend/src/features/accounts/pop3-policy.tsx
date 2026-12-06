@@ -151,6 +151,11 @@ function Pop3PolicyEditor({ client, account, pop3, smtp, disabled, onSaved }: {
           <p className="text-xs leading-relaxed text-destructive">{t('accounts:pop3DeleteWithoutUidlWarning')}</p>
         </Field>
       )}
+      {!fingerprint && deletes && (
+        <Field data-settings-row="">
+          <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:pop3DeleteRisk')}</p>
+        </Field>
+      )}
       {error && <Field><p className="text-xs text-destructive">{errorText(error)}</p></Field>}
       <SettingsRow label={t('accounts:saveSettings')} description={policy === 'deleteAfterDays' && !validDays ? t('accounts:pop3LeaveOnServerDaysInvalid') : undefined}>
         <Button variant="outline" size="sm" disabled={disabled || saving || !dirty || (policy === 'deleteAfterDays' && !validDays)} onClick={() => void save()}>

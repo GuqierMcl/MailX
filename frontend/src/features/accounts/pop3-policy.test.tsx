@@ -53,6 +53,24 @@ describe('POP3 server-copy policy', () => {
     expect(screen.queryByText(WARNING)).not.toBeInTheDocument()
   })
 
+  it('states the consequence of deleting server copies even when the server has UIDL', async () => {
+    const account = pop3Account({
+      pop3: {
+        host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'me',
+        leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false, supportsUidl: true,
+      },
+    })
+    renderFields(account, testClient([account]))
+    const risk = /删除服务器副本后无法恢复/
+    expect(screen.queryByText(risk)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('combobox', { name: '服务器副本' }))
+    await userEvent.click(await screen.findByRole('option', { name: '下载后删除' }))
+    expect(screen.getByText(risk)).toBeInTheDocument()
+    // The UIDL-specific warning stays for servers that cannot name a message.
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument()
+  })
+
   it('saves the chosen policy and keeps the stored password', async () => {
     const account = pop3Account()
     const client = testClient([account])

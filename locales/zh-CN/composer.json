@@ -46,6 +46,7 @@
     "recipientsRequired": "请至少填写一个收件人。",
     "invalidRecipients": "有收件人地址无效，请修改或移除标红的地址。",
     "senderUnavailable": "发件账号不可用，请重新选择。",
+    "receiveOnly": "这个邮箱只收信，不能发送。请换一个发件账号。",
     "credentials": "该账号的发信凭证需要重新确认，请先在主窗口的账号设置中处理。",
     "aliasCredentials": "请在主窗口的「账号 → 发件地址」中检查这个别名的发信服务器密码。",
     "unsaved": "草稿尚未保存成功，暂时不能发送。",

@@ -66,3 +66,14 @@ export function credentialProblem(account: Account): string | null {
   if (account.authentication.kind === 'password' && !(account.authentication.imap.passwordConfigured && account.authentication.smtp.passwordConfigured)) return t('accounts:missingPassword')
   return null
 }
+
+/**
+ * Whether the account has an outgoing server at all. A receive-only POP3
+ * account never sends, and the outbox never starts for it, so it is not
+ * offered as a sender anywhere.
+ */
+export function canSend(account: Account): boolean {
+  if (account.authentication.kind === 'local') return false
+  if (account.authentication.kind === 'pop3') return account.authentication.smtp != null
+  return true
+}

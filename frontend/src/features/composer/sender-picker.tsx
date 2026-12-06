@@ -5,6 +5,7 @@ import type { Account, SenderIdentity } from '@/generated/accounts'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { canSend as canSendFor } from '@/features/accounts/account-status'
 import { isValidSenderAddress, resolveSenderIdentity } from '@/lib/sender-identities'
 
 /** The sending address a draft uses: `senderAddress` `null` is the account's primary address. */
@@ -25,9 +26,10 @@ function senderLine(option: Option) {
 /**
  * Every account's addresses in account order, the primary first (identities.md section 7). Hidden aliases are left
  * out unless they are the current choice. Without the identity list yet, each account offers its primary address.
+ * Receive-only accounts (a POP3 account without SMTP) are left out: they can never send.
  */
 function senderOptions(accounts: Account[], identities: SenderIdentity[] | undefined, current: SenderIdentity | undefined, senderAddress: string | null): Option[] {
-  return accounts.flatMap((account) => {
+  return accounts.filter(canSendFor).flatMap((account) => {
     const own = (identities ?? []).filter((identity) => identity.accountId === account.id && !identity.isPrimary)
     const primary: Option = { key: keyOf(account.id, account.emailAddress), account, address: account.emailAddress, name: account.senderName, primary: true }
     const aliases = own
