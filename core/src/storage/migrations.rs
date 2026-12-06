@@ -384,6 +384,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["outbox"],
         sql: include_str!("migrations/0057_outbox_scheduled_at.sql"),
     },
+    Migration {
+        version: 58,
+        description: "local-only message snoozes and due reminders",
+        required_tables: &["message_snoozes"],
+        sql: include_str!("migrations/0058_message_snoozes.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -973,7 +979,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 57);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 58);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1889,7 +1895,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            57
+            58
         );
     }
 

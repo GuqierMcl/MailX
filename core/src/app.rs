@@ -56,6 +56,7 @@ mod local_files;
 mod oauth;
 mod organize;
 mod overview;
+mod snooze;
 mod translation;
 pub use oauth::{
     BeginOAuthAccount, BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount,
@@ -78,6 +79,7 @@ pub use overview::{
     OverviewActivity, OverviewCode, OverviewContact, OverviewSender, RecentAttachment,
     TodayActivity,
 };
+pub use snooze::SnoozeOutcome;
 pub use translation::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest,
@@ -120,6 +122,8 @@ pub struct MailxCore {
     draft_verification: Arc<verification::VerificationRegistry>,
     ews_discovery: Arc<ews_discovery::DiscoveryRegistry>,
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
+    snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
+    snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
@@ -139,6 +143,7 @@ struct Closing {
     outbox: Arc<OutboxManager>,
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
+    snooze: Arc<snooze::SnoozeManager>,
     /// Where the background tasks run.
     runtime: Handle,
 }
@@ -166,6 +171,7 @@ impl Drop for Closing {
         stopped.extend(self.outbox.shutdown());
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
+        stopped.extend(self.snooze.shutdown());
         if !self.can_wait() {
             return;
         }
@@ -217,6 +223,11 @@ impl MailxCore {
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
         let bodies = Arc::new(BodyManager::new(&service, runtime.clone()));
         let previews = Arc::new(PreviewManager::new(
+            &service,
+            runtime.clone(),
+            events.clone(),
+        ));
+        let snooze = Arc::new(snooze::SnoozeManager::new(
             &service,
             runtime.clone(),
             events.clone(),
@@ -274,6 +285,7 @@ impl MailxCore {
                 outbox: outbox.clone(),
                 bodies: bodies.clone(),
                 previews: previews.clone(),
+                snooze: snooze.clone(),
                 runtime: runtime.clone(),
             }),
             service,
@@ -288,6 +300,8 @@ impl MailxCore {
             draft_verification: Arc::default(),
             ews_discovery: Arc::default(),
             archive_undo: Arc::default(),
+            snooze_undo: Arc::default(),
+            snooze,
             oauth_sessions: Arc::default(),
             translation,
             notification_codes: Arc::default(),

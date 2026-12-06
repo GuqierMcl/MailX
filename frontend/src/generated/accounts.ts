@@ -276,7 +276,15 @@ archivedCount: number,
 /**
  * Locally archived unread messages of this inbox (0 for other folders).
  */
-archivedUnreadCount: number, };
+archivedUnreadCount: number,
+/**
+ * Actively snoozed messages of this inbox (`None` when 0 or non-inbox).
+ */
+snoozedCount?: number,
+/**
+ * Actively snoozed unread messages of this inbox (`None` when 0 or non-inbox).
+ */
+snoozedUnreadCount?: number, };
 
 export type MailAddress = { name: string | null, address: string, };
 
@@ -325,6 +333,19 @@ localOnly: boolean,
  * Archived on this device only (inbox messages; the server still has it in INBOX).
  */
 archived: boolean,
+/**
+ * When actively snoozed, the RFC 3339 timestamp when the reminder is due.
+ */
+snoozedUntil?: string,
+/**
+ * When a snoozed message has woken back into the inbox, the RFC 3339 wake timestamp
+ * used to place it at the top of Today without changing `received_at`.
+ */
+snoozeAwakenedAt?: string,
+/**
+ * True while a woken snoozed message still awaits the user's attention (local-only).
+ */
+snoozePending?: boolean,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -389,7 +410,11 @@ excludeFolderRoles: Array<FolderRole>,
 /**
  * `None` hides archived messages, except in a text search, which finds them.
  */
-archive: ArchiveScope | null, text: string | null, unread: boolean | null,
+archive: ArchiveScope | null,
+/**
+ * `None` hides actively snoozed messages, except in a text search, which finds them.
+ */
+snooze?: SnoozeScope, text: string | null, unread: boolean | null,
 /**
  * Messages that pass the `unread` filter whatever their read state, so
  * mail opened from an Unread view stays listed after it is read. Every
@@ -616,7 +641,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -920,7 +945,7 @@ downloadDirectory: string | null,
  */
 askDownloadLocation: boolean, };
 
-export type SwipeAction = "none" | "read" | "archive" | "delete" | "star" | "summary" | "aiTranslate";
+export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
 /**
@@ -989,7 +1014,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1057,6 +1082,22 @@ undoToken: string | null,
  * Ids a `partial` request skipped, in input order; always empty otherwise.
  */
 skippedIds: Array<string>, };
+
+export type SnoozeScope = "exclude" | "only" | "include";
+
+export type SnoozeOutcome = { processedCount: number, changedCount: number,
+/**
+ * For the trusted host UI only.
+ */
+undoToken: string | null,
+/**
+ * Ids a `partial` request skipped, in input order; always empty otherwise.
+ */
+skippedIds: Array<string>, };
+
+export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, };
+
+export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
 
 export type FlagBatchItemOutcome = "unchanged" | "queued" | "localOnly" | "failed";
 

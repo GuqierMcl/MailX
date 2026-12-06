@@ -17,6 +17,8 @@ fn folder(account: &str, role: FolderRole, unread: u32, known: bool) -> Folder {
         total_count: unread,
         archived_count: 0,
         archived_unread_count: 0,
+        snoozed_count: None,
+        snoozed_unread_count: None,
         origin: crate::mail::FolderOrigin::Remote,
     }
 }

@@ -616,6 +616,7 @@
     "none": "No action",
     "read": "Toggle read / unread",
     "archive": "Archive",
+    "snooze": "Snooze",
     "delete": "Delete",
     "star": "Toggle star",
     "summary": "AI summary",

@@ -19,5 +19,8 @@
   "sent": "已发送",
   "failed": "发送失败",
   "unknown": "可能已发送，需要确认",
+  "snoozeDueTitle": "延后提醒",
+  "snoozeDueCount_other": "有 {{count}} 封延后邮件已到期",
+  "snoozeDueSingle": "{{sender}}：{{subject}}",
   "test": "这是一条测试通知，新邮件会这样提醒你。"
 }

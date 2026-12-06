@@ -43,6 +43,8 @@ pub enum CoreEvent {
     Previews(EmailPreviews),
     /// Unread mail arrived in an inbox since the last completed sync round.
     NewMail(NewMail),
+    /// One or more snoozed inbox messages reached their reminder time and woke back into Inbox.
+    SnoozeDue(SnoozeDue),
     /// A send queue item changed state (queued, sending, accepted, ...).
     Outbox(OutboxChanged),
     /// A draft was locked, unlocked or deleted by the send queue.
@@ -75,6 +77,10 @@ pub enum MailStateChangeKind {
     Archive,
     Unarchive,
     UndoArchive,
+    Snooze,
+    Unsnooze,
+    UndoSnooze,
+    SnoozeAwakened,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's
@@ -158,6 +164,91 @@ pub struct NewMailMessage {
     pub subject: String,
     /// RFC 3339 timestamp.
     pub received_at: String,
+}
+
+/// One snoozed inbox message whose reminder time has arrived.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeDueItem {
+    pub email_id: String,
+    pub account_id: String,
+    pub account_name: String,
+    pub from: MailAddress,
+    pub subject: String,
+}
+
+/// One or more snoozed messages woke back into Inbox together.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeDue {
+    #[ts(type = "number")]
+    pub count: u32,
+    pub items: Vec<SnoozeDueItem>,
+}
+
+impl SnoozeDue {
+    /// Filters items under the user's notification settings for desktop delivery.
+    /// Returns `None` when notifications are disabled or every due item belongs
+    /// to a muted account.
+    pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<SnoozeDue> {
+        if !settings.enabled || self.count == 0 {
+            return None;
+        }
+        let mut items: Vec<SnoozeDueItem> = self
+            .items
+            .iter()
+            .filter(|item| !settings.muted_accounts.contains(&item.account_id))
+            .cloned()
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        if !settings.show_preview {
+            for item in &mut items {
+                item.email_id.clear();
+                item.from.name = None;
+                item.from.address.clear();
+                item.subject.clear();
+            }
+        }
+        Some(SnoozeDue { count, items })
+    }
+
+    pub fn summary_localized(
+        &self,
+        show_preview: bool,
+        locale: crate::SupportedLocale,
+    ) -> (String, String) {
+        let title = locale.snooze_due_title();
+        if !show_preview {
+            return (title, locale.snooze_due_count(self.count));
+        }
+        match self.items.as_slice() {
+            [item] if self.count == 1 => {
+                let from = item
+                    .from
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&item.from.address);
+                let subject = item.subject.trim();
+                let subject = if subject.is_empty() {
+                    locale.no_subject()
+                } else {
+                    subject.to_owned()
+                };
+                let body = if from.is_empty() {
+                    subject
+                } else {
+                    locale.snooze_due_single(from, &subject)
+                };
+                (title, body)
+            }
+            _ => (title, locale.snooze_due_count(self.count)),
+        }
+    }
 }
 
 impl NewMail {

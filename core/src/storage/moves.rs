@@ -120,7 +120,7 @@ fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
-/// Mail moved into an inbox must show there, not as archived on this device.
+/// Mail moved into an inbox must show there, not as archived or snoozed on this device.
 pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
     tx.prepare_cached(
         "DELETE FROM message_archives WHERE (account_id, mailbox_source_id, archive_key) IN (
@@ -130,6 +130,7 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
            FROM messages m WHERE m.id = ?1)",
     )?
     .execute([message_id])?;
+    super::snoozes::clear_for_message(tx, message_id)?;
     Ok(())
 }
 
@@ -528,6 +529,9 @@ impl Storage {
             }
             tx.prepare_cached("DELETE FROM message_moves WHERE message_id = ?1")?
                 .execute([&landing.message_id])?;
+            if role != "inbox" {
+                super::snoozes::clear_orphaned_for_message(&tx, &landing.message_id)?;
+            }
             search_index::refresh_message(&tx, &landing.message_id)?;
         }
         for id in tombstones {
@@ -546,6 +550,7 @@ impl Storage {
             search_index::refresh_message(&tx, id)?;
             tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
                 .execute([id])?;
+            super::snoozes::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;
         Ok(())

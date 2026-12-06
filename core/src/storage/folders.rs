@@ -184,6 +184,8 @@ impl Storage {
                         counts_known: row.get(7)?,
                         archived_count: 0,
                         archived_unread_count: 0,
+                        snoozed_count: None,
+                        snoozed_unread_count: None,
                         origin: FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
                             .unwrap_or(FolderOrigin::Remote),
                     },
@@ -200,43 +202,97 @@ impl Storage {
                 .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
             None => false,
         };
-        if !has_archives {
+        let has_snoozes = match rows.first() {
+            Some((_, source_id)) => self
+                .db
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM message_snoozes WHERE account_id = ?1 AND mailbox_source_id = ?2 AND snoozed_until IS NOT NULL)",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
+            None => false,
+        };
+        if !has_archives && !has_snoozes {
             return Ok(rows.into_iter().map(|(folder, _)| folder).collect());
         }
-        let mut archived_counts = self.db.prepare_cached(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
-               SELECT m.is_read
-               FROM message_archives r
-               CROSS JOIN messages m ON m.account_id = r.account_id
-                    AND m.message_id_header = substr(r.archive_key, 3)
-               WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
-                 AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
-                 AND m.mailbox_source_id = r.mailbox_source_id
-                 AND m.folder_id = ?3 AND m.remote_state = 'present'
-                 AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-               UNION ALL
-               SELECT m.is_read
-               FROM message_archives r
-               CROSS JOIN messages m ON m.id = substr(r.archive_key, 3)
-               WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
-                 AND r.archive_key GLOB 'i:*'
-                 AND COALESCE(m.message_id_header, '') = ''
-                 AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
-                 AND m.folder_id = ?3 AND m.remote_state = 'present'
-                 AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             )",
-        )?;
+        let mut archived_counts = if has_archives {
+            Some(self.db.prepare_cached(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
+                   SELECT m.is_read
+                   FROM message_archives r
+                   CROSS JOIN messages m ON m.account_id = r.account_id
+                        AND m.message_id_header = substr(r.archive_key, 3)
+                   WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
+                     AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
+                     AND m.mailbox_source_id = r.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   UNION ALL
+                   SELECT m.is_read
+                   FROM message_archives r
+                   CROSS JOIN messages m ON m.id = substr(r.archive_key, 3)
+                   WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
+                     AND r.archive_key GLOB 'i:*'
+                     AND COALESCE(m.message_id_header, '') = ''
+                     AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                 )",
+            )?)
+        } else {
+            None
+        };
+        let mut snoozed_counts = if has_snoozes {
+            Some(self.db.prepare_cached(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
+                   SELECT m.is_read
+                   FROM message_snoozes s
+                   CROSS JOIN messages m ON m.account_id = s.account_id
+                        AND m.message_id_header = substr(s.archive_key, 3)
+                   WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
+                     AND s.snoozed_until IS NOT NULL
+                     AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
+                     AND m.mailbox_source_id = s.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                   UNION ALL
+                   SELECT m.is_read
+                   FROM message_snoozes s
+                   CROSS JOIN messages m ON m.id = substr(s.archive_key, 3)
+                   WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
+                     AND s.snoozed_until IS NOT NULL
+                     AND s.archive_key GLOB 'i:*'
+                     AND COALESCE(m.message_id_header, '') = ''
+                     AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                 )",
+            )?)
+        } else {
+            None
+        };
         let mut folders = Vec::with_capacity(rows.len());
         for (mut folder, source_id) in rows {
             if folder.role == FolderRole::Inbox {
-                let (archived_count, archived_unread): (u32, u32) = archived_counts
-                    .query_row(params![account_id, source_id, folder.id], |row| {
-                        Ok((row.get(0)?, row.get(1)?))
-                    })?;
-                folder.archived_count = archived_count;
-                folder.archived_unread_count = archived_unread;
-                // The server's unread number still counts mail archived here.
-                folder.unread_count = folder.unread_count.saturating_sub(archived_unread);
+                if let Some(stmt) = archived_counts.as_mut() {
+                    let (archived_count, archived_unread): (u32, u32) = stmt
+                        .query_row(params![account_id, source_id, folder.id], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
+                    folder.archived_count = archived_count;
+                    folder.archived_unread_count = archived_unread;
+                    folder.unread_count = folder.unread_count.saturating_sub(archived_unread);
+                }
+                if let Some(stmt) = snoozed_counts.as_mut() {
+                    let (snoozed_count, snoozed_unread): (u32, u32) = stmt
+                        .query_row(params![account_id, source_id, folder.id], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
+                    folder.snoozed_count = (snoozed_count > 0).then_some(snoozed_count);
+                    folder.snoozed_unread_count = (snoozed_unread > 0).then_some(snoozed_unread);
+                    folder.unread_count = folder.unread_count.saturating_sub(snoozed_unread);
+                }
             }
             folders.push(folder);
         }

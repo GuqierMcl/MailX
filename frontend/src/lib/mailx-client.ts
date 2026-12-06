@@ -52,6 +52,8 @@ import type {
   MessagesMoved,
   MailStateChanged,
   ArchiveOutcome,
+  SnoozeOutcome,
+  SnoozeDue,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -307,6 +309,16 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
+  snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels snooze and returns inbox emails immediately. */
+  unsnoozeEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a snooze operation's changes; newer changes are never overwritten. */
+  undoSnooze(undoToken: string): Promise<void>
+  /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
+  acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Fires when one or more snoozed emails reach their reminder time. */
+  onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -861,6 +873,13 @@ export function createDesktopClient(): MailxClient {
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
     undoArchive: (undoToken) => call<void>('emails_undo_archive', { undoToken }),
+    snoozeEmails: (emailIds, snoozedUntil, partial = false) =>
+      call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
+    unsnoozeEmails: (emailIds, partial = false) =>
+      call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
+    undoSnooze: (undoToken) => call<void>('emails_undo_snooze', { undoToken }),
+    acknowledgeSnooze: (emailIds) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    onSnoozeDue: (listener) => subscribe<SnoozeDue>('mailx://snooze-due', listener),
     onMailStateChanged: (listener) => subscribe<MailStateChanged>('mailx://mail-state-changed', listener),
     onDeletions(listener) {
       if (!available) return () => undefined

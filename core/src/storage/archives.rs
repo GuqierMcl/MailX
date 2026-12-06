@@ -52,8 +52,8 @@ fn inbox_key(
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ArchiveKey {
     pub account_id: String,
-    source_id: String,
-    key: String,
+    pub(super) source_id: String,
+    pub(super) key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +61,7 @@ pub(crate) struct ArchiveEntry {
     pub key: ArchiveKey,
     before: Option<String>,
     after: Option<String>,
+    removed_snooze: Option<super::snoozes::StoredSnooze>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -157,7 +158,7 @@ const ARCHIVE_EFFECTS_BY_ID_IDS: &str = "SELECT m.id
 
 /// All visible inbox copies sharing the key are affected. Count them, but
 /// limit the ids carried by UI invalidation events to 500 across the batch.
-fn collect_effects(
+pub(super) fn collect_effects(
     tx: &Transaction<'_>,
     key: &ArchiveKey,
     effects: &mut ArchiveEffects,
@@ -270,10 +271,20 @@ impl Storage {
             let after = archive.then(|| now.clone());
             collect_effects(&tx, key, &mut change.effects)?;
             write_state(&tx, key, after.as_deref())?;
+            let removed_snooze = if archive {
+                let existing = super::snoozes::stored(&tx, key)?;
+                if existing.is_some() {
+                    super::snoozes::delete_for_key(&tx, key)?;
+                }
+                existing
+            } else {
+                None
+            };
             change.entries.push(ArchiveEntry {
                 key: key.clone(),
                 before,
                 after,
+                removed_snooze,
             });
         }
         tx.commit()?;
@@ -301,6 +312,9 @@ impl Storage {
             }
             collect_effects(&tx, &entry.key, &mut effects)?;
             write_state(&tx, &entry.key, entry.before.as_deref())?;
+            if let Some(snooze) = &entry.removed_snooze {
+                super::snoozes::write_snooze(&tx, &entry.key, Some(snooze))?;
+            }
         }
         tx.commit()?;
         Ok(effects)

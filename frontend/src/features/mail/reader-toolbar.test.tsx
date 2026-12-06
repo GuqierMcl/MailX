@@ -1,0 +1,198 @@
+import { act, render, screen } from '@/test/render'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { EmailSummary } from '@/generated/accounts'
+import { ReaderToolbar } from './reader-toolbar'
+import type { EmailSummaryState } from './summary/use-email-summary'
+import type { EmailTranslation } from './translation/use-email-translation'
+
+const resizeCallbacks: ResizeObserverCallback[] = []
+
+class FakeResizeObserver {
+  private cb: ResizeObserverCallback
+  constructor(cb: ResizeObserverCallback) {
+    this.cb = cb
+    resizeCallbacks.push(cb)
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {
+    const idx = resizeCallbacks.indexOf(this.cb)
+    if (idx !== -1) resizeCallbacks.splice(idx, 1)
+  }
+}
+
+function sampleSummary(overrides: Partial<EmailSummary> = {}): EmailSummary {
+  return {
+    id: 'msg-1',
+    accountId: 'acc-1',
+    folderId: 'inbox-1',
+    subject: 'Weekly Sync',
+    from: { name: 'Alice', address: 'alice@example.com' },
+    to: { addresses: [], total: 0 },
+    preview: 'See you tomorrow',
+    receivedAt: '2026-10-20T09:00:00.000Z',
+    isRead: false,
+    isStarred: false,
+    hasAttachment: false,
+    bodyState: 'ready',
+    previewState: 'ready',
+    offlineState: 'offlineReady',
+    pendingChanges: false,
+    localOnly: false,
+    archived: false,
+    matchSnippet: null,
+    senderGroup: null,
+    ...overrides,
+  }
+}
+
+function fireToolbarWidth(width: number) {
+  if (resizeCallbacks.length === 0) throw new Error('ResizeObserver was not registered')
+  act(() => {
+    for (const cb of [...resizeCallbacks]) {
+      cb([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+    }
+  })
+}
+
+describe('ReaderToolbar responsive overflow', () => {
+  const originalRO = globalThis.ResizeObserver
+
+  beforeEach(() => {
+    resizeCallbacks.length = 0
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+  })
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalRO
+  })
+
+  it('keeps Close and Single/Thread tabs pinned while folding lower-priority buttons into the overflow menu at narrow widths', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    const onFlag = vi.fn()
+    const onRespond = vi.fn()
+    const onArchive = vi.fn()
+    const onSnooze = vi.fn()
+    const onDelete = vi.fn()
+    const onToggleExpandAll = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={onClose}
+          onFlag={onFlag}
+          onRespond={onRespond}
+          onArchive={onArchive}
+          onSnooze={onSnooze}
+          onDelete={onDelete}
+          threadControls={{
+            canExpandAll: true,
+            allExpanded: false,
+            onToggleExpandAll,
+          }}
+          pinnedRight={(
+            <Tabs value="thread">
+              <TabsList aria-label="视图切换">
+                <TabsTrigger value="single">单封</TabsTrigger>
+                <TabsTrigger value="thread">会话</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    // Default (width 0 in jsdom): all buttons inline, no overflow trigger.
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '加星标' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
+
+    // Shrink available action width to 210px: Tier 4 (归档, 延后, 删除, 回复) stays inline,
+    // lower tiers fold into `···`, while Close and Single/Thread tabs stay pinned.
+    fireToolbarWidth(210)
+    expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '会话' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '加星标' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '全部展开' })).not.toBeInTheDocument()
+
+    const more = screen.getByRole('button', { name: '更多操作' })
+    await user.click(more)
+    const starItem = await screen.findByRole('menuitem', { name: '加星标' })
+    await user.click(starItem)
+    expect(onFlag).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }), 'starred', true)
+
+    await user.click(screen.getByRole('button', { name: '关闭邮件' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('isolates a failing translation or summary addon inside FailureBoundary both inline and inside the collapsed overflow menu', async () => {
+    const user = userEvent.setup()
+    const report = vi.fn()
+    const onFlag = vi.fn()
+    const brokenSummary = {
+      available: true,
+      get preferredStyle(): never {
+        throw new Error('summary boom')
+      },
+      get shown(): never {
+        throw new Error('summary shown boom')
+      },
+    } as unknown as EmailSummaryState
+    const brokenTranslation = {
+      available: true,
+      get translationVisible(): never {
+        throw new Error('translation boom')
+      },
+    } as unknown as EmailTranslation
+
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(
+        <TooltipProvider>
+          <ReaderToolbar
+            summary={sampleSummary()}
+            onClose={vi.fn()}
+            onFlag={onFlag}
+            onRespond={vi.fn()}
+            onArchive={vi.fn()}
+            onSnooze={vi.fn()}
+            onDelete={vi.fn()}
+            aiSummary={brokenSummary}
+            translation={brokenTranslation}
+            report={report}
+          />
+        </TooltipProvider>,
+      )
+
+      // Inline mode: core reader buttons remain usable even though both addons threw.
+      expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
+      expect(report).toHaveBeenCalled()
+
+      // Narrow width: Tier 1 folds into `···`; opening the overflow menu must NOT crash
+      // even though translation.translationVisible throws inside the collapsed menu item.
+      fireToolbarWidth(210)
+      const more = screen.getByRole('button', { name: '更多操作' })
+      await user.click(more)
+      const starItem = await screen.findByRole('menuitem', { name: '加星标' })
+      await user.click(starItem)
+      expect(onFlag).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }), 'starred', true)
+      expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

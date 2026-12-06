@@ -9,6 +9,7 @@ import {
   Archive03Icon,
   ArrowRight01Icon,
   AtSignIcon,
+  Clock01Icon,
   Delete02Icon,
   File01Icon,
   Folder01Icon,
@@ -145,8 +146,10 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
   const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
-  // Locally archived inbox mail (not the server's archive folder), counted apart from the inbox number.
+  // Locally archived & snoozed inbox mail, counted apart from the inbox number.
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
+  const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
+  const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
   const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
   const selectedId = mailbox.kind === 'folder' ? mailbox.folder.id : null
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
@@ -167,6 +170,17 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
       badge: countBadge(inbox.archivedUnreadCount, true),
       active: mailbox.kind === 'archived' && mailbox.accountId === account.id,
       mailbox: { kind: 'archived', accountId: account.id },
+    }]
+  })
+  const snoozedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+    const inbox = inboxes.find((folder) => folder.accountId === account.id)
+    const count = inbox?.snoozedCount ?? 0
+    if (!inbox || (count === 0 && !(mailbox.kind === 'snoozed' && mailbox.accountId === account.id))) return []
+    return [{
+      account,
+      badge: count > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count })}>{count}</SidebarMenuBadge> : null,
+      active: mailbox.kind === 'snoozed' && mailbox.accountId === account.id,
+      mailbox: { kind: 'snoozed', accountId: account.id },
     }]
   })
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
@@ -199,10 +213,12 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
   }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
     : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
-      : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
-        : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
-          : []
-  const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : mailbox.kind === 'archived' ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
+      : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
+        ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
+        : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
+          : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
+            : []
+  const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : (mailbox.kind === 'archived' || mailbox.kind === 'snoozed') ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
   // `null` first, so a selection the sidebar starts with is revealed as well.
   const [revealedFor, setRevealedFor] = useState<string | null>(null)
   if (revealedFor !== selectionKey) {
@@ -242,6 +258,19 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                   <span>{t('mail:starredView')}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              {showSnoozed && (
+                <TopRow
+                  icon={Clock01Icon}
+                  label={t('mail:snoozedView')}
+                  badge={snoozedTotal > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</SidebarMenuBadge> : null}
+                  active={mailbox.kind === 'snoozed' && !mailbox.accountId}
+                  onSelect={() => onSelect({ kind: 'snoozed', accountId: null })}
+                  accounts={snoozedByAccount}
+                  open={isOpen('role:snoozed')}
+                  onOpenChange={(next) => setOpen('role:snoozed', next)}
+                  onSelectChild={onSelect}
+                />
+              )}
               <SidebarMenuItem>
                 {/* Drafts never clear themselves, so a standing number would turn into
                     noise. The count stays in the tooltip and the drafts view's own header. */}
@@ -381,16 +410,34 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
-                              <SidebarMenuItem>
-                                <SidebarMenuButton
-                                  isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
-                                  onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
-                                >
-                                  <HugeiconsIcon icon={Archive03Icon} />
-                                  <span>{t('mail:archivedFolder')}</span>
-                                </SidebarMenuButton>
-                                {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
-                              </SidebarMenuItem>
+                              <>
+                                <SidebarMenuItem>
+                                  <SidebarMenuButton
+                                    isActive={mailbox.kind === 'archived' && mailbox.accountId === account.id}
+                                    onClick={() => onSelect({ kind: 'archived', accountId: account.id })}
+                                  >
+                                    <HugeiconsIcon icon={Archive03Icon} />
+                                    <span>{t('mail:archivedFolder')}</span>
+                                  </SidebarMenuButton>
+                                  {node.folder.archivedUnreadCount > 0 && <SidebarMenuBadge>{node.folder.archivedUnreadCount}</SidebarMenuBadge>}
+                                </SidebarMenuItem>
+                                {((node.folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) && (
+                                  <SidebarMenuItem>
+                                    <SidebarMenuButton
+                                      isActive={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
+                                      onClick={() => onSelect({ kind: 'snoozed', accountId: account.id })}
+                                    >
+                                      <HugeiconsIcon icon={Clock01Icon} />
+                                      <span>{t('mail:snoozedView')}</span>
+                                    </SidebarMenuButton>
+                                    {(node.folder.snoozedCount ?? 0) > 0 && (
+                                      <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count: node.folder.snoozedCount ?? 0 })}>
+                                        {node.folder.snoozedCount}
+                                      </SidebarMenuBadge>
+                                    )}
+                                  </SidebarMenuItem>
+                                )}
+                              </>
                             )}
                           </Fragment>
                         ))}

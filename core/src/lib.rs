@@ -53,11 +53,11 @@ pub use app::{
     MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
     OAuthBrowserAuthorization, OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult,
     OverviewActivity, OverviewCode, OverviewContact, OverviewSender, ProtocolVerification,
-    RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection, TodayActivity,
-    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
-    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp,
+    RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection, SnoozeOutcome,
+    TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
+    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
+    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -100,7 +100,8 @@ pub use drafts::variables::TemplateVariable;
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
-    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged,
+    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged, SnoozeDue,
+    SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{

@@ -660,6 +660,7 @@ impl Storage {
                 .execute([id])?;
             tx.prepare_cached("DELETE FROM message_deletions WHERE message_id = ?1")?
                 .execute([id])?;
+            super::snoozes::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;
         Ok(())

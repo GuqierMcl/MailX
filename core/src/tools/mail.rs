@@ -566,6 +566,7 @@ fn mail_search(
         keep_ids: Vec::new(),
         starred: input.starred,
         archive: input.archive.map(ArchiveScope::from),
+        snooze: None,
         has_attachment: input.has_attachment,
         received_after: input.received_after,
         received_before: input.received_before,

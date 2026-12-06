@@ -13,6 +13,7 @@ export type Mailbox =
   | { kind: 'unified'; role: FolderRole }
   | { kind: 'folder'; folder: Folder }
   | { kind: 'starred' }
+  | { kind: 'snoozed'; accountId: string | null }
   | { kind: 'archived'; accountId: string | null }
   | { kind: 'drafts' }
   | { kind: 'outbox' }
@@ -54,6 +55,7 @@ export function mailboxTitle(mailbox: Mailbox) {
     case 'unified': return UNIFIED_TITLES[mailbox.role]
     case 'folder': return folderLabel(mailbox.folder)
     case 'starred': return t('mail:starredView')
+    case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
     case 'archived': return mailbox.accountId ? t('mail:archivedFolder') : t('mail:allArchived')
     case 'drafts': return t('mail:drafts')
     case 'outbox': return t('mail:outbox')
@@ -62,7 +64,16 @@ export function mailboxTitle(mailbox: Mailbox) {
 
 /** Whether the island shows mail (list and reader) rather than a local view or the Now page. */
 export const isMailView = (mailbox: Mailbox) =>
-  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'archived'
+  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived'
+
+/** Total actively snoozed inbox messages across all selectable inboxes (or one account). */
+export function totalSnoozedCount(folders: Folder[], accountId: string | null = null): number {
+  return folders.reduce((total, folder) => {
+    if (!folder.selectable || folder.role !== 'inbox') return total
+    if (accountId && folder.accountId !== accountId) return total
+    return total + (folder.snoozedCount ?? 0)
+  }, 0)
+}
 
 /** Junk and trash stay out of Starred, like the MCP's unscoped searches. */
 export const STARRED_EXCLUDED_ROLES: FolderRole[] = ['junk', 'trash']

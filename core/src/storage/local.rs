@@ -53,6 +53,8 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         total_count: row.get(6)?,
         archived_count: 0,
         archived_unread_count: 0,
+        snoozed_count: None,
+        snoozed_unread_count: None,
     })
 }
 

@@ -327,14 +327,21 @@ pub(crate) fn assign_conversations(
     }
     // Older cached messages that arrived before their parent.
     for (message, cid) in &assigned {
-        let Some(message_id) = message.message_id.as_deref() else {
-            continue;
-        };
-        tx.execute(
-            "UPDATE messages SET conversation_id = ?1
-             WHERE account_id = ?2 AND conversation_id IS NULL AND id <> ?3
-               AND (in_reply_to = ?4 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?4 || ' ') > 0)",
-            params![cid, message.account_id, message.id, message_id],
+        if let Some(message_id) = message.message_id.as_deref() {
+            tx.execute(
+                "UPDATE messages SET conversation_id = ?1
+                 WHERE account_id = ?2 AND conversation_id IS NULL AND id <> ?3
+                   AND (in_reply_to = ?4 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?4 || ' ') > 0)",
+                params![cid, message.account_id, message.id, message_id],
+            )?;
+        }
+        // A newer reply arriving in the inbox automatically wakes active snoozes on this thread.
+        super::snoozes::clear_active_for_conversation(
+            &tx,
+            &message.account_id,
+            cid,
+            &message.id,
+            &message.received_at,
         )?;
     }
     tx.commit()?;
