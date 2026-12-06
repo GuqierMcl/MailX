@@ -89,6 +89,9 @@ impl AccountService {
             trusted_oauth_test_providers: std::collections::HashMap::new(),
         };
         service.recover()?;
+        // POP3 has no folder commands, so its container is repaired before any
+        // worker can look at the account.
+        service.storage.ensure_pop3_containers()?;
         Ok(service)
     }
 

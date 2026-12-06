@@ -301,6 +301,81 @@ fn changing_the_pop3_endpoint_creates_a_new_mailbox_source() {
 }
 
 #[test]
+fn a_new_pop3_account_gets_an_inbox_and_its_own_sent_and_trash() {
+    let (_, _, mut service) = setup();
+    let account = create_value(&mut service, with_smtp());
+    let mut folders = service.mail_folders(&account.id).unwrap();
+    folders.sort_by_key(|folder| folder.role.as_db_str());
+    assert_eq!(
+        folders
+            .iter()
+            .map(|folder| (folder.role, folder.origin))
+            .collect::<Vec<_>>(),
+        vec![
+            (FolderRole::Inbox, FolderOrigin::Remote),
+            (FolderRole::Sent, FolderOrigin::Local),
+            (FolderRole::Trash, FolderOrigin::Local),
+        ]
+    );
+    // The server Inbox is the only addressable folder: POP3 has no names.
+    assert_eq!(folders[0].name, "INBOX");
+    assert!(folders.iter().all(|folder| folder.selectable));
+    // The server Inbox has no counts until a round stores mail in it; the
+    // local folders are theirs from the start.
+    assert!(!folders[0].counts_known);
+    assert!(folders[1].counts_known && folders[2].counts_known);
+}
+
+#[test]
+fn the_pop3_sent_and_trash_are_structural_and_cannot_be_renamed_or_deleted() {
+    let (_, _, mut service) = setup();
+    let account = create_value(&mut service, with_smtp());
+    let folders = service.mail_folders(&account.id).unwrap();
+    for folder in folders
+        .iter()
+        .filter(|folder| folder.origin == FolderOrigin::Local)
+    {
+        assert_eq!(
+            service
+                .rename_local_folder(&folder.id, "Renamed")
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service.delete_local_folder(&folder.id).unwrap_err().code,
+            ErrorCode::Unsupported
+        );
+    }
+    // The folders are still there, unchanged.
+    let after = service.mail_folders(&account.id).unwrap();
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().all(|folder| folder.name != "Renamed"));
+}
+
+#[test]
+fn opening_the_service_repairs_a_pop3_account_whose_folders_are_missing() {
+    let (directory, secrets, mut service) = setup();
+    let account = create_value(&mut service, receive_only());
+    {
+        let database = db(directory.path());
+        database.execute("DELETE FROM folder_seq", []).unwrap();
+        database.execute("DELETE FROM folders", []).unwrap();
+        assert_eq!(count(&database, "folders"), 0);
+    }
+    // The first instance holds the directory lock; a restart is a new open.
+    drop(service);
+
+    let service = AccountService::open(directory.path(), secrets).unwrap();
+    let mut folders = service.mail_folders(&account.id).unwrap();
+    folders.sort_by_key(|folder| folder.role.as_db_str());
+    assert_eq!(folders.len(), 3);
+    assert_eq!(folders[0].role, FolderRole::Inbox);
+    assert_eq!(folders[1].role, FolderRole::Sent);
+    assert_eq!(folders[2].role, FolderRole::Trash);
+}
+
+#[test]
 fn removing_a_pop3_account_leaves_no_rows_behind() {
     let (directory, _, mut service) = setup();
     let account = create_value(&mut service, with_smtp());
@@ -321,6 +396,8 @@ fn removing_a_pop3_account_leaves_no_rows_behind() {
         )
         .unwrap();
     assert_eq!(count(&database, "pop3_uidl_state"), 1);
+    assert_eq!(count(&database, "folders"), 3);
+    assert_eq!(count(&database, "folder_seq"), 3);
 
     service
         .remove(RemoveAccountRequest {
@@ -329,7 +406,13 @@ fn removing_a_pop3_account_leaves_no_rows_behind() {
             confirm_authoritative_destroy: false,
         })
         .unwrap();
-    for table in ["pop3_connections", "pop3_uidl_state", "mail_connections"] {
+    for table in [
+        "pop3_connections",
+        "pop3_uidl_state",
+        "mail_connections",
+        "folders",
+        "folder_seq",
+    ] {
         assert_eq!(count(&database, table), 0, "{table} kept a row");
     }
 }

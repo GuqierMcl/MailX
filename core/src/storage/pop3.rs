@@ -6,12 +6,14 @@
 //! stays a `mail_connections(protocol = 'smtp')` row.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
 
 use super::Storage;
 use crate::AppError;
 use crate::accounts::model::TrustEndpoint;
 use crate::accounts::types::{ConnectionConfig, Pop3Connection, TlsMode};
 use crate::error::ErrorCode;
+use crate::mail::{FolderOrigin, FolderRole, PROXY_GENERATION};
 
 /// What CAPA said about the server. `None` means "not probed yet".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -245,6 +247,126 @@ impl Storage {
     }
 }
 
+impl Storage {
+    /// The three folders every POP3 account has: the server's Inbox and the
+    /// account's own Sent and Trash.
+    ///
+    /// POP3 has no folder commands, so Sent and Trash exist only on this
+    /// device; they still belong to the account's mailbox source so a server
+    /// change moves or discards them with everything else. Running this again
+    /// after a change is safe: an existing folder of the same role and origin
+    /// is left exactly as it is.
+    pub(crate) fn ensure_pop3_folders(
+        conn: &Connection,
+        account_id: &str,
+        source_id: &str,
+    ) -> Result<(), AppError> {
+        for (role, origin, name) in [
+            (FolderRole::Inbox, FolderOrigin::Remote, "INBOX"),
+            (FolderRole::Sent, FolderOrigin::Local, "Sent"),
+            (FolderRole::Trash, FolderOrigin::Local, "Trash"),
+        ] {
+            Self::ensure_pop3_folder(conn, account_id, source_id, role, origin, name)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_pop3_folder(
+        conn: &Connection,
+        account_id: &str,
+        source_id: &str,
+        role: FolderRole,
+        origin: FolderOrigin,
+        name: &str,
+    ) -> Result<(), AppError> {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM folders
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2
+                   AND origin = ?3 AND role = ?4
+                 LIMIT 1",
+                params![account_id, source_id, origin.as_db_str(), role.as_db_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Ok(());
+        }
+        let folder_id = Uuid::new_v4().to_string();
+        // The server Inbox is addressed as `INBOX` (RFC 1939 has no names);
+        // the local folders keep a synthetic name nothing addresses remotely.
+        let remote_name = match origin {
+            FolderOrigin::Remote => "INBOX".to_owned(),
+            FolderOrigin::Local => format!("local:{folder_id}"),
+        };
+        // The Inbox has no counts until a round stores mail in it; the local
+        // folders know theirs from the rows they hold.
+        let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let synced_at = match origin {
+            FolderOrigin::Remote => "",
+            FolderOrigin::Local => timestamp.as_str(),
+        };
+        conn.execute(
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id,
+                name, delimiter, role, selectable, attributes, unread_count, total_count,
+                uid_next, uid_validity, synced_at, origin)
+             VALUES (?1,?2,?3,?4,NULL,?5,NULL,?6,1,'[]',0,0,NULL,?7,?8,?9)",
+            params![
+                folder_id,
+                account_id,
+                source_id,
+                remote_name,
+                name,
+                role.as_db_str(),
+                PROXY_GENERATION.get(),
+                synced_at,
+                origin.as_db_str(),
+            ],
+        )?;
+        conn.execute(
+            "INSERT INTO folder_seq (folder_id, generation, highest_uid) VALUES (?1, ?2, 0)",
+            params![folder_id, PROXY_GENERATION.get()],
+        )?;
+        Ok(())
+    }
+
+    /// Gives every stored POP3 account its folders. Accounts created before
+    /// the container existed, or left behind by an interrupted upgrade, are
+    /// repaired here before any worker runs.
+    ///
+    /// The backend is resolved through the same helper every other caller
+    /// uses, so this never compares the backend columns itself.
+    pub(crate) fn ensure_pop3_containers(&mut self) -> Result<(), AppError> {
+        let mut accounts = Vec::new();
+        for account_id in self.account_ids()? {
+            let backend = Self::account_backend_in(&self.db, &account_id)?;
+            if backend.backend != crate::accounts::backend::MailBackend::Pop3 {
+                continue;
+            }
+            let source_id: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                    [&account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(source_id) = source_id {
+                accounts.push((account_id, source_id));
+            }
+        }
+        if accounts.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        for (account_id, source_id) in accounts {
+            Self::ensure_pop3_folders(&tx, &account_id, &source_id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 fn decode_tls(value: &str) -> Result<TlsMode, AppError> {
     serde_json::from_str(&format!("\"{value}\""))
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
@@ -377,6 +499,119 @@ mod tests {
                 Some(30),
                 true
             )
+        );
+    }
+
+    #[test]
+    fn a_pop3_account_gets_an_inbox_and_local_sent_and_trash() {
+        let (_directory, db) = database();
+        Storage::ensure_pop3_folders(&db, "a", "source").unwrap();
+        let mut statement = db
+            .prepare(
+                "SELECT role, origin, remote_name, selectable, synced_at
+                 FROM folders WHERE account_id = 'a' ORDER BY role",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, bool, String)> = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|(role, origin, ..)| (role.as_str(), origin.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("inbox", "remote"), ("sent", "local"), ("trash", "local")]
+        );
+        // The server Inbox is the only addressable folder; POP3 has no names.
+        assert_eq!(rows[0].2, "INBOX");
+        assert!(rows[1].2.starts_with("local:") && rows[2].2.starts_with("local:"));
+        assert!(rows.iter().all(|(.., selectable, _)| *selectable));
+        // Local folders know their (zero) counts; the Inbox does not until a
+        // round stores mail in it.
+        assert_eq!(rows[0].4, "");
+        assert_ne!(rows[1].4, "");
+
+        // Each folder has its own allocator at the shared proxy generation.
+        let allocators: Vec<(u32, u32)> = db
+            .prepare(
+                "SELECT s.generation, s.highest_uid FROM folder_seq s
+                 JOIN folders f ON f.id = s.folder_id WHERE f.account_id = 'a'",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(allocators.len(), 3);
+        assert!(
+            allocators
+                .iter()
+                .all(|(generation, uid)| *generation == 1 && *uid == 0)
+        );
+    }
+
+    #[test]
+    fn ensuring_the_container_again_keeps_the_same_folders() {
+        let (_directory, db) = database();
+        Storage::ensure_pop3_folders(&db, "a", "source").unwrap();
+        let ids = |db: &Connection| -> Vec<String> {
+            db.prepare("SELECT id FROM folders WHERE account_id = 'a' ORDER BY role")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let first = ids(&db);
+        // A second startup and a repeated connection commit must both be no-ops.
+        Storage::ensure_pop3_folders(&db, "a", "source").unwrap();
+        assert_eq!(ids(&db), first);
+        assert_eq!(first.len(), 3);
+    }
+
+    #[test]
+    fn a_new_mailbox_source_gets_its_own_inbox() {
+        let (_directory, db) = database();
+        Storage::ensure_pop3_folders(&db, "a", "source").unwrap();
+        // Local Sent and Trash move with the source switch; the Inbox does not.
+        db.execute(
+            "UPDATE folders SET mailbox_source_id = 'next'
+             WHERE account_id = 'a' AND origin = 'local'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "DELETE FROM folders WHERE account_id = 'a' AND origin = 'remote'",
+            [],
+        )
+        .unwrap();
+        Storage::ensure_pop3_folders(&db, "a", "next").unwrap();
+        let rows: Vec<(String, String)> = db
+            .prepare(
+                "SELECT role, origin FROM folders
+                 WHERE account_id = 'a' AND mailbox_source_id = 'next' ORDER BY role",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("inbox".to_owned(), "remote".to_owned()),
+                ("sent".to_owned(), "local".to_owned()),
+                ("trash".to_owned(), "local".to_owned()),
+            ]
         );
     }
 

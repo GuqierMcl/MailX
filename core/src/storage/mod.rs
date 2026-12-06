@@ -44,6 +44,7 @@ pub(crate) mod outbox;
 pub(crate) mod previews;
 mod removal;
 pub(crate) mod search_index;
+pub(crate) mod sequenced;
 pub(crate) mod signatures;
 pub(crate) mod snoozes;
 pub(crate) mod summaries;
@@ -886,6 +887,10 @@ impl Storage {
                     &account.authentication.receive().id,
                     smtp_profile.as_deref(),
                 )?;
+                // POP3 has no folder commands: the account's Inbox, Sent and
+                // Trash are created here, in the same transaction, and are
+                // recreated under the new source after a server change.
+                Storage::ensure_pop3_folders(&tx, &account.id, &account.mailbox_source_id)?;
             }
             MailConnection::Local { .. } => {
                 // The local container has no server connection rows.
