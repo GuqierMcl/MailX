@@ -401,6 +401,8 @@ export interface MailxClient {
   aiProviderIcon(providerId: string): Promise<AiProviderIcon | null>
   /** Receives versioned account snapshots, including per-folder progress and cache revisions. */
   onSyncState(listener: (state: AccountSyncState) => void): () => void
+  /** Fires when the event transport resumed after a gap, so cached data may have been missed. */
+  onResync(listener: () => void): () => void
   listEmails(query: EmailListQuery): Promise<EmailPage>
   /**
    * The Now page's local statistics: inbox mail after `since` per account,
@@ -746,6 +748,8 @@ export const HOST_EVENTS = {
   mcp: 'mailx://mcp-status-changed',
   assistant: 'mailx://assistant',
   assistantConversations: 'mailx://assistant-conversations',
+  /** The event stream resumed after a gap; cached state may be stale. */
+  resync: 'mailx://resync',
 } as const
 
 export type BodyLinkIdentity = { emailId: string; index: number; documentToken: string }
@@ -959,6 +963,8 @@ export function createDesktopClient(): MailxClient {
         unlisten?.()
       }
     },
+    // The desktop host delivers events over IPC with no resumable stream.
+    onResync: () => () => undefined,
     listEmails: (query) => call<EmailPage>('emails_list', { query }),
     getMailOverview: (query) => call<MailOverview>('emails_overview', { query }),
     getEmail: (emailId) => call<EmailDetail>('emails_get', { emailId }),

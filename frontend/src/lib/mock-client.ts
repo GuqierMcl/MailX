@@ -1220,6 +1220,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         })),
       })),
     onSyncState: () => () => undefined,
+    onResync: () => () => undefined,
     async requestPreviews(emailIds) {
       const wanted = emails.filter((email) => emailIds.includes(email.summary.id) && email.summary.previewState === 'missing')
       if (!wanted.length) return

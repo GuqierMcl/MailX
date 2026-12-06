@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { ThemeToggle } from '@/features/settings/theme-toggle'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
@@ -87,6 +87,18 @@ const windowHost = previewPlatform ? createPreviewWindowHost(previewPlatform, ()
 // window still never imports the engine. Composer displays any load failure.
 if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined)
 
+/**
+ * The event stream can resume after a gap (server restart, proxy drop, lagged
+ * broadcast). Anything cached may have been missed, so re-read it all.
+ */
+function WebResyncInvalidation() {
+  const queryClient = useQueryClient()
+  useEffect(() => client.onResync(() => {
+    void queryClient.invalidateQueries()
+  }), [queryClient])
+  return null
+}
+
 function App() {
   if (webBackend) {
     // Everything cached in this tab belongs to one session. Clearing it on both
@@ -111,15 +123,18 @@ function App() {
                 }}
               />
             ) : (
-              <AuthenticatedWorkbench
-                key={user.id}
-                webUser={user}
-                oidcProviderName={session.oidcProviderName}
-                onWebLoggedOut={() => {
-                  discardSessionState()
-                  onLoggedOut()
-                }}
-              />
+              <>
+                <WebResyncInvalidation />
+                <AuthenticatedWorkbench
+                  key={user.id}
+                  webUser={user}
+                  oidcProviderName={session.oidcProviderName}
+                  onWebLoggedOut={() => {
+                    discardSessionState()
+                    onLoggedOut()
+                  }}
+                />
+              </>
             )
           }
         </WebAuthGate>
