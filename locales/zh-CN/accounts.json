@@ -448,6 +448,7 @@
   "pop3DeleteAfterDays": "{{days}} 天后删除",
   "pop3DeleteWithoutUidlWarning": "该服务器不支持 UIDL，MailX 无法用稳定的编号识别邮件。删除服务器上的邮件可能导致重复拉取，或删错邮件。删除前服务器上的副本会保留。",
   "pop3LeaveOnServerHint": "邮件下载到本机后，服务器上的副本可以保留，也可以删除。",
+  "pop3LeaveOnServerDays": "保留天数",
   "pop3DeleteInDays": "{{days}} 天后删除",
   "pop3DeleteLocalMirror": "在本机删除时也删除服务器副本",
   "pop3DeleteLocalMirrorHint": "删除已下载的邮件时同时删除服务器上的副本；不开启则服务器保留副本。",

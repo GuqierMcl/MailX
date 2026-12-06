@@ -448,6 +448,7 @@
   "pop3DeleteAfterDays": "Delete after {{days}} days",
   "pop3DeleteWithoutUidlWarning": "This server does not support UIDL, so MailX cannot identify messages by a stable number. Deleting on the server may re-download messages, or delete the wrong one. The server's copy stays until you delete it.",
   "pop3LeaveOnServerHint": "After a message is downloaded, its copy on the server can stay or be deleted.",
+  "pop3LeaveOnServerDays": "Days to keep",
   "pop3DeleteInDays": "Delete after {{days}} days",
   "pop3DeleteLocalMirror": "Delete on the server when I delete here",
   "pop3DeleteLocalMirrorHint": "Deleting a downloaded message also removes the server's copy. Without it, the server keeps its copy.",

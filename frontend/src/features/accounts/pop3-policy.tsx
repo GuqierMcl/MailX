@@ -130,7 +130,7 @@ function Pop3PolicyEditor({ client, account, pop3, smtp, disabled, onSaved }: {
           </Select>
           {policy === 'deleteAfterDays' && (
             <Input
-              aria-label={t('accounts:pop3LeaveOnServer')}
+              aria-label={t('accounts:pop3LeaveOnServerDays')}
               inputMode="numeric"
               value={days}
               onChange={(event) => setDays(event.target.value)}
