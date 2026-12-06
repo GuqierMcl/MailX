@@ -55,6 +55,8 @@ type FormProps = {
   unavailable?: boolean
   /** Adds a back button beside submit, e.g. in a wizard. */
   onBack?(): void
+  /** Notifies parent when the current draft passes or invalidates login verification. */
+  onVerifiedChange?(verified: boolean): void
 }
 
 type InputFieldProps = {
@@ -274,7 +276,7 @@ export function RouteFields({ draft, change, error, oldProxyAuth }: {
  */
 export function ConnectionForm({
   account, provider: selectedProvider, onOpenHelp, initialDraft: resume, initialError = null, intro, submitLabel, submittingLabel,
-  onSubmit, onBusyChange, onDirtyChange, onReload, unavailable, onBack, verificationClient, verificationResetKey = '',
+  onSubmit, onBusyChange, onDirtyChange, onReload, unavailable, onBack, verificationClient, verificationResetKey = '', onVerifiedChange,
 }: FormProps) {
   useTranslation()
   const provider = selectedProvider ?? providerOf(account?.providerId ?? null)
@@ -308,6 +310,7 @@ export function ConnectionForm({
     testPending.current?.abort()
     testPending.current = null
     setLoginTest({ kind: 'idle', scopeKey: verificationResetKey })
+    onVerifiedChange?.(false)
   }
 
   function edit(update: (current: AccountDraft) => AccountDraft) {
@@ -359,15 +362,18 @@ export function ConnectionForm({
     const controller = new AbortController()
     testPending.current = controller
     setLoginTest({ kind: 'checking', scopeKey: verificationResetKey })
+    onVerifiedChange?.(false)
     try {
       const report = await verificationClient.verifyDraftConnection(connection, controller.signal)
       if (testPending.current === controller && !controller.signal.aborted) {
         const passed = reportDraftVerificationToast(report)
+        onVerifiedChange?.(passed)
         setLoginTest(passed ? { kind: 'idle', scopeKey: verificationResetKey } : { kind: 'failed', report, scopeKey: verificationResetKey })
       }
     } catch (cause) {
       if (testPending.current === controller && !controller.signal.aborted) {
         const failure = clientFailure(cause)
+        onVerifiedChange?.(false)
         setLoginTest({ kind: 'idle', scopeKey: verificationResetKey })
         toast.error(errorText(failure, errorContext))
         showFailure(failure)

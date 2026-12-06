@@ -24,6 +24,7 @@ type NavRailProps = {
   children: ReactNode
   /** The folded sidebar: one column of icons. */
   rail: ReactNode
+  className?: string
 }
 
 /**
@@ -31,7 +32,7 @@ type NavRailProps = {
  * rail. The 0.5rem gutter on the right doubles as the resize handle: dragging
  * the sidebar below `NAV_SNAP` folds it, and dragging the rail past it opens it.
  */
-export function NavRail({ folded, label, width, resizing, onResizeStart, onResize, onResizeEnd, children, rail }: NavRailProps) {
+export function NavRail({ folded, label, width, resizing, onResizeStart, onResize, onResizeEnd, children, rail, className }: NavRailProps) {
   useTranslation()
   const drag = useRef<{ x: number; from: number; last: NavSize } | null>(null)
 
@@ -83,6 +84,7 @@ export function NavRail({ folded, label, width, resizing, onResizeStart, onResiz
       className={cn(
         'relative shrink-0 text-sidebar-foreground transition-[width] duration-200 ease-linear motion-reduce:transition-none',
         resizing && 'transition-none',
+        className,
       )}
     >
       {/* When folded, span the 8px right gutter too so rail icons sit optically centered between the window edge and the island (the 8px handle still stays clear of the 32px buttons). */}

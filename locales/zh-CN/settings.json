@@ -50,6 +50,10 @@
       "title": "更新内容",
       "description": "查看各版本发布说明"
     },
+    "replayOnboarding": {
+      "title": "重新体验欢迎引导",
+      "description": "打开首次使用时的欢迎与配置向导"
+    },
     "external": "在系统浏览器中打开",
     "openFailed": "无法打开链接",
     "openFailedHint": "可以复制链接，在浏览器中打开。",
@@ -466,6 +470,16 @@
   "aiDone": "完成",
   "aiChooseModel": "选择默认模型",
   "aiSkip": "稍后再选",
+  "aiFeaturedProviders": "常用云端服务商",
+  "aiLocalProviders": "本机服务 · 无需密钥",
+  "aiLocalHint": "连接运行在这台电脑上的本地模型或网关服务，无需填写密钥。",
+  "aiMoreProviders": "更多与自定义",
+  "aiCustomizeEndpoint": "修改名称与接口地址",
+  "aiLocalReadyHint": "将连接本机服务 {{host}}，通常无需填写密钥。",
+  "aiQuickEnable": "启用 AI",
+  "aiSaveWithoutConsent": "仅保存，使用时再询问",
+  "aiUseForTranslation": "同时将该模型用于邮件翻译",
+  "aiConsentInline": "启用后，AI 助手在需要时会将相关邮件或草稿的主题、收发件人与正文纯文本发送至{{service}}；附件内容与图片不会发送，可随时在设置中撤回。",
   "aiReadFailed": "无法读取 AI 设置",
   "aiModel": "模型",
   "shortcuts": "快捷键",

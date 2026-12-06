@@ -5,6 +5,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import type { AiCatalog, AiConnectionState, AiModel, AiState, SaveAiConnection } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { AiPane } from './ai-pane'
+import { QuickAiSetupDialog } from './ai-provider-dialog'
 import { AiProviderIcon } from './ai-provider-icon'
 import { SettingsDialog } from './settings-dialog'
 
@@ -103,6 +104,9 @@ describe('AI settings: providers', () => {
     expect(rows).toEqual(['O', 'Ollama本机', '自定义', 'Alpha', 'Zeta'].map((name, index) => index === 0 ? expect.stringContaining('OpenAI') : name === 'Ollama本机' ? expect.stringContaining('Ollama') : expect.stringContaining(name)))
     expect(within(dialog).getByText('本机')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('option', { name: /OpenAI/ }))
+    expect(within(dialog).getByText('api.openai.com')).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('名称')).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '修改名称与接口地址' }))
     expect(await within(dialog).findByLabelText('名称')).toHaveValue('OpenAI')
     expect(within(dialog).getByLabelText('接口地址')).toHaveValue('https://api.openai.com/v1')
     expect(within(dialog).queryByLabelText('协议')).not.toBeInTheDocument()
@@ -397,5 +401,38 @@ describe('settings navigation', () => {
     render(<SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={() => undefined} />)
     const group = await screen.findByTestId('settings-nav-group-integrations')
     expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['AI', 'MCP'])
+  })
+})
+
+describe('QuickAiSetupDialog', () => {
+  it('connects a preset, saves default model, grants consent and optionally enables AI translation', async () => {
+    const client = testClient()
+    let state: AiState = { connections: [], defaultModel: null, translationModel: null, route: { kind: 'direct' }, proxyPasswordSet: false }
+    client.aiState.mockImplementation(async () => state)
+    client.aiCatalog.mockResolvedValue(CATALOG)
+    client.aiSaveConnection.mockImplementation(async (request: SaveAiConnection) => {
+      const saved: AiConnectionState = { id: 'q1', providerId: request.providerId, name: request.name, protocol: request.protocol, baseUrl: request.baseUrl, useProxy: request.useProxy, hasKey: Boolean(request.apiKey) }
+      state = { ...state, connections: [saved] }
+      return { state, connectionId: 'q1', models: MODELS }
+    })
+    client.aiSetDefaultModel.mockImplementation(async (model) => { state = { ...state, defaultModel: model }; return state })
+    const onClose = () => undefined
+    render(<QuickAiSetupDialog client={client} open onClose={onClose} />)
+
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(await within(dialog).findByRole('option', { name: /OpenAI/ }))
+    await userEvent.type(await within(dialog).findByLabelText('API 密钥'), 'sk-quick')
+    await userEvent.click(within(dialog).getByRole('button', { name: '连接' }))
+
+    const translateToggle = await within(dialog).findByRole('checkbox', { name: '同时将该模型用于邮件翻译' })
+    expect(translateToggle).not.toBeChecked()
+    await userEvent.click(translateToggle)
+    await userEvent.click(within(dialog).getByRole('button', { name: '启用 AI' }))
+
+    await waitFor(() => expect(client.aiSetDefaultModel).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'q1', modelId: 'big' })))
+    expect(client.assistantGrantConsent).toHaveBeenCalledOnce()
+    expect(client.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      translation: expect.objectContaining({ provider: 'ai', consentedProvider: 'ai' }),
+    }))
   })
 })

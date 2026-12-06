@@ -228,14 +228,13 @@ describe('workbench', () => {
     expect(within(dialog).getAllByRole('button', { name: '添加账号' }).length).toBeGreaterThan(0)
   })
 
-  it('opens the add-account dialog on the method step when there are no accounts', async () => {
+  it('opens the embedded add-account flow on the method step when there are no accounts', async () => {
     render(withTitleBar(<Workbench client={testClient()} />))
-    await userEvent.click(await screen.findByRole('button', { name: '添加邮箱账号' }))
-    const dialog = await screen.findByRole('dialog', { name: '添加邮箱账号' })
-    expect(within(dialog).queryByLabelText('邮箱地址')).not.toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('radio', { name: /IMAP\/SMTP/ }))
-    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
-    expect(within(dialog).getByLabelText('邮箱地址')).toHaveValue('')
+    await userEvent.click(await screen.findByRole('button', { name: '开始使用' }))
+    expect(screen.queryByLabelText('邮箱地址')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('radio', { name: /IMAP\/SMTP/ }))
+    await userEvent.click(screen.getByRole('button', { name: '下一步' }))
+    expect(screen.getByLabelText('邮箱地址')).toHaveValue('')
   })
 
   it('lets users change a remembered close choice before adding an account', async () => {
@@ -245,7 +244,7 @@ describe('workbench', () => {
     const lifecycle = createPreviewLifecycleClient('macos', client)
     render(<LifecycleProvider client={lifecycle}>{withTitleBar(<Workbench client={client} />)}</LifecycleProvider>)
 
-    await screen.findByRole('button', { name: '添加邮箱账号' })
+    await screen.findByRole('button', { name: '开始使用' })
     await userEvent.click(screen.getByRole('button', { name: '设置' }))
     const dialog = await screen.findByRole('dialog', { name: '设置' })
     const select = await within(dialog).findByRole('combobox', { name: '关闭主窗口时' })

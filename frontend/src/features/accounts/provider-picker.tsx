@@ -38,7 +38,7 @@ export function ProviderPicker({ selected, query, onQueryChange, onSelect, onAdv
 
   return (
     <>
-      <div className="shrink-0 px-6 pb-3.5">
+      <div className="shrink-0 px-6 pt-0.5 pb-3">
         <p id={`${id}-label`} className="pb-2.5 text-xs text-muted-foreground">{t('accounts:chooseProvider')}</p>
         <div className="relative">
           <HugeiconsIcon icon={Search01Icon} aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -49,7 +49,7 @@ export function ProviderPicker({ selected, query, onQueryChange, onSelect, onAdv
       </div>
       <ScrollArea className="min-h-0 flex-1">
         {visible.length > 0 && (
-          <div className="px-6 pb-4">
+          <div className="px-6 pt-1 pb-4">
             <div role="radiogroup" aria-labelledby={`${id}-label`} className={cn(SETTINGS_CARD_CLASS, 'flex flex-col divide-y divide-(--settings-divider) p-1.5')}>
               {visible.map((provider, index) => {
                 const checked = selected?.id === provider.id

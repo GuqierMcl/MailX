@@ -1,0 +1,133 @@
+{
+  "stageLabel": "欢迎使用 MailX",
+  "progressLabel": "引导进度",
+  "steps": {
+    "welcome": "欢迎",
+    "account": "连接邮箱",
+    "ai": "点亮 AI"
+  },
+  "language": "切换语言",
+  "exitReplay": "返回邮件",
+  "welcome": {
+    "title": "欢迎使用 MailX",
+    "subtitle": "本地优先的 AI 原生邮件工作台。所有邮件与凭证留在你的电脑，按你的节奏安静收发、深度思考。",
+    "start": "开始使用",
+    "networkSettings": "需要先配置代理或外观？打开设置",
+    "trust": {
+      "local": {
+        "title": "本地存储",
+        "detail": "邮件、搜索索引与缓存直存本机，没有官方中转服务器"
+      },
+      "keychain": {
+        "title": "钥匙串加密",
+        "detail": "邮箱密码与 API 密钥保存在系统自带密码库"
+      },
+      "ai": {
+        "title": "AI 原生协同",
+        "detail": "自由接入云端 API 或本机模型，按需开启、随时可关"
+      }
+    }
+  },
+  "account": {
+    "title": "连接你的第一个邮箱",
+    "titleMore": "再添加一个邮箱",
+    "subtitle": "选择常用邮箱服务商或手动填写 IMAP / SMTP 与 Exchange 参数，无需注册 MailX 账号。",
+    "backToWelcome": "返回欢迎页",
+    "backToAi": "返回 AI 配置",
+    "connectedTitle_other": "已连接 {{count}} 个邮箱",
+    "connectedDescription": "你的邮箱已准备就绪。你可以直接继续体验 AI 能力，或顺手再添加一个常用邮箱。",
+    "continueToAi": "下一步：点亮 AI",
+    "addAnotherMailbox": "再添加一个邮箱",
+    "preview": {
+      "method": {
+        "eyebrow": "统一收件箱",
+        "title": "多邮箱汇聚，离线也能秒开",
+        "description": "MailX 直接与你的邮箱服务器同步最近邮件，在本地建立全文索引并自动识别验证码。",
+        "sampleSender1": "产品设计组",
+        "sampleSubject1": "Q4 版本体验评审纪要与排期",
+        "sampleTag1": "工作邮箱",
+        "sampleSender2": "安全中心",
+        "sampleSubject2": "你的登录验证码为 482916，10 分钟内有效",
+        "sampleCode": "复制验证码",
+        "authTip": "Gmail、iCloud、QQ、163 等邮箱使用客户端专用密码或授权码，Outlook 与 Microsoft 365 在浏览器中安全登录。"
+      },
+      "connect": {
+        "eyebrow": "连接指引",
+        "verified": "连接验证已通过",
+        "waiting": "连接信息仅用于直连你的邮箱服务器",
+        "oauthTip": "将在系统浏览器中完成微软官方登录，MailX 不会接触或保存你的账号密码。",
+        "secretTip": "请使用邮箱网页版生成的客户端授权码或应用专用密码，而不是网页登录密码。",
+        "ewsTip": "支持自动发现或手动填写公司自建 Exchange 服务器地址，可单独配置网络代理。",
+        "manualTip": "可分别配置收信（IMAP）与发信（SMTP）服务器，并为该账号单独设置代理路由。"
+      },
+      "profile": {
+        "eyebrow": "实时外观预览",
+        "title": "它在工作台里的样子",
+        "description": "名称、图标与标识颜色可随时在“账号”中调整，帮你一眼区分多个邮箱。",
+        "sidebarLabel": "侧栏条目",
+        "listLabel": "统一收件箱行",
+        "sampleSender": "林薇",
+        "sampleSubject": "下周项目进度同步与议程确认",
+        "sampleTime": "10:24",
+        "fallbackName": "我的邮箱"
+      }
+    }
+  },
+  "syncPill": {
+    "connected": "已连接 {{account}}",
+    "connectedMany_other": "已连接 {{account}} 等 {{count}} 个邮箱",
+    "syncing": "正在后台同步邮件…",
+    "synced": "后台同步已就绪",
+    "addAnother": "再加一个"
+  },
+  "ai": {
+    "title": "点亮 MailX 的 AI 能力",
+    "subtitle": "接入你自己的 AI API 或本机模型，立刻解锁「此刻」简报、全局对话、长信摘要、日程提取与 AI 写信。",
+    "skip": "稍后配置，先看邮件",
+    "finishReady": "进入 MailX",
+    "enableAndEnter": "启用 AI 并进入 MailX",
+    "alreadyConfiguredTitle": "AI 助手已准备就绪",
+    "alreadyConfiguredDescription": "当前默认模型为 {{model}}。你可以直接进入工作台，或继续添加其他服务商。",
+    "addAnotherProvider": "再添加一个服务商",
+    "mcpHint": "习惯使用 Claude Desktop、Cursor 等外部 AI 客户端？",
+    "mcpAction": "配置本地 MCP",
+    "privacy": "密钥存系统密码库 · 本机直连你选的服务商 · 附件与图片绝不发送",
+    "showcase": {
+      "label": "AI 能力预览",
+      "tabs": {
+        "now": "此刻与对话",
+        "summary": "摘要与日程",
+        "compose": "写信与翻译"
+      },
+      "now": {
+        "eyebrow": "此刻 · AI 简报",
+        "briefing": "今早收到 6 封新邮件，产品评审议程与设计稿反馈最值得先看。",
+        "userMessage": "把上周的通知类未读邮件归档",
+        "toolDone": "已在本机归档 3 封 · 撤销"
+      },
+      "summary": {
+        "subject": "Re: Q4 发布节奏与跨团队联调安排",
+        "badge": "要点摘要",
+        "point1": "后端接口将于周三 18:00 冻结并发布测试环境",
+        "point2": "需要你确认客户端引导页最终文案",
+        "eventTitle": "周四 14:00 跨团队联调评审",
+        "eventAction": "添加到日历"
+      },
+      "compose": {
+        "eyebrow": "AI 写作与排版翻译",
+        "note": "“婉拒周五下午的会，改到下周一上午”",
+        "draft": "你好 Alex，周五下午我已有其他安排，不便参加。不知是否方便改到下周一上午 10 点？",
+        "translateBadge": "保留原版式译文 · 已就绪"
+      }
+    }
+  },
+  "finale": {
+    "title": "一切就绪，祝你使用愉快",
+    "accountReady": "{{account}} 已连接",
+    "accountReadyMany_other": "{{account}} 等 {{count}} 个邮箱已连接",
+    "aiReady": "{{service}} 助手已就绪",
+    "subtitleWithAi": "你的 AI 邮件工作台已准备就绪，邮件将在后台安静收发。",
+    "subtitleMailOnly": "你的邮件工作台已准备就绪，随时可在「此刻」或设置中连接 AI。",
+    "enterPrompt": "轻点任意处，进入 MailX"
+  }
+}

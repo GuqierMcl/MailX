@@ -86,11 +86,11 @@ describe('workbench account removal', () => {
     expect(client.listAccounts).toHaveBeenCalledTimes(refreshed)
   })
 
-  it('shows the add-account empty state after removing the final account', async () => {
+  it('shows the embedded add-account stage after removing the final account', async () => {
     const { client, remove } = setup([account])
     await screen.findByRole('list', { name: '邮件列表' })
     remove()
-    expect(await screen.findByRole('button', { name: '添加邮箱账号' })).toBeInTheDocument()
+    expect(await screen.findByRole('searchbox', { name: '搜索邮箱服务商' })).toBeInTheDocument()
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
     expect(client.listDrafts.mock.calls.length).toBeGreaterThan(1)
     expect(client.listOutbox.mock.calls.length).toBeGreaterThan(1)

@@ -318,6 +318,7 @@
   "starredView": "Starred",
   "nowView": "Now",
   "askAi": "Ask AI",
+  "connectAi": "Connect AI",
   "more": "More",
   "toggleAccounts": "{{action}} {{folder}} by account",
   "mailboxes": "Mailboxes",

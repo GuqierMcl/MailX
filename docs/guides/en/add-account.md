@@ -7,10 +7,10 @@ You do not need a MailX account. Just add the email accounts you already use.
 
 ## Add your first mailbox
 
-1. Open MailX and click **Add account** (you can add more anytime from **Accounts** in the sidebar).
+1. On first launch, MailX opens a welcome guide — click **Get started** (you can add more accounts anytime from **Accounts** in the sidebar, or reopen the guide under **Settings → About**).
 2. Choose your email provider.
-3. Follow the sign-in prompt, or enter your email address and client password.
-4. Click **Test connection**, then save and wait for your inbox to sync.
+3. Follow the sign-in prompt or enter your email address and client password, and optionally click **Test login** to verify the connection.
+4. Give the mailbox a name, icon and color tag, then click **Finish**. MailX starts syncing in the background right away and lets you optionally connect an AI model or skip straight to your mail.
 
 :::tip[Why can't I use my regular webmail password?]
 To protect your account, providers like Gmail, iCloud, QQ and 163 require a separate **app password** or **authorization code** for desktop mail apps. It is only used for sending and receiving mail, separate from your main password, and can be replaced anytime.

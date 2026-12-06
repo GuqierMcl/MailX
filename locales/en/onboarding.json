@@ -1,0 +1,136 @@
+{
+  "stageLabel": "Welcome to MailX",
+  "progressLabel": "Onboarding progress",
+  "steps": {
+    "welcome": "Welcome",
+    "account": "Connect mail",
+    "ai": "Power up AI"
+  },
+  "language": "Switch language",
+  "exitReplay": "Back to mail",
+  "welcome": {
+    "title": "Welcome to MailX",
+    "subtitle": "A local-first, AI-native mail workbench. Your messages and credentials stay on this computer so you can read calmly and think clearly.",
+    "start": "Get started",
+    "networkSettings": "Need a proxy or appearance tweak first? Open Settings",
+    "trust": {
+      "local": {
+        "title": "Stored locally",
+        "detail": "Mail, search index and caches live on your device with no MailX relay server"
+      },
+      "keychain": {
+        "title": "Keychain-protected",
+        "detail": "Mail passwords and API keys are stored in your system credential vault"
+      },
+      "ai": {
+        "title": "AI-native & optional",
+        "detail": "Bring your own API key or a local model — enable when ready, turn off anytime"
+      }
+    }
+  },
+  "account": {
+    "title": "Connect your first mailbox",
+    "titleMore": "Add another mailbox",
+    "subtitle": "Pick a common email provider or enter custom IMAP / SMTP or Exchange details. No MailX account needed.",
+    "backToWelcome": "Back to welcome",
+    "backToAi": "Back to AI setup",
+    "connectedTitle_one": "{{count}} mailbox connected",
+    "connectedTitle_other": "{{count}} mailboxes connected",
+    "connectedDescription": "Your mailbox is ready. Continue to set up AI capabilities, or add another mailbox while you're here.",
+    "continueToAi": "Next: Power up AI",
+    "addAnotherMailbox": "Add another mailbox",
+    "preview": {
+      "method": {
+        "eyebrow": "Unified inbox",
+        "title": "All mailboxes together, instant offline reading",
+        "description": "MailX syncs directly with your mail servers, indexes locally for fast search, and spots verification codes automatically.",
+        "sampleSender1": "Product Design",
+        "sampleSubject1": "Q4 experience review notes & timeline",
+        "sampleTag1": "Work",
+        "sampleSender2": "Security",
+        "sampleSubject2": "Your sign-in code is 482916, valid for 10 minutes",
+        "sampleCode": "Copy code",
+        "authTip": "Gmail, iCloud, QQ and 163 use an app password or authorization code. Outlook and Microsoft 365 sign in safely in your browser."
+      },
+      "connect": {
+        "eyebrow": "Connection guide",
+        "verified": "Connection verified",
+        "waiting": "Credentials connect directly to your mail server",
+        "oauthTip": "Sign-in completes on Microsoft's official page in your browser — MailX never sees or stores your password.",
+        "secretTip": "Use an app-specific password or client authorization code from your provider's web settings instead of your webmail password.",
+        "ewsTip": "Auto-discover or enter your organization's self-hosted Exchange server, with optional per-account proxy routing.",
+        "manualTip": "Configure incoming (IMAP) and outgoing (SMTP) servers independently, with optional proxy routing for this account."
+      },
+      "profile": {
+        "eyebrow": "Live look preview",
+        "title": "How it appears in your workbench",
+        "description": "You can adjust the name, icon and color tag anytime in Accounts to spot each mailbox at a glance.",
+        "sidebarLabel": "Sidebar entry",
+        "listLabel": "Unified inbox row",
+        "sampleSender": "Lin Wei",
+        "sampleSubject": "Next week's milestone sync & agenda",
+        "sampleTime": "10:24",
+        "fallbackName": "My mailbox"
+      }
+    }
+  },
+  "syncPill": {
+    "connected": "Connected {{account}}",
+    "connectedMany_one": "Connected {{account}} ({{count}} mailbox)",
+    "connectedMany_other": "Connected {{account}} and {{count}} mailboxes",
+    "syncing": "Syncing mail in background…",
+    "synced": "Background sync ready",
+    "addAnother": "Add another"
+  },
+  "ai": {
+    "title": "Unlock MailX's full AI workbench",
+    "subtitle": "Connect your own AI API or local model for Now briefings, mail chat, long-email summaries, calendar extraction and AI writing.",
+    "skip": "Set up later, go to mail",
+    "finishReady": "Enter MailX",
+    "enableAndEnter": "Enable AI & enter MailX",
+    "alreadyConfiguredTitle": "AI assistant is ready",
+    "alreadyConfiguredDescription": "Default model: {{model}}. You can jump straight into your mail or connect another provider.",
+    "addAnotherProvider": "Add another provider",
+    "mcpHint": "Already use Claude Desktop, Cursor or another external AI tool?",
+    "mcpAction": "Set up local MCP",
+    "privacy": "Keys stay in system vault · Direct from your computer · Attachments and images are never sent",
+    "showcase": {
+      "label": "AI capability preview",
+      "tabs": {
+        "now": "Now & chat",
+        "summary": "Summary & events",
+        "compose": "Write & translate"
+      },
+      "now": {
+        "eyebrow": "Now · AI briefing",
+        "briefing": "6 new messages this morning — the review agenda and design notes stand out first.",
+        "userMessage": "Archive last week's unread notification emails",
+        "toolDone": "Archived 3 messages locally · Undo"
+      },
+      "summary": {
+        "subject": "Re: Q4 release schedule & cross-team sync",
+        "badge": "Key points",
+        "point1": "Backend APIs freeze Wednesday at 18:00 for staging",
+        "point2": "Final onboarding copy needs your sign-off",
+        "eventTitle": "Thu 14:00 Cross-team review",
+        "eventAction": "Add to calendar"
+      },
+      "compose": {
+        "eyebrow": "AI writing & layout-safe translation",
+        "note": "“Politely decline Friday afternoon, suggest Monday morning”",
+        "draft": "Hi Alex, I have a conflict Friday afternoon and won't be able to join. Would Monday at 10 AM work instead?",
+        "translateBadge": "Layout-preserved translation · Ready"
+      }
+    }
+  },
+  "finale": {
+    "title": "You're all set",
+    "accountReady": "{{account}} connected",
+    "accountReadyMany_one": "{{account}} ({{count}} mailbox) connected",
+    "accountReadyMany_other": "{{account}} and {{count}} mailboxes connected",
+    "aiReady": "{{service}} assistant ready",
+    "subtitleWithAi": "Your AI mail workbench is ready, with mail syncing quietly in the background.",
+    "subtitleMailOnly": "Your mail workbench is ready. Connect AI anytime in Now or Settings.",
+    "enterPrompt": "Click anywhere to enter MailX"
+  }
+}

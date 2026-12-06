@@ -772,3 +772,108 @@ html[data-translucent].dark .app-canvas {
   .now-ambient-twinkle,
   .now-ambient-fall {
     animation: none;}}
+
+/* Welcome Island onboarding choreography: unhurried transform & opacity motion, disabled under reduced motion. */
+:root {
+  --ease-grace: cubic-bezier(0.22, 1, 0.36, 1);}
+.onboarding-ambient-enter {
+  animation: onboarding-ambient-enter 1150ms var(--ease-grace) both;}
+.onboarding-logo-enter {
+  animation: onboarding-logo-enter 820ms var(--ease-grace) both;}
+.onboarding-halo-bloom {
+  animation: onboarding-halo-bloom 1200ms var(--ease-grace) both;}
+.onboarding-stagger-in {
+  animation: onboarding-stagger-in 680ms var(--ease-grace) both;}
+.onboarding-header-in {
+  animation: onboarding-header-in 640ms var(--ease-grace) both;}
+.onboarding-stage-in {
+  animation: onboarding-stage-in 420ms var(--ease-grace) both;}
+.onboarding-stage-leave {
+  animation: onboarding-stage-leave 420ms var(--ease-grace) both;}
+.onboarding-ai-halo {
+  background: var(--ai-gradient);
+  animation: onboarding-ai-halo-breathe 3200ms ease-in-out infinite alternate;}
+.onboarding-prompt-breathe {
+  animation: onboarding-prompt-breathe 2400ms ease-in-out infinite alternate;}
+.onboarding-nav-enter {
+  animation: onboarding-nav-enter 360ms var(--ease-grace) both;}
+@keyframes onboarding-ambient-enter {
+  from {
+    opacity: 0;
+    transform: scale(1.025);}
+  to {
+    opacity: 1;
+    transform: scale(1);}}
+@keyframes onboarding-logo-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0) scale(0.94);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);}}
+@keyframes onboarding-halo-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.82);}
+  to {
+    opacity: 1;
+    transform: scale(1);}}
+@keyframes onboarding-stagger-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);}}
+@keyframes onboarding-header-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);}}
+@keyframes onboarding-stage-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);}}
+@keyframes onboarding-stage-leave {
+  from {
+    opacity: 1;
+    transform: scale(1);}
+  to {
+    opacity: 0;
+    transform: scale(1.012);}}
+@keyframes onboarding-ai-halo-breathe {
+  from {
+    opacity: 0.16;
+    transform: scale(0.96);}
+  to {
+    opacity: 0.28;
+    transform: scale(1.04);}}
+@keyframes onboarding-prompt-breathe {
+  from {
+    opacity: 0.55;}
+  to {
+    opacity: 0.95;}}
+@keyframes onboarding-nav-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);}
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);}}
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-ambient-enter,
+  .onboarding-logo-enter,
+  .onboarding-halo-bloom,
+  .onboarding-stagger-in,
+  .onboarding-header-in,
+  .onboarding-stage-in,
+  .onboarding-stage-leave,
+  .onboarding-ai-halo,
+  .onboarding-prompt-breathe,
+  .onboarding-nav-enter {
+    animation: none;}}
