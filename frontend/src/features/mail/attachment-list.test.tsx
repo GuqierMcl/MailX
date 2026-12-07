@@ -100,6 +100,30 @@ describe('attachment list', () => {
     await waitFor(() => expect(button).toBeEnabled())
   })
 
+  it('does not claim the file was saved when the browser only started a download', async () => {
+    setup((c) => c.saveAttachment.mockResolvedValue({ status: 'downloaded' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent('已开始下载')
+    expect(status).not.toHaveTextContent('已保存')
+    expect(screen.queryByRole('button', { name: '在文件夹中显示' })).not.toBeInTheDocument()
+  })
+
+  it('labels a browser ZIP download as started rather than saved', async () => {
+    const client = setup((c) => c.saveAttachmentArchive.mockResolvedValue({ status: 'downloaded' }))
+    await userEvent.click(screen.getByRole('button', { name: '打包下载' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('已开始下载')
+    expect(client.saveAttachmentArchive).toHaveBeenCalledWith('mail-1', [report.id, notes.id])
+  })
+
+  it('closes the file chooser once a browser download starts', async () => {
+    setup((c) => c.saveAttachmentArchive.mockResolvedValue({ status: 'downloaded' }))
+    await userEvent.click(screen.getByRole('button', { name: '选择下载…' }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'notes.txt' }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '打包下载' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
   it('treats closing the dialog as neither success nor failure', async () => {
     setup((c) => c.saveAttachment.mockResolvedValue({ status: 'cancelled' }))
     await userEvent.click(screen.getByRole('button', { name: '保存附件 季度报告.pdf' }))

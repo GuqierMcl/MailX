@@ -181,6 +181,8 @@ export type AttachmentSaveOutcome =
       usedDefaultDirectory: boolean
       fallbackFromMissingDirectory: boolean
     }
+  /** The browser accepted the bytes and started its own download; nothing confirms where they landed. */
+  | { status: 'downloaded' }
   | { status: 'cancelled' }
 
 export type OAuthDeviceCodePrompt = {

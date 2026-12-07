@@ -17,6 +17,7 @@
   "saving": "Saving",
   "saved": "Saved",
   "savedAfterFallback": "Default folder unavailable — saved to chosen location",
+  "downloadStarted": "Download started",
   "showInFolder": "Show in folder",
   "remoteImagesNotice": "Remote images notice",
   "containsRemoteImages": "This message contains remote images.",
