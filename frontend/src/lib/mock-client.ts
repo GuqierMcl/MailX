@@ -1573,14 +1573,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // there is nothing to take back.
       if (target.origin === 'local') {
         for (const { email } of moved) pendingMoves.delete(email.summary.id)
-        return { batchId, undoUntil: new Date().toISOString(), undoable: false, skippedIds }
+        return { batchId, undoUntil: new Date().toISOString(), undoable: false, serverCopiesGone: 0, skippedIds }
       }
       const timer = setTimeout(() => {
         moveBatches.delete(batchId)
         for (const { email } of moved) pendingMoves.delete(email.summary.id)
       }, MOCK_DELETE_UNDO_MS)
       moveBatches.set(batchId, { timer, moved })
-      return { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), undoable: true, skippedIds }
+      return { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), undoable: true, serverCopiesGone: 0, skippedIds }
     },
     async undoMove(batchId) {
       const batch = moveBatches.get(batchId)

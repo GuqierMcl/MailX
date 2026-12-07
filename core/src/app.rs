@@ -893,6 +893,7 @@ impl MailxCore {
                 .due_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             undoable: !scheduled.immediate,
+            server_copies_gone: scheduled.server_copies_gone,
             skipped_ids: scheduled.skipped_ids,
         })
     }

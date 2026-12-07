@@ -101,6 +101,20 @@ export function inboxOf(folders: Folder[], accountId: string): Folder | undefine
 }
 
 /**
+ * Whether these messages can go back to their account's inbox: every one is
+ * Trash mail of the same account, and that account has an inbox. An account
+ * that cannot move mail at all (Exchange) has none.
+ */
+export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
+  const movable = items.filter((item) => !item.localOnly)
+  const account = movable[0]?.accountId
+  if (!account || movable.length === 0 || movable.length !== items.length) return false
+  if (abilityOf(account) === 'none' || movable.some((item) => item.accountId !== account)) return false
+  if (!movable.every((item) => folders.find((folder) => folder.id === item.folderId)?.role === 'trash')) return false
+  return Boolean(inboxOf(folders, account))
+}
+
+/**
  * Moves messages to another folder of their account. A server folder waits out
  * a few seconds and can be taken back; a local folder is done at once. The
  * messages show in the target at once either way. `onLeft` runs for each moved
@@ -153,17 +167,26 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       for (const id of done) latest.current.onLeft({ id })
       refresh()
       const name = folderLabel(target)
+      // Back from Trash into the inbox reads as a restore, not a filing move.
+      const restoring = target.role === 'inbox' && items.every((item) =>
+        latest.current.folders.find((folder) => folder.id === item.folderId)?.role === 'trash')
       const title = failed.length > 0
         ? t('mail:movePartial', { count: done.length, failed: failed.length, folder: name })
-        : done.length > 1 ? t('mail:movedMany', { count: done.length, folder: name }) : t('mail:movedTo', { folder: name })
+        : restoring
+          ? t('mail:restoredToInbox')
+          : done.length > 1 ? t('mail:movedMany', { count: done.length, folder: name }) : t('mail:movedTo', { folder: name })
+      const description = moved.serverCopiesGone > 0
+        ? t('mail:restoreServerCopiesGone', { count: moved.serverCopiesGone })
+        : undefined
       // A move between local folders is already done: there is nothing to take
       // back, so the toast only reports it.
       toast.info(title, moved.undoable
         ? {
+            description,
             timeout: undoTimeout(moved.undoUntil),
             action: { label: t('mail:undo'), onClick: () => void undo(moved.batchId) },
           }
-        : { timeout: undoTimeout(moved.undoUntil) })
+        : { description, timeout: undoTimeout(moved.undoUntil) })
       settle?.({ done, failed })
     } catch (error) {
       toast.error(t('mail:moveFailed'), { description: errorText(error) })

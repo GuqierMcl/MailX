@@ -841,6 +841,335 @@ fn pop3_mail_moves_into_the_local_trash_at_once_and_keeps_its_row() {
     assert_eq!((folder.as_str(), validity, uid), (f.sent.as_str(), 1, 2));
 }
 
+fn ledger_of(f: &Pop3Fixture, message_id: &str) -> (String, Option<String>) {
+    f.db.query_row(
+        "SELECT state, deleted_locally_at FROM pop3_uidl_state WHERE message_id = ?1",
+        [message_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_restore_brings_pop3_mail_back_into_the_inbox_and_clears_the_local_delete_mark() {
+    let mut f = pop3_setup();
+    let first = f.first.clone();
+    // The row and its stored body travel together; neither is rebuilt.
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 10,
+            'hello', '<p>hello</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        [&first],
+    )
+    .unwrap();
+    let before_search: i64 =
+        f.db.query_row(
+            "SELECT rowid FROM search_docs WHERE email_id = ?1",
+            [&first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let before_conversation: Option<String> =
+        f.db.query_row(
+            "SELECT conversation_id FROM messages WHERE id = ?1",
+            [&first],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.trash,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    let restored = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.inbox,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert!(restored.immediate, "a POP3 restore is done at once");
+    assert_eq!(restored.due_at, now());
+    assert_eq!(
+        restored.server_copies_gone, 0,
+        "the server still lists the message"
+    );
+
+    // The same row, back in the server Inbox under a fresh Inbox UID.
+    let (folder, validity, uid, link, retention) = row_of(&f, &first);
+    assert_eq!(folder, f.inbox);
+    assert_eq!(validity, crate::mail::PROXY_GENERATION.get());
+    assert_eq!(
+        uid, 3,
+        "the Inbox allocator continues after the fetched rows"
+    );
+    assert_eq!(link, "linked", "the row names the server copy again");
+    assert_eq!(retention, "authoritative");
+    let (state, deleted_locally_at) = ledger_of(&f, &first);
+    assert_eq!(state, "fetched");
+    assert!(deleted_locally_at.is_none());
+
+    let after_search: i64 =
+        f.db.query_row(
+            "SELECT rowid FROM search_docs WHERE email_id = ?1",
+            [&first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_search, before_search, "the search row is not rebuilt");
+    let after_conversation: Option<String> =
+        f.db.query_row(
+            "SELECT conversation_id FROM messages WHERE id = ?1",
+            [&first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_conversation, before_conversation);
+    let bodies: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_bodies WHERE message_id = ?1",
+            [&first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bodies, 1);
+
+    // Both folders count the rows they now hold; nothing waits on a server.
+    assert_eq!(counts(&f, &f.inbox), (2, 1));
+    assert_eq!(counts(&f, &f.trash), (0, 0));
+    let queued: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_moves", [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(queued, 0);
+}
+
+#[test]
+fn restoring_withdraws_a_deletion_that_was_only_waiting_for_the_server() {
+    let mut f = pop3_setup();
+    let first = f.first.clone();
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.trash,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    // The account's policy had advanced the UIDL for a `DELE` next round.
+    f.db.execute(
+        "UPDATE pop3_uidl_state SET state = 'delete_pending' WHERE message_id = ?1",
+        [&first],
+    )
+    .unwrap();
+
+    let restored = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.inbox,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert_eq!(restored.server_copies_gone, 0);
+    let (state, deleted_locally_at) = ledger_of(&f, &first);
+    assert_eq!(
+        state, "fetched",
+        "the server copy is kept, as it was fetched"
+    );
+    assert!(deleted_locally_at.is_none());
+    assert_eq!(row_of(&f, &first).3, "linked");
+}
+
+#[test]
+fn restoring_mail_the_server_no_longer_holds_keeps_it_on_this_device() {
+    for state in ["deleted", "gone"] {
+        let mut f = pop3_setup();
+        let first = f.first.clone();
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &f.trash,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap();
+        f.db.execute(
+            "UPDATE pop3_uidl_state SET state = ?2 WHERE message_id = ?1",
+            rusqlite::params![&first, state],
+        )
+        .unwrap();
+
+        let restored = f
+            .service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &f.inbox,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap();
+        assert_eq!(restored.server_copies_gone, 1, "{state}");
+        // It is in the inbox on this device, but detached from a copy that
+        // no longer exists.
+        let (folder, _, uid, link, _) = row_of(&f, &first);
+        assert_eq!(
+            (folder.as_str(), uid, link.as_str()),
+            (f.inbox.as_str(), 3, "detached")
+        );
+        assert_eq!(
+            ledger_of(&f, &first).0,
+            state,
+            "the tombstone stays a tombstone"
+        );
+        assert_eq!(counts(&f, &f.inbox).1, 1);
+    }
+
+    // A row with no ledger entry at all is the same case: the server copy's
+    // identity is gone, so the message is local-only mail in the inbox.
+    let mut f = pop3_setup();
+    let first = f.first.clone();
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.trash,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    f.db.execute(
+        "DELETE FROM pop3_uidl_state WHERE message_id = ?1",
+        [&first],
+    )
+    .unwrap();
+    let restored = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.inbox,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert_eq!(restored.server_copies_gone, 1);
+    assert_eq!(row_of(&f, &first).3, "detached");
+}
+
+#[test]
+fn a_pop3_restore_only_takes_mail_back_into_its_own_inbox() {
+    let mut f = pop3_setup();
+    let first = f.first.clone();
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&first),
+            &f.trash,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    // Another account's local folder is not a restore: crossing accounts is
+    // copying plus deleting, which a move never does.
+    let local = f.service.create_local_folder("Saved", None).unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &local.id,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+
+    // POP3 has one server folder, the Inbox: a second remote folder cannot be
+    // a restore target.
+    let source: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&f.account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id,
+            name, delimiter, role, selectable, attributes, unread_count, total_count,
+            uid_next, uid_validity, synced_at, origin)
+         VALUES ('archive', ?1, ?2, 'Archive', NULL, 'Archive', NULL, 'other', 1, '[]', 0, 0,
+            NULL, 1, '', 'remote')",
+        rusqlite::params![&f.account_id, &source],
+    )
+    .unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                "archive",
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+    // Neither refusal moved anything.
+    let (folder, ..) = row_of(&f, &first);
+    assert_eq!(folder, f.trash);
+}
+
+#[test]
+fn a_restore_needs_the_message_to_be_visible_and_out_of_the_target() {
+    let mut f = pop3_setup();
+    let first = f.first.clone();
+    // Mail still in the inbox cannot be "restored" to where it already is.
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &f.inbox,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    // Unknown ids are missing, never invented.
+    assert_eq!(
+        f.service
+            .schedule_move(
+                &[Uuid::new_v4().to_string()],
+                &f.inbox,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+}
+
 #[test]
 fn local_container_mail_moves_between_its_folders_in_place() {
     let directory = TempDir::new().unwrap();

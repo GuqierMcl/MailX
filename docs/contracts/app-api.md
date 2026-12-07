@@ -613,11 +613,12 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 ### 移动到文件夹
 
-`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, undoable, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
+`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, undoable, serverCopiesGone, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
 
 - **先显示、后执行。** 调用成功时邮件已出现在目标文件夹（列表、计数、详情中的 `folderId` 都是目标），`emailId` 不变；服务器移动在 `undoUntil`（调用后 5 秒）之后由写回任务执行。
 - **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`。
 - **服务器文件夹与本地文件夹。** 目标是服务器文件夹时，账号必须能移动服务器邮件，Exchange 账号返回 `unsupported`。目标是本账号自己的本地文件夹（本机容器的文件夹，或 POP3 账号的本地「已发送」「已删除」）时立即移动，不排队：在同一事务内从目标 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`，把 `sync_link_state` 置为 `detached`，更新两个文件夹的计数，并按需写入 `pop3_uidl_state.deleted_locally_at`。此时返回 `undoable = false`，`undoUntil` 为执行时刻，前端不显示撤销。IMAP / Exchange 账号的本地文件夹（若有残留）返回 `unsupported`。
+- **POP3 移回收件箱。** POP3 账号没有服务器文件夹，唯一的服务器文件夹是远端 Inbox；目标为该账号远端 Inbox 时走专门的恢复路径，立即完成、不排队：从 Inbox 的 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`、正文、会话与搜索索引，重算两个文件夹的计数。`pop3_uidl_state` 中该邮件的行处于 `seen` / `fetched` / `body_skipped` 时清空 `deleted_locally_at` 并恢复 `linked`（下一轮与后续同步不重复拉取）；`delete_pending` 回退为 `fetched` 并恢复 `linked`；`delete_issued` / `deleted` / `gone` 或无账本行时保持 `detached`，邮件只在本地，`serverCopiesGone` 计入这些邮件的数量。POP3 的其它远端目标返回 `unsupported`。本机容器没有收件箱，不提供该动作。
 - **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。服务器移动还会拒绝来自旧 `uid_validity` 世代的邮件；本地移动不依赖游标。
 - **撤销。** `undoable = true` 时，执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。本地移动没有撤销窗口。
 - **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。本地移动不产生该事件。
