@@ -1195,7 +1195,36 @@ mod certificate_tests {
 
     #[tokio::test]
     async fn platform_tls_root_cert_injection_anchors_trust_and_preserves_name_and_pin_checks() {
+        use chrono::{Datelike, Duration as ChronoDuration, Utc};
+
+        let not_before_date = (Utc::now() - ChronoDuration::days(7)).date_naive();
+        let leaf_not_after_date = (Utc::now() + ChronoDuration::days(30)).date_naive();
+        let ca_not_after_date = (Utc::now() + ChronoDuration::days(365)).date_naive();
+        let not_before = rcgen::date_time_ymd(
+            not_before_date.year(),
+            not_before_date.month() as u8,
+            not_before_date.day() as u8,
+        );
+        let leaf_not_after = rcgen::date_time_ymd(
+            leaf_not_after_date.year(),
+            leaf_not_after_date.month() as u8,
+            leaf_not_after_date.day() as u8,
+        );
+        let ca_not_after = rcgen::date_time_ymd(
+            ca_not_after_date.year(),
+            ca_not_after_date.month() as u8,
+            ca_not_after_date.day() as u8,
+        );
+
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.distinguished_name = {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, "MailX Test Root CA");
+            dn
+        };
+        ca_params.serial_number = Some(1u64.into());
+        ca_params.not_before = not_before;
+        ca_params.not_after = ca_not_after;
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![
             rcgen::KeyUsagePurpose::KeyCertSign,
@@ -1208,8 +1237,19 @@ mod certificate_tests {
 
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["legacy.example.test".to_owned()]).unwrap();
+        leaf_params.distinguished_name = {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, "legacy.example.test");
+            dn
+        };
+        leaf_params.serial_number = Some(2u64.into());
+        leaf_params.not_before = not_before;
+        leaf_params.not_after = leaf_not_after;
         leaf_params.is_ca = rcgen::IsCa::NoCa;
-        leaf_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        leaf_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
         leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         let leaf_key = rcgen::KeyPair::generate().unwrap();
         let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
@@ -1221,7 +1261,7 @@ mod certificate_tests {
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(
-                    vec![leaf_der.clone(), ca_cert.der().clone()],
+                    vec![leaf_der.clone()],
                     rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
                 )
                 .unwrap(),
