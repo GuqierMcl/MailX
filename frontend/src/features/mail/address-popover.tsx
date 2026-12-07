@@ -154,14 +154,14 @@ export function AddressChip({
   const triggerContent = variant === 'sender'
     ? label !== undefined
       ? (
-        <span className="truncate font-semibold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
           {label}
         </span>
       )
       : name
         ? (
           <>
-            <span className="max-w-full shrink-0 truncate font-semibold text-foreground">
+            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
               {name}
             </span>
             <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
@@ -170,16 +170,16 @@ export function AddressChip({
           </>
         )
         : (
-          <span className="max-w-full truncate font-semibold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+          <span className="max-w-full truncate font-bold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
             {trimmedAddress}
           </span>
         )
     : label !== undefined
-      ? <span className="break-words font-medium">{label}</span>
+      ? <span className="break-words font-semibold">{label}</span>
       : name
         ? (
           <span className="break-words">
-            <span className="font-medium">{name}</span>
+            <span className="font-semibold">{name}</span>
             <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
           </span>
         )
@@ -336,12 +336,12 @@ function AddressPopoverBody({
         <SenderAvatar sender={address} accountId={accountId} size="lg" />
         <div className="min-w-0 flex-1">
           {name && (
-            <div className="truncate text-sm font-medium text-foreground" title={name}>
+            <div className="truncate text-sm font-semibold text-foreground" title={name}>
               {name}
             </div>
           )}
           <div
-            className={cn('truncate text-xs', name ? 'text-muted-foreground' : 'font-medium text-foreground')}
+            className={cn('truncate text-xs', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
             title={canonical}
           >
             {canonical}

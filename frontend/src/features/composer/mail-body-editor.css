@@ -119,10 +119,10 @@
 .mail-body-content em {
   font-style: italic;
   /* The interface fonts ship no italic face (Inter Variable, and the CJK
-     families in --app-font-sans), and the global `font-synthesis: none` keeps
+     families in --app-font-sans), and the root `font-synthesis: weight` keeps
      the browser from slanting them, so italic text looked upright in the
-     editor. Allow synthesizing the style only; bold stays unsynthesized. */
-  font-synthesis: style;
+     editor. Allow synthesizing style while preserving weight synthesis. */
+  font-synthesis: weight style;
 }
 .mail-body-content s { text-decoration: line-through; }
 .mail-body-content u { text-decoration: underline; }
