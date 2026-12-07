@@ -26,10 +26,28 @@ use crate::{
 };
 
 type Outcome = Result<(), AppError>;
-type Waiter = watch::Receiver<Option<Outcome>>;
+type Waiter = watch::Receiver<Option<FlightOutcome>>;
 const PREFETCH_INBOX_LIMIT: u32 = 20;
 const PREFETCH_MAX_BYTES: usize = 1024 * 1024;
-const PREFETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const PREFETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const PREFETCH_NOTIFY_BATCH: usize = 4;
+const PREFETCH_SKIPPED_CAP: usize = 256;
+#[cfg(not(test))]
+const PREFETCH_PACE: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const PREFETCH_PACE: Duration = Duration::ZERO;
+
+#[derive(Clone)]
+enum FlightOutcome {
+    Ready,
+    /// Speculative prefetch skipped this message for a message-specific reason
+    /// (e.g. actual size above cap, stale UID, or malformed MIME).
+    PrefetchSkipped,
+    /// Speculative prefetch stopped the account pass for a transport/account error.
+    PrefetchAborted,
+    Err(AppError),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
@@ -49,7 +67,7 @@ struct Flight {
     token: Token,
     cached: bool,
     interruptible: bool,
-    result: watch::Sender<Option<Outcome>>,
+    result: watch::Sender<Option<FlightOutcome>>,
     abort: AbortHandle,
 }
 
@@ -59,7 +77,8 @@ struct Flights {
     accounts: HashMap<String, Arc<Semaphore>>,
     prefetch_enabled: bool,
     prefetch_settings_revision: u64,
-    prefetch_accounts: HashSet<String>,
+    prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
+    prefetch_skipped: HashMap<String, HashSet<String>>,
 }
 
 struct Shared {
@@ -67,12 +86,20 @@ struct Shared {
     flights: Mutex<Flights>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
+    #[cfg(test)]
+    ews_fetcher: Mutex<Option<TestEwsFetcher>>,
 }
 
 #[cfg(test)]
 type TestConnector = tokio::sync::mpsc::UnboundedSender<
     tokio::sync::oneshot::Sender<Result<imap::Session, ImapError>>,
 >;
+
+#[cfg(test)]
+type TestEwsFetcher = tokio::sync::mpsc::UnboundedSender<(
+    usize,
+    tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, ImapError>>,
+)>;
 
 /// Why a blocking body download produced no detail. Server text never
 /// travels with it; a failed download itself is recorded on the message.
@@ -103,6 +130,11 @@ impl BodyManager {
         *self.shared.connector.lock().unwrap() = Some(connector);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_ews_fetcher(&self, fetcher: TestEwsFetcher) {
+        *self.shared.ews_fetcher.lock().unwrap() = Some(fetcher);
+    }
+
     pub(crate) fn new(service: &Arc<Mutex<AccountService>>, runtime: Handle) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -110,6 +142,8 @@ impl BodyManager {
                 flights: Mutex::new(Flights::default()),
                 #[cfg(test)]
                 connector: Mutex::new(None),
+                #[cfg(test)]
+                ews_fetcher: Mutex::new(None),
             }),
             runtime,
         }
@@ -120,21 +154,27 @@ impl BodyManager {
             .register(id.clone(), ReadMode::Foreground)
             .await?
             .ok_or_else(stale)?;
-        let result = wait_for_body(waiter).await;
-        if prefetched
-            && result
-                .as_ref()
-                .is_err_and(|error| error.code == ErrorCode::BodyNotCached)
-        {
-            // A speculative request has a smaller byte and time budget. The
-            // reader gets its normal download when that budget proved too small.
-            let (waiter, _) = self
-                .register(id.clone(), ReadMode::Foreground)
-                .await?
-                .ok_or_else(stale)?;
-            wait_for_body(waiter).await?;
-        } else {
-            result?;
+        match wait_for_body(waiter).await {
+            FlightOutcome::Ready => {}
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if prefetched => {
+                // A speculative request has a smaller byte and time budget. The
+                // reader gets its normal download when that budget proved too small.
+                let (waiter, _) = self
+                    .register(id.clone(), ReadMode::Foreground)
+                    .await?
+                    .ok_or_else(stale)?;
+                match wait_for_body(waiter).await {
+                    FlightOutcome::Ready => {}
+                    FlightOutcome::Err(error) => return Err(error),
+                    FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
+                        return Err(internal());
+                    }
+                }
+            }
+            FlightOutcome::Err(error) => return Err(error),
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
+                return Err(internal());
+            }
         }
         // Upgrade before handing off, so a closing core counts this reference.
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
@@ -183,7 +223,11 @@ impl BodyManager {
             .register(id, ReadMode::CachedOnly)
             .await?
             .ok_or_else(stale)?;
-        wait_for_body(waiter).await
+        match wait_for_body(waiter).await {
+            FlightOutcome::Ready => Ok(()),
+            FlightOutcome::Err(error) => Err(error),
+            FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => Err(stale()),
+        }
     }
 
     async fn register(
@@ -214,6 +258,10 @@ impl BodyManager {
         let changed = flights.prefetch_enabled != enabled;
         flights.prefetch_enabled = enabled;
         if !enabled {
+            for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                abort.abort();
+            }
+            flights.prefetch_skipped.clear();
             let ids: Vec<_> = flights
                 .messages
                 .iter()
@@ -230,41 +278,85 @@ impl BodyManager {
     pub(crate) fn prefetch_inbox(
         self: &Arc<Self>,
         account_id: String,
-        on_cached: impl FnOnce(Vec<String>) + Send + 'static,
+        mut on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         let Ok(mut flights) = self.shared.flights.lock() else {
             return;
         };
-        if !flights.prefetch_enabled || !flights.prefetch_accounts.insert(account_id.clone()) {
+        if !flights.prefetch_enabled || flights.prefetch_accounts.contains_key(&account_id) {
             return;
         }
+        let run_id = Uuid::new_v4();
         let manager = self.clone();
-        self.runtime.spawn(async move {
-            let cached = manager.prefetch_recent(&account_id).await;
-            if let Ok(mut flights) = manager.shared.flights.lock() {
-                flights.prefetch_accounts.remove(&account_id);
+        let account = account_id.clone();
+        let job = self.runtime.spawn(async move {
+            struct Guard {
+                shared: Arc<Shared>,
+                account_id: String,
+                run_id: Uuid,
             }
-            if !cached.is_empty() {
-                on_cached(cached);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    if let Ok(mut flights) = self.shared.flights.lock()
+                        && flights
+                            .prefetch_accounts
+                            .get(&self.account_id)
+                            .is_some_and(|(id, _)| *id == self.run_id)
+                    {
+                        flights.prefetch_accounts.remove(&self.account_id);
+                    }
+                }
             }
+            let _guard = Guard {
+                shared: manager.shared.clone(),
+                account_id: account.clone(),
+                run_id,
+            };
+            manager.prefetch_recent(&account, &mut on_cached).await;
         });
+        flights
+            .prefetch_accounts
+            .insert(account_id, (run_id, job.abort_handle()));
     }
 
-    async fn prefetch_recent(&self, account_id: &str) -> Vec<String> {
+    fn is_prefetch_skipped(&self, account_id: &str, message_id: &str) -> bool {
+        self.shared
+            .flights
+            .lock()
+            .ok()
+            .and_then(|flights| {
+                flights
+                    .prefetch_skipped
+                    .get(account_id)
+                    .map(|set| set.contains(message_id))
+            })
+            .unwrap_or(false)
+    }
+
+    async fn prefetch_recent(
+        &self,
+        account_id: &str,
+        on_cached: &mut (impl FnMut(Vec<String>) + Send),
+    ) {
         let Some(service) = self.shared.service.upgrade() else {
-            return Vec::new();
+            return;
         };
-        let account_id = account_id.to_owned();
+        let account = account_id.to_owned();
         let candidates = self
             .runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                let account = service.get(&account_id)?;
-                if account.connection.backend() != crate::accounts::backend::MailBackend::ImapSmtp {
+                let info = service.get(&account)?;
+                if !info
+                    .connection
+                    .backend()
+                    .capabilities()
+                    .supports_on_demand_body
+                {
                     return Ok(Vec::new());
                 }
                 let recent = service.list_emails(&EmailListQuery {
-                    account_ids: Some(vec![account_id]),
+                    account_ids: Some(vec![account]),
                     folder_role: Some(FolderRole::Inbox),
                     limit: Some(PREFETCH_INBOX_LIMIT),
                     ..EmailListQuery::default()
@@ -280,22 +372,38 @@ impl BodyManager {
             })
             .await;
         let Ok(Ok(candidates)) = candidates else {
-            return Vec::new();
+            return;
         };
-        let mut cached = Vec::new();
+        let mut pending_notify = Vec::new();
+        let mut attempted_any = false;
         for id in candidates {
+            if self.is_prefetch_skipped(account_id, &id) {
+                continue;
+            }
+            if attempted_any && !PREFETCH_PACE.is_zero() {
+                tokio::time::sleep(PREFETCH_PACE).await;
+            }
             match self.register(id.clone(), ReadMode::Prefetch).await {
                 Ok(Some((waiter, _))) => {
-                    if wait_for_body(waiter).await.is_err() {
-                        break;
+                    attempted_any = true;
+                    match wait_for_body(waiter).await {
+                        FlightOutcome::Ready => {
+                            pending_notify.push(id);
+                            if pending_notify.len() >= PREFETCH_NOTIFY_BATCH {
+                                on_cached(std::mem::take(&mut pending_notify));
+                            }
+                        }
+                        FlightOutcome::PrefetchSkipped => continue,
+                        FlightOutcome::PrefetchAborted | FlightOutcome::Err(_) => break,
                     }
-                    cached.push(id);
                 }
                 Ok(None) => continue,
                 Err(_) => break,
             }
         }
-        cached
+        if !pending_notify.is_empty() {
+            on_cached(pending_notify);
+        }
     }
 
     /// Caller holds service after a successful account update. No new flight or
@@ -307,6 +415,10 @@ impl BodyManager {
         service: &mut AccountService,
     ) -> Result<(), AppError> {
         let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+        if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
+            abort.abort();
+        }
+        flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
             .messages
             .iter()
@@ -333,7 +445,7 @@ impl BodyManager {
             }
             flight
                 .result
-                .send_replace(Some(Err(AppError::new(ErrorCode::Conflict))));
+                .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
         }
         failure.map_or(Ok(()), Err)
     }
@@ -346,12 +458,18 @@ impl BodyManager {
             .flights
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
+            abort.abort();
+        }
+        flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
             if flight.token.identity.account_id != account_id {
                 return true;
             }
             flight.abort.abort();
-            flight.result.send_replace(Some(Err(stale())));
+            flight
+                .result
+                .send_replace(Some(FlightOutcome::Err(stale())));
             false
         });
     }
@@ -364,9 +482,16 @@ impl BodyManager {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.prefetch_enabled = false;
+            flights.prefetch_skipped.clear();
+            for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                abort.abort();
+                stopped.push(abort);
+            }
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
-                flight.result.send_replace(Some(Err(internal())));
+                flight
+                    .result
+                    .send_replace(Some(FlightOutcome::Err(internal())));
                 stopped.push(flight.abort);
             }
         }
@@ -400,14 +525,24 @@ fn register(
         {
             return Err(AppError::new(ErrorCode::Conflict));
         }
-        if identity
-            .size
-            .is_none_or(|size| size > PREFETCH_MAX_BYTES as u64)
-            || service.get(&identity.account_id)?.connection.backend()
-                != crate::accounts::backend::MailBackend::ImapSmtp
+        if flights
+            .prefetch_skipped
+            .get(&identity.account_id)
+            .is_some_and(|skipped| skipped.contains(id))
+            || identity
+                .size
+                .is_none_or(|size| size > PREFETCH_MAX_BYTES as u64)
+            || !service
+                .get(&identity.account_id)?
+                .connection
+                .backend()
+                .capabilities()
+                .supports_on_demand_body
         {
             return Ok(None);
         }
+    } else if let Some(skipped) = flights.prefetch_skipped.get_mut(&identity.account_id) {
+        skipped.remove(id);
     }
     if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
@@ -420,7 +555,9 @@ fn register(
     }
     if let Some(flight) = flights.messages.remove(id) {
         flight.abort.abort();
-        flight.result.send_replace(Some(Err(stale())));
+        flight
+            .result
+            .send_replace(Some(FlightOutcome::Err(stale())));
         service.body_reset(&identity)?;
     }
     let cached = service.body_cache(&identity)?;
@@ -434,7 +571,7 @@ fn register(
         .as_ref()
         .is_some_and(|body| body.sanitizer_version == SANITIZER_VERSION)
     {
-        let (tx, rx) = watch::channel(Some(Ok(())));
+        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
         drop(tx);
         return Ok(Some((rx, false)));
     }
@@ -442,7 +579,7 @@ fn register(
         // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
         // messages (`detached`, `local_only`), and backends without on-demand
         // body downloads never trigger a network retry.
-        let (tx, rx) = watch::channel(Some(Ok(())));
+        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
         drop(tx);
         return if prefetch {
             Ok(None)
@@ -494,7 +631,7 @@ fn register(
         };
         let outcome = match run(work_shared.clone(), work_token.clone(), gate, blobs, cached).await
         {
-            Err(error)
+            FlightOutcome::Err(error)
                 if matches!(
                     error.code,
                     ErrorCode::StorageUnavailable
@@ -506,8 +643,8 @@ fn register(
                 // If even this write fails, propagate the storage error rather
                 // than pretending that the failed state was persisted.
                 match fail(&work_shared, &work_token, BodyFailureCode::Storage).await {
-                    Ok(()) => Ok(()),
-                    Err(_) => Err(error),
+                    FlightOutcome::Err(_) => FlightOutcome::Err(error),
+                    recorded => recorded,
                 }
             }
             outcome => outcome,
@@ -528,13 +665,15 @@ fn register(
     Ok(Some((waiter, prefetch)))
 }
 
-async fn wait_for_body(mut waiter: Waiter) -> Outcome {
+async fn wait_for_body(mut waiter: Waiter) -> FlightOutcome {
     loop {
         let result = waiter.borrow_and_update().clone();
         if let Some(result) = result {
             return result;
         }
-        waiter.changed().await.map_err(|_| internal())?;
+        if waiter.changed().await.is_err() {
+            return FlightOutcome::Err(internal());
+        }
     }
 }
 
@@ -543,7 +682,7 @@ fn interrupt_prefetch(service: &mut AccountService, flights: &mut Flights, id: &
         flight.abort.abort();
         flight
             .result
-            .send_replace(Some(Err(AppError::new(ErrorCode::Conflict))));
+            .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
         service.body_reset(&flight.token.identity)?;
     }
     Ok(())
@@ -575,15 +714,41 @@ async fn store<T: Send + 'static>(
     .map_err(|_| internal())?
 }
 
-async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Outcome {
+fn is_per_message_prefetch_failure(code: BodyFailureCode) -> bool {
+    matches!(
+        code,
+        BodyFailureCode::TooLarge
+            | BodyFailureCode::Stale
+            | BodyFailureCode::Protocol
+            | BodyFailureCode::Corrupt
+    )
+}
+
+async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> FlightOutcome {
     if token.prefetch {
-        store(shared, token, move |service, identity| {
+        if let Err(error) = store(shared, token, move |service, identity| {
             service.body_prefetch_failed(identity, code)
         })
-        .await?;
-        return Err(AppError::new(ErrorCode::BodyNotCached));
+        .await
+        {
+            return FlightOutcome::Err(error);
+        }
+        if is_per_message_prefetch_failure(code) {
+            if let Ok(mut flights) = shared.flights.lock() {
+                let skipped = flights
+                    .prefetch_skipped
+                    .entry(token.identity.account_id.clone())
+                    .or_default();
+                if skipped.len() >= PREFETCH_SKIPPED_CAP {
+                    skipped.clear();
+                }
+                skipped.insert(token.identity.message_id.clone());
+            }
+            return FlightOutcome::PrefetchSkipped;
+        }
+        return FlightOutcome::PrefetchAborted;
     }
-    store(shared, token, move |service, identity| {
+    match store(shared, token, move |service, identity| {
         if service.body_fail(identity, code)? {
             Ok(())
         } else {
@@ -591,6 +756,10 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Out
         }
     })
     .await
+    {
+        Ok(()) => FlightOutcome::Ready,
+        Err(error) => FlightOutcome::Err(error),
+    }
 }
 
 async fn run(
@@ -599,13 +768,17 @@ async fn run(
     gate: Arc<Semaphore>,
     blobs: BlobStore,
     cached: Option<CachedBody>,
-) -> Outcome {
-    let _permit = gate.acquire_owned().await.map_err(|_| internal())?;
-    store(&shared, &token, |_, _| Ok(())).await?;
+) -> FlightOutcome {
+    let Ok(_permit) = gate.acquire_owned().await else {
+        return FlightOutcome::Err(internal());
+    };
+    if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+        return FlightOutcome::Err(error);
+    }
     if let Some(cached) = cached {
         let message_id = token.identity.message_id.clone();
         let authoritative = cached.authoritative;
-        let updated = tokio::task::spawn_blocking(move || {
+        let Ok(updated) = tokio::task::spawn_blocking(move || {
             let raw = blobs.read(&cached.raw).map_err(|_| {
                 if authoritative {
                     BodyFailureCode::Corrupt
@@ -623,19 +796,25 @@ async fn run(
             Ok::<_, BodyFailureCode>((cached.raw, rendered))
         })
         .await
-        .map_err(|_| internal())?;
+        else {
+            return FlightOutcome::Err(internal());
+        };
         let updated = match updated {
             Ok(updated) => updated,
             Err(code) => return fail(&shared, &token, code).await,
         };
-        return store(&shared, &token, move |service, identity| {
+        return match store(&shared, &token, move |service, identity| {
             if service.body_commit(identity, &updated.0, &updated.1)? {
                 Ok(())
             } else {
                 Err(stale())
             }
         })
-        .await;
+        .await
+        {
+            Ok(()) => FlightOutcome::Ready,
+            Err(error) => FlightOutcome::Err(error),
+        };
     }
     if token
         .identity
@@ -644,48 +823,75 @@ async fn run(
     {
         return fail(&shared, &token, BodyFailureCode::TooLarge).await;
     }
-    let ews = store(&shared, &token, |service, identity| {
+    let ews = match store(&shared, &token, |service, identity| {
         Ok(service.ews_read_plan(identity))
     })
-    .await?;
+    .await
+    {
+        Ok(ews) => ews,
+        Err(error) => return FlightOutcome::Err(error),
+    };
     let fetched = match ews {
-        Ok(Some((plan, item))) => super::ews::fetch_mime(&plan, &item, MAX_MESSAGE_BYTES).await,
+        Ok(Some((plan, item))) => {
+            let limit = if token.prefetch {
+                PREFETCH_MAX_BYTES
+            } else {
+                MAX_MESSAGE_BYTES
+            };
+            let timeouts = token
+                .prefetch
+                .then_some((PREFETCH_CONNECT_TIMEOUT, PREFETCH_FETCH_TIMEOUT));
+            fetch_ews(&shared, &plan, &item, limit, timeouts).await
+        }
         Err(error) => return fail(&shared, &token, plan_failure(error)).await,
         Ok(None) => {
-            let plan = store(&shared, &token, |service, identity| {
+            let plan = match store(&shared, &token, |service, identity| {
                 Ok(service.sync_plan(&identity.account_id))
             })
-            .await?;
+            .await
+            {
+                Ok(plan) => plan,
+                Err(error) => return FlightOutcome::Err(error),
+            };
             let plan = match plan {
                 Ok(plan) => plan,
                 Err(error) => return fail(&shared, &token, plan_failure(error)).await,
             };
-            let fetch = async {
-                let mut session = connect(&shared, &plan).await?;
-                let mailbox = session.examine(&token.identity.remote_name).await?;
-                if mailbox.uid_validity != token.identity.uid_validity {
-                    return Ok(None);
-                }
-                if token.prefetch {
-                    session
-                        .fetch_message_limited(
-                            token.identity.uid,
-                            token.identity.size,
-                            PREFETCH_MAX_BYTES,
-                        )
+            if token.prefetch {
+                let connected =
+                    tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(&shared, &plan))
                         .await
-                } else {
+                        .unwrap_or(Err(ImapError::Timeout));
+                match connected {
+                    Ok(mut session) => tokio::time::timeout(PREFETCH_FETCH_TIMEOUT, async {
+                        let mailbox = session.examine(&token.identity.remote_name).await?;
+                        if mailbox.uid_validity != token.identity.uid_validity {
+                            return Ok(None);
+                        }
+                        session
+                            .fetch_message_limited(
+                                token.identity.uid,
+                                token.identity.size,
+                                PREFETCH_MAX_BYTES,
+                            )
+                            .await
+                    })
+                    .await
+                    .unwrap_or(Err(ImapError::Timeout)),
+                    Err(error) => Err(error),
+                }
+            } else {
+                async {
+                    let mut session = connect(&shared, &plan).await?;
+                    let mailbox = session.examine(&token.identity.remote_name).await?;
+                    if mailbox.uid_validity != token.identity.uid_validity {
+                        return Ok(None);
+                    }
                     session
                         .fetch_message(token.identity.uid, token.identity.size)
                         .await
                 }
-            };
-            if token.prefetch {
-                tokio::time::timeout(PREFETCH_TIMEOUT, fetch)
-                    .await
-                    .unwrap_or(Err(ImapError::Timeout))
-            } else {
-                fetch.await
+                .await
             }
         }
     };
@@ -695,7 +901,7 @@ async fn run(
         Err(error) => return fail(&shared, &token, imap_failure(error)).await,
     };
     let message_id = token.identity.message_id.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
+    let Ok(prepared) = tokio::task::spawn_blocking(move || {
         let rendered = render::render(&raw, &message_id).map_err(|error| match error {
             render::RenderError::TooLarge => BodyFailureCode::TooLarge,
             _ => BodyFailureCode::Protocol,
@@ -704,20 +910,52 @@ async fn run(
         Ok::<_, BodyFailureCode>((blob, rendered))
     })
     .await
-    .map_err(|_| internal())?;
+    else {
+        return FlightOutcome::Err(internal());
+    };
     match prepared {
-        Ok((blob, rendered)) => {
-            store(&shared, &token, move |service, identity| {
-                if service.body_commit(identity, &blob, &rendered)? {
-                    Ok(())
-                } else {
-                    Err(stale())
-                }
-            })
-            .await
-        }
+        Ok((blob, rendered)) => match store(&shared, &token, move |service, identity| {
+            if service.body_commit(identity, &blob, &rendered)? {
+                Ok(())
+            } else {
+                Err(stale())
+            }
+        })
+        .await
+        {
+            Ok(()) => FlightOutcome::Ready,
+            Err(error) => FlightOutcome::Err(error),
+        },
         Err(code) => fail(&shared, &token, code).await,
     }
+}
+
+async fn fetch_ews(
+    shared: &Shared,
+    plan: &crate::accounts::sync_plan::EwsPlan,
+    item: &crate::storage::ews::EwsItem,
+    limit: usize,
+    timeouts: Option<(Duration, Duration)>,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    #[cfg(test)]
+    {
+        let fetcher = shared.ews_fetcher.lock().ok().and_then(|slot| slot.clone());
+        if let Some(fetcher) = fetcher {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            fetcher
+                .send((limit, sender))
+                .map_err(|_| ImapError::Protocol("test ews fetcher stopped".into()))?;
+            let result = match timeouts {
+                Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, receiver)
+                    .await
+                    .map_err(|_| ImapError::Timeout)?,
+                None => receiver.await,
+            };
+            return result.map_err(|_| ImapError::Protocol("test ews fetcher stopped".into()))?;
+        }
+    }
+    let _ = shared;
+    super::ews::fetch_mime_bounded(plan, item, limit, timeouts).await
 }
 
 async fn connect(
@@ -741,7 +979,7 @@ async fn connect(
     imap::open_body_session(&plan.route, &plan.login).await
 }
 
-fn complete(shared: &Shared, token: &Token, result: Outcome) {
+fn complete(shared: &Shared, token: &Token, result: FlightOutcome) {
     if let Ok(mut flights) = shared.flights.lock()
         && flights
             .messages
@@ -762,7 +1000,7 @@ struct Completion {
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        complete(&self.shared, &self.token, Err(internal()));
+        complete(&self.shared, &self.token, FlightOutcome::Err(internal()));
     }
 }
 

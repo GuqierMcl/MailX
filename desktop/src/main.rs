@@ -348,14 +348,6 @@ fn main() {
             badge::setup(app.handle());
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
-            let prefetch_app = app.handle().clone();
-            state.add_ready_hook(move || {
-                if let Some(state) = prefetch_app.try_state::<state::DesktopState>()
-                    && let Ok(core) = state.core()
-                {
-                    inbox_prefetch::start_synced_accounts(&prefetch_app, &core);
-                }
-            });
             state.start_initialization();
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());

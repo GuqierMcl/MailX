@@ -202,4 +202,28 @@ describe('preview results', () => {
     render(list([email(1)], 'one', vi.fn()))
     expect(previewSlot(rows()[0])).toBeEmptyDOMElement()
   })
+
+  it('invalidates lists, conversations, and only matching email details when inbox bodies are cached', () => {
+    let emitCached: (ids: string[]) => void = () => undefined
+    const client = {
+      ...testClient(),
+      onInboxBodiesCached: (listener: (ids: string[]) => void) => {
+        emitCached = listener
+        return () => undefined
+      },
+    }
+    const queryClient = createQueryClient()
+    queryClient.setQueryData(mailKeys.email('m0'), { summary: email(0) })
+    queryClient.setQueryData(mailKeys.email('m1'), { summary: email(1) })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    renderHook(() => useEmailPreviews(client), { wrapper })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    act(() => emitCached(['m0']))
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.conversations() })
+    expect(queryClient.getQueryState(mailKeys.email('m0'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(mailKeys.email('m1'))?.isInvalidated).toBe(false)
+  })
 })

@@ -24,6 +24,12 @@ export const mailKeys = {
   emails: (sources: string, query: EmailListQuery) => [...mailKeys.emailLists(), sources, query] as const,
   emailDetails: () => [...mailKeys.all, 'email'] as const,
   email: (id: string) => [...mailKeys.emailDetails(), id] as const,
+  /** Extracts the email id from a query key created by `mailKeys.email(id)`. */
+  emailIdFromDetailKey: (queryKey: readonly unknown[]): string | null => (
+    queryKey.length >= 3 && queryKey[0] === mailKeys.all[0] && queryKey[1] === 'email' && typeof queryKey[2] === 'string'
+      ? queryKey[2]
+      : null
+  ),
   /** Every cached conversation; not under `emailLists`, whose entries are infinite-query pages. */
   conversations: () => [...mailKeys.all, 'conversation'] as const,
   /** The thread of the message the user opened (the "anchor"), whichever message of it is expanded. */

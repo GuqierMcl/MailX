@@ -570,13 +570,31 @@ pub(crate) async fn fetch_mime(
     item: &RemoteItem,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ImapError> {
-    let mut client = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password)
-        .await
-        .map_err(error)?;
-    match client
-        .mime(&item.item_id, item.change_key.as_deref(), limit)
-        .await
-    {
+    fetch_mime_bounded(plan, item, limit, None).await
+}
+
+pub(crate) async fn fetch_mime_bounded(
+    plan: &EwsPlan,
+    item: &RemoteItem,
+    limit: usize,
+    timeouts: Option<(std::time::Duration, std::time::Duration)>,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    let connect = EwsClient::connect(&plan.route, &plan.endpoint, &plan.user, &plan.password);
+    let mut client = match timeouts {
+        Some((connect_timeout, _)) => tokio::time::timeout(connect_timeout, connect)
+            .await
+            .map_err(|_| ImapError::Timeout)?
+            .map_err(error)?,
+        None => connect.await.map_err(error)?,
+    };
+    let mime = client.mime(&item.item_id, item.change_key.as_deref(), limit);
+    let fetched = match timeouts {
+        Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, mime)
+            .await
+            .map_err(|_| ImapError::Timeout)?,
+        None => mime.await,
+    };
+    match fetched {
         Ok(raw) => Ok(Some(raw)),
         Err(EwsError::NotFound) => Ok(None),
         Err(failure) => Err(error(failure)),

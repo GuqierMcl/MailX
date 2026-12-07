@@ -38,7 +38,10 @@ export function useEmailPreviews(client: MailxClient) {
     const cached = new Set(emailIds)
     void queryClient.invalidateQueries({
       queryKey: mailKeys.emailDetails(),
-      predicate: ({ queryKey }) => typeof queryKey[2] === 'string' && cached.has(queryKey[2]),
+      predicate: ({ queryKey }) => {
+        const id = mailKeys.emailIdFromDetailKey(queryKey)
+        return id !== null && cached.has(id)
+      },
     })
   }), [client, queryClient])
 }

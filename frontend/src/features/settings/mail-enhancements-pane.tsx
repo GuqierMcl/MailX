@@ -24,13 +24,15 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   return <SettingsPage>
     <SettingsGroup title={t('reading')}>
       {client.onInboxBodiesCached && (
-        <SettingsRow label={t('prefetchInboxBodies')} description={t('prefetchInboxBodiesHint')} htmlFor="mail.prefetchInboxBodies">
-          <Switch id="mail.prefetchInboxBodies" checked={settings.data?.settings.mail.prefetchInboxBodies ?? false}
-            disabled={!settings.data}
-            onCheckedChange={(prefetchInboxBodies) => update.mutate({ prefetchInboxBodies })} />
-        </SettingsRow>
+        <>
+          <SettingsRow label={t('prefetchInboxBodies')} description={t('prefetchInboxBodiesHint')} htmlFor="mail.prefetchInboxBodies">
+            <Switch id="mail.prefetchInboxBodies" checked={settings.data?.settings.mail.prefetchInboxBodies ?? false}
+              disabled={!settings.data}
+              onCheckedChange={(prefetchInboxBodies) => update.mutate({ prefetchInboxBodies })} />
+          </SettingsRow>
+          <SettingsSaveError update={update} fields={['prefetchInboxBodies']} />
+        </>
       )}
-      <SettingsSaveError update={update} fields={['prefetchInboxBodies']} />
       <SettingsRow label={t('autoMarkAsRead')} description={t('autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead">
         <Switch id="mail.autoMarkAsRead" checked={settings.data?.settings.mail.autoMarkAsRead ?? true}
           disabled={!settings.data}

@@ -746,7 +746,7 @@ impl MailxCore {
     pub fn request_inbox_prefetch(
         &self,
         account_id: String,
-        on_cached: impl FnOnce(Vec<String>) + Send + 'static,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         self.bodies.prefetch_inbox(account_id, on_cached);
     }
