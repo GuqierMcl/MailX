@@ -450,8 +450,15 @@ async fn sync_maildrop(
         let _ = service.pop3_touch_ledger(account_id, &state.source_id, &seen, &now);
     }
 
+    // With the history option on, this round's first batch is the mailbox's
+    // past, not news: it is about to be marked read, so it must not also
+    // announce itself as new mail (or flood the notification and badge it is
+    // meant to prevent).
+    let settling_history =
+        !state.policy.initial_sync_completed && state.policy.mark_history_read_on_first_sync;
+
     let quit = session.quit().await;
-    if !arrivals.is_empty() {
+    if !arrivals.is_empty() && !settling_history {
         announce(service, account_id, arrivals, events);
     }
     if quit.is_err() {
@@ -1326,12 +1333,17 @@ mod tests {
         // was already on the server reads as settled...
         assert!(unread(&harness).is_empty(), "{:?}", messages(&harness));
         assert_eq!(messages(&harness).len(), 2);
+        // ...and it is the mailbox's past, not news, so nothing is announced
+        // for it — that is the flood the option exists to prevent.
+        assert_eq!(harness.arrivals.counted(), 0);
 
         // ...and the option is spent. A message that arrives afterwards keeps
         // the server's state even though the setting is still on.
         seen.deliver(message("m3", "Third"));
         assert!(matches!(sync(&harness, &runtime), Round::Synced));
         assert_eq!(unread(&harness), vec!["Third"]);
+        // A later arrival is ordinary new mail again.
+        assert_eq!(harness.arrivals.counted(), 1);
     }
 
     #[test]
