@@ -282,6 +282,8 @@
   "undoMoveFailed": "撤销移动失败",
   "moveGivenBack_other": "{{count}} 封邮件没能移动，已放回原处",
   "moveOneAccountOnly": "只能移动同一账号的邮件",
+  "restoredToInbox": "已移回收件箱",
+  "restoreServerCopiesGone_other": "{{count}} 封在服务器上已没有副本，只保留在本机",
   "saveToLocal": "保存到本地文件夹…",
   "saveToLocalTitle": "保存到本地文件夹",
   "saveToLocalDescription_other": "复制 {{count}} 封邮件到本机；原邮件保持不动，除非勾选下面的选项。",

@@ -1153,6 +1153,11 @@ undoUntil: string,
  */
 undoable: boolean,
 /**
+ * How many restored messages the server no longer holds a copy of. They
+ * are back in the inbox on this device only.
+ */
+serverCopiesGone: number,
+/**
  * Ids skipped by a `partial` request, in input order; always empty
  * otherwise.
  */

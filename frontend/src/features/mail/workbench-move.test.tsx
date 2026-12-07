@@ -104,7 +104,7 @@ describe('moving mail to a folder', () => {
     expect(await screen.findByRole('heading', { name: '邮件 t' })).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: '移回收件箱' }))
     await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['t'], 'inbox', false))
-    expect(await screen.findByText('已移到“收件箱”')).toBeInTheDocument()
+    expect(await screen.findByText('已移回收件箱')).toBeInTheDocument()
   })
 
   it('shows no move button for an inbox message outside Trash, and none for a local sent copy', async () => {
@@ -176,7 +176,7 @@ describe('moving mail into a local folder', () => {
 
   it('reports a local move without offering an undo, which has nothing to take back', async () => {
     const { client, user } = await setupPop3([{ ...email('p1'), accountId: pop3.id, folderId: pop3Inbox.id }])
-    client.moveEmails.mockResolvedValue({ batchId: 'local-1', undoUntil: new Date().toISOString(), undoable: false, skippedIds: [] })
+    client.moveEmails.mockResolvedValue({ batchId: 'local-1', undoUntil: new Date().toISOString(), undoable: false, serverCopiesGone: 0, skippedIds: [] })
     await open(user, 0, '邮件 p1')
     await user.keyboard('v')
     const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
@@ -184,6 +184,62 @@ describe('moving mail into a local folder', () => {
     const toast = await screen.findByText('已移到“已删除”')
     expect(within(toast.closest('[data-slot="toast"]') ?? document.body).queryByRole('button', { name: '撤销' })).not.toBeInTheDocument()
     expect(client.undoMove).not.toHaveBeenCalled()
+  })
+
+  it('restores POP3 mail from the local Trash back to the server Inbox', async () => {
+    const { client, user } = await setupPop3([{ ...email('p1'), accountId: pop3.id, folderId: pop3Trash.id }])
+    client.moveEmails.mockResolvedValue({ batchId: 'local-1', undoUntil: new Date().toISOString(), undoable: false, serverCopiesGone: 0, skippedIds: [] })
+    await user.click(rows()[0])
+    expect(await screen.findByRole('heading', { name: '邮件 p1' })).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: '移回收件箱' }))
+    await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['p1'], 'p-inbox', false))
+    expect(await screen.findByText('已移回收件箱')).toBeInTheDocument()
+  })
+
+  it('says when a restored message is no longer on the server', async () => {
+    const { client, user } = await setupPop3([{ ...email('p1'), accountId: pop3.id, folderId: pop3Trash.id }])
+    client.moveEmails.mockResolvedValue({ batchId: 'local-1', undoUntil: new Date().toISOString(), undoable: false, serverCopiesGone: 1, skippedIds: [] })
+    await user.click(rows()[0])
+    await user.click(await screen.findByRole('button', { name: '移回收件箱' }))
+    expect(await screen.findByText('1 封在服务器上已没有副本，只保留在本机')).toBeInTheDocument()
+  })
+
+  it('restores several POP3 Trash messages at once from the selection bar', async () => {
+    const { client, user } = await setupPop3([
+      { ...email('p1'), accountId: pop3.id, folderId: pop3Trash.id },
+      { ...email('p2'), accountId: pop3.id, folderId: pop3Trash.id },
+    ])
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(rows()[0])
+    await user.click(rows()[1])
+    const bar = within(screen.getByRole('toolbar', { name: '所选邮件的操作' }))
+    await user.click(bar.getByRole('button', { name: '移回收件箱' }))
+    await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['p1', 'p2'], 'p-inbox', true))
+  })
+
+  it('offers no "move back to inbox" for the local container, which has no inbox', async () => {
+    const container: Account = {
+      id: 'local-account', revision: 1, displayName: '本机', color: null, senderName: null,
+      useProviderIcon: false, syncWindow: null, emailAddress: '', providerId: null,
+      mailboxSourceId: 'local', authentication: { kind: 'local' }, route: { kind: 'inherit' },
+      routeRevision: 1, defaultRouteRevision: null, connectionStatus: 'unverified', backend: 'local',
+      createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+    }
+    const containerTrash: Folder = {
+      ...folder('local-trash', 'trash', '已删除'), accountId: container.id, origin: 'local',
+    }
+    const client = testClient([container])
+    client.listFolders.mockResolvedValue([containerTrash])
+    client.listSyncStates.mockResolvedValue([])
+    const items = [{ ...email('l1'), accountId: container.id, folderId: containerTrash.id }]
+    client.listEmails.mockResolvedValue(page(items))
+    client.getEmail.mockImplementation(async (id) => detail(items.find((item) => item.id === id)!))
+    const user = userEvent.setup()
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await user.click(rows()[0])
+    expect(await screen.findByRole('heading', { name: '邮件 l1' })).toBeInTheDocument()
+    expect(reader().queryByRole('button', { name: '移回收件箱' })).not.toBeInTheDocument()
   })
 
   it('leaves the move action disabled when there is nowhere to file the message', async () => {

@@ -65,7 +65,7 @@ import { ShortcutHelpDialog } from './shortcut-help'
 import type { SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
 import { useDeleteEmail } from './use-delete-email'
-import { accountMoveAbility, canMove, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
+import { accountMoveAbility, canMove, canRestoreToInbox, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
@@ -771,7 +771,10 @@ export function Workbench({ client }: { client: MailxClient }) {
       const inbox = inboxOf(folders, email.accountId)
       if (inbox) void moveEmail.moveTo([email], inbox)
     },
-    canMoveToInbox: (email) => !email.localOnly && moveAbilityOf(email.accountId) === 'server'
+    // Back to the inbox from Trash: a server move for IMAP, and for POP3 the
+    // restore that lands the row in the account's server Inbox again. The
+    // local container has no inbox, so its Trash only offers "Move to…".
+    canMoveToInbox: (email) => !email.localOnly && moveAbilityOf(email.accountId) !== 'none'
       && folders.find((folder) => folder.id === email.folderId)?.role === 'trash'
       && Boolean(inboxOf(folders, email.accountId)),
     onSaveToLocal: (email) => saveLocal.choose([email.id]),
@@ -853,6 +856,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     deleteMany: deleteEmail.requestBatch,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
+    restoreMany: (items, settle) => {
+      const inbox = inboxOf(folders, items[0]?.accountId ?? '')
+      if (inbox) void moveEmail.moveTo(items, inbox, settle)
+    },
+    canRestoreMany: (items) => canRestoreToInbox(items, folders, moveAbilityOf),
     saveMany: (items) => {
       const ids = items.filter((item) => canSaveToLocal(item)).map((item) => item.id)
       if (ids.length > 0) saveLocal.choose(ids)

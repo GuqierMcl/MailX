@@ -24,6 +24,10 @@ type Options = {
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Whether these picked messages can move together. */
   canMoveMany?: (items: SelectedEmail[]) => boolean
+  /** Moves the picked Trash messages back to their account's inbox; absent where not offered. */
+  restoreMany?: (items: SelectedEmail[], settle: BatchSettle) => void
+  /** Whether all picked messages can go back to their account's inbox. */
+  canRestoreMany?: (items: SelectedEmail[]) => boolean
   /** Opens the local folder picker for the picked messages; absent where saving is not offered. */
   saveMany?: (items: SelectedEmail[]) => void
   /** Whether at least one picked message can be copied locally. */
@@ -40,7 +44,7 @@ type Options = {
  * snooze and flag hooks. After an action the finished messages leave the
  * selection and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
@@ -85,6 +89,8 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
+    onRestoreToInbox: restoreMany ? () => run((settle) => restoreMany(selection.items, settle), leaveDone) : undefined,
+    canRestorePicked: Boolean(canRestoreMany?.(selection.items)),
     onSaveToLocal: saveMany ? () => saveMany(selection.items) : undefined,
     canSavePicked: Boolean(canSaveMany?.(selection.items)),
   }

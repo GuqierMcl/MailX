@@ -163,6 +163,10 @@ pub struct EmailMove {
     /// Whether `undo_move` can still take the move back. False for a move
     /// into a local folder, which happened at once.
     pub undoable: bool,
+    /// How many restored messages the server no longer holds a copy of. They
+    /// are back in the inbox on this device only.
+    #[ts(type = "number")]
+    pub server_copies_gone: u32,
     /// Ids skipped by a `partial` request, in input order; always empty
     /// otherwise.
     pub skipped_ids: Vec<String>,

@@ -10,6 +10,7 @@ import {
   Delete02Icon,
   Folder01Icon,
   FolderExportIcon,
+  InboxIcon,
   Mail01Icon,
   MailOpen01Icon,
   MoreHorizontalIcon,
@@ -58,6 +59,10 @@ export type SelectionActions = {
   onMove?: () => void
   /** Whether the picked messages can move together (one account, server mail); see `canMove`. */
   canMovePicked: boolean
+  /** Moves the picked Trash messages back to their account's inbox; `undefined` where not offered. */
+  onRestoreToInbox?: () => void
+  /** Whether every picked message can go back to its account's inbox; see `canRestoreToInbox`. */
+  canRestorePicked: boolean
   /** Opens the local folder picker for the picked messages; `undefined` where saving is not offered. */
   onSaveToLocal?: () => void
   /** Whether at least one picked message can be copied to a local folder. */
@@ -160,6 +165,15 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onPick={(date) => actions.onSnooze?.(date)}
           />
         ))}
+        {actions.onRestoreToInbox && (
+          <IconButton
+            label={t('mail:moveToInbox')}
+            disabled={none || !actions.canRestorePicked}
+            onClick={actions.onRestoreToInbox}
+          >
+            <HugeiconsIcon icon={InboxIcon} />
+          </IconButton>
+        )}
         {!foldSecondary && actions.onMove && (
           <IconButton
             label={t('mail:moveTo')}

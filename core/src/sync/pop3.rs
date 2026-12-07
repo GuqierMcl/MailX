@@ -2075,4 +2075,90 @@ mod tests {
         assert!(row.deleted_locally_at.is_some());
         assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
     }
+
+    #[test]
+    fn mail_restored_from_the_local_trash_is_not_fetched_again() {
+        let (harness, seen, runtime) = harness(
+            Script::new("alice", SUITE)
+                .with_messages(vec![message("m1", "First"), message("m2", "Second")]),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        let restored = stored
+            .iter()
+            .find(|mail| mail.subject == "First")
+            .unwrap()
+            .id
+            .clone();
+        let folders = lock_service(&harness.service)
+            .mail_folders(&harness.account_id)
+            .unwrap();
+        let folder = |role: crate::mail::FolderRole| {
+            folders
+                .iter()
+                .find(|folder| folder.role == role)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let inbox = folder(crate::mail::FolderRole::Inbox);
+        let trash = folder(crate::mail::FolderRole::Trash);
+
+        let moved = lock_service(&harness.service)
+            .schedule_move(
+                std::slice::from_ref(&restored),
+                &trash,
+                crate::storage::moves::MoveMode::All,
+                Utc::now(),
+                chrono::Duration::seconds(5),
+            )
+            .unwrap();
+        assert!(moved.immediate);
+        let back = lock_service(&harness.service)
+            .schedule_move(
+                std::slice::from_ref(&restored),
+                &inbox,
+                crate::storage::moves::MoveMode::All,
+                Utc::now(),
+                chrono::Duration::seconds(5),
+            )
+            .unwrap();
+        assert!(back.immediate, "a POP3 restore is done at once");
+        assert_eq!(back.server_copies_gone, 0);
+        assert_eq!(link_state(&harness, &restored), "linked");
+
+        // The server still lists both UIDLs; the round must neither download the
+        // restored message again nor store a second row for it.
+        let retr_before = seen
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with("RETR"))
+            .count();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let retr_after = seen
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with("RETR"))
+            .count();
+        assert_eq!(
+            retr_after, retr_before,
+            "a restored message was fetched again"
+        );
+
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Inbox),
+            ["First", "Second"]
+        );
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            Vec::<String>::new()
+        );
+        let row = ledger(&harness)
+            .into_iter()
+            .find(|row| row.message_id.as_deref() == Some(restored.as_str()))
+            .unwrap();
+        assert!(row.deleted_locally_at.is_none());
+        assert_eq!(row.state, crate::storage::pop3::Pop3LedgerState::Fetched);
+        assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
+    }
 }

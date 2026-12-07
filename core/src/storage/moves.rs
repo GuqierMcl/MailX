@@ -54,6 +54,9 @@ pub(crate) struct ScheduledMove {
     /// The messages already moved between local folders. Nothing waits for a
     /// worker, so the caller has no undo window to offer and no worker to wake.
     pub(crate) immediate: bool,
+    /// Messages a POP3 restore brought back with no server copy left, counted
+    /// at the time of the restore.
+    pub(crate) server_copies_gone: u32,
 }
 
 /// A due move as the write-back worker needs it.
@@ -221,6 +224,62 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
     Ok(())
 }
 
+/// Brings a locally filed POP3 message back into the account's server Inbox,
+/// keeping its id.
+///
+/// POP3 has no server-side move and nothing is sent: the row takes a fresh UID
+/// from the Inbox's own allocator the way a fetch would, and bodies, parts,
+/// conversations and search entries stay exactly as they are. The ledger
+/// decides what the server still holds. A live row (`seen`, `fetched`,
+/// `body_skipped`, `delete_pending`) means the server still lists the message:
+/// the local-delete mark is cleared so a `keepForever` account never fetches it
+/// a second time, and the row is `linked` again. A `delete_pending` row returns
+/// to `fetched`, withdrawing the deletion the move into Trash had asked for; a
+/// policy that deletes on its own terms (after fetch, after days) claims it
+/// again next round, because that policy is still the user's choice. Any other
+/// row (`delete_issued`, `deleted`, `gone`, or none) means the server has no
+/// copy left: the row stays `detached` and only this device holds the mail.
+/// Returns whether the server copy is gone.
+fn restore_into_pop3_inbox(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    source_id: &str,
+    message_id: &str,
+    target_folder_id: &str,
+    stamp: &str,
+) -> Result<bool, AppError> {
+    let uid = super::folder_seq::allocate_next(tx, target_folder_id, PROXY_GENERATION)?;
+    let on_server = tx
+        .prepare_cached(
+            "UPDATE pop3_uidl_state SET
+                deleted_locally_at = NULL,
+                state = CASE WHEN state = 'delete_pending' THEN 'fetched' ELSE state END,
+                delete_issued_at = CASE WHEN state = 'delete_pending' THEN NULL ELSE delete_issued_at END
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND message_id = ?3
+               AND state IN ('seen', 'fetched', 'body_skipped', 'delete_pending')",
+        )?
+        .execute(params![account_id, source_id, message_id])?
+        > 0;
+    tx.prepare_cached(
+        "UPDATE messages
+         SET folder_id = ?2, uid_validity = ?3, uid = ?4,
+             sync_link_state = CASE WHEN ?5 THEN 'linked' ELSE sync_link_state END,
+             updated_at = ?6
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        message_id,
+        target_folder_id,
+        PROXY_GENERATION.get(),
+        uid,
+        on_server,
+        stamp
+    ])?;
+    // Back in the inbox, so it must show there and not as archived or snoozed.
+    clear_archive(tx, message_id)?;
+    Ok(!on_server)
+}
+
 impl Storage {
     /// Moves the messages to `target_folder_id` and, for a server folder,
     /// schedules the server work for `due_at`.
@@ -229,12 +288,14 @@ impl Storage {
     /// and server (`validation` otherwise; `notFound` when it is gone). A
     /// server folder needs a backend that can move mail there (`unsupported`
     /// for Exchange); a local folder moves at once and needs no server, so
-    /// POP3 accounts and the local container take that path. Every message
-    /// must be visible, from the generation the cursor trusts, not waiting to
-    /// be deleted or moved, outside Drafts and outside the target. Without
-    /// `partial` any message that fails this fails the whole request; with it
-    /// such messages are skipped and listed, and only when every one is
-    /// skipped is the request refused.
+    /// POP3 accounts and the local container take that path. A POP3 account's
+    /// remote Inbox is the one server folder it can take mail back into: the
+    /// restore from its local Trash lands there at once, as a fetch would.
+    /// Every message must be visible, from the generation the cursor trusts,
+    /// not waiting to be deleted or moved, outside Drafts and outside the
+    /// target. Without `partial` any message that fails this fails the whole
+    /// request; with it such messages are skipped and listed, and only when
+    /// every one is skipped is the request refused.
     pub(crate) fn schedule_move(
         &mut self,
         message_ids: &[String],
@@ -292,10 +353,18 @@ impl Storage {
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         // A local folder has no server side, so there is no server move to
         // require. Only a backend that owns local folders may file mail into
-        // one; an IMAP or Exchange account keeps the server path.
+        // one; an IMAP or Exchange account keeps the server path. A POP3
+        // account's only server folder is its Inbox, and the only move onto
+        // it is the restore from the account's local Trash: POP3 has no
+        // server move, so the row lands there the way a fetch would have.
         let local_target = target_origin == crate::mail::FolderOrigin::Local.as_db_str();
+        let pop3_restore = !local_target && dispatch.backend == MailBackend::Pop3;
         if local_target {
             if !matches!(dispatch.backend, MailBackend::Pop3 | MailBackend::Local) {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+        } else if pop3_restore {
+            if target_role != "inbox" {
                 return Err(AppError::new(ErrorCode::Unsupported));
             }
         } else if !dispatch.capabilities.supports_server_move {
@@ -314,6 +383,7 @@ impl Storage {
         let due_at = now + delay;
         let stamp = timestamp(now);
         let mut skipped_ids: Vec<String> = Vec::new();
+        let mut server_copies_gone = 0;
         // Folders whose counts a local move changed, read from their rows after.
         let mut touched: HashSet<String> = HashSet::new();
         let mut scheduled = 0;
@@ -396,6 +466,22 @@ impl Storage {
                 scheduled += 1;
                 continue;
             }
+            if pop3_restore {
+                if restore_into_pop3_inbox(
+                    &tx,
+                    &account_id,
+                    &source_id,
+                    id,
+                    target_folder_id,
+                    &stamp,
+                )? {
+                    server_copies_gone += 1;
+                }
+                touched.insert(folder_id);
+                touched.insert(target_folder_id.to_owned());
+                scheduled += 1;
+                continue;
+            }
             tx.prepare_cached(
                 "INSERT INTO message_moves (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
@@ -431,10 +517,15 @@ impl Storage {
         tx.commit()?;
         Ok(ScheduledMove {
             batch_id,
-            due_at: if local_target { now } else { due_at },
+            due_at: if local_target || pop3_restore {
+                now
+            } else {
+                due_at
+            },
             account_id,
             skipped_ids,
-            immediate: local_target,
+            immediate: local_target || pop3_restore,
+            server_copies_gone,
         })
     }
 
