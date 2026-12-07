@@ -1,0 +1,31 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ],
+      "@mailx/generated/*": [
+        "../frontend/src/generated/*"
+      ],
+      "@mailx/locales/*": [
+        "../locales/*"
+      ],
+      "@mailx/provider-assets/*": [
+        "../frontend/src/assets/providers/*"
+      ]
+    }
+  },
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "modules/**/*.ts",
+    "modules/**/*.tsx",
+    "src/types/**/*.d.ts"
+  ]
+}

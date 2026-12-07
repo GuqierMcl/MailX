@@ -51,6 +51,9 @@
     "rust:clippy": "bun scripts/mcp-sidecar.mjs --placeholder && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "rust:test": "bun scripts/mcp-sidecar.mjs --placeholder && cargo test --workspace --locked",
     "rust:test:ci": "bun scripts/mcp-sidecar.mjs --placeholder && cargo nextest run --workspace --locked --profile ci",
+    "mobile:ios:rust": "bun scripts/build-mobile-ios-rust.mjs",
+    "mobile:typecheck": "bun run --cwd mobile typecheck",
+    "mobile:test": "bun run --cwd mobile test",
     "check": "bun run version:check && bun run version:test && bun run i18n:check && bun run guardrails:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
   },
   "devDependencies": {

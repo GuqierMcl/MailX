@@ -157,6 +157,7 @@ export function inferPrAreaLabels(filenames) {
 const SIZE_IGNORED_PATHS = [
   /^Cargo\.lock$/,
   /^bun\.lock$/,
+  /^mobile\/bun\.lock$/,
   /^frontend\/src\/generated\//,
   /^docs\/assets\/screenshots\//,
 ];
