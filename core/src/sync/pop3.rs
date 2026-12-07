@@ -2145,10 +2145,10 @@ mod tests {
             "a restored message was fetched again"
         );
 
-        assert_eq!(
-            folder_messages(&harness, crate::mail::FolderRole::Inbox),
-            ["First", "Second"]
-        );
+        // Both fixtures have the same date, so their inbox order depends on their generated IDs.
+        let mut inbox_subjects = folder_messages(&harness, crate::mail::FolderRole::Inbox);
+        inbox_subjects.sort_unstable();
+        assert_eq!(inbox_subjects, ["First", "Second"]);
         assert_eq!(
             folder_messages(&harness, crate::mail::FolderRole::Trash),
             Vec::<String>::new()
