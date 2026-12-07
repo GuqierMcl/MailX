@@ -21,16 +21,24 @@ export const inboxModule: NowModule = {
   fromOverview: true,
   title: () => t('now:inbox'),
   score: ({ data }) => (data.inbox.newMail >= BUSY_NEW_MAIL ? 295 : 260),
-  signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}`,
-  hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || inbox.rows.length > 0,
+  signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}`,
+  hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || inbox.rows.length > 0,
   render: ({ data, language, minute, mode, sinceTime, folders, mailActions, actions }) => {
-    const { newMail, unread, starredUnread, rows, accountUnread = [] } = data.inbox
+    const { newMail, unread, starredUnread, priorityUnread = 0, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
     return (
       <>
         <div className="flex flex-wrap items-center gap-2">
           {newMail > 0 && <StatButton value={newMail} label={t('now:statNew')} mode={mode} onClick={() => actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })} />}
           <StatButton value={unread} label={t('now:statUnread')} mode={mode} onClick={actions.onOpenUnread} />
+          {priorityUnread > 0 && (
+            <StatButton
+              value={priorityUnread}
+              label={t('now:statPriorityUnread')}
+              mode={mode}
+              onClick={actions.onOpenPriority ?? actions.onOpenUnread}
+            />
+          )}
           {starredUnread > 0 && <StatButton value={starredUnread} label={t('now:starredUnread')} mode={mode} onClick={() => actions.onSelectMailbox({ kind: 'starred' })} />}
           {activeAccounts.length > 0 && (
             <div data-slot="now-account-pills" className="flex flex-wrap items-center gap-1.5 pl-1">

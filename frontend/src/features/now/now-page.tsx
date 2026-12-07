@@ -51,6 +51,8 @@ import { useModuleOrder } from './modules/use-module-order'
 
 /** The unified inbox with the Unread filter, newest first, as the workbench asks for it. */
 const UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, limit: UNREAD_ROWS })
+/** Unread priority mail in the unified inbox, surfaced ahead of general unread mail. */
+const PRIORITY_UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, priority: true, limit: UNREAD_ROWS })
 /** Compact secondary modules that can pair side-by-side on wide screens when adjacent. */
 const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'attachments'])
 
@@ -66,6 +68,8 @@ export type NowPageProps = {
   onSelectMailbox: (mailbox: Mailbox) => void
   /** The unified inbox with the Unread filter on. */
   onOpenUnread: () => void
+  /** The unified inbox with the Priority filter on. */
+  onOpenPriority?: () => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
   onOpenAccount: (accountId: string) => void
@@ -95,7 +99,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const { i18n } = useTranslation()
   const language = i18n.language
   const now = useDayClock()
@@ -133,7 +137,16 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     getNextPageParam: () => null,
     placeholderData: keepPreviousData,
   })
-  useInboxRefresh(folders, syncStates, unreadList.refetch)
+  const priorityUnreadList = useInfiniteQuery({
+    queryKey: mailKeys.emails(sources, PRIORITY_UNREAD_QUERY),
+    queryFn: () => client.listEmails(PRIORITY_UNREAD_QUERY),
+    initialPageParam: null as string | null,
+    getNextPageParam: () => null,
+    placeholderData: keepPreviousData,
+  })
+  const refetchUnread = unreadList.refetch
+  const refetchPriorityUnread = priorityUnreadList.refetch
+  useInboxRefresh(folders, syncStates, () => Promise.all([refetchUnread(), refetchPriorityUnread()]))
 
   // Nothing but the backdrop until both answers are in (or failed), so the
   // greeting never moves once shown; after that it stays.
@@ -178,15 +191,21 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
       return folder && folder.countsKnown ? [{ account, folder, unread: folder.unreadCount }] : []
     })
     : []
-  const unreadRows = (unreadList.data?.pages[0]?.items ?? []).slice(0, UNREAD_ROWS)
+  const priorityItems = priorityUnreadList.data?.pages[0]?.items ?? []
+  const priorityIds = new Set(priorityItems.map((email) => email.id))
+  const unreadRows = [
+    ...priorityItems,
+    ...(unreadList.data?.pages[0]?.items ?? []).filter((email) => !priorityIds.has(email.id)),
+  ].slice(0, UNREAD_ROWS)
   const starredUnread = data?.starredUnread ?? 0
+  const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
   const attachments = data?.recentAttachments ?? []
   const moduleData: NowData = {
     attention,
     draftCount,
     codes,
-    inbox: { newMail, unread, starredUnread, rows: unreadRows, accountUnread },
+    inbox: { newMail, unread, starredUnread, priorityUnread, rows: unreadRows, accountUnread },
     attachments,
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
@@ -202,7 +221,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   const mailActions = useNowMailActions(client)
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
-    && starredUnread === 0 && codes.length === 0 && attachments.length === 0
+    && starredUnread === 0 && priorityUnread === 0 && codes.length === 0 && attachments.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
   const name = (accounts.find((account) => account.id === defaultId) ?? accounts[0])?.senderName?.trim() || null
@@ -252,7 +271,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     client,
     folders,
     mailActions,
-    actions: { onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail },
+    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenContact, onOpenAccount, onOpenEmail },
   }
   // A failed overview is reported once, where its first module would be.
   const overviewFailed = overview.isError && data === undefined

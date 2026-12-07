@@ -54,7 +54,7 @@ pub(super) struct Inputs<'a> {
 /// The observations that hold, most interesting first, at most
 /// [`MAX_OBSERVATIONS`].
 pub(super) fn observe(inputs: &Inputs) -> Vec<String> {
-    let rules: [fn(&Inputs) -> Option<String>; 10] = [
+    let rules: [fn(&Inputs) -> Option<String>; 11] = [
         away,
         busy_today,
         quiet,
@@ -62,6 +62,7 @@ pub(super) fn observe(inputs: &Inputs) -> Vec<String> {
         sent_week,
         top_contact,
         busiest_day,
+        priority_unread,
         starred_unread,
         all_read_today,
         late_night_or_weekend,
@@ -251,6 +252,21 @@ fn busiest_day(inputs: &Inputs) -> Option<String> {
     ))
 }
 
+fn priority_unread(inputs: &Inputs) -> Option<String> {
+    if inputs.any_hidden || inputs.overview.priority_unread == 0 {
+        return None;
+    }
+    let count = inputs.overview.priority_unread;
+    Some(format!(
+        "{} still unread.",
+        plural(
+            count,
+            "message from a priority sender is",
+            "messages from priority senders are"
+        )
+    ))
+}
+
 fn starred_unread(inputs: &Inputs) -> Option<String> {
     if inputs.any_hidden || inputs.overview.starred_unread == 0 {
         return None;
@@ -334,6 +350,7 @@ mod tests {
         MailOverview {
             new_mail: NewMailOverview::default(),
             starred_unread: 0,
+            priority_unread: 0,
             unread_senders: vec![],
             verification_codes: vec![],
             code_candidates: vec![],

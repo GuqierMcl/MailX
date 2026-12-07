@@ -26,6 +26,7 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  UnavailableIcon,
   UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
@@ -93,6 +94,8 @@ export type CommandPaletteProps = {
   onConnectAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
   translation?: EmailTranslation | null
+  /** Whether locally blocked senders exist so the Blocked view appears in jump commands. */
+  showBlocked?: boolean
 }
 
 type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
@@ -117,7 +120,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -200,6 +203,7 @@ function PaletteBody({
     ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
     ['junk', t('mail:allJunk'), SpamIcon, { kind: 'unified', role: 'junk' }],
     ['trash', t('mail:allTrash'), Delete02Icon, { kind: 'unified', role: 'trash' }],
+    ...(showBlocked ? [['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }] as [string, string, Entry['icon'], Mailbox]] : []),
   ]
   const jumps: Entry[] = [
     ...views.map(([id, title, icon, mailbox]): Entry => ({ id: `jump:view:${id}`, title, icon, run: () => onSelectMailbox(mailbox) })),

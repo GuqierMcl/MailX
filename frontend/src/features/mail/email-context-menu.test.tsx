@@ -14,7 +14,17 @@ function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary 
   }
 }
 
-type ContactCallbacks = 'onViewContact' | 'onAggregate' | 'isAggregated' | 'viewingContact'
+type ContactCallbacks =
+  | 'onViewContact'
+  | 'onAggregate'
+  | 'isAggregated'
+  | 'onSetPriority'
+  | 'isPriority'
+  | 'onBlockSender'
+  | 'onUnblockSender'
+  | 'isBlocked'
+  | 'isOwnSender'
+  | 'viewingContact'
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
   return {

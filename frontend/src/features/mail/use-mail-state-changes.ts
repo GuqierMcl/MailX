@@ -4,7 +4,7 @@ import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys, verificationCodeKeys } from '@/lib/query-client'
+import { contactKeys, mailKeys, verificationCodeKeys } from '@/lib/query-client'
 
 /** Agent writes and UI writes share the same committed local state events. */
 export function useMailStateChanges(client: MailxClient) {
@@ -29,6 +29,9 @@ export function useMailStateChanges(client: MailxClient) {
       queryKey: verificationCodeKeys.all,
       predicate: (query) => !sampled || change.emailIds.includes(String(query.queryKey[1])),
     })
+    if (change.kind === 'senderRule') {
+      void queryClient.invalidateQueries({ queryKey: contactKeys.senderRules() })
+    }
 
     // UI actions already show their own notice. Only actual agent archive
     // changes need another explanation for messages leaving the current list.

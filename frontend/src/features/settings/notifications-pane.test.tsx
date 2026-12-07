@@ -68,6 +68,14 @@ describe('notification settings', () => {
     expect(within(dialog).getByRole('button', { name: '发送测试通知' })).toBeDisabled()
   })
 
+  it('toggles notify-only-for-priority-senders setting', async () => {
+    const { client, dialog } = renderPane()
+    const prioritySwitch = await within(dialog).findByRole('switch', { name: '仅优先发件人发送通知' })
+    expect(prioritySwitch).not.toBeChecked()
+    await userEvent.click(prioritySwitch)
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, priorityOnly: true })
+  })
+
   it('plays a chosen MailX sound right away and offers to play it again', async () => {
     const { client, dialog } = renderPane()
     await userEvent.click(await within(dialog).findByRole('combobox', { name: '提示音' }))
@@ -173,6 +181,7 @@ describe('notification settings', () => {
       expect(within(dialog).queryByRole('button', { name: '试听' })).not.toBeInTheDocument()
       // The sound choice itself stays: it is what a desktop host would play later.
       expect(within(dialog).getByRole('combobox', { name: '提示音' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('switch', { name: '仅优先发件人发送通知' })).toBeInTheDocument()
     } finally {
       hostSupports.mockImplementation(() => true)
     }

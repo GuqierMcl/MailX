@@ -279,6 +279,11 @@ pub struct NotificationSettings {
     /// not in front, until the window is opened. Only hosts with a tray that
     /// can flash use it (Windows).
     pub tray_flash: bool,
+    /// Only notify for mail from priority senders (still subject to account and
+    /// sender mute rules).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub priority_only: bool,
 }
 
 impl Default for NotificationSettings {
@@ -291,6 +296,7 @@ impl Default for NotificationSettings {
             muted_accounts: Vec::new(),
             muted_senders: Vec::new(),
             tray_flash: false,
+            priority_only: false,
         }
     }
 }
@@ -341,7 +347,7 @@ fn repair_notifications(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" | "showPreview" | "whenFocused" | "trayFlash" => v.is_boolean(),
+        "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "mutedAccounts" | "mutedSenders" => v
             .as_array()

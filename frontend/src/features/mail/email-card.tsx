@@ -4,7 +4,7 @@ import { t } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
@@ -346,6 +346,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const starMarker = email.isStarred && !group && (
     <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />
   )
+  const priorityMarker = email.isPriority && !email.isBlocked && !group && (
+    <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />
+  )
   // In a view spanning accounts the owning mailbox is named after the sender,
   // shown as a leading vertical color bar, or marked by a badge on the avatar.
   const mailboxNameMode = account && !group && mailboxLabel === 'name'
@@ -573,6 +576,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
               <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
+                {priorityMarker}
                 {starMarker}
                 <span className="truncate">{email.subject || t('mail:noSubject')}</span>
                 {email.hasAttachment && (

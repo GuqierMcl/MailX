@@ -117,6 +117,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     setFlags: vi.fn<MailxClient['setFlags']>().mockImplementation(async (emailIds) => ({ results: emailIds.map((emailId) => ({ emailId, outcome: 'queued' as const, code: null })) })),
     markScopeRead: vi.fn<MailxClient['markScopeRead']>().mockResolvedValue({ changedCount: 0 }),
     selectEmails: vi.fn<MailxClient['selectEmails']>().mockResolvedValue({ items: [], truncated: false }),
+    listSenderRules: vi.fn<MailxClient['listSenderRules']>().mockResolvedValue({ rules: [], ownAddresses: [] }),
+    setSenderRule: vi.fn<MailxClient['setSenderRule']>().mockResolvedValue({ isPriority: false, isBlocked: false }),
     listContactAggregations: vi.fn<MailxClient['listContactAggregations']>().mockResolvedValue([]),
     setContactAggregation: vi.fn<MailxClient['setContactAggregation']>().mockResolvedValue(undefined),
     suggestContacts: vi.fn<MailxClient['suggestContacts']>().mockResolvedValue([]),

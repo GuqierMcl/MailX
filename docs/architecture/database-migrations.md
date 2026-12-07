@@ -226,6 +226,10 @@ frontend/src/features/startup/
 
 `0060_pop3_first_sync.sql` 为 `pop3_connections` 增加 `mark_history_read_on_first_sync INTEGER NOT NULL DEFAULT 0 CHECK (… IN (0, 1))` 与可空的 `initial_sync_completed_at TEXT`。前者是一次性的首轮历史已读选项，属于用户设置，随连接一起保存；后者记录首次完整同步完成的时刻，只有同步轮次写入，连接保存与输入校验都会丢弃客户端提交的值，无该值表示首轮尚未完成。判定只读 `initial_sync_completed_at`，选项关闭时首轮同样会写入该时刻，因此之后再打开选项不会影响已经到达的邮件；切换到另一个收件服务器等于新的邮箱来源，该时刻随旧来源一起清空。迁移会给已有 UIDL 记录（即已经完成过同步）的账号补写该时刻，避免升级后才打开选项时把整箱旧邮件一次性标为已读；没有任何同步记录的账号保持未完成。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 全局发件人规则（仅本机）
+
+`0061_sender_rules.sql` 新建 `sender_rules(address, is_priority, is_blocked, updated_at)` STRICT 表（主键为按 ASCII 小写规范化的精确邮箱地址 `address`）与两个部分索引 `idx_sender_rules_priority`、`idx_sender_rules_blocked`。表级 `CHECK` 约束保证 `is_priority` 与 `is_blocked` 均只取 `0 / 1` 且不能同时为 `1`（互斥）。当某地址的两项标记均关闭时删除对应行。规则跨账号生效且仅影响本机阅读、未读角标、通知与检索行为，不改服务器文件夹或邮件状态，也不改动已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -414,7 +414,7 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean,
+snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -448,6 +448,28 @@ name: string | null,
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
 
+export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, };
+
+export type SenderRule = {
+/**
+ * Normalized (ASCII lowercase) exact sender address.
+ */
+address: string,
+/**
+ * Display name of the newest visible message from this address outside junk and trash.
+ */
+name: string | null, isPriority: boolean, isBlocked: boolean,
+/**
+ * Visible messages from this address in every account outside junk and trash.
+ */
+messageCount: number, latestReceivedAt: string | null, updatedAt: string, };
+
+export type SenderRulesSnapshot = { rules: Array<SenderRule>,
+/**
+ * Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
+ */
+ownAddresses: Array<string>, };
+
 export type ContactSuggestion = {
 /**
  * The newest non-empty display name seen with the address, trimmed.
@@ -460,6 +482,8 @@ name: string | null,
 address: string, };
 
 export type SnippetSegment = { text: string, hit: boolean, };
+
+export type BlockedScope = "exclude" | "only" | "include";
 
 export type EmailListQuery = {
 /**
@@ -493,7 +517,7 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
@@ -671,6 +695,10 @@ export type MailOverview = { newMail: NewMailOverview,
  * Starred unread messages, in the Starred view's scope.
  */
 starredUnread: number,
+/**
+ * Unread inbox messages from priority senders.
+ */
+priorityUnread?: number,
 /**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
@@ -918,7 +946,12 @@ mutedSenders: Array<string>,
  * not in front, until the window is opened. Only hosts with a tray that
  * can flash use it (Windows).
  */
-trayFlash: boolean, };
+trayFlash: boolean,
+/**
+ * Only notify for mail from priority senders (still subject to account and
+ * sender mute rules).
+ */
+priorityOnly?: boolean, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
@@ -1096,7 +1129,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1187,7 +1220,7 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
-export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, };
+export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, isPriority?: boolean, };
 
 export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
 
@@ -1209,7 +1242,7 @@ export type NewMailMessage = { emailId: string, from: MailAddress, subject: stri
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, };
+receivedAt: string, isPriority?: boolean, };
 
 export type NewMail = { accountId: string, accountName: string,
 /**

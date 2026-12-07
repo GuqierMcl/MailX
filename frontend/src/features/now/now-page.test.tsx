@@ -73,22 +73,24 @@ function Harness({ client, accounts, handlers, props, requested }: HarnessProps)
   )
 }
 
-function setup({ overview = empty, unread = [], accounts = [account], props = {}, statuses = {}, now }: {
+function setup({ overview = empty, unread = [], listEmails, accounts = [account], props = {}, statuses = {}, now }: {
   /** Saved module preferences. */
   now?: Partial<NowSettings>
   overview?: MailOverview
   /** What the unread list query returns. */
   unread?: EmailSummary[]
+  listEmails?: (query: Parameters<MailxClient['listEmails']>[0]) => Promise<EmailPage>
   accounts?: Account[]
   props?: Partial<NowPageProps>
   statuses?: Record<string, Omit<VerificationCodeStatus, 'emailId'>>
 } = {}) {
   const client = testClient(accounts)
   client.getMailOverview.mockResolvedValue(overview)
-  client.listEmails.mockResolvedValue(page(unread))
+  if (listEmails) client.listEmails.mockImplementation(listEmails)
+  else client.listEmails.mockResolvedValue(page(unread))
   if (now) void client.updateSettings({ now: { arrangement: 'auto', order: [], hidden: [], ...now } })
   client.getVerificationCode.mockImplementation(async (emailId) => ({ emailId, ...(statuses[emailId] ?? { state: 'notFound', code: null, recognitionId: null }) }))
-  const handlers = { onSelectMailbox: vi.fn(), onOpenAccount: vi.fn(), onOpenEmail: vi.fn(), onOpenUnread: vi.fn(), onOpenContact: vi.fn() }
+  const handlers = { onSelectMailbox: vi.fn(), onOpenAccount: vi.fn(), onOpenEmail: vi.fn(), onOpenUnread: vi.fn(), onOpenPriority: vi.fn(), onOpenContact: vi.fn() }
   const requested = vi.fn<(targets: VerificationTarget[]) => void>()
   render(
     <TooltipProvider>
@@ -225,6 +227,25 @@ describe('Now page', () => {
       expect(within(section).queryByRole('button', { name: /查看全部/ })).not.toBeInTheDocument()
       await userEvent.click(within(section).getByRole('button', { name: /未读 1/ }))
       expect(onOpenEmail).toHaveBeenCalledWith(rows[1])
+    })
+
+    it('opens priority unread from StatButton and surfaces priority mail ahead of regular unread rows', async () => {
+      const priorityRow = email('p1', { subject: 'VIP 来信', isPriority: true })
+      const regularRow = email('r1', { subject: '普通未读' })
+      const { onOpenPriority } = setup({
+        overview: { ...empty, priorityUnread: 2 },
+        listEmails: async (query) => page(query.priority ? [priorityRow] : [regularRow, priorityRow]),
+        props: { folders: [inbox(3)] },
+      })
+
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      await userEvent.click(within(section).getByRole('button', { name: '优先未读 2' }))
+      expect(onOpenPriority).toHaveBeenCalledTimes(1)
+
+      const items = within(within(section).getByRole('list')).getAllByRole('listitem')
+      expect(items).toHaveLength(2)
+      expect(items[0]).toHaveTextContent('VIP 来信')
+      expect(items[1]).toHaveTextContent('普通未读')
     })
 
     it('links to every unread message above six', async () => {

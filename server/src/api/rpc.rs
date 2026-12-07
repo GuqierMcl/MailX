@@ -17,7 +17,7 @@ use mailx_core::{
     MarkReadScope, MessageFlag, OAuthSessionRequest, QueueSendRequest, RemoteImagePolicy,
     RemoveAccountRequest, RemoveAttachmentRequest, ResolveUnknownRequest, RunKind,
     SaveAiConnection, SaveIdentityRequest, SaveIdentitySmtpRequest, SavePrimaryIdentityRequest,
-    SaveSignatureRequest, SaveTemplateFromDraftRequest, SaveTemplateRequest,
+    SaveSignatureRequest, SaveTemplateFromDraftRequest, SaveTemplateRequest, SenderRuleState,
     SetAccountSignatureRequest, SetAccountTemplateRequest, SetDefaultIdentityRequest,
     SetDefaultSignatureRequest, SetDefaultTemplateRequest, SettingsChanged, SettingsPatch,
     SettingsSnapshot, StartupStatus, UnknownResolution, UpdateConnectionRequest,
@@ -202,6 +202,14 @@ struct SuggestContactsArgs {
 struct SetContactAggregationArgs {
     address: String,
     aggregated: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSenderRuleArgs {
+    address: String,
+    is_priority: bool,
+    is_blocked: bool,
 }
 
 #[derive(Deserialize)]
@@ -1118,6 +1126,24 @@ pub async fn dispatch(
                 .run_blocking(move |c| c.set_contact_aggregation(&args.address, args.aggregated))
                 .await?;
             Ok(Value::Null)
+        }
+        "contacts_list_sender_rules" => {
+            let _: EmptyArgs = parse_args(payload)?;
+            to_json(runtime.run_blocking(|c| c.list_sender_rules()).await?)
+        }
+        "contacts_set_sender_rule" => {
+            let args: SetSenderRuleArgs = parse_args(payload)?;
+            let next_state = SenderRuleState {
+                is_priority: args.is_priority,
+                is_blocked: args.is_blocked,
+            };
+            let result = runtime
+                .run_blocking(move |c| c.set_sender_rule(&args.address, next_state))
+                .await?;
+            if next_state.is_blocked {
+                runtime.body_store.revoke_remote_images();
+            }
+            to_json(result)
         }
         "contacts_suggest" => {
             let args: SuggestContactsArgs = parse_args(payload)?;

@@ -111,6 +111,8 @@ import type {
   FlagBatchOutcome,
   ContactAggregation,
   ContactSuggestion,
+  SenderRuleState,
+  SenderRulesSnapshot,
   MailOverview,
   MailOverviewQuery,
   TranslationCacheStats,
@@ -313,6 +315,10 @@ export interface MailxClient {
   markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
+  /** Global priority and blocked sender rules alongside own addresses. */
+  listSenderRules(): Promise<SenderRulesSnapshot>
+  /** Sets priority/blocked state for an exact sender address; returns previous state for Undo. */
+  setSenderRule(address: string, isPriority: boolean, isBlocked: boolean): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
   /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */
@@ -906,6 +912,8 @@ export function createDesktopClient(): MailxClient {
     setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
+    listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules', {}),
+    setSenderRule: (address, isPriority, isBlocked) => call<SenderRuleState>('contacts_set_sender_rule', { address, isPriority, isBlocked }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),

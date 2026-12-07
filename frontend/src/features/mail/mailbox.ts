@@ -15,6 +15,7 @@ export type Mailbox =
   | { kind: 'starred' }
   | { kind: 'snoozed'; accountId: string | null }
   | { kind: 'archived'; accountId: string | null }
+  | { kind: 'blocked' }
   | { kind: 'drafts' }
   | { kind: 'outbox' }
 
@@ -57,6 +58,7 @@ export function mailboxTitle(mailbox: Mailbox) {
     case 'starred': return t('mail:starredView')
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
     case 'archived': return mailbox.accountId ? t('mail:archivedFolder') : t('mail:allArchived')
+    case 'blocked': return t('mail:blockedView')
     case 'drafts': return t('mail:drafts')
     case 'outbox': return t('mail:outbox')
   }
@@ -64,7 +66,7 @@ export function mailboxTitle(mailbox: Mailbox) {
 
 /** Whether the island shows mail (list and reader) rather than a local view or the Now page. */
 export const isMailView = (mailbox: Mailbox) =>
-  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived'
+  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked'
 
 /** Total actively snoozed inbox messages across all selectable inboxes (or one account). */
 export function totalSnoozedCount(folders: Folder[], accountId: string | null = null): number {

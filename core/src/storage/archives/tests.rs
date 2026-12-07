@@ -512,3 +512,84 @@ fn partial_archive_with_nothing_usable_is_not_found_and_strict_is_unchanged() {
     let strict = f.service.change_archive(&[one], true, false).unwrap();
     assert!(strict.skipped_ids.is_empty());
 }
+
+#[test]
+fn folder_unread_counts_exclude_blocked_without_double_subtracting_archived_or_snoozed() {
+    let mut f = setup(true);
+    let blocked = "blocked@example.test";
+    let blocked_record = |uid: u32| MessageRecord {
+        from_address: blocked.into(),
+        ..record(uid, false)
+    };
+    f.service
+        .store_message_batch(
+            &f.inbox,
+            &[blocked_record(4), blocked_record(5), blocked_record(6)],
+            6,
+        )
+        .unwrap()
+        .unwrap();
+    // Server reports 5 unseen inbox messages (uids 1, 3 from normal sender; 4, 5, 6 from blocked).
+    f.db.execute(
+        "UPDATE folders SET unread_count = 5 WHERE id = ?1",
+        [&f.inbox.folder_id],
+    )
+    .unwrap();
+
+    let id_arch = id(&f, &f.inbox, 4);
+    let id_snooze = id(&f, &f.inbox, 5);
+    f.service.archive_messages(&[id_arch]).unwrap();
+    f.service
+        .change_snooze(&[id_snooze], Some("2099-01-01T00:00:00.000Z"), false)
+        .unwrap();
+
+    let inbox_folder = |service: &AccountService| {
+        service
+            .all_folders()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == f.inbox.folder_id)
+            .unwrap()
+    };
+
+    let before = inbox_folder(&f.service);
+    assert_eq!(before.unread_count, 3);
+    assert_eq!(before.archived_count, 1);
+    assert_eq!(before.archived_unread_count, 1);
+    assert_eq!(before.snoozed_count, Some(1));
+    assert_eq!(before.snoozed_unread_count, Some(1));
+
+    // Blocking hides 4 (archived), 5 (snoozed), and 6 (active) without double subtraction.
+    f.service
+        .set_sender_rule(
+            blocked,
+            crate::mail::SenderRuleState {
+                is_priority: false,
+                is_blocked: true,
+            },
+        )
+        .unwrap();
+    let while_blocked = inbox_folder(&f.service);
+    assert_eq!(while_blocked.unread_count, 2);
+    assert_eq!(while_blocked.archived_count, 0);
+    assert_eq!(while_blocked.archived_unread_count, 0);
+    assert_eq!(while_blocked.snoozed_count, None);
+    assert_eq!(while_blocked.snoozed_unread_count, None);
+
+    // Unblocking restores exact counts.
+    f.service
+        .set_sender_rule(
+            blocked,
+            crate::mail::SenderRuleState {
+                is_priority: false,
+                is_blocked: false,
+            },
+        )
+        .unwrap();
+    let after_unblock = inbox_folder(&f.service);
+    assert_eq!(after_unblock.unread_count, 3);
+    assert_eq!(after_unblock.archived_count, 1);
+    assert_eq!(after_unblock.archived_unread_count, 1);
+    assert_eq!(after_unblock.snoozed_count, Some(1));
+    assert_eq!(after_unblock.snoozed_unread_count, Some(1));
+}

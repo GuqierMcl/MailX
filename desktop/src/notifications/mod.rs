@@ -13,7 +13,7 @@ mod sounds;
 mod windows;
 
 pub(crate) use codes::write_verification_code;
-pub(crate) use codes::{new_mail, retire_codes, settings_changed};
+pub(crate) use codes::{new_mail, retire_codes, revoke_sender_codes, settings_changed};
 pub(crate) use codes::{show_code_cleanup_failed, show_code_undo, show_code_undo_unavailable};
 #[cfg(windows)]
 pub(crate) use windows::{handle_launch, is_action_launch, is_open_launch};
@@ -658,6 +658,7 @@ mod tests {
                     },
                     subject: "周报".into(),
                     received_at: "2026-10-22T08:00:00.000Z".into(),
+                    is_priority: false,
                 })
                 .collect(),
         }
@@ -738,6 +739,7 @@ mod tests {
                     address: "lin@example.com".into(),
                 },
                 subject: "机密合同".into(),
+                is_priority: false,
             }],
         };
         let shown = plan_snooze_due_localized(

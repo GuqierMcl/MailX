@@ -29,6 +29,8 @@ import type {
   ConfirmOAuthMailbox,
   ConnectionInput,
   ContactAggregation,
+  SenderRuleState,
+  SenderRulesSnapshot,
   ContactSuggestion,
   ConversationDetail,
   ConversationList,
@@ -721,6 +723,8 @@ export function createHttpClient(): MailxClient {
     setFlags: (emailIds, flag, wanted) => rpc<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     markScopeRead: (scope: MarkReadScope) => rpc<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => rpc<EmailSelection>('emails_select', { query }),
+    listSenderRules: () => rpc<SenderRulesSnapshot>('contacts_list_sender_rules'),
+    setSenderRule: (address, isPriority, isBlocked) => rpc<SenderRuleState>('contacts_set_sender_rule', { address, isPriority, isBlocked }),
     listContactAggregations: () => rpc<ContactAggregation[]>('contacts_list_aggregations'),
     setContactAggregation: (address, aggregated) => rpc<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) =>

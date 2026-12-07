@@ -274,6 +274,15 @@ impl BodyTokenStore {
         explicit_remote: bool,
         translation: Option<(String, bool)>,
     ) -> Result<PreparedBody, AppError> {
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = email_id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        let allow_remote = allow_remote && !sender_blocked;
+        let explicit_remote = explicit_remote && !sender_blocked;
         let links = core.body_links(email_id, None).await?;
         if let Some((target, include_quotes)) = &translation
             && core
@@ -415,6 +424,16 @@ impl BodyTokenStore {
             || matches!(policy, RemoteImagePolicy::Never)
             || (matches!(policy, RemoteImagePolicy::Ask) && !doc.explicit_images)
         {
+            return Err(missing());
+        }
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = email_id.to_owned();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        if sender_blocked {
             return Err(missing());
         }
         let statuses = core.body_image_status(doc.binding.email()?).await?;

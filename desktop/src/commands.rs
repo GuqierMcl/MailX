@@ -1849,6 +1849,63 @@ pub(crate) async fn contacts_set_aggregation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSenderRuleArgs {
+    address: String,
+    is_priority: bool,
+    is_blocked: bool,
+}
+
+/// Configured priority/blocked sender rules alongside own addresses.
+#[tauri::command]
+pub(crate) async fn contacts_list_sender_rules(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::SenderRulesSnapshot>, ()> {
+    let args = authorize(&window, "contacts_list_sender_rules")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(_) => state.run(|core| core.list_sender_rules()).await,
+        Err(error) => Err(error),
+    }))
+}
+
+/// Sets or clears priority/block flags for an exact sender address.
+#[tauri::command]
+pub(crate) async fn contacts_set_sender_rule(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::SenderRuleState>, ()> {
+    let args = authorize(&window, "contacts_set_sender_rule")
+        .and_then(|_| parse::<SetSenderRuleArgs>(request.body()));
+    Ok(respond(match args {
+        Ok(args) => {
+            let blocked_target = args.is_blocked.then(|| args.address.clone());
+            let next_state = mailx_core::SenderRuleState {
+                is_priority: args.is_priority,
+                is_blocked: args.is_blocked,
+            };
+            let result = state
+                .run(move |core| core.set_sender_rule(&args.address, next_state))
+                .await;
+            if let Some(address) = blocked_target.filter(|_| result.is_ok()) {
+                crate::notifications::revoke_sender_codes(&app, &address);
+                if let Some(protocol) =
+                    app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>()
+                {
+                    protocol.revoke_remote_images();
+                }
+            }
+            result
+        }
+        Err(error) => Err(error),
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SelectEmailsArgs {
     query: EmailListQuery,
 }

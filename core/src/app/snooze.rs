@@ -142,76 +142,109 @@ fn next_wait(next_due: Option<&str>) -> Duration {
     }
 }
 
+type SnoozeWakeResult = (Vec<(SnoozeDueItem, bool)>, Option<String>);
+
 async fn wake_and_next_due(service: Arc<Mutex<AccountService>>, events: Events) -> Option<String> {
-    let step = tokio::task::spawn_blocking(
-        move || -> Result<(Vec<SnoozeDueItem>, Option<String>), AppError> {
-            let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-            let mut guard = crate::accounts::lock_service(&service);
-            let awakened = guard.wake_due_snoozes(&now)?;
-            let items = if awakened.is_empty() {
-                Vec::new()
-            } else {
-                let names: HashMap<String, String> = guard
-                    .identities()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|id| {
-                        let label = if id.display_name.trim().is_empty() {
-                            id.email_address
-                        } else {
-                            id.display_name
-                        };
-                        (id.id, label)
-                    })
-                    .collect();
-                awakened
-                    .into_iter()
-                    .map(|item| {
-                        let account_name = names.get(&item.account_id).cloned().unwrap_or_default();
+    let step = tokio::task::spawn_blocking(move || -> Result<SnoozeWakeResult, AppError> {
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut guard = crate::accounts::lock_service(&service);
+        let awakened = guard.wake_due_snoozes(&now)?;
+        let items = if awakened.is_empty() {
+            Vec::new()
+        } else {
+            let names: HashMap<String, String> = guard
+                .identities()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|id| {
+                    let label = if id.display_name.trim().is_empty() {
+                        id.email_address
+                    } else {
+                        id.display_name
+                    };
+                    (id.id, label)
+                })
+                .collect();
+            let addresses: Vec<String> = awakened
+                .iter()
+                .map(|item| item.from.address.clone())
+                .collect();
+            let rules = guard
+                .sender_rules_for_addresses(&addresses)
+                .unwrap_or_default();
+            awakened
+                .into_iter()
+                .map(|item| {
+                    let account_name = names.get(&item.account_id).cloned().unwrap_or_default();
+                    let rule = rules
+                        .get(&item.from.address.trim().to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or_default();
+                    (
                         SnoozeDueItem {
                             email_id: item.email_id,
                             account_id: item.account_id,
                             account_name,
                             from: item.from,
                             subject: item.subject,
-                        }
-                    })
-                    .collect()
-            };
-            let next_due = guard.next_snooze_due()?;
-            Ok((items, next_due))
-        },
-    )
+                            is_priority: rule.is_priority,
+                        },
+                        rule.is_blocked,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let next_due = guard.next_snooze_due()?;
+        Ok((items, next_due))
+    })
     .await;
 
-    let Ok(Ok((mut items, next_due))) = step else {
+    let Ok(Ok((awakened_items, next_due))) = step else {
         return None;
     };
 
-    if !items.is_empty() {
-        let mut account_ids: Vec<String> = items
+    if !awakened_items.is_empty() {
+        let mut account_ids: Vec<String> = awakened_items
             .iter()
-            .map(|item| item.account_id.clone())
+            .filter(|(_, blocked)| !*blocked)
+            .map(|(item, _)| item.account_id.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        if account_ids.is_empty() {
+            // Even when every awakened message came from a blocked sender, still
+            // emit MailStateChanged without SnoozeDue so internal views refresh.
+            account_ids = awakened_items
+                .iter()
+                .map(|(item, _)| item.account_id.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+        }
         account_ids.sort();
-        let email_ids: Vec<String> = items
+        let email_ids: Vec<String> = awakened_items
             .iter()
             .take(500)
-            .map(|item| item.email_id.clone())
+            .map(|(item, _)| item.email_id.clone())
             .collect();
-        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-        items.truncate(500);
+        let state_count = u32::try_from(awakened_items.len()).unwrap_or(u32::MAX);
         events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
             account_ids,
             email_ids,
             source: MailChangeSource::User,
             kind: MailStateChangeKind::SnoozeAwakened,
-            changed_count: count,
+            changed_count: state_count,
             undo_token: None,
         }));
-        events.emit(&CoreEvent::SnoozeDue(SnoozeDue { count, items }));
+        let mut items: Vec<SnoozeDueItem> = awakened_items
+            .into_iter()
+            .filter_map(|(item, blocked)| (!blocked).then_some(item))
+            .collect();
+        if !items.is_empty() {
+            let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+            items.truncate(500);
+            events.emit(&CoreEvent::SnoozeDue(SnoozeDue { count, items }));
+        }
     }
 
     next_due

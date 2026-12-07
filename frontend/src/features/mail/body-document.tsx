@@ -43,8 +43,10 @@ export type BodyTranslation = {
   onFailed: (failure: unknown) => void
 }
 
-export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
+export function BodyDocument({ client, emailId, hasRemoteImages = false, forceBlockRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
   client: MailxClient; emailId: string; hasRemoteImages?: boolean
+  /** Always keep remote images blocked (e.g. for locally blocked senders), overriding user security settings. */
+  forceBlockRemoteImages?: boolean
   /** Auto-size the iframe to its rendered content height (used in conversation card stream). */
   autoHeight?: boolean
   /** A notice shown above the body's own notices, inside the same column. */
@@ -63,8 +65,8 @@ export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHei
   const [version, setVersion] = useState(0)
   if (!visible) return null
   if (settings.isPending) return <BodySkeleton />
-  // A settings read failure never silently grants remote access.
-  const policy = settings.data?.settings.security.remoteImages ?? 'ask'
+  // A settings read failure never silently grants remote access, and blocked senders always stay isolated.
+  const policy: RemoteImagePolicy = forceBlockRemoteImages ? 'never' : (settings.data?.settings.security.remoteImages ?? 'ask')
   const detect = settings.data?.settings.mail.detectActionItems ?? true
   return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}`} client={client} emailId={emailId} policy={policy} dark={dark}
     hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} banner={banner} translated={translated}

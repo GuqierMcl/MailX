@@ -581,7 +581,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "sound": "system",
                     "mutedAccounts": [],
                     "mutedSenders": [],
-                    "trayFlash": false
+                    "trayFlash": false,
+                    "priorityOnly": false
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
