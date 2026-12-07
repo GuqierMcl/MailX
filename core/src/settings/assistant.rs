@@ -118,11 +118,12 @@ pub struct ActionItemSettings {
     pub prompt_dismissed: bool,
 }
 
-fn canonical_address(address: &str) -> Option<String> {
+pub(super) fn canonical_address(address: &str) -> Option<String> {
     let address = address.trim().to_lowercase();
     let (local, domain) = address.split_once('@')?;
     (!local.is_empty()
         && !domain.is_empty()
+        && !domain.contains('@')
         && address.chars().count() <= MAX_ADDRESS_CHARS
         && !address.chars().any(|c| c.is_whitespace() || c.is_control()))
     .then_some(address)

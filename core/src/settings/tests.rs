@@ -580,6 +580,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "whenFocused": false,
                     "sound": "system",
                     "mutedAccounts": [],
+                    "mutedSenders": [],
                     "trayFlash": false
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
@@ -814,6 +815,121 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
     assert_eq!(
         store.get().unwrap().settings.notifications.muted_accounts,
         ["a", "b"]
+    );
+}
+
+#[test]
+fn muted_senders_default_empty_normalize_reject_invalid_and_repair_on_load() {
+    let directory = TempDir::new().unwrap();
+    // Legacy file without mutedSenders loads as empty.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(
+        store
+            .get()
+            .unwrap()
+            .settings
+            .notifications
+            .muted_senders
+            .is_empty()
+    );
+
+    // Hand-edited file keeps valid addresses, drops invalid entries, sorts and deduplicates.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"mutedSenders":[" Bob@Example.com ","not-an-email","alice@example.com","bob@example.com"]}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert!(!repaired.settings.notifications.enabled);
+    assert_eq!(
+        repaired.settings.notifications.muted_senders,
+        ["alice@example.com", "bob@example.com"]
+    );
+
+    // Wrong JSON type for mutedSenders drops only that field.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"mutedSenders":[123]}}}"#,
+    )
+    .unwrap();
+    let repaired_type = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired_type.recovered);
+    assert!(!repaired_type.settings.notifications.enabled);
+    assert!(
+        repaired_type
+            .settings
+            .notifications
+            .muted_senders
+            .is_empty()
+    );
+
+    // IPC patch normalizes valid entries and rejects invalid or oversized lists.
+    let saved = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                muted_senders: vec![
+                    " Z@example.com ".into(),
+                    "a@example.com".into(),
+                    "z@example.com".into(),
+                ],
+                ..NotificationSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        saved.settings.notifications.muted_senders,
+        ["a@example.com", "z@example.com"]
+    );
+    assert!(
+        saved
+            .settings
+            .notifications
+            .is_sender_muted(" Z@Example.COM ")
+    );
+    assert!(
+        !saved
+            .settings
+            .notifications
+            .is_sender_muted("other@example.com")
+    );
+
+    let oversized: Vec<String> = (0..=MAX_MUTED_SENDERS)
+        .map(|i| format!("u{i}@example.com"))
+        .collect();
+    for bad in [
+        vec!["not-an-address".into()],
+        vec!["a@b@c.com".into()],
+        vec!["a b@c.com".into()],
+        oversized,
+    ] {
+        let error = store
+            .patch(SettingsPatch {
+                notifications: Some(NotificationSettings {
+                    muted_senders: bad,
+                    ..NotificationSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(error.field.as_deref(), Some("notifications.mutedSenders"));
+    }
+    assert_eq!(
+        store.get().unwrap().settings.notifications.muted_senders,
+        ["a@example.com", "z@example.com"]
     );
 }
 

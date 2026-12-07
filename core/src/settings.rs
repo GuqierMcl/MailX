@@ -20,11 +20,11 @@ use uuid::Uuid;
 
 mod assistant;
 mod now;
-use assistant::repair_assistant;
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
 };
+use assistant::{canonical_address, repair_assistant};
 
 use now::repair_now;
 pub use now::{NowArrangement, NowSettings};
@@ -255,12 +255,13 @@ pub enum NotificationSound {
 }
 
 const MAX_MUTED_ACCOUNTS: usize = 256;
+pub const MAX_MUTED_SENDERS: usize = 500;
 const MAX_ACCOUNT_ID_CHARS: usize = 128;
 const MAX_ACCOUNT_ORDER: usize = 256;
 
-/// New-mail notifications. Every host applies `enabled`, `muted_accounts` and
-/// `show_preview` the same way (see `NewMail::for_delivery`); the sound and
-/// focus rules only mean something where there is a screen.
+/// New-mail notifications. Every host applies `enabled`, `muted_accounts`,
+/// `muted_senders` and `show_preview` the same way (see `NewMail::for_delivery`);
+/// the sound and focus rules only mean something where there is a screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationSettings {
@@ -272,6 +273,8 @@ pub struct NotificationSettings {
     pub sound: NotificationSound,
     /// Accounts whose new mail never notifies.
     pub muted_accounts: Vec<String>,
+    /// Lowercased sender addresses whose new mail never notifies.
+    pub muted_senders: Vec<String>,
     /// Flash the tray icon when new mail arrives while the MailX window is
     /// not in front, until the window is opened. Only hosts with a tray that
     /// can flash use it (Windows).
@@ -286,6 +289,7 @@ impl Default for NotificationSettings {
             when_focused: false,
             sound: NotificationSound::default(),
             muted_accounts: Vec::new(),
+            muted_senders: Vec::new(),
             tray_flash: false,
         }
     }
@@ -295,6 +299,55 @@ impl NotificationSettings {
     fn normalized_muted(&self) -> Option<Vec<String>> {
         normalize_account_ids(&self.muted_accounts)
     }
+
+    fn normalized_muted_senders(&self) -> Option<Vec<String>> {
+        let mut senders = Vec::with_capacity(self.muted_senders.len());
+        for sender in &self.muted_senders {
+            senders.push(canonical_address(sender)?);
+        }
+        senders.sort();
+        senders.dedup();
+        (senders.len() <= MAX_MUTED_SENDERS).then_some(senders)
+    }
+
+    fn sanitized_muted_senders(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut senders: Vec<String> = self
+            .muted_senders
+            .iter()
+            .filter_map(|sender| canonical_address(sender))
+            .filter(|sender| seen.insert(sender.clone()))
+            .take(MAX_MUTED_SENDERS)
+            .collect();
+        senders.sort();
+        senders
+    }
+
+    /// Whether new mail from `address` is muted.
+    pub fn is_sender_muted(&self, address: &str) -> bool {
+        let target = address.trim().to_lowercase();
+        !target.is_empty()
+            && self
+                .muted_senders
+                .iter()
+                .any(|muted| muted.trim().to_lowercase() == target)
+    }
+}
+
+/// Drops notification fields of the wrong type, so a hand-edited file loses
+/// only that field.
+fn repair_notifications(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    section.retain(|key, v| match key.as_str() {
+        "enabled" | "showPreview" | "whenFocused" | "trayFlash" => v.is_boolean(),
+        "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
+        "mutedAccounts" | "mutedSenders" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => true,
+    });
 }
 
 /// Sorted, unique, bounded account ids; `None` for input that is not. Ids of
@@ -1264,6 +1317,10 @@ impl AppSettings {
                 .notifications
                 .normalized_muted()
                 .ok_or_else(|| AppError::validation("notifications.mutedAccounts"))?,
+            muted_senders: self
+                .notifications
+                .normalized_muted_senders()
+                .ok_or_else(|| AppError::validation("notifications.mutedSenders"))?,
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1317,6 +1374,7 @@ impl AppSettings {
         let appearance = self.appearance;
         let notifications = NotificationSettings {
             muted_accounts: self.notifications.normalized_muted().unwrap_or_default(),
+            muted_senders: self.notifications.sanitized_muted_senders(),
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1922,6 +1980,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 repair_translation(translation);
             } else {
                 settings.remove("translation");
+            }
+        }
+        if let Some(notifications) = settings.get_mut("notifications") {
+            if notifications.is_object() {
+                repair_notifications(notifications);
+            } else {
+                settings.remove("notifications");
             }
         }
         if let Some(badge) = settings.get_mut("badge") {

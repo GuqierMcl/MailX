@@ -8,7 +8,7 @@ use mailx_core::{
     SystemFont, UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection,
     VerifyDraftConnection,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
 
 use crate::state::{DesktopState, StartupStatus};
@@ -1081,13 +1081,90 @@ pub(crate) async fn links_request(
     Ok(respond(result))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkOpenOutcome {
+    pub mailto: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum LinkKind {
+    Web,
+    Mailto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LinkKindOutcome {
+    pub kind: LinkKind,
+}
+
+fn is_mailto(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:"))
+}
+
+fn clean_mailto_segment(raw: &str) -> String {
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn mailto_copy_address(url: &str) -> Option<String> {
+    if !is_mailto(url) {
+        return None;
+    }
+    let after_scheme = &url[7..];
+    let without_hash = after_scheme.split('#').next().unwrap_or("");
+    let (path, query) = without_hash.split_once('?').unwrap_or((without_hash, ""));
+    let decoded_path = clean_mailto_segment(path);
+    if !decoded_path.is_empty() {
+        return Some(decoded_path);
+    }
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = part.split_once('=').unwrap_or((part, ""));
+        let key = clean_mailto_segment(raw_key);
+        if !key.eq_ignore_ascii_case("to") {
+            continue;
+        }
+        let decoded_to = clean_mailto_segment(raw_value);
+        if !decoded_to.is_empty() {
+            return Some(decoded_to);
+        }
+    }
+    None
+}
+
+fn link_kind(url: &str) -> LinkKind {
+    if mailto_copy_address(url).is_some() {
+        LinkKind::Mailto
+    } else {
+        LinkKind::Web
+    }
+}
+
+fn copyable_link_target(url: &str) -> String {
+    if !is_mailto(url) {
+        return url.to_owned();
+    }
+    mailto_copy_address(url).unwrap_or_else(|| url.to_owned())
+}
+
 #[tauri::command]
 pub(crate) async fn links_open(
     window: WebviewWindow,
     state: State<'_, DesktopState>,
     protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
+) -> Result<ApiResult<LinkOpenOutcome>, ()> {
     use tauri_plugin_opener::OpenerExt;
     let args = authorize(&window, "links_open").and_then(|_| parse::<LinkOpenArgs>(request.body()));
     let result = async {
@@ -1102,10 +1179,14 @@ pub(crate) async fn links_open(
                 args.request_id,
             )
             .await?;
+        if is_mailto(&url) {
+            return Ok(LinkOpenOutcome { mailto: Some(url) });
+        }
         window
             .opener()
             .open_url(url, None::<&str>)
-            .map_err(|_| AppError::new(ErrorCode::Internal))
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(LinkOpenOutcome { mailto: None })
     }
     .await;
     Ok(respond(result))
@@ -1117,7 +1198,7 @@ pub(crate) async fn links_copy(
     state: State<'_, DesktopState>,
     protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
+) -> Result<ApiResult<LinkKindOutcome>, ()> {
     let args =
         authorize(&window, "links_copy").and_then(|_| parse::<LinkRequestArgs>(request.body()));
     let result = async {
@@ -1126,12 +1207,15 @@ pub(crate) async fn links_copy(
         let url = protocol
             .resolve_link(&core, &args.email_id, args.index, &args.document_token)
             .await?;
+        let kind = link_kind(&url);
+        let target = copyable_link_target(&url);
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::verification_codes::write_clipboard(&app, &url)
+            crate::verification_codes::write_clipboard(&app, &target)
         })
         .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(LinkKindOutcome { kind })
     }
     .await;
     Ok(respond(result))
@@ -1143,7 +1227,7 @@ pub(crate) async fn links_open_context(
     state: State<'_, DesktopState>,
     protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
     request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
+) -> Result<ApiResult<LinkOpenOutcome>, ()> {
     use tauri_plugin_opener::OpenerExt;
     let args = authorize(&window, "links_open_context")
         .and_then(|_| parse::<LinkRequestArgs>(request.body()));
@@ -1153,10 +1237,37 @@ pub(crate) async fn links_open_context(
         let url = protocol
             .resolve_link(&core, &args.email_id, args.index, &args.document_token)
             .await?;
+        if is_mailto(&url) {
+            return Ok(LinkOpenOutcome { mailto: Some(url) });
+        }
         window
             .opener()
             .open_url(url, None::<&str>)
-            .map_err(|_| AppError::new(ErrorCode::Internal))
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(LinkOpenOutcome { mailto: None })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn links_kind(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<LinkKindOutcome>, ()> {
+    let args =
+        authorize(&window, "links_kind").and_then(|_| parse::<LinkRequestArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_link(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        Ok(LinkKindOutcome {
+            kind: link_kind(&url),
+        })
     }
     .await;
     Ok(respond(result))
@@ -2309,6 +2420,41 @@ mod tests {
         ] {
             assert!(web_link(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn mailto_kind_and_copyable_target_strip_query_and_decode_address() {
+        assert_eq!(link_kind("https://example.com/a"), LinkKind::Web);
+        assert_eq!(link_kind("MAILTO:user@example.com"), LinkKind::Mailto);
+        assert_eq!(
+            link_kind("mailto:?to=alice%40example.com&subject=Hi"),
+            LinkKind::Mailto
+        );
+        assert_eq!(link_kind("mailto:?subject=Share"), LinkKind::Web);
+        assert_eq!(
+            copyable_link_target("https://example.com/path?a=1"),
+            "https://example.com/path?a=1"
+        );
+        assert_eq!(
+            copyable_link_target("MAILTO:%20alice@example.com%20?subject=Hi#frag"),
+            "alice@example.com"
+        );
+        assert_eq!(
+            copyable_link_target("mailto:alice%0A@example.com"),
+            "alice@example.com"
+        );
+        assert_eq!(
+            copyable_link_target("mailto:alice@example.com,bob@example.com?cc=c@example.com"),
+            "alice@example.com,bob@example.com"
+        );
+        assert_eq!(
+            copyable_link_target("mailto:?to=alice%40example.com&subject=Hi"),
+            "alice@example.com"
+        );
+        assert_eq!(
+            copyable_link_target("mailto:?subject=Share"),
+            "mailto:?subject=Share"
+        );
     }
 
     #[test]

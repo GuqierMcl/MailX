@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { QueryClientProvider } from '@tanstack/react-query'
+import { DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { render as baseRender, screen, waitFor, within } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
@@ -65,12 +66,44 @@ describe('contacts settings page', () => {
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
   })
 
-  it('shows a retryable error when the rules cannot be read', async () => {
+  it('shows a retryable error when the rules cannot be read while keeping muted senders available', async () => {
     const client = testClient()
     client.listContactAggregations.mockRejectedValueOnce(new Error('io')).mockResolvedValue([rule('wang@example.com', '王芳')])
     baseRender(<QueryClientProvider client={createQueryClient()}><ContactsPane client={client} /></QueryClientProvider>)
     expect(await screen.findByText('无法读取聚合的联系人')).toBeInTheDocument()
+    expect(await screen.findByText('还没有静音的发件人')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('王芳')).toBeInTheDocument()
+  })
+
+  it('lists muted senders, resolves known contact names, and lets the user unmute or see save errors', async () => {
+    const { client } = setup([rule('wang@example.com', '王芳')])
+    await client.updateSettings({
+      notifications: {
+        ...DEFAULT_NOTIFICATIONS,
+        mutedSenders: ['wang@example.com', 'alerts@service.example'],
+      },
+    })
+    client.updateSettings.mockClear()
+
+    expect(await screen.findByText('alerts@service.example')).toBeInTheDocument()
+    const mutedSection = screen.getByRole('group', { name: '静音通知' })
+    expect(within(mutedSection).getByText('王芳')).toBeInTheDocument()
+    expect(within(mutedSection).getByText('wang@example.com')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '恢复 王芳 的通知' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({
+      notifications: expect.objectContaining({ mutedSenders: ['alerts@service.example'] }),
+    }))
+    await waitFor(() => expect(within(mutedSection).queryByText('wang@example.com')).not.toBeInTheDocument())
+
+    client.updateSettings.mockRejectedValueOnce(new Error('disk full'))
+    await userEvent.click(screen.getByRole('button', { name: '恢复 alerts@service.example 的通知' }))
+    expect(await within(mutedSection).findByRole('alert')).toHaveTextContent('设置保存失败')
+  })
+
+  it('explains how to mute senders when none are muted', async () => {
+    setup([])
+    expect(await screen.findByText('还没有静音的发件人')).toBeInTheDocument()
   })
 })

@@ -59,7 +59,7 @@ pub(crate) fn write_verification_code(
             .filter(|entry| {
                 entry.email_id == email_id
                     && entry.recognition_id == recognition_id
-                    && copy_allowed(&policy.settings, &entry.account_id)
+                    && copy_allowed(&policy.settings, &entry.account_id, &entry.sender_address)
             })
             .ok_or_else(|| mailx_core::AppError::new(mailx_core::ErrorCode::Forbidden))?;
         let _ = entry;
@@ -160,7 +160,10 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
             for message in mail
                 .messages
                 .iter()
-                .filter(|message| is_candidate_subject(&message.subject))
+                .filter(|message| {
+                    is_candidate_subject(&message.subject)
+                        && !settings.is_sender_muted(&message.from.address)
+                })
                 .take(MAX_CODE_NOTICES)
             {
                 let Ok(snapshot) = app
@@ -176,6 +179,9 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                     || current.muted_accounts.contains(&mail.account_id)
                 {
                     break;
+                }
+                if current.is_sender_muted(&message.from.address) {
+                    continue;
                 }
                 let result = tokio::time::timeout_at(
                     deadline,
@@ -258,6 +264,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
 struct Delivery {
     shown: Shown,
     code: Option<Candidate>,
+    sender_address: Option<String>,
 }
 
 /// Detected messages leave the ordinary account summary, so each arrival is
@@ -276,6 +283,7 @@ fn plan_batch(
         return vec![Delivery {
             shown: plan_localized(mail, settings, focused, locale).unwrap(),
             code: None,
+            sender_address: None,
         }];
     }
     let mut remaining = mail.clone();
@@ -301,6 +309,7 @@ fn plan_batch(
         deliveries.push(Delivery {
             shown,
             code: Some(code.clone()),
+            sender_address: Some(message.from.address.clone()),
         });
     }
     remaining
@@ -308,7 +317,11 @@ fn plan_batch(
         .retain(|message| !emitted.contains(&message.email_id));
     remaining.count = remaining.count.saturating_sub(emitted.len() as u32);
     if let Some(shown) = plan_localized(&remaining, settings, focused, locale) {
-        deliveries.push(Delivery { shown, code: None });
+        deliveries.push(Delivery {
+            shown,
+            code: None,
+            sender_address: None,
+        });
     }
     for delivery in deliveries.iter_mut().skip(1) {
         delivery.shown.system_sound = None;
@@ -341,6 +354,7 @@ fn deliver(
                     delivery.shown.account_id.clone(),
                     email_id,
                     recognition_id,
+                    delivery.sender_address.unwrap_or_default(),
                     std::time::Instant::now(),
                 );
             let notice = super::CodeNotification {
@@ -366,7 +380,7 @@ fn deliver(
         }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (delivery.code, locale, recognition);
+    let _ = (delivery.code, delivery.sender_address, locale, recognition);
     show(app, delivery.shown);
 }
 
@@ -421,6 +435,7 @@ struct CodeEntry {
     account_id: String,
     email_id: String,
     recognition_id: String,
+    sender_address: String,
     expires: std::time::Instant,
 }
 
@@ -437,6 +452,7 @@ impl ActionStore {
         account_id: String,
         email_id: String,
         recognition_id: String,
+        sender_address: String,
         now: std::time::Instant,
     ) -> String {
         self.entries.retain(|entry| entry.expires > now);
@@ -449,6 +465,7 @@ impl ActionStore {
             account_id,
             email_id,
             recognition_id,
+            sender_address,
             expires: now + super::CODE_ACTION_TTL,
         });
         token
@@ -465,15 +482,16 @@ impl ActionStore {
     }
     fn retain_allowed(&mut self, settings: &NotificationSettings) {
         self.entries
-            .retain(|entry| copy_allowed(settings, &entry.account_id));
+            .retain(|entry| copy_allowed(settings, &entry.account_id, &entry.sender_address));
     }
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn copy_allowed(settings: &NotificationSettings, account_id: &str) -> bool {
+fn copy_allowed(settings: &NotificationSettings, account_id: &str, sender_address: &str) -> bool {
     settings.enabled
         && settings.show_preview
         && !settings.muted_accounts.iter().any(|id| id == account_id)
+        && !settings.is_sender_muted(sender_address)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -570,7 +588,9 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
                 Err(_) => {
                     if desktop
                         .notification_settings()
-                        .is_some_and(|(settings, _)| copy_allowed(&settings, &entry.account_id))
+                        .is_some_and(|(settings, _)| {
+                            copy_allowed(&settings, &entry.account_id, &entry.sender_address)
+                        })
                     {
                         copy_unavailable(app, snapshot.effective_locale, Some(&entry));
                     }

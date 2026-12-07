@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, MailxClientError } from './mailx-client'
+import { createHttpClient } from './http-client'
+import { setActiveCsrfToken } from '@/features/web-auth/auth-api'
 import { emailQuery } from '@/features/mail/format'
 import type { ConnectionInput } from '@/generated/accounts'
 
@@ -164,6 +166,7 @@ describe('desktop client boundary', () => {
     await client.openLink(request)
     await client.copyLink?.(request)
     await client.openContextLink?.(request)
+    await client.linkKind?.(request)
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
@@ -176,6 +179,7 @@ describe('desktop client boundary', () => {
       ['links_open', { emailId: 'email', index: 3, documentToken: 'document', requestId: 'grant' }],
       ['links_copy', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_open_context', { emailId: 'email', index: 3, documentToken: 'document' }],
+      ['links_kind', { emailId: 'email', index: 3, documentToken: 'document' }],
     ])
   })
 })
@@ -418,5 +422,43 @@ describe('desktop assistant commands', () => {
   it('maps a refused answer to its stable code', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: false, error: { code: 'conflict', message: 'x', field: null }, requestId: 'request' })
     await expect(createDesktopClient().assistantRespond('run', 'old', false)).rejects.toMatchObject({ failure: { code: 'conflict' } })
+  })
+})
+
+describe('http client link handling', () => {
+  it('returns mailto outcomes without opening an external tab while still opening http/https links', async () => {
+    setActiveCsrfToken('csrf-link-test')
+    const windowOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, data: { url: 'mailto:alice@example.com?subject=Hi' }, requestId: 'r1' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ok: true, data: { url: 'https://example.com/docs' }, requestId: 'r2' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const client = createHttpClient()
+      await expect(
+        client.openLink({ emailId: 'e1', index: 0, documentToken: 't1', requestId: 'req-1' }),
+      ).resolves.toEqual({ mailto: 'mailto:alice@example.com?subject=Hi' })
+      expect(windowOpen).not.toHaveBeenCalled()
+
+      await expect(
+        client.openLink({ emailId: 'e1', index: 1, documentToken: 't1', requestId: 'req-2' }),
+      ).resolves.toEqual({ mailto: null })
+      expect(windowOpen).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer')
+    } finally {
+      windowOpen.mockRestore()
+      vi.unstubAllGlobals()
+      setActiveCsrfToken(null)
+    }
   })
 })

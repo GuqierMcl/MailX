@@ -5,8 +5,20 @@ import type { EmailDetail } from '@/generated/accounts'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { EmailView } from './email-view'
 
+const addonFailure = vi.hoisted(() => ({ contactCard: false }))
+
 // Stand-ins for add-ons with a bug: each throws while rendering.
 vi.mock('./verification-code-bar', () => ({ VerificationCodeBar: () => { throw new Error('verification bug') } }))
+vi.mock('./address-popover', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./address-popover')>()
+  return {
+    ...actual,
+    AddressChip: (props: Parameters<typeof actual.AddressChip>[0]) => {
+      if (addonFailure.contactCard) throw new Error('contact card bug')
+      return <actual.AddressChip {...props} />
+    },
+  }
+})
 vi.mock('./action-items/action-items-bar', () => ({
   ActionItemsBar: () => { throw new Error('action items bug') },
   ActionItemsPromptBanner: () => null,
@@ -57,5 +69,23 @@ describe('add-ons of the reader', () => {
       expect(client.reportUiFailure).toHaveBeenCalledWith('readingPane')
       expect(client.reportUiFailure).toHaveBeenCalledWith('actionItems')
     })
+  })
+
+  it('keeps static sender address, subject, and body readable when contactCard fails', async () => {
+    addonFailure.contactCard = true
+    try {
+      const client = testClient([exampleAccount()])
+      render(<TooltipProvider><EmailView client={client} email={email()} providerId={null} loading={false} error={null} downloading={false}
+        onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
+      expect(screen.getByRole('heading', { name: '生日快乐' })).toBeInTheDocument()
+      expect(screen.getByText('sender@example.com')).toBeInTheDocument()
+      expect(screen.getByText('今天(11月22日)是你的生日')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
+      await waitFor(() => {
+        expect(client.reportUiFailure).toHaveBeenCalledWith('contactCard')
+      })
+    } finally {
+      addonFailure.contactCard = false
+    }
   })
 })

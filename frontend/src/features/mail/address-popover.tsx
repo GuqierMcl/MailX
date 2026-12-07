@@ -1,0 +1,523 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import {
+  Copy01Icon,
+  Notification03Icon,
+  PencilEdit02Icon,
+  Search01Icon,
+  SparklesIcon,
+  Tick02Icon,
+  UserMultiple02Icon,
+  UserSearch01Icon,
+} from '@hugeicons/core-free-icons'
+import type { MailAddress } from '@/generated/accounts'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Switch } from '@/components/ui/switch'
+import { toast } from '@/components/ui/toast'
+import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import {
+  DEFAULT_EMAIL_SUMMARY,
+  useSettings,
+  useUpdateAssistant,
+  useUpdateNotifications,
+} from '@/features/settings/settings-queries'
+import { t } from '@/i18n'
+import { errorText } from '@/i18n/errors'
+import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
+import { cn } from '@/lib/utils'
+import { sanitizeDraftRecipient } from './mailto'
+import { SenderAvatar } from './sender-avatar'
+
+export type AddressActions = {
+  onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
+  onViewContact?: (person: MailAddress) => void
+  viewingContact?: string | null
+  onSearchAddress?: (address: string) => void
+  isAggregated?: (address: string) => boolean
+  onAggregate?: (person: MailAddress, aggregate: boolean) => void
+}
+
+function formattedAddress(address: MailAddress): string {
+  const email = address.address.trim()
+  const name = address.name?.trim()
+  return name ? `${name} <${email}>` : email
+}
+
+export function PlainAddress({
+  address,
+  label,
+  className,
+  showAngleAddress = true,
+}: {
+  address: MailAddress
+  label?: string
+  className?: string
+  showAngleAddress?: boolean
+}) {
+  const trimmedAddress = address.address.trim()
+  const title = formattedAddress(address)
+  if (label !== undefined) {
+    return (
+      <span className={className} title={title || undefined}>
+        {label}
+      </span>
+    )
+  }
+  const name = address.name?.trim()
+  if (!showAngleAddress) {
+    return (
+      <span className={className} title={title || undefined}>
+        {name || trimmedAddress}
+      </span>
+    )
+  }
+  return (
+    <span className={className} title={title || undefined}>
+      {name ? `${name} <${trimmedAddress}>` : trimmedAddress}
+    </span>
+  )
+}
+
+export function AddressBoundary({
+  client,
+  address,
+  label,
+  className,
+  showAngleAddress = true,
+  resetKey,
+  children,
+}: {
+  client: MailxClient
+  address: MailAddress
+  label?: string
+  className?: string
+  showAngleAddress?: boolean
+  resetKey?: string | null
+  children: ReactNode
+}) {
+  return (
+    <FailureBoundary
+      area="contactCard"
+      onFailure={reportFailureTo(client)}
+      resetKey={resetKey ?? address.address}
+      fallback={() => (
+        <PlainAddress
+          address={address}
+          label={label}
+          className={className}
+          showAngleAddress={showAngleAddress}
+        />
+      )}
+    >
+      {children}
+    </FailureBoundary>
+  )
+}
+
+export function AddressChip({
+  client,
+  accountId,
+  address,
+  label,
+  variant = 'inline',
+  align = 'start',
+  actions,
+  onOpen,
+  className,
+}: {
+  client: MailxClient
+  accountId: string
+  address: MailAddress
+  /** Optional display label override (e.g. `我` in thread card headers). */
+  label?: string
+  variant?: 'sender' | 'inline'
+  align?: 'start' | 'end'
+  actions?: AddressActions
+  onOpen?: () => void
+  className?: string
+}) {
+  useTranslation()
+  const [open, setOpen] = useState(false)
+  const trimmedAddress = address.address.trim()
+  const title = formattedAddress(address)
+
+  if (!trimmedAddress) {
+    return <PlainAddress address={address} label={label} className={className} />
+  }
+
+  const name = address.name?.trim()
+  const triggerContent = variant === 'sender'
+    ? label !== undefined
+      ? (
+        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+          {label}
+        </span>
+      )
+      : name
+        ? (
+          <>
+            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
+              {name}
+            </span>
+            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          </>
+        )
+        : (
+          <span className="max-w-full truncate font-bold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            {trimmedAddress}
+          </span>
+        )
+    : label !== undefined
+      ? <span className="break-words font-semibold">{label}</span>
+      : name
+        ? (
+          <span className="break-words">
+            <span className="font-semibold">{name}</span>
+            <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
+          </span>
+        )
+        : <span className="break-words">{trimmedAddress}</span>
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (next) onOpen?.()
+      }}
+    >
+      <PopoverTrigger
+        aria-label={title || trimmedAddress}
+        title={title || undefined}
+        className={cn(
+          variant === 'sender'
+            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
+          className,
+        )}
+      >
+        {triggerContent}
+      </PopoverTrigger>
+      <PopoverContent
+        align={align}
+        aria-label={t('mail:addressCardLabel', { address: trimmedAddress })}
+        className="w-72 gap-2 p-2.5"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') event.stopPropagation()
+        }}
+      >
+        {open && (
+          <AddressPopoverBody
+            client={client}
+            accountId={accountId}
+            address={address}
+            actions={actions}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function AddressPopoverBody({
+  client,
+  accountId,
+  address,
+  actions,
+  onClose,
+}: {
+  client: MailxClient
+  accountId: string
+  address: MailAddress
+  actions?: AddressActions
+  onClose: () => void
+}) {
+  useTranslation()
+  const [copied, setCopied] = useState(false)
+  const settings = useSettings(client)
+  const updateNotifications = useUpdateNotifications(client)
+  const updateAssistant = useUpdateAssistant(client)
+  const assistant = useAssistantUsable(client)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+
+  const canonical = address.address.trim()
+  const canonicalLower = canonical.toLowerCase()
+  const name = address.name?.trim() || null
+  const draftRecipient = sanitizeDraftRecipient(address)
+  const canCompose = Boolean(actions?.onComposeTo && draftRecipient)
+  const canViewContact = Boolean(
+    actions?.onViewContact && canonicalLower !== actions.viewingContact?.trim().toLowerCase(),
+  )
+  const canSearch = Boolean(actions?.onSearchAddress)
+  const canAggregate = Boolean(actions?.isAggregated && actions?.onAggregate)
+
+  const notifications = settings.data?.settings.notifications
+  const globalOff = notifications ? !notifications.enabled : false
+  const accountMuted = notifications ? notifications.mutedAccounts.includes(accountId) : false
+  const senderMuted = notifications
+    ? notifications.mutedSenders.some((item) => item.trim().toLowerCase() === canonicalLower)
+    : false
+  const notifyChecked = !globalOff && !accountMuted && !senderMuted
+  const notifyDisabled = settings.isPending || settings.isError || updateNotifications.isPending || globalOff || accountMuted
+  const notifyHint = globalOff
+    ? t('mail:addressCardNotificationsDisabled')
+    : accountMuted
+      ? t('mail:addressCardAccountMuted')
+      : undefined
+
+  const assistantPrefs = settings.data?.settings.assistant
+  const summaryPrefs = assistantPrefs?.summary ?? DEFAULT_EMAIL_SUMMARY
+  const accountExcluded = Boolean(assistantPrefs?.excludedAccounts.includes(accountId))
+  const showSummary = assistant.usable && !accountExcluded
+  const summaryChecked = summaryPrefs.senders.some((item) => item.trim().toLowerCase() === canonicalLower)
+  const summaryDisabled = settings.isPending || settings.isError || updateAssistant.isPending
+
+  const copyAddress = () => {
+    const clipboard = globalThis.navigator?.clipboard
+    if (!clipboard?.writeText) {
+      toast.error(t('mail:copyEmailAddressFailed'))
+      return
+    }
+    void clipboard.writeText(canonical).then(
+      () => {
+        setCopied(true)
+        toast.success(t('mail:emailAddressCopied'))
+      },
+      () => {
+        toast.error(t('mail:copyEmailAddressFailed'))
+      },
+    )
+  }
+
+  const toggleNotifications = (wanted: boolean) => {
+    if (!notifications || notifyDisabled) return
+    const rest = notifications.mutedSenders.filter((item) => item.trim().toLowerCase() !== canonicalLower)
+    const nextMuted = wanted ? rest : [...rest, canonicalLower].sort()
+    updateNotifications.mutate(
+      { mutedSenders: nextMuted },
+      {
+        onError: (error) => {
+          toast.error(t('mail:addressCardNotificationFailed'), { description: errorText(error) })
+        },
+      },
+    )
+  }
+
+  const toggleSummary = (wanted: boolean) => {
+    if (summaryDisabled) return
+    const rest = summaryPrefs.senders.filter((item) => item.trim().toLowerCase() !== canonicalLower)
+    const nextSenders = wanted ? [...rest, canonicalLower] : rest
+    updateAssistant.mutate(
+      { summary: { ...summaryPrefs, senders: nextSenders } },
+      {
+        onError: (error) => {
+          toast.error(t('mail:addressCardSummaryFailed'), { description: errorText(error) })
+        },
+      },
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2.5 px-1 pt-0.5">
+        <SenderAvatar sender={address} accountId={accountId} size="lg" />
+        <div className="min-w-0 flex-1">
+          {name && (
+            <div className="truncate text-sm font-semibold text-foreground" title={name}>
+              {name}
+            </div>
+          )}
+          <div
+            className={cn('truncate text-xs', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
+            title={canonical}
+          >
+            {canonical}
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('mail:copyEmailAddress')}
+          onClick={copyAddress}
+        >
+          <HugeiconsIcon icon={copied ? Tick02Icon : Copy01Icon} className="size-3.5" />
+        </Button>
+      </div>
+
+      {(canCompose || canViewContact || canSearch) && (
+        <div className="flex flex-col gap-0.5">
+          {canCompose && draftRecipient && (
+            <ActionRow
+              icon={PencilEdit02Icon}
+              label={t('mail:addressCardCompose')}
+              onClick={(event) => {
+                onClose()
+                actions?.onComposeTo?.(draftRecipient, openIntent(event), accountId)
+              }}
+            />
+          )}
+          {canViewContact && (
+            <ActionRow
+              icon={UserSearch01Icon}
+              label={t('mail:viewContactMail')}
+              onClick={() => {
+                onClose()
+                actions?.onViewContact?.(address)
+              }}
+            />
+          )}
+          {canSearch && (
+            <ActionRow
+              icon={Search01Icon}
+              label={t('mail:addressCardSearchMail')}
+              onClick={() => {
+                onClose()
+                actions?.onSearchAddress?.(canonical)
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1 pt-0.5">
+        {canAggregate && actions && (
+          <PreferenceRow
+            icon={UserMultiple02Icon}
+            label={t('mail:addressCardGroupMail')}
+            hint={t('mail:addressCardGroupHint')}
+            checked={actions.isAggregated!(canonical)}
+            onCheckedChange={(checked) => actions.onAggregate!(address, checked)}
+          />
+        )}
+        <PreferenceRow
+          icon={Notification03Icon}
+          label={t('mail:addressCardNotifications')}
+          hint={notifyHint}
+          checked={notifyChecked}
+          disabled={notifyDisabled}
+          onCheckedChange={toggleNotifications}
+        />
+        {showSummary && (
+          <PreferenceRow
+            icon={SparklesIcon}
+            label={t('mail:addressCardAutoSummary')}
+            checked={summaryChecked}
+            disabled={summaryDisabled}
+            onCheckedChange={toggleSummary}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ActionRow({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: IconSvgElement
+  label: string
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <HugeiconsIcon icon={icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+    </button>
+  )
+}
+
+function PreferenceRow({
+  icon,
+  label,
+  hint,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  icon: IconSvgElement
+  label: string
+  hint?: string
+  checked: boolean
+  disabled?: boolean
+  onCheckedChange: (checked: boolean) => void
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs">
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <HugeiconsIcon icon={icon} className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <div className={cn('truncate', disabled ? 'text-muted-foreground' : 'text-foreground')}>{label}</div>
+          {hint && <div className="text-[11px] leading-tight text-muted-foreground">{hint}</div>}
+        </div>
+      </div>
+      <Switch
+        size="sm"
+        aria-label={label}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+      />
+    </div>
+  )
+}
+
+export function AddressListRow({
+  label,
+  addresses,
+  client,
+  accountId,
+  actions,
+  onOpen,
+  resetKey,
+  className,
+}: {
+  label: string
+  addresses: MailAddress[]
+  client: MailxClient
+  accountId: string
+  actions?: AddressActions
+  onOpen?: () => void
+  resetKey?: string | null
+  className?: string
+}) {
+  if (addresses.length === 0) return null
+  return (
+    <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
+      <span>{label}</span>
+      {addresses.map((address, index) => (
+        <span key={`${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
+          <AddressBoundary client={client} address={address} resetKey={resetKey}>
+            <AddressChip
+              client={client}
+              accountId={accountId}
+              address={address}
+              actions={actions}
+              onOpen={onOpen}
+            />
+          </AddressBoundary>
+          {index < addresses.length - 1 && <span aria-hidden>，</span>}
+        </span>
+      ))}
+    </div>
+  )
+}

@@ -6,7 +6,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, MailAddress, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
@@ -70,6 +70,8 @@ import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
+import { type AddressActions } from './address-popover'
+import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
@@ -966,15 +968,20 @@ export function Workbench({ client }: { client: MailxClient }) {
   const contactRules = useContactAggregation(client)
   const baseTitle = mailboxTitle(activeMailbox)
   // Into the contact view: remember where the list was, then slide to the sender's mail.
-  const viewContact = useCallback((email: EmailSummary) => {
+  const openContactView = useCallback((person: MailAddress) => {
+    const address = person.address.trim()
+    if (!address) return
     if (!contact) savedScroll.current = liveScroll.current
     setContact({
-      address: email.from.address.trim(),
-      name: email.from.name?.trim() || null,
+      address,
+      name: person.name?.trim() || null,
       accountId: selectedAccountId,
     })
     setSlide('forward')
   }, [contact, selectedAccountId])
+  const viewContact = useCallback((email: EmailSummary) => {
+    openContactView(email.from)
+  }, [openContactView])
   const leaveContact = useCallback(() => {
     setRestoreScroll(savedScroll.current)
     setContact(null)
@@ -1088,6 +1095,57 @@ export function Workbench({ client }: { client: MailxClient }) {
     setOpened(null)
     setThreadSession(null)
   }, [])
+  const handleMailto = useCallback((mailtoUrl: string, accountId?: string | null) => {
+    const prefill = parseMailtoUrl(mailtoUrl)
+    if (!prefill) {
+      toast.error(t('mail:invalidMailtoLink'))
+      return
+    }
+    void compose.compose({ accountId: accountId ?? selectedAccountId ?? undefined, prefill })
+  }, [compose, selectedAccountId])
+  const addressActions = useMemo<AddressActions>(() => ({
+    onComposeTo: (recipient, intent, accountId) => {
+      const sanitized = sanitizeDraftRecipient(recipient)
+      if (!sanitized) return
+      void compose.compose({
+        ...intent,
+        accountId: accountId ?? opened?.accountId ?? selectedAccountId ?? undefined,
+        prefill: { to: [sanitized] },
+      })
+    },
+    onViewContact: (person) => {
+      openContactView(person)
+      if (oneAtATime) closeReader()
+    },
+    viewingContact: contactView?.address ?? null,
+    onSearchAddress: (address) => {
+      const trimmed = address.trim()
+      if (!trimmed) return
+      if (contact) {
+        setContact(null)
+        setSlide(null)
+        savedScroll.current = 0
+        setRestoreScroll(0)
+      }
+      if (!mailView) setMailbox({ kind: 'unified', role: 'inbox' })
+      if (oneAtATime) closeReader()
+      setSearch({ text: trimmed, date: null })
+    },
+    isAggregated: contactRules.isAddressAggregated,
+    onAggregate: contactRules.setAddressAggregated,
+  }), [
+    closeReader,
+    compose,
+    contact,
+    contactRules.isAddressAggregated,
+    contactRules.setAddressAggregated,
+    contactView?.address,
+    mailView,
+    oneAtATime,
+    openContactView,
+    opened?.accountId,
+    selectedAccountId,
+  ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
   const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
     leaveInlineFor()
@@ -1807,6 +1865,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   draftId={selectedDraft}
                   accounts={accounts}
                   onEdit={(id, intent) => void compose.openDraft(id, intent)}
+                  onMailto={handleMailto}
                   onGone={() => setDraftChoice(null)}
                 />
               ) : <DraftPlaceholder />
@@ -1818,6 +1877,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 accounts={accounts}
                 onRetryCopy={client.retrySentCopy}
                 onEdit={(id, intent) => void compose.openDraft(id, intent)}
+                onMailto={handleMailto}
               />
             ) : selecting ? (
               <SelectionSummary items={selection.items} accounts={displayAccounts} />
@@ -1881,6 +1941,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               verification={verification ?? undefined}
               onAskAi={openAssistant}
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
+              addressActions={addressActions}
+              onMailto={handleMailto}
             />
             )}</ReaderAddons>
             </FailureBoundary>
@@ -1926,6 +1988,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               onSnooze={body.email && canSnoozeEmail(body.email.summary, folders) ? handleSnoozeOne : undefined}
               onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
               weekStartsOn={weekStartsOn}
+              addressActions={addressActions}
+              onMailto={(url) => handleMailto(url, opened?.accountId)}
             />
             )}</ReaderAddons>
             </FailureBoundary>

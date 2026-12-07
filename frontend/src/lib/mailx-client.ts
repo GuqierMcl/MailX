@@ -432,10 +432,11 @@ export interface MailxClient {
   retryImages(emailId: string, documentToken: string): Promise<{ documentToken: string }>
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
-  openLink(request: BodyLinkIdentity & { requestId: string }): Promise<void>
+  openLink(request: BodyLinkIdentity & { requestId: string }): Promise<BodyLinkOpenOutcome>
   /** Native actions for the desktop body context menu. */
-  copyLink?(request: BodyLinkIdentity): Promise<void>
-  openContextLink?(request: BodyLinkIdentity): Promise<void>
+  copyLink?(request: BodyLinkIdentity): Promise<BodyLinkKindOutcome>
+  openContextLink?(request: BodyLinkIdentity): Promise<BodyLinkOpenOutcome>
+  linkKind?(request: BodyLinkIdentity): Promise<BodyLinkKindOutcome>
   onLinkRequest(listener: (request: BodyLinkRequest) => void): () => void
   /** L0 `.ics` calendar events extracted from a received email, merged with user states. */
   getCalendarItems(emailId: string): Promise<DetectedActionItem[]>
@@ -749,6 +750,9 @@ export const HOST_EVENTS = {
 } as const
 
 export type BodyLinkIdentity = { emailId: string; index: number; documentToken: string }
+export type BodyLinkKind = 'web' | 'mailto'
+export type BodyLinkOpenOutcome = { mailto: string | null }
+export type BodyLinkKindOutcome = { kind: BodyLinkKind }
 export type BodyLinkRequest = BodyLinkIdentity & { url: string; requestId: string }
 export type BodyLinks = { documentToken: string; links: { emailId: string; index: number; url: string }[] }
 
@@ -976,6 +980,7 @@ export function createDesktopClient(): MailxClient {
     openLink: ({ emailId, index, documentToken, requestId }) => call('links_open', { emailId, index, documentToken, requestId }),
     copyLink: ({ emailId, index, documentToken }) => call('links_copy', { emailId, index, documentToken }),
     openContextLink: ({ emailId, index, documentToken }) => call('links_open_context', { emailId, index, documentToken }),
+    linkKind: ({ emailId, index, documentToken }) => call('links_kind', { emailId, index, documentToken }),
     onLinkRequest(listener) {
       if (!available) return () => undefined
       let disposed = false

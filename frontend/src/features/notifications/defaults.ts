@@ -7,6 +7,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   whenFocused: false,
   sound: 'system',
   mutedAccounts: [],
+  mutedSenders: [],
   trayFlash: false,
 }
 
