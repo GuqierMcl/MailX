@@ -22,6 +22,10 @@
 
 独立 EWS 账号使用 `MailConnection::Ews` 和真实 HTTPS URL、登录身份，使用一个密码类认证配置。旧 IMAP/SMTP 字段保持原有 JSON 形状，EWS 字段以 `backend: "ews"` 明确区分。创建、编辑、资料、SecretStore 与 credential journal 共用既有生命周期；EWS 的恢复日志、幂等序列化、端点信任与来源变化规则见[自建 Exchange](exchange-ews.md)。修改代理或密码不改变协议，第一期禁止在已有账号上切换协议。
 
+### POP3 分支
+
+POP3 账号使用 `MailConnection::Pop3 { pop3, smtp? }`，以 `backend: "pop3"` 明确区分。收信端点存于独立的 `pop3_connections` 行，密码认证使用自己的形状 `{ kind: "password", mode: "pop3", password, smtpPassword }`：收信与发信是两个秘密，没有 SMTP 服务器时 `smtpPassword` 必须为空。`pop3_connections` 还保存服务器副本策略、CAPA 探测结果与一次性首次同步状态（详见[应用接口](../contracts/app-api.md#pop3-账号服务器副本策略与首次同步选项)与[存储设计](storage-search.md#pop3-账号的存储)）。收信端点的主机、端口或用户名变化即新的 `mailboxSourceId`，旧来源账本随切换事务清理；只改副本策略、TLS 或代理不改变来源。POP3 连接保存会重建连接行，服务器事实（`supports_uidl` / `supports_top`）与首次同步完成时刻作为“随账号携带”的值保留，切换收件服务器时完成时刻清空。自建 Exchange 与 POP3 都不允许在已有账号上原地切换协议；`Local` 容器不在这里创建，见[本地优先邮件数据模型](local-first-mail-model.md)。
+
 ## 2. 认证与写入型秘密
 
 当前 `AuthenticationInput` 支持密码类配置：普通密码、邮箱授权码和应用专用密码在这里都属于 `password`。QQ / Foxmail、网易 163 / 126 / yeah.net、139 和新浪免费邮提供授权码引导；iCloud、Gmail、飞书中国版和国际版 Lark 提供各自的应用或设备专用密码引导。`mode=shared` 让收发引用同一认证配置；`mode=separate` 使用独立配置。

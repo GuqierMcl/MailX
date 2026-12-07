@@ -97,6 +97,21 @@ If your provider only offers POP3, choose **POP3** and enter the incoming server
 
 Until you turn it on, the form keeps reminding you that the mailbox only receives. You can make it a sender later by editing the connection.
 
+POP3 works differently from IMAP, so it is worth knowing this before you rely on it:
+
+- **Downloading is saving.** Each message is downloaded whole to this computer, so opening it needs no network. MailX does not keep a separate snippet, so bookmarking, search and export all use the complete message already on this device.
+- **New mail is checked on a fixed rhythm.** POP3 has no push: MailX signs in and looks for new mail every 60 seconds while it is in front and every 10 minutes in the background, and checks at once when you return to it. The first download of an old mailbox goes message by message and can take a while.
+- **The folders are fixed.** The account has an Inbox, Sent and Trash, and cannot show other folders on the server the way IMAP does. Read and star state only changes on this computer and is not written back to the server.
+- **Organizing is local.** **Move to…** only moves messages into folders on this device, and it happens at once with no undo. Moving between accounts is still not supported.
+- **Changing the receiving server deletes mail that exists only here.** If messages in this account are only on this computer (for example, their server copies were deleted), MailX asks before switching to another receiving server, and the messages cannot be recovered after you confirm.
+
+**Server copy** (in the settings for an existing account): what happens to the server's copy after download — **Keep on server** (the default), **Delete after download**, or **Delete after a number of days**. The days are counted from the moment a message was first fully downloaded here, and changing the number takes effect at once. A deleted server copy cannot be recovered; mail already downloaded here is unaffected. If the server does not support `UIDL`, the settings remind you that deleting there may re-download messages or delete the wrong one.
+
+- **Delete the server copy when I delete it here**: unavailable while the policy keeps every copy, because then a local delete would have no server copy to remove. When on, deleting a message here (or emptying Trash) also deletes the same message on the server; a server without `UIDL` does not run this, so that it cannot delete the wrong message.
+- **Mark history as read on first sync**: off by default. When on, the end of this account's first complete sync marks the mail that was already on the server as read, once. Mail arriving afterwards keeps the state the server gave it. Once that first sync has finished, the option can no longer change anything. An old mailbox can arrive with a lot of unread mail on its first download; this option is for exactly that. Leave it off if you do not need it.
+
+Both the server-copy choices and the one-time option live under **Server copy** and **First sync** in the account's settings; click save when you are done.
+
 </details>
 
 <details>

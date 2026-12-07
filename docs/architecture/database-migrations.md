@@ -215,6 +215,15 @@ frontend/src/features/startup/
 
 `0058_message_snoozes.sql` 新建 `message_snoozes(account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)` 及部分索引 `message_snoozes_due(snoozed_until)`（仅 `snoozed_until IS NOT NULL` 的行）。键与 `message_archives` 对齐，按账号、邮箱来源和 `Message-ID`（无头时按本地 id）标识收件箱邮件，跨 `UIDVALIDITY` 重置保留，账号删除时级联清理。活跃延后期间 `snoozed_until` 非空；到期唤醒后置空 `snoozed_until`、写入 `awakened_at` 并保持 `reminder_dismissed = 0`，以便邮件回到收件箱“今天”顶部并显示待处理提醒，打开或操作后置 `reminder_dismissed = 1` 且保留 `awakened_at`。不改已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### POP3 连接、服务器副本策略与身份账本
+
+`0059_pop3.sql` 新增两张侧表，不重建 `accounts` 与 `messages`：
+
+- `pop3_connections` 保存 POP3 收信端点（`host`、`port`、`tls`、`username`、`trusted_certificate`）与 `auth_profile_id`，并保存服务器副本策略：`leave_on_server_policy`（`keepForever` / `deleteAfterFetch` / `deleteAfterDays`，默认 `keepForever`）、`leave_on_server_days`（只在 `deleteAfterDays` 时存在，1–3650，其他策略必须为空）、`delete_on_server_when_deleted_locally`（默认 0），以及 `CAPA` 探测结果 `supports_uidl` / `supports_top`（可空，`NULL` 表示尚未探测）。`account_id` 为主键并随账号级联删除；`(account_id, auth_profile_id)` 复合外键指向 `auth_profiles`，可延迟到事务提交时校验。`trusted_certificate` 与 `0043` / `0044` 同规则（64 位小写十六进制，仅 `tls <> 'none'` 可填）。可选 SMTP 服务器仍写入 `mail_connections(protocol = 'smtp')`；`accounts.mail_backend` 保留其历史 CHECK，新后端在 `accounts.protocol_kind` 记 `pop3`，旧列写 `'imapSmtp'` 占位。已有账号不受影响；旧版应用读不了 POP3 账号，并按前向迁移规则拒绝打开更高版本数据库。
+- `pop3_uidl_state` 每个服务器邮件身份一行：`uidl`（`UIDL` 值或 `seqfp:` 指纹）、`uidl_kind`、尺寸、`Message-ID` 头、可空的本地 `message_id`（本地邮件最终删除时置空）、状态机（`seen` / `fetched` / `body_skipped` / `delete_pending` / `delete_issued` / `deleted` / `gone`）、首次与最近见到的时间、`fetched_at`、`deleted_locally_at`、`server_delete_after`、`delete_issued_at`、`server_deleted_at` 与 `last_error`；`UNIQUE(account_id, mailbox_source_id, uidl)`，并建两个部分索引（待删账本、按本地邮件反查）。迁移只建表与索引，不写入任何行；移除账号或切换收件来源时级联或显式清理。
+
+### 首次同步历史已读选项
+
 `0060_pop3_first_sync.sql` 为 `pop3_connections` 增加 `mark_history_read_on_first_sync INTEGER NOT NULL DEFAULT 0 CHECK (… IN (0, 1))` 与可空的 `initial_sync_completed_at TEXT`。前者是一次性的首轮历史已读选项，属于用户设置，随连接一起保存；后者记录首次完整同步完成的时刻，只有同步轮次写入，连接保存与输入校验都会丢弃客户端提交的值，无该值表示首轮尚未完成。判定只读 `initial_sync_completed_at`，选项关闭时首轮同样会写入该时刻，因此之后再打开选项不会影响已经到达的邮件；切换到另一个收件服务器等于新的邮箱来源，该时刻随旧来源一起清空。迁移会给已有 UIDL 记录（即已经完成过同步）的账号补写该时刻，避免升级后才打开选项时把整箱旧邮件一次性标为已读；没有任何同步记录的账号保持未完成。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ## 4. 版本与执行规则

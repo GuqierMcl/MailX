@@ -1,6 +1,6 @@
 # MailX 架构总览
 
-状态：**桌面邮件核心、「此刻」助手、Web 宿主与本地 / 远程 MCP 已实现**。core、Tauri 宿主和 React 工作台提供账号与凭据管理、按账号路由的 IMAP / SMTP、本地缓存和搜索、隔离阅读、邮件整理、富文本草稿与发送队列，以及内置 AI 和本地 MCP 工具入口。验证方式见[验证指引](../development/validation.md)。
+状态：**桌面邮件核心、「此刻」助手、Web 宿主与本地 / 远程 MCP 已实现**。core、Tauri 宿主和 React 工作台提供账号与凭据管理、按账号路由的 IMAP / SMTP / POP3、本地缓存和搜索、隔离阅读、邮件整理、富文本草稿与发送队列，以及内置 AI 和本地 MCP 工具入口。验证方式见[验证指引](../development/validation.md)。
 
 ## 1. 总体结构
 
