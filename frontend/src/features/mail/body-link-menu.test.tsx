@@ -1,4 +1,4 @@
-import bodyProtocolRs from '../../../../desktop/src/body_protocol.rs?raw'
+import bodyScriptRs from '../../../../core/src/mail/render/body_script.rs?raw'
 import { act, render, screen, waitFor } from '@/test/render'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -20,8 +20,10 @@ vi.mock('./body-link-menu', async (importOriginal) => {
 import { BodyDocument } from './body-document'
 
 function loadLinkMenuScript(): string {
-  const match = bodyProtocolRs.match(/pub\(crate\) const LINK_MENU_SCRIPT: &str = "((?:[^"\\]|\\.)*)";/)
-  if (!match) throw new Error('LINK_MENU_SCRIPT not found in desktop/src/body_protocol.rs')
+  // The script is shared by both hosts, so it lives in core rather than the
+  // desktop protocol module.
+  const match = bodyScriptRs.match(/pub const LINK_MENU_SCRIPT: &str = "((?:[^"\\]|\\.)*)";/)
+  if (!match) throw new Error('LINK_MENU_SCRIPT not found in core/src/mail/render/body_script.rs')
   return JSON.parse(`"${match[1]}"`) as string
 }
 

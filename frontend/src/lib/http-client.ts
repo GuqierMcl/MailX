@@ -132,6 +132,9 @@ import {
   type AutostartSnapshot,
   type BodyActionItemRequest,
   type BodyLinkIdentity,
+  type BodyLinkKind,
+  type BodyLinkKindOutcome,
+  type BodyLinkOpenOutcome,
   type BodyLinkRequest,
   type BodyLinks,
   type ClientFailure,
@@ -839,6 +842,22 @@ export function createHttpClient(): MailxClient {
       return { mailto: null }
     },
     onLinkRequest: (listener) => sse.subscribe<BodyLinkRequest>(HOST_EVENTS.linkRequest, listener),
+    // The menu's three actions. The server resolves the real address behind the
+    // bound slot and re-checks it against core's link table, so nothing internal
+    // (the body origin, the document token) ever reaches the clipboard or a tab.
+    async copyLink({ emailId, index, documentToken }: BodyLinkIdentity): Promise<BodyLinkKindOutcome> {
+      const res = await rpc<{ kind: BodyLinkKind; target: string }>('links_copy', { emailId, index, documentToken })
+      await navigator.clipboard.writeText(res.target)
+      return { kind: res.kind }
+    },
+    async openContextLink({ emailId, index, documentToken }: BodyLinkIdentity): Promise<BodyLinkOpenOutcome> {
+      const res = await rpc<{ url: string }>('links_open_context', { emailId, index, documentToken })
+      if (/^mailto:/i.test(res.url)) return { mailto: res.url }
+      openSafeExternalTab(res.url)
+      return { mailto: null }
+    },
+    linkKind: ({ emailId, index, documentToken }) =>
+      rpc<BodyLinkKindOutcome>('links_kind', { emailId, index, documentToken }),
     getCalendarItems: (emailId) => rpc<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),
     listDocumentActions: (emailId, documentToken) =>
       rpc<DocumentActions>('mail_list_document_actions', { emailId, documentToken }),

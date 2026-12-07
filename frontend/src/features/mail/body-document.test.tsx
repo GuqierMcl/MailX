@@ -255,18 +255,25 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.bodyLinks).not.toHaveBeenCalled()
   })
 
-  it('loads the Web body on its isolated origin with scripts disabled', async () => {
+  it('loads the Web body on its isolated origin with only the host link script allowed', async () => {
     vi.mocked(isTauri).mockReturnValue(false)
+    // The browser reaches a real server through the http transport; the dev
+    // mock preview never loads this path.
+    vi.stubEnv('VITE_MAILX_BACKEND', 'http')
     setActiveWebBodyOrigin('https://body.example.test')
     try {
       const { client } = setup()
       render(<BodyDocument client={client} emailId="one" />)
       const iframe = await frame()
       expect(iframe).toHaveAttribute('src', 'https://body.example.test/body/one/token-1/document')
-      expect(iframe).toHaveAttribute('sandbox', 'allow-same-origin')
+      // The server serves this document with `sandbox allow-scripts` and a
+      // script-hash whitelist, so the frame's origin is opaque; the attribute
+      // here has to match or the frame is blocked from loading its own document.
+      expect(iframe).toHaveAttribute('sandbox', 'allow-scripts')
       expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
     } finally {
       setActiveWebBodyOrigin(null)
+      vi.unstubAllEnvs()
       vi.mocked(isTauri).mockReturnValue(true)
     }
   })

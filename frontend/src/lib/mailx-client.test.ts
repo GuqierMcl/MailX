@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, MailxClientError } from './mailx-client'
 import { createHttpClient } from './http-client'
@@ -460,5 +460,82 @@ describe('http client link handling', () => {
       vi.unstubAllGlobals()
       setActiveCsrfToken(null)
     }
+  })
+})
+
+describe('http client body link menu', () => {
+  /** Answers each RPC with one canned `ApiResult` envelope, in call order. */
+  function stubRpc(...payloads: unknown[]) {
+    const fetchMock = vi.fn<typeof fetch>()
+    for (const payload of payloads) {
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ ok: true, data: payload, requestId: 'r' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ))
+    }
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  function stubClipboard() {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    return writeText
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    setActiveCsrfToken(null)
+  })
+
+  it('copies the address the server resolved, never the internal body URL', async () => {
+    const writeText = stubClipboard()
+    const fetchMock = stubRpc({ kind: 'mailto', target: 'alice@example.com' })
+    const client = createHttpClient()
+    await expect(
+      client.copyLink?.({ emailId: 'e1', index: 3, documentToken: 'tok' }),
+    ).resolves.toEqual({ kind: 'mailto' })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v1/rpc/links_copy')
+    expect(JSON.parse(String(init?.body))).toEqual({ emailId: 'e1', index: 3, documentToken: 'tok' })
+    expect(writeText).toHaveBeenCalledWith('alice@example.com')
+    // The client never had the body address to copy, so nothing internal can leak.
+    expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining('/body/'))
+  })
+
+  it('opens a resolved web link in a new tab and returns a mailto instead of navigating', async () => {
+    const windowOpen = vi.spyOn(window, 'open').mockImplementation(() => null)
+    stubRpc({ url: 'https://example.com/docs' }, { url: 'mailto:alice@example.com' })
+    const client = createHttpClient()
+    await expect(
+      client.openContextLink?.({ emailId: 'e1', index: 0, documentToken: 'tok' }),
+    ).resolves.toEqual({ mailto: null })
+    expect(windowOpen).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer')
+    await expect(
+      client.openContextLink?.({ emailId: 'e1', index: 1, documentToken: 'tok' }),
+    ).resolves.toEqual({ mailto: 'mailto:alice@example.com' })
+    expect(windowOpen).toHaveBeenCalledTimes(1)
+    windowOpen.mockRestore()
+  })
+
+  it('asks the server whether the link is a mail address', async () => {
+    stubRpc({ kind: 'mailto' })
+    const client = createHttpClient()
+    await expect(
+      client.linkKind?.({ emailId: 'e1', index: 2, documentToken: 'tok' }),
+    ).resolves.toEqual({ kind: 'mailto' })
+  })
+
+  it('surfaces a refused binding as the host failure instead of copying a stale address', async () => {
+    const writeText = stubClipboard()
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ ok: false, error: { code: 'notFound', message: 'missing', field: null }, requestId: 'r' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )))
+    const client = createHttpClient()
+    await expect(
+      client.copyLink?.({ emailId: 'e1', index: 0, documentToken: 'stale' }),
+    ).rejects.toMatchObject({ failure: { code: 'notFound' } })
+    expect(writeText).not.toHaveBeenCalled()
   })
 })

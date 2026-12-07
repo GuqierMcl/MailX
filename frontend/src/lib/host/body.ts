@@ -3,16 +3,24 @@ import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
 import { currentHost, currentTransport } from './env'
 
 /**
- * The reading sandbox. Desktop frames run the body's own script for height
- * reporting and stay opaque; web frames are scriptless by server CSP. The
- * server's `sandbox allow-same-origin` and this attribute must agree.
+ * The reading sandbox. Both hosts serve the document with a script-hash
+ * whitelist and an opaque origin: the only script that may run is the shared
+ * host link interceptor, and the frame gets no same-origin access to the body
+ * listener or the app. The attribute here and the response CSP must agree — the
+ * server drops `allow-same-origin` for documents even though its resource
+ * responses keep it.
  */
 export function bodySandbox(): 'allow-scripts' | 'allow-same-origin' {
-  return currentHost() === 'desktop' ? 'allow-scripts' : 'allow-same-origin'
+  return servesScriptedBody() ? 'allow-scripts' : 'allow-same-origin'
 }
 
+/** Whether the frame is served a document whose CSP allows the host script. */
 export function bodyScriptsEnabled(): boolean {
-  return currentHost() === 'desktop'
+  return servesScriptedBody()
+}
+
+function servesScriptedBody(): boolean {
+  return currentHost() === 'desktop' || currentTransport() === 'http'
 }
 
 /** Desktop can fall back to fixed-height scrolling cards if a WebView layout issue surfaces. */

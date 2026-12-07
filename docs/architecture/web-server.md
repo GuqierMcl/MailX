@@ -20,6 +20,8 @@
 
 `body_server` 从第二个监听器服务正文、内联资源、图片代理和外链确认。浏览器经主站请求与邮件绑定的短期正文令牌，并在隔离 iframe 中访问正文源。正文源不使用会话 Cookie。响应包含严格 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `Cache-Control: private, no-store`，嵌入方限定为配置的主站源。
 
+正文文档与正文资源使用不同的 CSP。资源响应（内联部件、远程图片、链接确认、错误页）保持 `script-src 'none'` 与 `sandbox allow-same-origin`，不执行任何代码。文档响应是唯一例外：`sandbox allow-scripts`（opaque origin，没有同源访问）加 `script-src 'sha256-…'`，只放行与桌面端共用的静态链接右键拦截脚本；图片限定为 `data:` 与本文档自己的路径前缀（`/part/`、`/partindex/`、`/remote/`），因为 opaque origin 下 `'self'` 不再匹配。正文先经净化，邮件无法再引入第二个脚本；白名单脚本不读取也不发送文档令牌，父窗口按 `event.source` 认帧。右键命中绑定链接时，父窗口只提交 `{ emailId, index, documentToken }` 给 RPC，由服务端重新核验活跃绑定、按核心的固定地址表解析真实目标，再返回或执行；浏览器没有宿主剪贴板，复制走页面自己的剪贴板 API，写入的是服务端解析出的真实地址，不会是正文源地址或文档令牌。
+
 MIME 内容经过净化后，由 `bind_resources_with_prefix` 在服务端重写资源地址。绑定只接受受控 HTTP(S) 前缀下与当前正文令牌匹配的资源路由，涵盖 CID、相对 MIME 部件 `PartIndex` 和远程图片。服务端逐次校验正文令牌与资源绑定。桌面宿主使用自身的自定义协议绑定。部署时为两个监听器配置不同 HTTPS 源。
 
 ## 远程 MCP 与邮箱授权

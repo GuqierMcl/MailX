@@ -404,6 +404,9 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `emails.setFlags` | emailId / flags / clientMutationId → mutationId | PATCH `/api/v1/emails/{id}/flags` |
 | `attachments.fetch` | attachmentId → jobId | POST `/api/v1/attachments/{id}/fetch` |
 | `attachments.download` | attachmentId → 受控流 / 本地保存结果 | GET `/api/v1/attachments/{id}/content` |
+| `links.copy`（桌面 `links_copy`） | emailId / index / documentToken → `{ kind, target }`；服务端核验活跃绑定并按核心固定地址表解析真实目标，`target` 是可直接粘贴的地址（`mailto:` 复制为裸地址），绝不包含正文源地址或文档令牌；浏览器没有宿主剪贴板，由页面写入系统剪贴板 | POST `/api/v1/rpc/links_copy` |
+| `links.kind`（桌面 `links_kind`） | emailId / index / documentToken → `{ kind }`（`web` / `mailto`） | POST `/api/v1/rpc/links_kind` |
+| `links.openContext`（桌面 `links_open_context`） | emailId / index / documentToken → `{ url }`；同样重新核验绑定，页面据此在新标签页打开或转交写信 | POST `/api/v1/rpc/links_open_context` |
 | `drafts.create` | accountId / 内容 / clientMutationId → draftId / revision | POST `/api/v1/drafts` |
 | `drafts.createFrom` | emailId / reply · replyAll · forward / clientMutationId → draftId / revision（核心生成收件人、主题、引用与串联头） | POST `/api/v1/emails/{id}/drafts` |
 | `drafts.list` / `drafts.get` / `drafts.delete` | 账号过滤 / draftId → 草稿摘要 / 草稿 / 结果 | GET / DELETE `/api/v1/drafts` / `…/{id}` |

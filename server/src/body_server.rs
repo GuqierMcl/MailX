@@ -4,9 +4,17 @@
 //! Security invariants:
 //! - Never reads or sets `mailx_web_session` or any other Cookie.
 //! - Access is strictly scoped to short-lived high-entropy `(user_id, email_id, document_token)`.
-//! - Every response sets strict CSP (`default-src 'none'; script-src 'none'; img-src 'self' data: blob:;
-//!   style-src 'unsafe-inline' 'self'; font-src 'self' data:; form-action 'none'; base-uri 'none';
-//!   frame-ancestors <MAILX_PUBLIC_ORIGIN>; sandbox allow-same-origin`), `X-Content-Type-Options: nosniff`,
+//! - Resource responses (parts, remote images, links, errors) set
+//!   `default-src 'none'; script-src 'none'; ...; sandbox allow-same-origin`, so no
+//!   resource can run code.
+//! - A *document* response is the one exception: it sets `sandbox allow-scripts`
+//!   (opaque origin, no same-origin access) and whitelists exactly one inline
+//!   script by SHA-256 — the shared host link interceptor. Body markup is
+//!   sanitized first, so a message cannot introduce a second script, and the
+//!   allowed script never reads or sends the document token. Images are limited
+//!   to `data:` and this document's own path prefix, because `'self'` matches
+//!   nothing once the origin is opaque.
+//! - Every response also sets `X-Content-Type-Options: nosniff`,
 //!   `Referrer-Policy: no-referrer`, and `Cache-Control: private, no-store`.
 
 use std::collections::HashMap;
@@ -478,6 +486,26 @@ impl BodyTokenStore {
         self.prepare_link(core, doc, email_id, index).await
     }
 
+    /// Resolves the real address behind one bound link slot without opening it.
+    /// Used by the web context menu to copy the link and to learn whether it is a
+    /// `mailto:` target. The address is re-checked against core's fixed scheme
+    /// table, so an internal body URL can never come back out of here.
+    pub async fn resolve_link(
+        &self,
+        core: &MailxCore,
+        email_id: &str,
+        index: usize,
+        token: &str,
+    ) -> Result<String, AppError> {
+        let document = self.resolve(email_id, token)?;
+        let url = document.binding.link(core, index).await?;
+        self.resolve(email_id, token)?;
+        if !render::is_allowed_link(&url) {
+            return Err(missing());
+        }
+        Ok(url)
+    }
+
     pub async fn confirm_link(
         &self,
         core: &MailxCore,
@@ -684,15 +712,19 @@ impl BodyTokenStore {
             .as_ref()
             .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
         let dark_css = if dark { DARK_CSS } else { "" };
+        // The link interceptor runs before any untrusted markup parses and is the
+        // only script the document may execute; its exact bytes are whitelisted by
+        // hash, so a crafted body cannot introduce one of its own.
+        let link_menu_script = format!("<script>{}</script>", render::LINK_MENU_SCRIPT);
         let full_doc = format!(
-            "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>"
+            "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style>{link_menu_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>"
         );
         document.delivered.store(true, Ordering::SeqCst);
-        Ok(sandbox_response(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
+        Ok(document_response(
             full_doc.into_bytes(),
             public_origin,
+            &prefix,
+            render::link_menu_script_hash(),
         ))
     }
 
@@ -816,6 +848,39 @@ pub fn sandbox_csp(public_origin: &str) -> String {
     format!(
         "default-src 'none'; script-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline' 'self'; font-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors {public_origin}; sandbox allow-same-origin"
     )
+}
+
+/// CSP for an isolated body document. Unlike the resource responses above, a
+/// document runs exactly one script — the shared host link interceptor — by
+/// hash, and drops `allow-same-origin` so its origin is opaque. Resources are
+/// restricted to this document's own path prefix, because `'self'` matches
+/// nothing once the origin is opaque.
+pub fn document_csp(public_origin: &str, prefix: &str, script_hash: &str) -> String {
+    format!(
+        "default-src 'none'; sandbox allow-scripts; script-src {script_hash}; \
+         style-src 'unsafe-inline'; img-src data: {prefix}/part/ {prefix}/partindex/ {prefix}/remote/; \
+         font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors {public_origin}"
+    )
+}
+
+pub fn document_response(
+    bytes: Vec<u8>,
+    public_origin: &str,
+    prefix: &str,
+    script_hash: &str,
+) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            document_csp(public_origin, prefix, script_hash),
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 pub fn sandbox_response(
@@ -1175,6 +1240,114 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(unknown_index.code, ErrorCode::NotFound);
+        }
+    }
+
+    /// A document is the only body response allowed to run code, and only the
+    /// one whitelisted script. The rest of the surface stays script-free.
+    #[tokio::test]
+    async fn a_document_whitelists_the_link_script_and_drops_same_origin_access() {
+        let raw = "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                   <p>Hello</p><a href=\"https://sender.example/\">Link</a>\r\n";
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[raw.as_bytes()],
+        )
+        .unwrap();
+        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let email_id = &ids[0];
+        let prepared = store
+            .prepare_email(&core, email_id.clone(), false, false, None)
+            .await
+            .unwrap();
+        let token = &prepared.document_token;
+        let public_origin = "https://mail.example";
+        let body_origin = "https://body.mail.example";
+
+        let response = store
+            .serve_document(
+                &core,
+                ServeDocumentOptions {
+                    email_id,
+                    token,
+                    dark: false,
+                    base_css: "",
+                    locale: SupportedLocale::default(),
+                    detect_action_items: false,
+                    body_origin,
+                    public_origin,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // Opaque origin, one hashed script, nothing else.
+        assert!(csp.contains("sandbox allow-scripts"), "{csp}");
+        assert!(!csp.contains("allow-same-origin"), "{csp}");
+        // `style-src 'unsafe-inline'` is required for the body's own stylesheet;
+        // the script directive must stay a single hash with no inline escape hatch.
+        let script_src = csp
+            .split("; ")
+            .find_map(|directive| directive.strip_prefix("script-src "))
+            .unwrap_or_else(|| panic!("no script-src: {csp}"));
+        assert_eq!(
+            script_src,
+            render::link_menu_script_hash(),
+            "script-src must whitelist exactly the host script"
+        );
+        // `'self'` is meaningless under an opaque origin, so images are scoped to
+        // this document's own prefix instead. The prefix is the same
+        // percent-encoded one the resource URLs are rewritten with; building the
+        // expectation the same way is what proves the two agree.
+        assert!(!csp.contains("'self'"), "{csp}");
+        let encode = |value: &str| {
+            percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC)
+                .to_string()
+        };
+        let prefix = format!("{body_origin}/body/{}/{}", encode(email_id), encode(token));
+        for route in ["part", "partindex", "remote"] {
+            assert!(
+                csp.contains(&format!("{prefix}/{route}/")),
+                "missing {route} scope: {csp}"
+            );
+        }
+
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        let script = format!("<script>{}</script>", render::LINK_MENU_SCRIPT);
+        let script_at = html.find(&script).expect("link menu script present");
+        assert!(
+            script_at < html.find("</head>").unwrap(),
+            "script must precede the body"
+        );
+        assert!(
+            script_at < html.find("<p>Hello</p>").unwrap(),
+            "script must precede untrusted markup"
+        );
+        assert_eq!(html.matches("<script").count(), 1, "{html}");
+
+        // Every non-document response keeps the script-free CSP.
+        let part = store
+            .serve_part_index(&core, email_id, token, 0, public_origin)
+            .await;
+        let part_free = match part {
+            Ok(response) => response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+            Err(_) => None,
+        };
+        if let Some(part_csp) = part_free {
+            assert!(part_csp.contains("script-src 'none'"), "{part_csp}");
+            assert!(part_csp.contains("allow-same-origin"), "{part_csp}");
         }
     }
 }

@@ -67,7 +67,7 @@ OAuth 通用基础采用授权码 + PKCE，检查一次性 `state`、回调来�
 
 ## 5. 邮件正文渲染
 
-Web 宿主从独立源提供正文，使用禁止脚本的 CSP 和固定高度沙箱。详见[独立邮件正文源](web-server.md#独立邮件正文源)。
+Web 宿主从独立源提供正文，并让浏览器按与服务商隔离的方式打开它。正文文档与正文资源使用不同的 CSP：**资源响应**（内联部件、远程图片、链接确认、错误页）保持 `script-src 'none'`；**文档响应**允许且只允许一个按 SHA-256 白名单放行的静态宿主脚本——与桌面端共用的链接右键拦截脚本——并把 iframe 设为 opaque origin（`sandbox allow-scripts`，去掉 `allow-same-origin`），图片限定为 `data:` 与本文档自己的路径前缀（opaque origin 下 `'self'` 不匹配任何东西）。脚本不读取也不发送正文令牌，父窗口按 `event.source` 认帧。详见[独立邮件正文源](web-server.md#独立邮件正文源)。
 
 Tauri 的信任边界和能力机制要求限制 WebView 对原生能力的访问；MailX 将正文视作独立不可信资源，不让它获得应用权限。[Tauri 安全文档](https://v2.tauri.app/security/)。
 

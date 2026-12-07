@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mailx_core::AppError;
+use mailx_core::mail::render;
 use mailx_core::secrets::SecretValue;
 use mailx_core::tools::{Audience, Grant};
 use mailx_core::{
@@ -932,6 +933,54 @@ pub async fn dispatch(
                     args.index,
                     args.document_token,
                     args.request_id,
+                )
+                .await?;
+            to_json(json!({ "url": url }))
+        }
+        // The browser has no host-side clipboard, so the address itself returns
+        // and the page writes it. Only an http(s)/mailto address that core's own
+        // link table accepts can come back out of resolve_link.
+        "links_copy" => {
+            let args: LinkRequestArgs = parse_args(payload)?;
+            let url = runtime
+                .body_store
+                .resolve_link(
+                    &runtime.core,
+                    &args.email_id,
+                    args.index,
+                    &args.document_token,
+                )
+                .await?;
+            to_json(json!({
+                "kind": render::link_kind(&url),
+                "target": render::copyable_link_target(&url),
+            }))
+        }
+        "links_kind" => {
+            let args: LinkRequestArgs = parse_args(payload)?;
+            let url = runtime
+                .body_store
+                .resolve_link(
+                    &runtime.core,
+                    &args.email_id,
+                    args.index,
+                    &args.document_token,
+                )
+                .await?;
+            to_json(json!({ "kind": render::link_kind(&url) }))
+        }
+        // The desktop host opens this itself; a browser cannot, so the resolved
+        // address returns and the page opens a new tab with it. Same re-verified
+        // binding as the desktop command, and the same scheme floor.
+        "links_open_context" => {
+            let args: LinkRequestArgs = parse_args(payload)?;
+            let url = runtime
+                .body_store
+                .resolve_link(
+                    &runtime.core,
+                    &args.email_id,
+                    args.index,
+                    &args.document_token,
                 )
                 .await?;
             to_json(json!({ "url": url }))

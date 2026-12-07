@@ -21,13 +21,21 @@ afterEach(() => {
 })
 
 describe('host body decisions', () => {
-  it('lets desktop frames run scripts and keeps browser frames same-origin only', async () => {
+  it('runs the host link script in both desktop and web body frames', async () => {
     const desktop = await loadBody({ host: 'desktop', webTransport: false })
     expect(desktop.bodySandbox()).toBe('allow-scripts')
     expect(desktop.bodyScriptsEnabled()).toBe(true)
+    // The server serves documents with `sandbox allow-scripts` and a script-hash
+    // whitelist, so the frame attribute must match or the document is blocked.
     const browser = await loadBody({ host: 'browser', webTransport: true })
-    expect(browser.bodySandbox()).toBe('allow-same-origin')
-    expect(browser.bodyScriptsEnabled()).toBe(false)
+    expect(browser.bodySandbox()).toBe('allow-scripts')
+    expect(browser.bodyScriptsEnabled()).toBe(true)
+  })
+
+  it('keeps a mock preview frame scriptless, since nothing serves it a CSP', async () => {
+    const preview = await loadBody({ host: 'browser', webTransport: false })
+    expect(preview.bodySandbox()).toBe('allow-same-origin')
+    expect(preview.bodyScriptsEnabled()).toBe(false)
   })
 
   it('disables auto-size while the web transport serves the body', async () => {

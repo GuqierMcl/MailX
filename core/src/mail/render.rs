@@ -8,16 +8,23 @@ use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+mod body_script;
 mod css;
 mod html;
 mod image_layout;
 mod images;
+mod link_target;
 mod plain;
 mod quotes;
 
 pub(crate) use html::plain_text as html_plain_text;
 pub(crate) use html::sanitize as sanitize_document;
 pub use quotes::fold_quotes;
+
+pub use body_script::{
+    AUTOSIZE_CSS, AUTOSIZE_SCRIPT, LINK_MENU_SCRIPT, autosize_script_hash, link_menu_script_hash,
+};
+pub use link_target::{LinkKind, copyable_link_target, is_mailto, link_kind, mailto_copy_address};
 
 pub use html::{
     ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,
