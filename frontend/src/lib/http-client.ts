@@ -268,10 +268,15 @@ function openSafeExternalTab(urlText: string): void {
   window.open(parsed.toString(), '_blank', 'noopener,noreferrer')
 }
 
-class SseHub {
+const SSE_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+
+export class SseHub {
   private source: EventSource | null = null
   private listeners = new Map<string, Set<(payload: unknown) => void>>()
   private totalSubscribers = 0
+  private reconnectAttempt = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private stopped = false
 
   subscribe<T>(event: string, listener: (payload: T) => void): () => void {
     let set = this.listeners.get(event)
@@ -282,6 +287,7 @@ class SseHub {
     const wrapped = (payload: unknown) => listener(payload as T)
     set.add(wrapped)
     this.totalSubscribers += 1
+    this.stopped = false
     this.ensureConnected()
 
     return () => {
@@ -296,7 +302,7 @@ class SseHub {
   }
 
   private ensureConnected(): void {
-    if (this.source || typeof EventSource === 'undefined') return
+    if (this.source || this.stopped || typeof EventSource === 'undefined') return
     const es = new EventSource('/api/v1/events', { withCredentials: true })
     es.addEventListener('mailx-state', (ev: MessageEvent) => {
       try {
@@ -308,10 +314,50 @@ class SseHub {
         // Ignore malformed frame.
       }
     })
-    es.addEventListener('resync', () => {
-      this.dispatch(HOST_EVENTS.settingsChanged, { revision: Date.now() })
+    // The server reports whether this connection resumed a stream that had a
+    // gap; otherwise its broadcast buffer may have dropped events while we
+    // were away, so cached mail has to be re-read.
+    es.addEventListener('ready', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(ev.data)) as { reconnected?: unknown }
+        if (parsed.reconnected === true) this.dispatchResync()
+      } catch {
+        // Ignore malformed frame.
+      }
+    })
+    // A lagged broadcast means events were dropped; nothing for this tab can be
+    // trusted until it re-reads state.
+    es.addEventListener('resync', () => this.dispatchResync())
+    es.addEventListener('open', () => {
+      // Our own reconnect creates a fresh stream without `Last-Event-ID`, so the
+      // server cannot tell us it was a resume. Treat it as one.
+      const resumed = this.reconnectAttempt > 0
+      this.reconnectAttempt = 0
+      if (resumed) this.dispatchResync()
+    })
+    es.addEventListener('error', () => {
+      // While CONNECTING the browser retries on its own (and resumes with
+      // Last-Event-ID). CLOSED means it gave up — a 401, a proxy error, or a
+      // server restart — and nothing would ever reconnect without help.
+      if (es.readyState !== EventSource.CLOSED) return
+      if (this.source === es) this.source = null
+      this.scheduleReconnect()
     })
     this.source = es
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer !== null || this.stopped || this.totalSubscribers === 0) return
+    const delay = SSE_RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)]
+    this.reconnectAttempt += 1
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.ensureConnected()
+    }, delay)
+  }
+
+  private dispatchResync(): void {
+    this.dispatch(HOST_EVENTS.resync, undefined)
   }
 
   private dispatch(event: string, payload: unknown): void {
@@ -321,6 +367,12 @@ class SseHub {
   }
 
   close(): void {
+    this.stopped = true
+    this.reconnectAttempt = 0
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     if (this.source) {
       this.source.close()
       this.source = null
@@ -672,6 +724,7 @@ export function createHttpClient(): MailxClient {
     aiTest: (connectionId, modelId) => rpc<AiTestResult>('ai_test', { connectionId, modelId }),
     aiProviderIcon: (providerId) => rpc<AiProviderIcon | null>('ai_provider_icon', { providerId }),
     onSyncState: (listener) => sse.subscribe<AccountSyncState>('mailx://sync-state', listener),
+    onResync: (listener) => sse.subscribe<unknown>(HOST_EVENTS.resync, () => listener()),
     listEmails: (query: EmailListQuery) =>
       requestJson<EmailPage>('/api/v1/emails/query', { method: 'POST', body: JSON.stringify(query) }),
     getMailOverview: (query: MailOverviewQuery) => rpc<MailOverview>('emails_overview', { query }),
