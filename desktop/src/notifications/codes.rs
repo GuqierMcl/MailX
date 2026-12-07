@@ -168,7 +168,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                 .filter(|message| {
                     is_candidate_subject(&message.subject)
                         && !settings.is_sender_muted(&message.from.address)
-                        && (!settings.priority_only || message.is_priority)
+                        && scope_allows(&settings, message)
                 })
                 .take(MAX_CODE_NOTICES)
             {
@@ -186,8 +186,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                 {
                     break;
                 }
-                if current.is_sender_muted(&message.from.address)
-                    || (current.priority_only && !message.is_priority)
+                if current.is_sender_muted(&message.from.address) || !scope_allows(current, message)
                 {
                     continue;
                 }
@@ -549,7 +548,16 @@ fn copy_allowed(
         && settings.show_preview
         && !settings.muted_accounts.iter().any(|id| id == account_id)
         && !settings.is_sender_muted(sender_address)
-        && (!settings.priority_only || is_priority)
+        && (settings.effective_scope() != mailx_core::NotificationScope::PriorityOnly
+            || is_priority)
+}
+
+fn scope_allows(settings: &NotificationSettings, message: &mailx_core::NewMailMessage) -> bool {
+    match settings.effective_scope() {
+        mailx_core::NotificationScope::All => true,
+        mailx_core::NotificationScope::MainList => message.in_main_list,
+        mailx_core::NotificationScope::PriorityOnly => message.is_priority,
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]

@@ -82,6 +82,7 @@ desktop_rpc_commands!(
     emails_move,
     emails_undo_move,
     emails_archive,
+    emails_archive_category,
     emails_unarchive,
     emails_undo_archive,
     emails_snooze,

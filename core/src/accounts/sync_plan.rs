@@ -354,10 +354,20 @@ impl AccountService {
     }
 
     /// Folders last synced from the account's current server.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
+        self.mail_folders_with_options(account_id, false)
+    }
+
+    pub(crate) fn mail_folders_with_options(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         super::validate_uuid(account_id, "accountId")?;
         self.storage.load(account_id)?;
-        self.storage.mail_folders(account_id)
+        self.storage
+            .mail_folders_with_options(account_id, main_list_only)
     }
 
     /// Creates a folder in the local container (and the container itself on
@@ -478,10 +488,21 @@ impl AccountService {
     }
 
     /// The cached folders of every account, read from local data only.
+    #[cfg(test)]
     pub(crate) fn all_folders(&self) -> Result<Vec<Folder>, AppError> {
+        self.all_folders_with_options(false)
+    }
+
+    pub(crate) fn all_folders_with_options(
+        &self,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         let mut folders = Vec::new();
         for account in self.storage.account_identities()? {
-            folders.extend(self.storage.mail_folders(&account.id)?);
+            folders.extend(
+                self.storage
+                    .mail_folders_with_options(&account.id, main_list_only)?,
+            );
         }
         Ok(folders)
     }

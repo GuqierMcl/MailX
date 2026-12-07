@@ -370,6 +370,9 @@ impl DesktopState {
                         core.set_mark_read_on_archive_or_delete(
                             snapshot.settings.mail.mark_read_on_archive_or_delete,
                         );
+                        core.set_unread_counts_main_list_only(
+                            snapshot.settings.mail.unread_counts_main_list_only,
+                        );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
                         let _ = core.set_inbox_prefetch(
                             snapshot.settings.mail.prefetch_inbox_bodies,

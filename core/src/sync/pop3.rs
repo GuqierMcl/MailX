@@ -871,12 +871,18 @@ fn arrival(message: &SequencedMessage) -> Option<NewMailMessage> {
     if from.address.is_empty() {
         return None;
     }
+    let code_cutoff = Utc::now() - chrono::Duration::minutes(15);
+    let fresh_code = message.header.is_code_candidate
+        && chrono::DateTime::parse_from_rfc3339(&message.header.received_at)
+            .is_ok_and(|dt| dt.with_timezone(&Utc) >= code_cutoff);
     Some(NewMailMessage {
         email_id: message.message_id.clone(),
         from,
         subject: message.header.subject.clone(),
         received_at: message.header.received_at.clone(),
         is_priority: false,
+        in_main_list: message.header.detected_category == crate::mail::MailCategory::Personal
+            || fresh_code,
     })
 }
 

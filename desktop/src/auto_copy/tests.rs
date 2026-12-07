@@ -240,6 +240,7 @@ fn candidate_selection_is_recent_sorted_bounded_and_ignores_ordinary_mail() {
                     _ => DateTime::from_timestamp(1900 + i, 0).unwrap().to_rfc3339(),
                 },
                 is_priority: false,
+                in_main_list: true,
             })
             .collect(),
     };

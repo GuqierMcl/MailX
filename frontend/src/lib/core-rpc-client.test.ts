@@ -38,6 +38,9 @@ describe('createCoreRpcMethods', () => {
     await rpc.getAccount('acc-1')
     await rpc.listFolders('acc-1')
     await rpc.setFlag('mail-1', 'read', true)
+    await rpc.archiveInboxCategory({ category: 'notifications', accountId: 'acc-1', focusedOnly: true })
+    await rpc.setSenderRule('alice@example.com', true, false)
+    await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
     await rpc.suggestContacts('alice')
     await rpc.suggestContacts('alice', 5)
     await rpc.translateEmail('mail-1')
@@ -50,6 +53,9 @@ describe('createCoreRpcMethods', () => {
       ['accounts_get', { accountId: 'acc-1' }],
       ['folders_list', { accountId: 'acc-1' }],
       ['emails_set_flag', { emailId: 'mail-1', flag: 'read', wanted: true }],
+      ['emails_archive_category', { category: 'notifications', accountId: 'acc-1', focusedOnly: true }],
+      ['contacts_set_sender_rule', { address: 'alice@example.com', isPriority: true, isBlocked: false }],
+      ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],
       ['contacts_suggest', { query: 'alice' }],
       ['contacts_suggest', { query: 'alice', limit: 5 }],
       ['translation_translate', { emailId: 'mail-1' }],

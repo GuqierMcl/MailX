@@ -573,6 +573,8 @@ fn mail_search(
         starred: input.starred,
         priority: input.priority,
         blocked: None,
+        category: None,
+        focused_inbox: None,
         archive: input.archive.map(ArchiveScope::from),
         snooze: None,
         has_attachment: input.has_attachment,

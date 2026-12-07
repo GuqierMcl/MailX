@@ -53,7 +53,9 @@ import type {
   MailStateChanged,
   MarkReadScope,
   MarkScopeReadOutcome,
+  ArchiveInboxCategoryRequest,
   ArchiveOutcome,
+  MailCategory,
   SnoozeOutcome,
   SnoozeDue,
   CreateAccountRequest,
@@ -314,6 +316,8 @@ export interface MailxClient {
    * With `partial`, ids that cannot be archived are skipped (`skippedIds`) instead.
    */
   archiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
+  /** Archives every visible inbox message matching a category on this device only. */
+  archiveInboxCategory(request: ArchiveInboxCategoryRequest): Promise<ArchiveOutcome>
   /** Moves locally archived emails back to the inbox; `partial` as for archiving. */
   unarchiveEmails(emailIds: string[], partial?: boolean): Promise<ArchiveOutcome>
   /** Read / starred for up to 500 messages at once; each reports its own outcome. */
@@ -324,8 +328,13 @@ export interface MailxClient {
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** Global priority and blocked sender rules alongside own addresses. */
   listSenderRules(): Promise<SenderRulesSnapshot>
-  /** Sets priority/blocked state for an exact sender address; returns previous state for Undo. */
-  setSenderRule(address: string, isPriority: boolean, isBlocked: boolean): Promise<SenderRuleState>
+  /** Sets priority/blocked/category state for an exact sender address; returns previous state for Undo. */
+  setSenderRule(
+    address: string,
+    isPriority: boolean,
+    isBlocked: boolean,
+    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+  ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
   /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */

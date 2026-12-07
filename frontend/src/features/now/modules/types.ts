@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { Account, EmailSummary, Folder, OverviewActivity, OverviewCode, OverviewSender, RecentAttachment } from '@/generated/accounts'
+import type { Account, CategoryUnreadCounts, EmailSummary, Folder, OverviewActivity, OverviewCode, OverviewSender, RecentAttachment } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { VerificationCodes, ReadyVerificationCode } from '@/features/mail/use-verification-codes'
 import type { Mailbox } from '@/features/mail/mailbox'
@@ -28,7 +28,7 @@ export type NowData = {
   attention: AttentionItem[]
   draftCount: number
   codes: ShownCode[]
-  inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
+  inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; categoryUnread?: CategoryUnreadCounts; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
   attachments: RecentAttachment[]
   /** Absent while the overview is missing. */
   activity: OverviewActivity | undefined
@@ -72,6 +72,7 @@ export type NowRenderEnv = {
     onSelectMailbox: (mailbox: Mailbox) => void
     onOpenUnread: () => void
     onOpenPriority?: () => void
+    onOpenCategory?: (category: 'notifications' | 'newsletters') => void
     /** One person's mail across folders and accounts. */
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void

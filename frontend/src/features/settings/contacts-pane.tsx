@@ -4,13 +4,16 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { FlashIcon, Notification03Icon, UnavailableIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { FlashIcon, Folder01Icon, Notification03Icon, UnavailableIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import type { MailCategory } from '@/generated/accounts'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
@@ -20,9 +23,9 @@ import { contactKeys, mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNotifications } from './settings-queries'
 
-type ContactsTab = 'priority' | 'grouped' | 'muted' | 'blocked'
+type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
-/** Contact preferences: priority senders, grouped senders, muted notifications, and blocked senders. */
+/** Contact preferences: priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
 export function ContactsPane({ client, onViewContact }: {
   client: MailxClient
   onViewContact?: (person: { address: string; name: string | null }) => void
@@ -30,6 +33,7 @@ export function ContactsPane({ client, onViewContact }: {
   useTranslation()
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<ContactsTab>('priority')
+  const [newCategory, setNewCategory] = useState<MailCategory>('notifications')
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
@@ -94,7 +98,13 @@ export function ContactsPane({ client, onViewContact }: {
 
   const ruleList = aggregations.data ?? []
   const priorityList = senderRules.priorityRules
+  const categorizedList = senderRules.categorizedRules
   const blockedList = senderRules.blockedRules
+  const categoryLabels: Record<MailCategory, string> = {
+    personal: t('mail:categoryPersonal'),
+    notifications: t('mail:categoryNotifications'),
+    newsletters: t('mail:categoryNewsletters'),
+  }
   const mutedReady = !settings.isPending && !settings.isError && Boolean(settings.data)
   const mutedSenders = settings.data?.settings.notifications.mutedSenders ?? []
 
@@ -121,6 +131,8 @@ export function ContactsPane({ client, onViewContact }: {
     let ok: boolean
     if (tab === 'priority') {
       ok = await senderRules.setPriority(normalized, true)
+    } else if (tab === 'categories') {
+      ok = await senderRules.setCategoryOverride(normalized, newCategory)
     } else if (tab === 'blocked') {
       ok = await senderRules.blockSender(normalized, { silentToast: true })
     } else if (tab === 'grouped') {
@@ -173,6 +185,13 @@ export function ContactsPane({ client, onViewContact }: {
       emptyTitle: t('settings:contactsPriorityEmptyTitle'),
       emptyDescription: t('settings:contactsPriorityDescription'),
     },
+    categories: {
+      title: t('settings:contactsCategoriesTitle'),
+      description: t('settings:contactsCategoriesDescription'),
+      emptyIcon: Folder01Icon,
+      emptyTitle: t('settings:contactsCategoriesEmptyTitle'),
+      emptyDescription: t('settings:contactsCategoriesDescription'),
+    },
     grouped: {
       title: t('settings:contactsGroupedTitle'),
       description: t('settings:contactsGroupedDescription'),
@@ -201,6 +220,7 @@ export function ContactsPane({ client, onViewContact }: {
       <Tabs value={tab} onValueChange={(value) => switchTab(value as ContactsTab)} className="gap-4">
         <TabsList>
           <TabsTrigger value="priority">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
+          <TabsTrigger value="categories">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
           <TabsTrigger value="grouped">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
           <TabsTrigger value="muted">{tabLabel(t('settings:contactsTabMuted'), mutedSenders.length)}</TabsTrigger>
           <TabsTrigger value="blocked">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
@@ -229,6 +249,23 @@ export function ContactsPane({ client, onViewContact }: {
               disabled={busyAdding}
               className="flex-1"
             />
+            {tab === 'categories' && (
+              <Select
+                value={newCategory}
+                items={categoryLabels}
+                disabled={busyAdding}
+                onValueChange={(value: MailCategory | null) => { if (value) setNewCategory(value) }}
+              >
+                <SelectTrigger aria-label={t('settings:contactsCategorySelect')} className="w-28">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(['notifications', 'newsletters', 'personal'] as const).map((cat) => (
+                    <SelectItem key={cat} value={cat}>{categoryLabels[cat]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             <Button type="submit" size="sm" disabled={busyAdding || !trimmedDraft || (tab === 'muted' && !mutedReady)}>
               {t('settings:contactsAddButton')}
             </Button>
@@ -291,6 +328,92 @@ export function ContactsPane({ client, onViewContact }: {
                       busy={senderRules.isPending}
                       onAction={() => void senderRules.setPriority(rule.address, false)}
                     />
+                  )
+                })}
+              </ul>
+            )}
+          </SettingsGroup>
+        </TabsContent>
+
+        <TabsContent value="categories">
+          <SettingsGroup
+            title={groupMeta.categories.title}
+            description={categorizedList.length > 0 ? groupMeta.categories.description : undefined}
+          >
+            {senderRules.isLoading ? (
+              <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
+            ) : senderRules.isError ? (
+              <SettingsLoadError
+                message={t('settings:contactsLoadFailed')}
+                error={senderRules.error}
+                onRetry={() => void senderRules.refetch()}
+                disabled={senderRules.isPending}
+              />
+            ) : categorizedList.length === 0 ? (
+              <ContactsEmpty {...groupMeta.categories} />
+            ) : (
+              <ul className="-mx-2 flex flex-col">
+                {categorizedList.map((rule) => {
+                  const name = rule.name?.trim() || null
+                  const label = name ?? rule.address
+                  const effective: MailCategory = rule.categoryOverride ?? rule.detectedCategory ?? 'personal'
+                  const showMainSwitch = effective !== 'personal'
+                  return (
+                    <li key={rule.address} className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2">
+                      <Avatar>
+                        <AvatarFallback className="text-white" style={{ backgroundColor: `hsl(${avatarHue(rule.address)} 45% 42%)` }}>
+                          {initials({ name, address: rule.address })}
+                        </AvatarFallback>
+                      </Avatar>
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-sm font-medium" title={label}>{label}</span>
+                        {name && <span className="truncate text-xs text-muted-foreground" title={rule.address}>{rule.address}</span>}
+                        <span className="truncate text-xs text-muted-foreground">
+                          {countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {showMainSwitch && (
+                          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                            <span>{t('settings:contactsShowInMainListShort')}</span>
+                            <Switch
+                              size="sm"
+                              aria-label={t('settings:contactsShowInMainListLabel', { name: label })}
+                              checked={rule.isPriority || Boolean(rule.showInMainList)}
+                              disabled={senderRules.isPending || rule.isPriority}
+                              onCheckedChange={(checked) => void senderRules.setShowInMainList(rule.address, checked)}
+                            />
+                          </label>
+                        )}
+                        <Select
+                          value={effective}
+                          items={categoryLabels}
+                          disabled={senderRules.isPending}
+                          onValueChange={(value: MailCategory | null) => {
+                            if (value) void senderRules.setCategoryOverride(rule.address, value)
+                          }}
+                        >
+                          <SelectTrigger aria-label={t('settings:contactsCategoryRowLabel', { name: label })} className="h-8 w-24 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {(['personal', 'notifications', 'newsletters'] as const).map((cat) => (
+                              <SelectItem key={cat} value={cat}>{categoryLabels[cat]}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={senderRules.isPending}
+                          aria-label={t('settings:contactsResetCategoryLabel', { name: label })}
+                          onClick={() => void senderRules.resetCategoryRule(rule.address)}
+                        >
+                          {t('settings:contactsResetCategory')}
+                        </Button>
+                      </div>
+                    </li>
                   )
                 })}
               </ul>

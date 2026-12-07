@@ -185,5 +185,6 @@
   "suggestDeadlines": "最近邮件里有没有临近的截止日期？",
   "aiPrompt": "连接 AI 模型后，可在此直接提问并生成收件简报",
   "aiPromptConnect": "连接 AI",
-  "aiPromptDismiss": "不再提示"
+  "aiPromptDismiss": "不再提示",
+  "categoryUnreadLabel_other": "{{category}}，{{count}} 封未读"
 }

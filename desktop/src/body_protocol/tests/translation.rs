@@ -239,6 +239,8 @@ async fn blocked_sender_denies_remote_images_even_when_allowed() {
         SenderRuleState {
             is_priority: false,
             is_blocked: true,
+            category_override: None,
+            show_in_main_list: false,
         },
     )
     .unwrap();

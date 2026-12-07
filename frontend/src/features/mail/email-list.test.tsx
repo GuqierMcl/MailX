@@ -887,3 +887,186 @@ describe('local folder empty states', () => {
     expect(screen.queryByText(/同步/)).not.toBeInTheDocument()
   })
 })
+
+describe('focused inbox category rows, mode switcher, and category sub-view', () => {
+  it('renders a category group row with icon, senders, unread dot, counts, zero hover actions, and opens on click', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onOpenCategory = vi.fn()
+    const onSelect = vi.fn()
+    const groupRow = email('notif-latest', {
+      subject: 'PR #101 merged',
+      preview: 'Checks passed',
+      isRead: false,
+      category: 'notifications',
+      categoryGroup: {
+        category: 'notifications',
+        total: 4,
+        unread: 2,
+        senders: ['GitHub', 'Linear', 'Stripe'],
+      },
+    })
+    render(
+      <EmailList
+        title="收件箱"
+        emails={[groupRow]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={onSelect}
+        onLoadMore={vi.fn()}
+        onFlag={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+        canArchive={() => true}
+        onOpenCategory={onOpenCategory}
+      />,
+    )
+    const row = screen.getByRole('listitem')
+    expect(row).toHaveAttribute('data-category-group', 'notifications')
+    expect(row.querySelector('[data-slot="category-group-icon"]')).toBeInTheDocument()
+    expect(within(row).getByText('通知')).toBeInTheDocument()
+    expect(within(row).getByText('4 封')).toBeInTheDocument()
+    expect(within(row).getByText('2 封未读')).toBeInTheDocument()
+    expect(within(row).getByText('GitHub、Linear、Stripe')).toBeInTheDocument()
+    expect(within(row).getByLabelText('未读')).toBeInTheDocument()
+
+    // Hovering a category group row never shows quick-action buttons.
+    await user.hover(row)
+    expect(within(row).queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '标为已读' })).not.toBeInTheDocument()
+
+    // Clicking opens the category sub-view instead of opening the representative email.
+    await user.click(row)
+    expect(onOpenCategory).toHaveBeenCalledWith('notifications')
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('switches between Focused Inbox and Classic list from the Inbox header dropdown', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <EmailList
+        title="收件箱"
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        focusedInboxControl={{ enabled: true, onChange }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const trigger = screen.getByRole('button', { name: '切换收件箱视图模式' })
+    expect(trigger.closest('h1')).not.toBeNull()
+    expect(trigger.querySelector('h1')).toBeNull()
+    await user.click(trigger)
+    await user.click(await screen.findByText('经典列表（全部平铺）'))
+    expect(onChange).toHaveBeenCalledWith(false)
+  })
+
+  it('shows back button, mark-all-read, and archive-all in the category sub-view header', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onBack = vi.fn()
+    const onMarkAllRead = vi.fn()
+    const onArchiveAll = vi.fn()
+    render(
+      <EmailList
+        title="通知"
+        emails={[email('n1', { isRead: false })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 1,
+          onBack,
+          onMarkAllRead,
+          onArchiveAll,
+        }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: '全部已读' }))
+    expect(onMarkAllRead).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: '全部归档' }))
+    expect(onArchiveAll).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: '返回收件箱' }))
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps mark-all-read enabled when page 1 has 0 unread but more pages remain (countsKnown: false)', () => {
+    render(
+      <EmailList
+        title="通知"
+        emails={[email('n1', { isRead: true })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 0,
+          countsKnown: false,
+          onBack: vi.fn(),
+          onMarkAllRead: vi.fn(),
+          onArchiveAll: vi.fn(),
+        }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '全部已读' })).toBeEnabled()
+  })
+})

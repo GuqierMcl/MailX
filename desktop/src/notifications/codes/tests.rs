@@ -21,6 +21,7 @@ fn mail() -> NewMail {
                 },
                 received_at: "2026-11-13T10:00:00Z".into(),
                 is_priority: false,
+                in_main_list: true,
             })
             .collect(),
     }

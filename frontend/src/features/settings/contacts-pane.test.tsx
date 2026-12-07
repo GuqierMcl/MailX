@@ -46,20 +46,36 @@ function setup(
     rules: currentRules,
     ownAddresses: senderSnapshot.ownAddresses,
   }))
-  client.setSenderRule.mockImplementation(async (address, isPriority, isBlocked) => {
+  client.setSenderRule.mockImplementation(async (address, isPriority, isBlocked, options) => {
     const key = address.trim().toLowerCase()
     const existing = currentRules.find((item) => item.address === key)
     const previous = {
       isPriority: existing?.isPriority ?? false,
       isBlocked: existing?.isBlocked ?? false,
+      ...(existing?.categoryOverride ? { categoryOverride: existing.categoryOverride } : {}),
+      showInMainList: Boolean(existing?.showInMainList),
     }
-    if (!isPriority && !isBlocked) {
+    const categoryOverride = options?.categoryOverride ?? null
+    const showInMainList = Boolean(options?.showInMainList)
+    if (!isPriority && !isBlocked && !categoryOverride && !showInMainList) {
       currentRules = currentRules.filter((item) => item.address !== key)
     } else if (existing) {
       existing.isPriority = isPriority
       existing.isBlocked = isBlocked
+      existing.categoryOverride = categoryOverride ?? undefined
+      existing.showInMainList = showInMainList
     } else {
-      currentRules = [...currentRules, senderRule(key, null, { isPriority, isBlocked, messageCount: 0, latestReceivedAt: null })]
+      currentRules = [
+        ...currentRules,
+        senderRule(key, null, {
+          isPriority,
+          isBlocked,
+          ...(categoryOverride ? { categoryOverride } : {}),
+          showInMainList,
+          messageCount: 0,
+          latestReceivedAt: null,
+        }),
+      ]
     }
     return previous
   })
@@ -214,5 +230,25 @@ describe('contacts settings page', () => {
     client.updateSettings.mockRejectedValueOnce(new Error('disk full'))
     await userEvent.click(screen.getByRole('button', { name: '恢复 alerts@service.example 的通知' }))
     expect(await within(mutedSection).findByRole('alert')).toHaveTextContent('设置保存失败')
+  })
+
+  it('lists custom category rules in the Categories tab and allows resetting to automatic', async () => {
+    const { client } = setup([], {
+      rules: [
+        senderRule('alerts@service.example', 'Service Alerts', {
+          isPriority: false,
+          categoryOverride: 'notifications',
+          detectedCategory: 'notifications',
+          showInMainList: true,
+        }),
+      ],
+      ownAddresses: [],
+    })
+    await userEvent.click(await screen.findByRole('tab', { name: '分类 (1)' }))
+    expect(await screen.findByText('Service Alerts')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '将 Service Alerts 显示在主列表' })).toBeChecked()
+
+    await userEvent.click(screen.getByRole('button', { name: '恢复 Service Alerts 为自动判断' }))
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith('alerts@service.example', false, false))
   })
 })

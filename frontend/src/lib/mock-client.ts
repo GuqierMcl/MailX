@@ -36,7 +36,10 @@ import type {
   EmailSummary,
   Folder,
   FolderRole,
+  ArchiveInboxCategoryRequest,
+  CategoryGroup,
   MailAddress,
+  MailCategory,
   MailStateChanged,
   SenderRule,
   SenderRuleState,
@@ -187,7 +190,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
@@ -882,8 +885,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   /** Aggregated sender addresses (lowercase) and when each rule was made. */
   const contactRules = new Map<string, string>()
-  /** Global exact-address priority/block rules. */
-  const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; updatedAt: string }>()
+  /** Global exact-address priority/block/category rules. */
+  const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
 
   const normalizeExactSenderAddress = (value: string, field: string) => {
     const address = value.trim().toLowerCase()
@@ -901,10 +904,38 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const ruleForAddress = (address: string) => senderRules.get(address.trim().toLowerCase())
   const isBlockedSummary = (summary: EmailSummary) => !summary.localOnly && Boolean(ruleForAddress(summary.from.address)?.isBlocked)
   const isPrioritySummary = (summary: EmailSummary) => !summary.localOnly && Boolean(ruleForAddress(summary.from.address)?.isPriority)
+  const isCodeCandidateSubject = (subject: string) => /验证码|verification|sign[ -]?in|log ?in|登录|verify|otp|one[- ]time/i.test(subject) && !/^(re|fwd?|回复|转发)[:：]/i.test(subject)
+  const detectSummaryCategory = (summary: Pick<EmailSummary, 'category' | 'from' | 'subject'>): MailCategory => {
+    if (summary.category) return summary.category
+    if (isCodeCandidateSubject(summary.subject)) return 'notifications'
+    const addr = summary.from.address.trim().toLowerCase()
+    const [local = '', domain = ''] = addr.split('@')
+    if (/(newsletter|digest|weekly|daily|editorial|substack|briefing|magazine|周刊|订阅)/i.test(`${local} ${domain} ${summary.subject}`)) {
+      return 'newsletters'
+    }
+    if (/(no-?reply|donotreply|notification|alerts?|billing|receipt|invoice|security|github\.com|linear\.app|stripe\.com|vercel\.com|system|mailer-daemon)/i.test(`${local} ${domain}`)) {
+      return 'notifications'
+    }
+    return 'personal'
+  }
+  const effectiveCategoryOf = (summary: EmailSummary): MailCategory => {
+    if (summary.localOnly) return 'personal'
+    const override = ruleForAddress(summary.from.address)?.categoryOverride
+    return override ?? detectSummaryCategory(summary)
+  }
+  const isInMainListSummary = (summary: EmailSummary, now = Date.now()): boolean => {
+    if (effectiveCategoryOf(summary) === 'personal') return true
+    const rule = ruleForAddress(summary.from.address)
+    if (rule?.isPriority || rule?.showInMainList) return true
+    if (summary.snoozePending) return true
+    if (isCodeCandidateSubject(summary.subject) && Date.parse(summary.receivedAt) >= now - 15 * 60_000) return true
+    return false
+  }
   const summaryWithRules = (summary: EmailSummary): EmailSummary => ({
     ...summary,
     isPriority: isPrioritySummary(summary),
     isBlocked: isBlockedSummary(summary),
+    category: effectiveCategoryOf(summary),
   })
 
   function recomputeFolderUnreadCounts(folderId: string) {
@@ -920,7 +951,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     folder.archivedCount = visible.filter((row) => row.summary.archived).length
     folder.archivedUnreadCount = visible.filter((row) => row.summary.archived && !row.summary.isRead).length
-    folder.unreadCount = visible.filter((row) => !row.summary.isRead && !row.summary.archived && !row.summary.snoozedUntil).length
+    const mainListOnly = folder.role === 'inbox' && settings.settings.mail.unreadCountsMainListOnly === true
+    folder.unreadCount = visible.filter((row) =>
+      !row.summary.isRead
+      && !row.summary.archived
+      && !row.summary.snoozedUntil
+      && (!mainListOnly || isInMainListSummary(row.summary)),
+    ).length
   }
 
   /** Like the core: trimmed, non-empty, at most 320 characters, with an `@` and no control characters. */
@@ -963,6 +1000,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
       (query.starred == null || email.summary.isStarred === query.starred) &&
       (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
+      (query.category == null || effectiveCategoryOf(email.summary) === query.category) &&
       (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
       (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
       // A local Sent copy's sender is the account's own address.
@@ -986,11 +1024,26 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         return matched ? [{ ...enriched, matchSnippet: snippet }] : []
       })
       .sort(sortRows)
+    const now = Date.now()
+    const focused = Boolean(
+      query.focusedInbox
+      && query.category == null
+      && terms.length === 0
+      && after === null
+      && before === null
+      && fromAddress == null
+      && query.priority == null
+      && archiveScope === 'exclude'
+      && snoozeScope === 'exclude'
+      && blockedScope === 'exclude',
+    )
+    const mainRows = focused ? matched.filter((email) => isInMainListSummary(email, now)) : matched
+    const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
     const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
     const isGrouped = (email: EmailSummary) => grouping && !email.localOnly && contactRules.has(email.from.address.toLowerCase())
     const groups = new Map<string, { total: number; unread: number }>()
-    for (const email of matched) {
+    for (const email of mainRows) {
       if (!isGrouped(email)) continue
       const address = email.from.address.toLowerCase()
       const group = groups.get(address) ?? { total: 0, unread: 0 }
@@ -999,14 +1052,39 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       groups.set(address, group)
     }
     const shown = new Set<string>()
-    const items = matched.filter((email) => {
+    const regularItems = mainRows.filter((email) => {
       if (!isGrouped(email)) return true
       const address = email.from.address.toLowerCase()
       if (shown.has(address)) return false
       shown.add(address)
       return true
     }).map((email) => isGrouped(email) ? { ...email, senderGroup: { address: email.from.address.toLowerCase(), ...groups.get(email.from.address.toLowerCase())! } } : email)
-    return { inScope, items, individual: matched.filter((email) => !isGrouped(email)) }
+    const categoryItems: EmailSummary[] = []
+    if (focused && foldedRows.length > 0) {
+      for (const cat of ['notifications', 'newsletters'] as const) {
+        const bucket = foldedRows.filter((email) => effectiveCategoryOf(email) === cat)
+        if (bucket.length === 0) continue
+        const latest = bucket[0]
+        const senders: string[] = []
+        const seenSenders = new Set<string>()
+        for (const item of bucket) {
+          const addr = item.from.address.trim().toLowerCase()
+          if (seenSenders.has(addr)) continue
+          seenSenders.add(addr)
+          senders.push(item.from.name?.trim() || item.from.address)
+          if (senders.length >= 3) break
+        }
+        const group: CategoryGroup = {
+          category: cat,
+          total: bucket.length,
+          unread: bucket.filter((item) => !item.isRead).length,
+          senders,
+        }
+        categoryItems.push({ ...latest, categoryGroup: group, senderGroup: null })
+      }
+    }
+    const items = [...regularItems, ...categoryItems].sort(sortRows)
+    return { inScope, items, individual: mainRows.filter((email) => !isGrouped(email)) }
   }
 
   const client: MailxClient = {
@@ -1338,6 +1416,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           name: ownMsgs.find((m) => m.from.name?.trim())?.from.name?.trim() ?? null,
           isPriority: state.isPriority,
           isBlocked: state.isBlocked,
+          ...(state.categoryOverride ? { categoryOverride: state.categoryOverride } : {}),
+          detectedCategory: ownMsgs[0] ? detectSummaryCategory(ownMsgs[0]) : 'personal',
+          showInMainList: state.showInMainList,
           messageCount: ownMsgs.length,
           latestReceivedAt: ownMsgs[0]?.receivedAt ?? null,
           updatedAt: state.updatedAt,
@@ -1345,7 +1426,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.address.localeCompare(b.address))
       return { rules, ownAddresses: own }
     },
-    async setSenderRule(address, isPriority, isBlocked): Promise<SenderRuleState> {
+    async setSenderRule(address, isPriority, isBlocked, options): Promise<SenderRuleState> {
       const key = normalizeExactSenderAddress(address, 'address')
       if (isPriority && isBlocked) {
         throw new MailxClientError({ code: 'validation', message: '不能同时将发件人标记为优先和已屏蔽。', field: null })
@@ -1357,11 +1438,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const previous: SenderRuleState = {
         isPriority: prev?.isPriority ?? false,
         isBlocked: prev?.isBlocked ?? false,
+        ...(prev?.categoryOverride ? { categoryOverride: prev.categoryOverride } : {}),
+        showInMainList: prev?.showInMainList ?? false,
       }
-      if (!isPriority && !isBlocked) {
+      const categoryOverride = options?.categoryOverride ?? null
+      const showInMainList = isBlocked || categoryOverride === 'personal' ? false : Boolean(options?.showInMainList)
+      if (!isPriority && !isBlocked && !categoryOverride && !showInMainList) {
         senderRules.delete(key)
       } else {
-        senderRules.set(key, { isPriority, isBlocked, updatedAt: new Date().toISOString() })
+        senderRules.set(key, { isPriority, isBlocked, categoryOverride, showInMainList, updatedAt: new Date().toISOString() })
       }
       const touchedFolders = new Set<string>()
       const touchedIds: string[] = []
@@ -1370,15 +1455,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         if (!email.summary.localOnly && email.summary.from.address.trim().toLowerCase() === key) {
           email.summary.isPriority = isPriority
           email.summary.isBlocked = isBlocked
+          email.summary.category = effectiveCategoryOf(email.summary)
           touchedFolders.add(email.summary.folderId)
           touchedIds.push(email.summary.id)
           touchedAccounts.add(email.summary.accountId)
         }
       }
-      if (previous.isBlocked !== isBlocked) {
+      if (previous.isBlocked !== isBlocked || settings.settings.mail.unreadCountsMainListOnly) {
         for (const fid of touchedFolders) recomputeFolderUnreadCounts(fid)
       }
-      if (previous.isPriority !== isPriority || previous.isBlocked !== isBlocked) {
+      if (
+        previous.isPriority !== isPriority
+        || previous.isBlocked !== isBlocked
+        || (previous.categoryOverride ?? null) !== categoryOverride
+        || Boolean(previous.showInMainList) !== showInMainList
+      ) {
         const event: MailStateChanged = {
           accountIds: [...touchedAccounts],
           emailIds: touchedIds.slice(0, 500),
@@ -1448,6 +1539,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         unreadSenders: mockSenders(inbox.filter((email) => !email.summary.isRead), 3),
         starredUnread: emails.filter((email) => email.summary.isStarred && !email.summary.isRead && !isBlockedSummary(email.summary) && role(email) !== 'junk' && role(email) !== 'trash').length,
         priorityUnread: inbox.filter((email) => !email.summary.isRead && isPrioritySummary(email.summary)).length,
+        focusedUnread: inbox
+          .filter((email) => !email.summary.isRead && isInMainListSummary(email.summary, now))
+          .slice(0, 6)
+          .map((email) => summaryWithRules(email.summary)),
+        categoryUnread: {
+          notifications: inbox.filter((email) => !email.summary.isRead && !isInMainListSummary(email.summary, now) && effectiveCategoryOf(email.summary) === 'notifications').length,
+          newsletters: inbox.filter((email) => !email.summary.isRead && !isInMainListSummary(email.summary, now) && effectiveCategoryOf(email.summary) === 'newsletters').length,
+        },
         verificationCodes: inbox.filter((email) => within(email, 15 * 60_000)).flatMap((email) => {
           const found = code(email)
           return found ? [{ emailId: email.summary.id, accountId: email.summary.accountId, folderId: email.summary.folderId, from: email.summary.from, code: found, receivedAt: email.summary.receivedAt, bodyState: email.summary.bodyState }] : []
@@ -1567,6 +1666,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .map((folder) => folder.id),
         )
         targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.archived && inboxes.has(row.summary.folderId) && !isBlockedSummary(row.summary))
+      } else if (scope.kind === 'inboxCategory') {
+        if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
+        const inboxes = new Set(
+          folders
+            .filter((folder) => folder.role === 'inbox' && folder.selectable && folder.origin === 'remote' && (!scope.accountId || folder.accountId === scope.accountId))
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) =>
+          !row.summary.localOnly
+          && !row.summary.isRead
+          && !row.summary.archived
+          && !isSnoozed(row)
+          && !isBlockedSummary(row.summary)
+          && inboxes.has(row.summary.folderId)
+          && effectiveCategoryOf(row.summary) === scope.category
+          && (!scope.focusedOnly || !isInMainListSummary(row.summary)),
+        )
       } else {
         if (!['inbox', 'archive', 'junk', 'trash'].includes(scope.role)) {
           throw new MailxClientError({ code: 'validation', message: '该视图不支持全部标为已读。', field: null })
@@ -1731,6 +1847,27 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onMoves: () => () => undefined,
     async archiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, true, false, partial)
+    },
+    async archiveInboxCategory(request: ArchiveInboxCategoryRequest) {
+      if (request.accountId && !accounts.some((account) => account.id === request.accountId)) throw notFound()
+      const inboxes = new Set(
+        folders
+          .filter((folder) => folder.role === 'inbox' && folder.selectable && folder.origin === 'remote' && (!request.accountId || folder.accountId === request.accountId))
+          .map((folder) => folder.id),
+      )
+      const matching = emails.filter((row) =>
+        !row.summary.localOnly
+        && !row.summary.archived
+        && !row.summary.snoozedUntil
+        && !isBlockedSummary(row.summary)
+        && inboxes.has(row.summary.folderId)
+        && effectiveCategoryOf(row.summary) === request.category
+        && (!request.focusedOnly || !isInMainListSummary(row.summary)),
+      )
+      if (matching.length === 0) {
+        return { processedCount: 0, changedCount: 0, undoToken: null, skippedIds: [] }
+      }
+      return changeArchive(matching.map((row) => row.summary.id), true, false, false)
     },
     async unarchiveEmails(emailIds, partial = false) {
       return changeArchive(emailIds, false, false, partial)
@@ -2637,7 +2774,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -2659,6 +2796,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'validation', field: 'translation.alwaysTranslate', message: '配置参数无效。' })
       }
       if (next.now) next = { ...next, now: { ...next.now, order: normalizedModuleIds(next.now.order), hidden: normalizedModuleIds(next.now.hidden) } }
+      if (next.notifications) {
+        const scope = next.notifications.scope ?? (next.notifications.priorityOnly ? 'priorityOnly' : 'all')
+        next = { ...next, notifications: { ...next.notifications, scope, priorityOnly: scope === 'priorityOnly' } }
+      }
       const appearance = next.appearance ?? settings.settings.appearance
       const interfaceFont = parseFontFamilies(appearance.interfaceFont).join(', ')
       const mailFont = parseFontFamilies(appearance.mailFont).join(', ')
@@ -2672,9 +2813,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const order = normalizedAccountOrder(layout.accountOrder)
       if (!order) throw new MailxClientError({ code: 'validation', field: 'layout.accountOrder', message: '配置参数无效。' })
       layout.accountOrder = order
+      const prevMainListOnly = settings.settings.mail.unreadCountsMainListOnly === true
       settings = { revision: settings.revision + 1,
         effectiveLocale: general.language === 'system' ? systemLocale() : general.language,
         settings: { ...settings.settings, ...next, general, layout, appearance: { ...appearance, interfaceFont, mailFont } }, stored: true, recovered: false }
+      if ((settings.settings.mail.unreadCountsMainListOnly === true) !== prevMainListOnly) {
+        for (const folder of folders) {
+          if (folder.role === 'inbox') recomputeFolderUnreadCounts(folder.id)
+        }
+      }
       settings.settings.assistant = { ...settings.settings.assistant, consented: null }
       try { localStorage.setItem('mailx.mock.settings', JSON.stringify(settings)) } catch { /* Optional preview cache. */ }
       window.dispatchEvent(new CustomEvent('mailx:mock-settings', { detail: settings.revision }))

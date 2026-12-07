@@ -17,7 +17,12 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Storage;
+use super::messages::{
+    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, snoozed_sql,
+    verification_code_cutoff,
+};
 use crate::error::{AppError, ErrorCode};
+use crate::mail::MailCategory;
 
 /// The most messages one request may archive or unarchive.
 pub(crate) const MAX_ARCHIVE_BATCH: usize = 500;
@@ -202,6 +207,88 @@ pub(super) fn collect_effects(
     Ok(())
 }
 
+fn apply_archive_keys_in_tx(
+    tx: &Transaction<'_>,
+    keys: BTreeSet<ArchiveKey>,
+    processed_count: u32,
+    skipped_ids: Vec<String>,
+    archive: bool,
+    backends: Option<&HashMap<String, super::AccountBackend>>,
+) -> Result<ArchiveChange, AppError> {
+    // Nanoseconds make persisted comparison useful as an additional guard.
+    // The application also invalidates receipts on every later operation
+    // touching a key, including no-ops and archive/unarchive round trips.
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
+    let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut change = ArchiveChange {
+        processed_count,
+        skipped_ids,
+        touched_keys: keys,
+        entries: Vec::new(),
+        effects: ArchiveEffects::default(),
+        wake_accounts: BTreeSet::new(),
+    };
+    for key in &change.touched_keys {
+        let before = stored(tx, key)?;
+        if before.is_some() == archive {
+            continue;
+        }
+        let after = archive.then(|| now.clone());
+        collect_effects(tx, key, &mut change.effects)?;
+        if let Some(backends) = backends {
+            let copy_ids: Vec<String> = if let Some(header) = key.key.strip_prefix("m:") {
+                if header.is_empty() {
+                    Vec::new()
+                } else {
+                    let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_HEADER_IDS)?;
+                    stmt.query_map(
+                        params![key.account_id, key.source_id, header, 500u32],
+                        |r| r.get::<_, String>(0),
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?
+                }
+            } else if let Some(id) = key.key.strip_prefix("i:") {
+                let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_ID_IDS)?;
+                stmt.query_map(params![key.account_id, key.source_id, id, 500u32], |r| {
+                    r.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+            } else {
+                Vec::new()
+            };
+            for copy_id in copy_ids {
+                if let Some((account_id, super::flag_changes::LocalChange::Queued)) =
+                    super::flag_changes::mark_unread_message_in_tx(
+                        tx,
+                        backends,
+                        &copy_id,
+                        &flag_stamp,
+                    )?
+                {
+                    change.wake_accounts.insert(account_id);
+                }
+            }
+        }
+        write_state(tx, key, after.as_deref())?;
+        let removed_snooze = if archive {
+            let existing = super::snoozes::stored(tx, key)?;
+            if existing.is_some() {
+                super::snoozes::delete_for_key(tx, key)?;
+            }
+            existing
+        } else {
+            None
+        };
+        change.entries.push(ArchiveEntry {
+            key: key.clone(),
+            before,
+            after,
+            removed_snooze,
+        });
+    }
+    Ok(change)
+}
+
 impl Storage {
     /// Archives the messages locally; archiving one again changes nothing.
     #[cfg(test)]
@@ -272,77 +359,101 @@ impl Storage {
         if keys.is_empty() {
             return Err(AppError::new(ErrorCode::NotFound));
         }
-        // Nanoseconds make persisted comparison useful as an additional guard.
-        // The application also invalidates receipts on every later operation
-        // touching a key, including no-ops and archive/unarchive round trips.
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true);
-        let flag_stamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut change = ArchiveChange {
-            processed_count: (ids.len() - skipped_ids.len()) as u32,
+        let processed_count = (ids.len() - skipped_ids.len()) as u32;
+        let change = apply_archive_keys_in_tx(
+            &tx,
+            keys,
+            processed_count,
             skipped_ids,
-            touched_keys: keys,
-            entries: Vec::new(),
-            effects: ArchiveEffects::default(),
-            wake_accounts: BTreeSet::new(),
+            archive,
+            backends.as_ref(),
+        )?;
+        tx.commit()?;
+        Ok(change)
+    }
+
+    /// Archives every visible inbox message matching `category` (and optionally
+    /// `account_id` and `focused_only`) in a single undoable batch.
+    pub(crate) fn archive_inbox_category(
+        &mut self,
+        category: MailCategory,
+        account_id: Option<&str>,
+        focused_only: bool,
+        mark_read: bool,
+    ) -> Result<ArchiveChange, AppError> {
+        let backends = if mark_read {
+            Some(self.account_backend_map()?)
+        } else {
+            None
         };
-        for key in &change.touched_keys {
-            let before = stored(&tx, key)?;
-            if before.is_some() == archive {
-                continue;
+        let tx = self.db.transaction()?;
+        let mut values: Vec<rusqlite::types::Value> = vec![category.as_db_str().to_owned().into()];
+        let mut extra = String::new();
+        if let Some(aid) = account_id {
+            let exists: bool = tx
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
+                .query_row([aid], |r| r.get(0))?;
+            if !exists {
+                return Err(AppError::new(ErrorCode::NotFound));
             }
-            let after = archive.then(|| now.clone());
-            collect_effects(&tx, key, &mut change.effects)?;
-            if let Some(backends) = &backends {
-                let copy_ids: Vec<String> = if let Some(header) = key.key.strip_prefix("m:") {
-                    if header.is_empty() {
-                        Vec::new()
-                    } else {
-                        let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_HEADER_IDS)?;
-                        stmt.query_map(
-                            params![key.account_id, key.source_id, header, 500u32],
-                            |r| r.get::<_, String>(0),
-                        )?
-                        .collect::<Result<Vec<_>, _>>()?
-                    }
-                } else if let Some(id) = key.key.strip_prefix("i:") {
-                    let mut stmt = tx.prepare_cached(ARCHIVE_EFFECTS_BY_ID_IDS)?;
-                    stmt.query_map(params![key.account_id, key.source_id, id, 500u32], |r| {
-                        r.get::<_, String>(0)
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
-                } else {
-                    Vec::new()
-                };
-                for copy_id in copy_ids {
-                    if let Some((account_id, super::flag_changes::LocalChange::Queued)) =
-                        super::flag_changes::mark_unread_message_in_tx(
-                            &tx,
-                            backends,
-                            &copy_id,
-                            &flag_stamp,
-                        )?
-                    {
-                        change.wake_accounts.insert(account_id);
-                    }
-                }
-            }
-            write_state(&tx, key, after.as_deref())?;
-            let removed_snooze = if archive {
-                let existing = super::snoozes::stored(&tx, key)?;
-                if existing.is_some() {
-                    super::snoozes::delete_for_key(&tx, key)?;
-                }
-                existing
-            } else {
-                None
-            };
-            change.entries.push(ArchiveEntry {
-                key: key.clone(),
-                before,
-                after,
-                removed_snooze,
+            extra.push_str(" AND m.account_id = ?");
+            values.push(aid.to_owned().into());
+        }
+        if focused_only {
+            extra.push_str(&format!(" AND NOT {}", in_main_list_sql!()));
+            values.push(verification_code_cutoff().into());
+        }
+        let sql = format!(
+            "SELECT DISTINCT m.account_id, m.mailbox_source_id,
+                    CASE WHEN COALESCE(m.message_id_header, '') <> ''
+                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
+             FROM messages m
+             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                  AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.remote_state = 'present' AND f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+               AND NOT {}
+               AND NOT {}
+               AND NOT {}
+               AND {} = ?{extra}",
+            archived_sql!(),
+            snoozed_sql!(),
+            blocked_sql!(),
+            effective_category_sql!(),
+        );
+        let keys: BTreeSet<ArchiveKey> = {
+            let mut stmt = tx.prepare(&sql)?;
+            stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(ArchiveKey {
+                    account_id: row.get(0)?,
+                    source_id: row.get(1)?,
+                    key: row.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        if keys.is_empty() {
+            tx.commit()?;
+            return Ok(ArchiveChange {
+                processed_count: 0,
+                skipped_ids: Vec::new(),
+                touched_keys: BTreeSet::new(),
+                entries: Vec::new(),
+                effects: ArchiveEffects::default(),
+                wake_accounts: BTreeSet::new(),
             });
         }
+        let processed_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+        let change = apply_archive_keys_in_tx(
+            &tx,
+            keys,
+            processed_count,
+            Vec::new(),
+            true,
+            backends.as_ref(),
+        )?;
         tx.commit()?;
         Ok(change)
     }

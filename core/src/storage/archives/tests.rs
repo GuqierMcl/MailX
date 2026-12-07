@@ -63,6 +63,8 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
     }
 }
 
@@ -564,8 +566,8 @@ fn folder_unread_counts_exclude_blocked_without_double_subtracting_archived_or_s
         .set_sender_rule(
             blocked,
             crate::mail::SenderRuleState {
-                is_priority: false,
                 is_blocked: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -578,13 +580,7 @@ fn folder_unread_counts_exclude_blocked_without_double_subtracting_archived_or_s
 
     // Unblocking restores exact counts.
     f.service
-        .set_sender_rule(
-            blocked,
-            crate::mail::SenderRuleState {
-                is_priority: false,
-                is_blocked: false,
-            },
-        )
+        .set_sender_rule(blocked, crate::mail::SenderRuleState::default())
         .unwrap();
     let after_unblock = inbox_folder(&f.service);
     assert_eq!(after_unblock.unread_count, 3);

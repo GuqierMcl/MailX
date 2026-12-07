@@ -865,6 +865,28 @@ describe('Now page', () => {
       await userEvent.click(within(section).getByRole('button', { name: '个人邮箱 收件箱，2 封未读' }))
       expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'folder', folder: folder2 })
     })
+
+    it('renders focusedUnread rows and clickable category unread pills on Now when Focused Inbox is on', async () => {
+      const onOpenCategory = vi.fn()
+      const focusedMail = email('f1', { subject: '重要项目讨论' })
+      setup({
+        overview: {
+          ...empty,
+          focusedUnread: [focusedMail],
+          categoryUnread: { notifications: 3, newsletters: 2 },
+        },
+        unread: [email('other', { subject: '折进订阅的周刊' })],
+        props: { folders: [inbox(6)], onOpenCategory },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      expect(within(section).getByText('重要项目讨论')).toBeInTheDocument()
+      expect(within(section).queryByText('折进订阅的周刊')).not.toBeInTheDocument()
+
+      await userEvent.click(within(section).getByRole('button', { name: '通知，3 封未读' }))
+      expect(onOpenCategory).toHaveBeenCalledWith('notifications')
+      await userEvent.click(within(section).getByRole('button', { name: '订阅，2 封未读' }))
+      expect(onOpenCategory).toHaveBeenCalledWith('newsletters')
+    })
   })
 })
 

@@ -230,6 +230,10 @@ frontend/src/features/startup/
 
 `0061_sender_rules.sql` 新建 `sender_rules(address, is_priority, is_blocked, updated_at)` STRICT 表（主键为按 ASCII 小写规范化的精确邮箱地址 `address`）与两个部分索引 `idx_sender_rules_priority`、`idx_sender_rules_blocked`。表级 `CHECK` 约束保证 `is_priority` 与 `is_blocked` 均只取 `0 / 1` 且不能同时为 `1`（互斥）。当某地址的两项标记均关闭时删除对应行。规则跨账号生效且仅影响本机阅读、未读角标、通知与检索行为，不改服务器文件夹或邮件状态，也不改动已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 本地智能邮件分类与发件人主列表选项
+
+`0062_mail_categories.sql` 为 `sender_rules` 增加可空的 `category_override`（`personal` / `notifications` / `newsletters`）与默认 0 的 `show_in_main_list`，并建立覆盖两者的部分索引 `sender_rules_categories`；同时为 `messages` 增加默认 `'personal'` 的 `detected_category`、默认 0 的 `is_code_candidate` 及按账号/文件夹/分类排序的索引 `messages_detected_category`。迁移会直接在 SQLite 内对既有已缓存邮件主题与发件人模式回填 `is_code_candidate` 与 `detected_category`，无需联网重抓邮件头；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

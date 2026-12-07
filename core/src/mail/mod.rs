@@ -8,6 +8,7 @@ pub mod action_detect;
 pub mod action_items;
 pub mod body_source;
 pub mod calendar;
+pub mod category;
 pub(crate) mod compatibility;
 pub mod filename;
 pub(crate) mod mbox;
@@ -18,6 +19,9 @@ pub mod verification_code;
 pub use body_source::{
     BODY_TOKEN_LIFETIME, BodySource, DARK_BODY_CSS, body_dark_css, prune_body_tokens,
     render_body_css,
+};
+pub use category::{
+    ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -58,6 +62,14 @@ pub enum MarkReadScope {
     Archived { account_id: Option<String> },
     #[serde(rename_all = "camelCase")]
     UnifiedRole { role: FolderRole },
+    #[serde(rename_all = "camelCase")]
+    InboxCategory {
+        category: MailCategory,
+        account_id: Option<String>,
+        #[serde(default)]
+        #[ts(as = "Option<bool>", optional)]
+        focused_only: bool,
+    },
 }
 
 /// Result of a scope-level mark-all-as-read operation.
@@ -462,6 +474,12 @@ pub struct EmailSummary {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub is_blocked: bool,
+    #[serde(default)]
+    #[ts(as = "Option<MailCategory>", optional)]
+    pub category: MailCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_group: Option<CategoryGroup>,
     /// A server folder move of this message is queued and not yet confirmed.
     /// Internal only: never sent to the frontend; MCP folds it into its own
     /// `pendingChanges`.
@@ -506,12 +524,18 @@ pub struct ContactAggregation {
     pub created_at: String,
 }
 
-/// Global priority and local block flags for one exact sender address.
+/// Global priority, local block, category override, and main-list flags for one exact sender address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderRuleState {
     pub is_priority: bool,
     pub is_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_override: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub show_in_main_list: bool,
 }
 
 /// A sender rule stored on this device, enriched with recent visible message counts.
@@ -524,6 +548,15 @@ pub struct SenderRule {
     pub name: Option<String>,
     pub is_priority: bool,
     pub is_blocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub category_override: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(as = "Option<MailCategory>", optional)]
+    pub detected_category: MailCategory,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub show_in_main_list: bool,
     /// Visible messages from this address in every account outside junk and trash.
     #[ts(type = "number")]
     pub message_count: u32,
@@ -648,6 +681,12 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub blocked: Option<BlockedScope>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub category: Option<MailCategory>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub focused_inbox: Option<bool>,
     pub has_attachment: Option<bool>,
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.

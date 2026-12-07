@@ -11,8 +11,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import type { Account, NotificationSound } from '@/generated/accounts'
+import type { Account, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
+import { effectiveNotificationScope } from '@/features/notifications/defaults'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -51,6 +52,12 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const notifications = settings.data.settings.notifications
+  const effectiveScope: NotificationScope = effectiveNotificationScope(notifications)
+  const SCOPES: Record<NotificationScope, string> = {
+    all: t('settings:notificationScopeAll'),
+    mainList: t('settings:notificationScopeMainList'),
+    priorityOnly: t('settings:notificationScopePriorityOnly'),
+  }
   const orderedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
   const off = !notifications.enabled
   const muted = new Set(notifications.mutedAccounts)
@@ -75,9 +82,25 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
-      <SettingsRow label={t('settings:priorityOnlyNotifications')} description={t('settings:priorityOnlyNotificationsHint')} htmlFor="notifications.priorityOnly">
-        <Switch id="notifications.priorityOnly" checked={Boolean(notifications.priorityOnly)} disabled={off}
-          onCheckedChange={(priorityOnly) => update.mutate({ priorityOnly })} />
+      <SettingsRow label={t('settings:notificationScope')} description={t('settings:notificationScopeHint')} htmlFor="notifications.scope">
+        <Select
+          value={effectiveScope}
+          items={SCOPES}
+          disabled={off}
+          onValueChange={(scope: NotificationScope | null) => {
+            if (!scope) return
+            update.mutate({ scope, priorityOnly: scope === 'priorityOnly' })
+          }}
+        >
+          <SelectTrigger id="notifications.scope" aria-label={t('settings:notificationScope')} className="w-44">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.entries(SCOPES) as [NotificationScope, string][]).map(([value, label]) => (
+              <SelectItem key={value} value={value}>{label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </SettingsRow>
       {trayFlashAvailable && (
         <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
@@ -109,7 +132,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
           <TestNotification client={client} disabled={off} />
         </SettingsRow>
       )}
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'priorityOnly', 'trayFlash', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

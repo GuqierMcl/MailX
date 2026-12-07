@@ -453,12 +453,27 @@ fn identifier(value: &str) -> Option<String> {
 }
 
 pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> MessageRecord {
+    let from_name = item.from.as_ref().and_then(|from| from.name.clone());
+    let from_address = item
+        .from
+        .as_ref()
+        .map(|from| from.address.clone())
+        .unwrap_or_default();
+    let in_reply_to = item.in_reply_to.as_deref().and_then(identifier);
+    let (detected_category, is_code_candidate) =
+        crate::mail::category::classify_message(crate::mail::category::ClassificationInput {
+            from_address: &from_address,
+            from_name: from_name.as_deref(),
+            subject: &item.subject,
+            in_reply_to_present: in_reply_to.is_some(),
+            ..Default::default()
+        });
     MessageRecord {
         uid,
         message_id_header: item.internet_message_id.as_deref().and_then(identifier),
         original_message_id: None,
         sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
-        in_reply_to: item.in_reply_to.as_deref().and_then(identifier),
+        in_reply_to,
         references_header: item
             .references
             .as_deref()
@@ -471,12 +486,8 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
             })
             .filter(|value| !value.is_empty()),
         subject: item.subject.clone(),
-        from_name: item.from.as_ref().and_then(|from| from.name.clone()),
-        from_address: item
-            .from
-            .as_ref()
-            .map(|from| from.address.clone())
-            .unwrap_or_default(),
+        from_name,
+        from_address,
         to_addresses: item.to.clone(),
         cc_addresses: item.cc.clone(),
         reply_to_addresses: item.reply_to.clone(),
@@ -492,6 +503,8 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         is_flagged: item.is_flagged,
         flags: flags(item),
         has_attachment: item.has_attachments,
+        detected_category,
+        is_code_candidate,
     }
 }
 

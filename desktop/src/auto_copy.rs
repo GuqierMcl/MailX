@@ -93,7 +93,8 @@ impl Policy {
             return;
         }
         let enabled = snapshot.settings.mail.auto_copy_verification_codes;
-        let priority_only = snapshot.settings.notifications.priority_only;
+        let priority_only = snapshot.settings.notifications.effective_scope()
+            == mailx_core::NotificationScope::PriorityOnly;
         if enabled != self.enabled || (priority_only && !self.priority_only) {
             self.epoch = self.epoch.wrapping_add(1);
             self.pending = None;

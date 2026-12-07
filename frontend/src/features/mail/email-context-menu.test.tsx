@@ -24,6 +24,11 @@ type ContactCallbacks =
   | 'onUnblockSender'
   | 'isBlocked'
   | 'isOwnSender'
+  | 'getSenderCategory'
+  | 'onSetSenderCategory'
+  | 'onOpenCategory'
+  | 'onMarkCategoryRead'
+  | 'onArchiveCategory'
   | 'viewingContact'
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
@@ -333,5 +338,40 @@ describe('the message list right-click menu', () => {
     const { rows } = renderList([email('a')], { stale: true })
     expect(rightClick(rows[0])).toBe(true)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('offers the Categorize-As submenu on aggregated senderGroup rows', async () => {
+    const onSetSenderCategory = vi.fn()
+    render(
+      <EmailList
+        title="通知"
+        emails={[email('g1', {
+          category: 'notifications',
+          senderGroup: { address: 'notifications@github.com', total: 4, unread: 1 },
+        })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+        onSetSenderCategory={onSetSenderCategory}
+        getSenderCategory={() => ({ effective: 'notifications', override: null })}
+      />,
+    )
+    const row = within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0]
+    rightClick(row)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getByRole('menuitem', { name: '分类为' })).toBeInTheDocument()
   })
 })

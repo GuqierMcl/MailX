@@ -499,4 +499,63 @@ describe('reader address chips and popovers', () => {
     expect(within(card).queryByRole('button', { name: '屏蔽发件人' })).not.toBeInTheDocument()
     first.unmount()
   })
+
+  it('offers category pill dropdown and conditional show-in-main-list switch in AddressPopover', async () => {
+    const client = testClient([account])
+    const onSetSenderCategory = vi.fn()
+    const onSetShowInMainList = vi.fn()
+    const user = userEvent.setup()
+
+    render(
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={makeDetail()}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+          addressActions={{
+            isPriority: (addr) => addr === 'bob@example.com',
+            getSenderCategory: (addr) => {
+              if (addr === 'alice@example.com') return { effective: 'notifications', override: 'notifications', showInMainList: false }
+              if (addr === 'bob@example.com') return { effective: 'newsletters', override: null, showInMainList: false }
+              return { effective: 'personal', override: null, showInMainList: false }
+            },
+            onSetSenderCategory,
+            onSetShowInMainList,
+          }}
+        />
+      </TooltipProvider>,
+    )
+
+    // Non-personal, non-priority sender shows enabled main-list switch and category dropdown with reset.
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
+    let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+    const mainListSwitch = within(card).getByRole('switch', { name: '在主列表中显示' })
+    expect(mainListSwitch).not.toBeChecked()
+    expect(mainListSwitch).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(mainListSwitch)
+    expect(onSetShowInMainList).toHaveBeenCalledWith(ALICE, true)
+
+    await user.click(within(card).getByRole('button', { name: '更改发件人分类' }))
+    await user.click(await screen.findByText('恢复自动判断'))
+    expect(onSetSenderCategory).toHaveBeenCalledWith(ALICE, null)
+
+    // Priority sender in non-personal category has main-list switch checked & disabled with hint.
+    await user.click(screen.getByRole('button', { name: 'Bob <bob@example.com>' }))
+    card = await screen.findByRole('dialog', { name: 'bob@example.com 联系人卡片' })
+    const priorityMainList = within(card).getByRole('switch', { name: '在主列表中显示' })
+    expect(priorityMainList).toBeChecked()
+    expect(priorityMainList).toHaveAttribute('aria-disabled', 'true')
+    expect(within(card).getByText('优先发件人始终在主列表中显示')).toBeInTheDocument()
+
+    // Personal sender hides the show-in-main-list switch.
+    await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
+    card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
+    expect(within(card).queryByRole('switch', { name: '在主列表中显示' })).not.toBeInTheDocument()
+  })
 })

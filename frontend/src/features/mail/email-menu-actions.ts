@@ -19,7 +19,7 @@ import {
   UserSearch01Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
-import type { EmailSummary } from '@/generated/accounts'
+import type { EmailSummary, MailCategory } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 
 export type RespondKind = 'reply' | 'replyAll' | 'forward'
@@ -72,6 +72,14 @@ export type EmailMenuCallbacks = {
   isBlocked?: (email: EmailSummary) => boolean
   /** Whether the sender is one of the user's own addresses. */
   isOwnSender?: (email: EmailSummary) => boolean
+  /** Resolves the sender's current effective category and manual override. */
+  getSenderCategory?: (email: EmailSummary) => { effective: MailCategory; override: MailCategory | null }
+  /** Sets or clears a manual category override for the message's sender. */
+  onSetSenderCategory?: (email: EmailSummary, category: MailCategory | null) => void
+  /** Category group row actions (when right-clicking a folded Notifications/Newsletters row). */
+  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
+  onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
+  onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
   viewingContact?: string | null
 }

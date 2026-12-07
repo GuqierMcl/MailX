@@ -3077,7 +3077,7 @@ async fn search_filters_by_priority_and_hides_blocked_senders() {
             "vip@example.test",
             crate::SenderRuleState {
                 is_priority: true,
-                is_blocked: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3085,8 +3085,8 @@ async fn search_filters_by_priority_and_hides_blocked_senders() {
         .set_sender_rule(
             "blocked@example.test",
             crate::SenderRuleState {
-                is_priority: false,
                 is_blocked: true,
+                ..Default::default()
             },
         )
         .unwrap();

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     AppError,
-    mail::{ContactAggregation, SenderRule, SenderRuleState},
+    mail::{ContactAggregation, MailCategory, SenderRule, SenderRuleState},
 };
 
 /// The contact view leaves junk and trash out, so the counts do too.
@@ -206,42 +206,67 @@ impl Storage {
         Ok(items)
     }
 
-    /// Sets or clears priority/block flags for an already normalized sender
-    /// address, returning the state before the write. Deleting both flags removes
-    /// the row.
+    /// Sets or clears priority/block/category/main-list flags for an already normalized
+    /// sender address, returning the state before the write. Clearing every rule
+    /// removes the row.
     pub(crate) fn set_sender_rule(
         &mut self,
         address: &str,
-        state: SenderRuleState,
+        mut state: SenderRuleState,
     ) -> Result<SenderRuleState, AppError> {
+        if state.is_blocked {
+            state.show_in_main_list = false;
+        }
+        if state.category_override == Some(MailCategory::Personal) {
+            state.show_in_main_list = false;
+        }
         let tx = self.db.transaction()?;
         let previous = tx
             .query_row(
-                "SELECT is_priority, is_blocked FROM sender_rules WHERE address = ?1",
+                "SELECT is_priority, is_blocked, category_override, show_in_main_list
+                 FROM sender_rules WHERE address = ?1",
                 [address],
                 |row| {
+                    let raw_cat: Option<String> = row.get(2)?;
+                    let category_override = match raw_cat {
+                        Some(ref value) => match MailCategory::from_db_str(value) {
+                            Some(cat) => Some(cat),
+                            None => return Err(rusqlite::Error::InvalidQuery),
+                        },
+                        None => None,
+                    };
                     Ok(SenderRuleState {
                         is_priority: row.get(0)?,
                         is_blocked: row.get(1)?,
+                        category_override,
+                        show_in_main_list: row.get(3)?,
                     })
                 },
             )
             .optional()?
             .unwrap_or_default();
-        if !state.is_priority && !state.is_blocked {
+        if !state.is_priority
+            && !state.is_blocked
+            && state.category_override.is_none()
+            && !state.show_in_main_list
+        {
             tx.execute("DELETE FROM sender_rules WHERE address = ?1", [address])?;
         } else {
             tx.execute(
-                "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO sender_rules(address, is_priority, is_blocked, category_override, show_in_main_list, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(address) DO UPDATE SET
                     is_priority = excluded.is_priority,
                     is_blocked = excluded.is_blocked,
+                    category_override = excluded.category_override,
+                    show_in_main_list = excluded.show_in_main_list,
                     updated_at = excluded.updated_at",
                 params![
                     address,
                     i64::from(state.is_priority),
                     i64::from(state.is_blocked),
+                    state.category_override.map(MailCategory::as_db_str),
+                    i64::from(state.show_in_main_list),
                     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
                 ],
             )?;
@@ -254,29 +279,48 @@ impl Storage {
     /// message count outside junk and trash, newest updated first.
     pub(crate) fn list_sender_rules(&self) -> Result<Vec<SenderRule>, AppError> {
         let sql = format!(
-            "SELECT r.address, r.is_priority, r.is_blocked, r.updated_at,
+            "SELECT r.address, r.is_priority, r.is_blocked, r.category_override, r.show_in_main_list, r.updated_at,
                 (SELECT COUNT(*) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
                 (SELECT m.from_name {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK})
+                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
+                (SELECT m.detected_category {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
+                    ORDER BY m.received_at DESC, m.id DESC LIMIT 1)
              FROM sender_rules r
              ORDER BY r.updated_at DESC, r.address ASC"
         );
         let mut statement = self.db.prepare(&sql)?;
         let items = statement
             .query_map([], |row| {
-                let count: i64 = row.get(4)?;
-                let name: Option<String> = row.get(5)?;
+                let address: String = row.get(0)?;
+                let raw_override: Option<String> = row.get(3)?;
+                let category_override = match raw_override {
+                    Some(ref value) => match MailCategory::from_db_str(value) {
+                        Some(cat) => Some(cat),
+                        None => return Err(rusqlite::Error::InvalidQuery),
+                    },
+                    None => None,
+                };
+                let count: i64 = row.get(6)?;
+                let name: Option<String> = row.get(7)?;
+                let detected_category = row
+                    .get::<_, Option<String>>(9)?
+                    .as_deref()
+                    .and_then(MailCategory::from_db_str)
+                    .unwrap_or_else(|| crate::mail::category::classify_sender_hint(&address));
                 Ok(SenderRule {
-                    address: row.get(0)?,
+                    address,
                     name: name
                         .map(|name| name.trim().to_owned())
                         .filter(|name| !name.is_empty()),
                     is_priority: row.get(1)?,
                     is_blocked: row.get(2)?,
+                    category_override,
+                    detected_category,
+                    show_in_main_list: row.get(4)?,
                     message_count: u32::try_from(count).unwrap_or(u32::MAX),
-                    latest_received_at: row.get(6)?,
-                    updated_at: row.get(3)?,
+                    latest_received_at: row.get(8)?,
+                    updated_at: row.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -303,16 +347,27 @@ impl Storage {
         normalized.sort();
         normalized.dedup();
         let mut statement = self.db.prepare(
-            "SELECT address, is_priority, is_blocked FROM sender_rules
+            "SELECT address, is_priority, is_blocked, category_override, show_in_main_list
+             FROM sender_rules
              WHERE address IN (SELECT value FROM json_each(?1))",
         )?;
         let rows = statement
             .query_map([keys(&normalized)?], |row| {
+                let raw_cat: Option<String> = row.get(3)?;
+                let category_override = match raw_cat {
+                    Some(ref value) => match MailCategory::from_db_str(value) {
+                        Some(cat) => Some(cat),
+                        None => return Err(rusqlite::Error::InvalidQuery),
+                    },
+                    None => None,
+                };
                 Ok((
                     row.get::<_, String>(0)?,
                     SenderRuleState {
                         is_priority: row.get(1)?,
                         is_blocked: row.get(2)?,
+                        category_override,
+                        show_in_main_list: row.get(4)?,
                     },
                 ))
             })?

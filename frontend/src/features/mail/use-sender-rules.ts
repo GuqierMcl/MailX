@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { toast } from '@/components/ui/toast'
-import type { SenderRule, SenderRuleState } from '@/generated/accounts'
+import type { MailCategory, SenderRule, SenderRuleState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys, verificationCodeKeys } from '@/lib/query-client'
 
@@ -62,6 +62,14 @@ export function useSenderRules(client: MailxClient) {
     () => rules.filter((rule) => rule.isBlocked),
     [rules],
   )
+  const categorizedRules = useMemo<SenderRule[]>(
+    () => rules.filter((rule) => !rule.isBlocked && (rule.categoryOverride != null || Boolean(rule.showInMainList))),
+    [rules],
+  )
+  const ruleByAddress = useMemo(
+    () => new Map(rules.map((rule) => [normalizeSenderAddress(rule.address), rule])),
+    [rules],
+  )
   const prioritySet = useMemo(
     () => new Set(priorityRules.map((rule) => normalizeSenderAddress(rule.address))),
     [priorityRules],
@@ -78,9 +86,23 @@ export function useSenderRules(client: MailxClient) {
   const setRuleMutation = useMutation<
     SenderRuleState,
     unknown,
-    { address: string; isPriority: boolean; isBlocked: boolean }
+    {
+      address: string
+      isPriority: boolean
+      isBlocked: boolean
+      categoryOverride?: MailCategory | null
+      showInMainList?: boolean
+    }
   >({
-    mutationFn: ({ address, isPriority, isBlocked }) => client.setSenderRule(address, isPriority, isBlocked),
+    mutationFn: ({ address, isPriority, isBlocked, categoryOverride, showInMainList }) => {
+      if (categoryOverride == null && !showInMainList) {
+        return client.setSenderRule(address, isPriority, isBlocked)
+      }
+      return client.setSenderRule(address, isPriority, isBlocked, {
+        categoryOverride: categoryOverride ?? null,
+        showInMainList: Boolean(showInMainList),
+      })
+    },
     onSuccess: () => {
       invalidateAll()
     },
@@ -88,6 +110,10 @@ export function useSenderRules(client: MailxClient) {
 
   const { mutateAsync, isPending } = setRuleMutation
 
+  const ruleOf = useCallback(
+    (address: string | null | undefined) => (address ? ruleByAddress.get(normalizeSenderAddress(address)) : undefined),
+    [ruleByAddress],
+  )
   const isPriority = useCallback(
     (address: string | null | undefined) => Boolean(address && prioritySet.has(normalizeSenderAddress(address))),
     [prioritySet],
@@ -100,30 +126,102 @@ export function useSenderRules(client: MailxClient) {
     (address: string | null | undefined) => Boolean(address && ownAddressSet.has(normalizeSenderAddress(address))),
     [ownAddressSet],
   )
+  const categoryOverrideOf = useCallback(
+    (address: string | null | undefined): MailCategory | null => ruleOf(address)?.categoryOverride ?? null,
+    [ruleOf],
+  )
+  const effectiveCategoryOf = useCallback(
+    (address: string | null | undefined, fallback: MailCategory = 'personal'): MailCategory => {
+      const rule = ruleOf(address)
+      return rule?.categoryOverride ?? rule?.detectedCategory ?? fallback
+    },
+    [ruleOf],
+  )
+  const isShownInMainList = useCallback(
+    (address: string | null | undefined) => Boolean(ruleOf(address)?.showInMainList),
+    [ruleOf],
+  )
 
   const setPriority = useCallback(async (address: string, priority: boolean) => {
+    const existing = ruleOf(address)
     try {
       await mutateAsync({
         address,
         isPriority: priority,
         isBlocked: priority ? false : isBlocked(address),
+        categoryOverride: existing?.categoryOverride ?? null,
+        showInMainList: Boolean(existing?.showInMainList),
       })
       return true
     } catch (error) {
       toast.error(t('mail:senderRuleSaveFailed'), { description: errorText(error) })
       return false
     }
-  }, [isBlocked, mutateAsync])
+  }, [isBlocked, mutateAsync, ruleOf])
+
+  const setCategoryOverride = useCallback(async (address: string, category: MailCategory | null) => {
+    const existing = ruleOf(address)
+    try {
+      await mutateAsync({
+        address,
+        isPriority: Boolean(existing?.isPriority),
+        isBlocked: Boolean(existing?.isBlocked),
+        categoryOverride: category,
+        showInMainList: category === null || category === 'personal' ? false : Boolean(existing?.showInMainList),
+      })
+      return true
+    } catch (error) {
+      toast.error(t('mail:senderRuleSaveFailed'), { description: errorText(error) })
+      return false
+    }
+  }, [mutateAsync, ruleOf])
+
+  const setShowInMainList = useCallback(async (address: string, showInMainList: boolean) => {
+    const existing = ruleOf(address)
+    try {
+      await mutateAsync({
+        address,
+        isPriority: Boolean(existing?.isPriority),
+        isBlocked: Boolean(existing?.isBlocked),
+        categoryOverride: existing?.categoryOverride ?? null,
+        showInMainList,
+      })
+      return true
+    } catch (error) {
+      toast.error(t('mail:senderRuleSaveFailed'), { description: errorText(error) })
+      return false
+    }
+  }, [mutateAsync, ruleOf])
+
+  const resetCategoryRule = useCallback(async (address: string) => {
+    const existing = ruleOf(address)
+    try {
+      await mutateAsync({
+        address,
+        isPriority: Boolean(existing?.isPriority),
+        isBlocked: Boolean(existing?.isBlocked),
+        categoryOverride: null,
+        showInMainList: false,
+      })
+      return true
+    } catch (error) {
+      toast.error(t('mail:senderRuleSaveFailed'), { description: errorText(error) })
+      return false
+    }
+  }, [mutateAsync, ruleOf])
 
   const blockSender = useCallback(async (
     address: string,
     options?: { label?: string; onBlocked?: (normalized: string) => void; silentToast?: boolean },
   ) => {
+    const existing = ruleOf(address)
     try {
       const previous = await mutateAsync({
         address,
         isPriority: false,
         isBlocked: true,
+        categoryOverride: existing?.categoryOverride ?? null,
+        showInMainList: false,
       })
       const normalized = normalizeSenderAddress(address)
       options?.onBlocked?.(normalized)
@@ -136,6 +234,8 @@ export function useSenderRules(client: MailxClient) {
                 address,
                 isPriority: previous.isPriority,
                 isBlocked: previous.isBlocked,
+                categoryOverride: previous.categoryOverride ?? null,
+                showInMainList: Boolean(previous.showInMainList),
               }).catch((error) => {
                 toast.error(t('mail:undoBlockFailed'), { description: errorText(error) })
               })
@@ -148,14 +248,17 @@ export function useSenderRules(client: MailxClient) {
       toast.error(t('mail:blockSenderFailed'), { description: errorText(error) })
       return false
     }
-  }, [mutateAsync])
+  }, [mutateAsync, ruleOf])
 
   const unblockSender = useCallback(async (address: string, options?: { silentToast?: boolean }) => {
+    const existing = ruleOf(address)
     try {
       await mutateAsync({
         address,
         isPriority: false,
         isBlocked: false,
+        categoryOverride: existing?.categoryOverride ?? null,
+        showInMainList: Boolean(existing?.showInMainList),
       })
       if (!options?.silentToast) {
         toast.success(t('mail:unblockedSenderToast', { sender: address }))
@@ -165,7 +268,7 @@ export function useSenderRules(client: MailxClient) {
       toast.error(t('mail:unblockSenderFailed'), { description: errorText(error) })
       return false
     }
-  }, [mutateAsync])
+  }, [mutateAsync, ruleOf])
 
   const refetch = query.refetch
 
@@ -173,31 +276,44 @@ export function useSenderRules(client: MailxClient) {
     rules,
     priorityRules,
     blockedRules,
+    categorizedRules,
     prioritySet,
     blockedSet,
     ownAddresses,
     ownAddressSet,
     priorityCount: priorityRules.length,
     blockedCount: blockedRules.length,
+    categorizedCount: categorizedRules.length,
     isLoading: query.isLoading,
     isError: query.isError,
     error: query.error,
     refetch,
     isPending,
+    ruleOf,
     isPriority,
     isBlocked,
     isOwnAddress,
+    categoryOverrideOf,
+    effectiveCategoryOf,
+    isShownInMainList,
     setPriority,
+    setCategoryOverride,
+    setShowInMainList,
+    resetCategoryRule,
     blockSender,
     unblockSender,
     setRuleMutation,
   }), [
     blockedRules,
     blockedSet,
+    categorizedRules,
+    categoryOverrideOf,
+    effectiveCategoryOf,
     isBlocked,
     isOwnAddress,
     isPending,
     isPriority,
+    isShownInMainList,
     ownAddresses,
     ownAddressSet,
     priorityRules,
@@ -206,9 +322,13 @@ export function useSenderRules(client: MailxClient) {
     query.isError,
     query.isLoading,
     refetch,
+    resetCategoryRule,
+    ruleOf,
     rules,
+    setCategoryOverride,
     setPriority,
     setRuleMutation,
+    setShowInMainList,
     blockSender,
     unblockSender,
   ])

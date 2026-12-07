@@ -414,7 +414,7 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean,
+snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -448,7 +448,7 @@ name: string | null,
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
 
-export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, };
+export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, showInMainList?: boolean, };
 
 export type SenderRule = {
 /**
@@ -458,7 +458,7 @@ address: string,
 /**
  * Display name of the newest visible message from this address outside junk and trash.
  */
-name: string | null, isPriority: boolean, isBlocked: boolean,
+name: string | null, isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, detectedCategory?: MailCategory, showInMainList?: boolean,
 /**
  * Visible messages from this address in every account outside junk and trash.
  */
@@ -469,6 +469,22 @@ export type SenderRulesSnapshot = { rules: Array<SenderRule>,
  * Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
  */
 ownAddresses: Array<string>, };
+
+export type MailCategory = "personal" | "notifications" | "newsletters";
+
+export type CategoryGroup = { category: MailCategory, total: number, unread: number,
+/**
+ * Display names (or addresses when unnamed) of up to three most recent distinct senders.
+ */
+senders: Array<string>, };
+
+export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
+
+export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
+/**
+ * When true, archive only folded items (excluding main-list passthrough items).
+ */
+focusedOnly?: boolean, };
 
 export type ContactSuggestion = {
 /**
@@ -517,7 +533,7 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
@@ -699,6 +715,14 @@ starredUnread: number,
  * Unread inbox messages from priority senders.
  */
 priorityUnread?: number,
+/**
+ * Up to six newest unread inbox messages belonging to the Focused Inbox main list.
+ */
+focusedUnread?: Array<EmailSummary>,
+/**
+ * Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
+ */
+categoryUnread?: CategoryUnreadCounts,
 /**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
@@ -922,6 +946,8 @@ export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "bar" | "icon";
 
+export type NotificationScope = "all" | "mainList" | "priorityOnly";
+
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
 
 export type NotificationSettings = { enabled: boolean,
@@ -951,7 +977,11 @@ trayFlash: boolean,
  * Only notify for mail from priority senders (still subject to account and
  * sender mute rules).
  */
-priorityOnly?: boolean, };
+priorityOnly?: boolean,
+/**
+ * Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
+ */
+scope?: NotificationScope, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
@@ -1096,7 +1126,15 @@ autoMarkAsRead: boolean,
 /**
  * Automatically mark unread messages as read when archived locally or moved to Trash.
  */
-markReadOnArchiveOrDelete: boolean, };
+markReadOnArchiveOrDelete: boolean,
+/**
+ * Fold Notifications and Newsletters into summary rows in Inbox views.
+ */
+focusedInbox?: boolean,
+/**
+ * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
+ */
+unreadCountsMainListOnly?: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 
@@ -1238,7 +1276,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -1246,7 +1284,7 @@ export type NewMailMessage = { emailId: string, from: MailAddress, subject: stri
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, isPriority?: boolean, };
+receivedAt: string, isPriority?: boolean, inMainList?: boolean, };
 
 export type NewMail = { accountId: string, accountName: string,
 /**
