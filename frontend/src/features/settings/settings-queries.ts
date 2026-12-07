@@ -9,7 +9,8 @@ import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { DEFAULT_APPEARANCE, applyAppearance, cacheAppearance, clearLegacyTheme, legacyTheme } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
-import { acceptSettingsSnapshot, beginSettingsEdit, committedSettings, finishSettingsEdit, latestSettingsSnapshot } from '@/lib/settings-cache'
+import { acceptSettingsSnapshot, beginSettingsEdit, committedSettings, finishSettingsEdit, latestSettingsSnapshot, settingsSession } from '@/lib/settings-cache'
+import type { SettingsEdit } from '@/lib/settings-cache'
 import { ensureSettingsWatch, retainSettingsWatch } from '@/i18n/settings-watch'
 import { registerPendingLayoutSave } from './pending-layout-saves'
 
@@ -20,7 +21,9 @@ export function useSettings(client: MailxClient) {
     queryKey: settingsKeys.all,
     queryFn: async () => {
       await ensureSettingsWatch(client, queryClient)
-      return acceptSettingsSnapshot(queryClient, await client.getSettings())
+      // A logout while the read is in flight must not write the previous user's settings back.
+      const session = settingsSession(queryClient)
+      return acceptSettingsSnapshot(queryClient, await client.getSettings(), session)
     },
     staleTime: Infinity,
     structuralSharing: (_previous, incoming) => latestSettingsSnapshot(queryClient) ?? incoming,
@@ -39,12 +42,14 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
       const current = committedSettings(queryClient)?.[section]
       return client.updateSettings({ [section]: { ...defaults, ...current, ...change } } as SettingsPatch)
     },
-    onMutate: async (change) => {
+    onMutate: async (change): Promise<SettingsEdit> => {
       await queryClient.cancelQueries({ queryKey: settingsKeys.all })
-      return optimistic ? beginSettingsEdit(queryClient, section, change) : undefined
+      // Captured before the write leaves, so a result that arrives after a logout is dropped.
+      const epoch = settingsSession(queryClient)
+      return optimistic ? beginSettingsEdit(queryClient, section, change) : { epoch }
     },
-    onSuccess: (snapshot, _change, token) => finishSettingsEdit(queryClient, token, snapshot),
-    onError: (_error, _change, token) => finishSettingsEdit(queryClient, token),
+    onSuccess: (snapshot, _change, edit) => finishSettingsEdit(queryClient, edit, snapshot),
+    onError: (_error, _change, edit) => finishSettingsEdit(queryClient, edit),
   })
 }
 
@@ -77,8 +82,9 @@ export function usePickDownloadDirectory(client: MailxClient) {
   return useMutation({
     scope: { id: 'settings-general' },
     mutationFn: () => client.pickDownloadDirectory(),
-    onSuccess: (snapshot) => {
-      if (snapshot) acceptSettingsSnapshot(queryClient, snapshot)
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (snapshot, _input, session) => {
+      if (snapshot) acceptSettingsSnapshot(queryClient, snapshot, session)
     },
   })
 }
@@ -88,8 +94,9 @@ export function useClearDownloadDirectory(client: MailxClient) {
   return useMutation({
     scope: { id: 'settings-general' },
     mutationFn: () => client.clearDownloadDirectory(),
-    onSuccess: (snapshot) => {
-      acceptSettingsSnapshot(queryClient, snapshot)
+    onMutate: () => settingsSession(queryClient),
+    onSuccess: (snapshot, _input, session) => {
+      acceptSettingsSnapshot(queryClient, snapshot, session)
     },
   })
 }

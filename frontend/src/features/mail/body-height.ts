@@ -1,5 +1,3 @@
-import { webBackend } from '@/lib/dev-mock'
-
 /**
  * Global message bus and feedback-loop guard for isolated body iframes.
  *
@@ -50,27 +48,6 @@ export function postBodyHeightProbe(target: Window | null | undefined) {
   } catch {
     // Frame may already be detached.
   }
-}
-
-/**
- * Desktop can fall back to fixed-height scrolling cards if a WebView layout
- * issue is discovered. The Web body server uses fixed sizing and blocks scripts.
- */
-export function isBodyAutosizeEnabled(): boolean {
-  if (webBackend) {
-    return false
-  }
-  if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_MAILX_DISABLE_BODY_AUTOSIZE === '1') {
-    return false
-  }
-  try {
-    if (typeof window !== 'undefined' && window.localStorage?.getItem('mailx.disableBodyAutosize') === '1') {
-      return false
-    }
-  } catch {
-    // Ignore storage access errors in restricted environments.
-  }
-  return true
 }
 
 const handlers = new WeakMap<MessageEventSource, BodyFrameHandlers>()

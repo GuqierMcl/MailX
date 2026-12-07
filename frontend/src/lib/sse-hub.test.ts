@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { subscribeWebSessionExpired } from '@/features/web-auth/auth-api'
 import { HOST_EVENTS } from './mailx-client'
 import { SseHub } from './http-client'
 
@@ -75,7 +76,7 @@ describe('SseHub', () => {
   })
 
   it('backs off while reconnects keep failing', () => {
-    const hub = new SseHub()
+    const hub = new SseHub({ probeSession: () => Promise.resolve({ status: 200 }) })
     const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
 
     for (const [attempt, delay] of [1_000, 2_000, 4_000].entries()) {
@@ -87,6 +88,74 @@ describe('SseHub', () => {
       vi.advanceTimersByTime(1)
       expect(FakeEventSource.instances, `after attempt ${attempt + 1}`).toHaveLength(attempt + 2)
     }
+    stop()
+  })
+
+  it('expires the session when the closed stream probes 401, and stops reconnecting', async () => {
+    const probe = vi.fn(() => Promise.resolve({ status: 401 }))
+    const expired = vi.fn()
+    const stopExpired = subscribeWebSessionExpired(expired)
+    const hub = new SseHub({ probeSession: probe })
+    const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+
+    const first = FakeEventSource.instances[0]
+    first.emit('open')
+    first.readyState = FakeEventSource.CLOSED
+    first.emit('error')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(expired).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(FakeEventSource.instances).toHaveLength(1)
+    expect(probe).toHaveBeenCalledTimes(1)
+
+    stop()
+    stopExpired()
+  })
+
+  it('keeps the backoff when the closed stream probes a live session', async () => {
+    const probe = vi.fn(() => Promise.resolve({ status: 200 }))
+    const hub = new SseHub({ probeSession: probe })
+    const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+
+    const first = FakeEventSource.instances[0]
+    first.emit('open')
+    first.readyState = FakeEventSource.CLOSED
+    first.emit('error')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(FakeEventSource.instances).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(FakeEventSource.instances).toHaveLength(2)
+
+    // The next failed attempt probes again and still waits its full backoff.
+    FakeEventSource.instances[1].readyState = FakeEventSource.CLOSED
+    FakeEventSource.instances[1].emit('error')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probe).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(FakeEventSource.instances).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(FakeEventSource.instances).toHaveLength(3)
+
+    stop()
+  })
+
+  it('does not probe a stream that never opened', async () => {
+    const probe = vi.fn(() => Promise.resolve({ status: 401 }))
+    const hub = new SseHub({ probeSession: probe })
+    const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+
+    FakeEventSource.instances[0].readyState = FakeEventSource.CLOSED
+    FakeEventSource.instances[0].emit('error')
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(probe).not.toHaveBeenCalled()
+    expect(FakeEventSource.instances).toHaveLength(2)
     stop()
   })
 
@@ -108,6 +177,27 @@ describe('SseHub', () => {
     source.emit('ready', messageEvent('not json'))
     expect(resyncs).toHaveLength(2)
     stop()
+  })
+
+  it('resyncs when the stream reopens after every subscriber went away', () => {
+    const hub = new SseHub()
+    const resyncs: unknown[] = []
+    const stopFirst = hub.subscribe(HOST_EVENTS.settingsChanged, () => undefined)
+    FakeEventSource.instances[0].emit('open')
+
+    // Ordinary unmount: the hub closes the stream while nothing is subscribed.
+    stopFirst()
+    expect(FakeEventSource.instances).toHaveLength(1)
+
+    const stopResync = hub.subscribe(HOST_EVENTS.resync, (payload) => resyncs.push(payload))
+    expect(FakeEventSource.instances).toHaveLength(2)
+    FakeEventSource.instances[1].emit('open')
+    expect(resyncs).toHaveLength(1)
+
+    // A later open of the same stream is not another gap.
+    FakeEventSource.instances[1].emit('open')
+    expect(resyncs).toHaveLength(1)
+    stopResync()
   })
 
   it('still forwards state frames and drops a pending reconnect when everyone unsubscribes', () => {

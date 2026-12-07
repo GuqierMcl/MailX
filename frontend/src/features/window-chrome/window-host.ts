@@ -1,6 +1,7 @@
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { ApiResult } from '@/generated/accounts'
+import { supports } from '@/lib/host'
 
 export type WindowPlatform = 'macos' | 'windows' | 'linux'
 export type WindowButton = 'minimize' | 'maximize' | 'close'
@@ -31,12 +32,12 @@ const STATE_EVENT = 'mailx://window-state'
 
 /** Keeps the native window (and its material) in the app theme the user chose; a no-op outside the desktop app. */
 export function syncWindowTheme(theme: 'system' | 'light' | 'dark') {
-  if (!isTauri()) return
+  if (!supports('windowChrome')) return
   invoke('window_set_theme', { theme }).catch(() => undefined)
 }
 
 export function createDesktopWindowHost(): WindowHost | null {
-  if (!isTauri()) return null
+  if (!supports('windowChrome')) return null
   return {
     async getChrome() {
       const result = await invoke<ApiResult<WindowChrome>>('window_get_chrome')
