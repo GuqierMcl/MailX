@@ -29,6 +29,7 @@
 | [整理邮件工具](mail-organize-tools.md) | MCP 标记、归档、同步刷新与打开草稿，查询增强、事件和精确撤销 |
 | [发送与附件工具](mail-send-tools.md) | MCP 直接发信、发送结果与取消、草稿附件增删 |
 | [Web 服务器宿主](web-server.md) | 租户、Web 认证、独立正文源、远程 MCP 与出站策略 |
+| [移动端宿主](mobile.md) | Accepted：Expo React Native + C-ABI 薄桥复用 core、隔离 WebView 正文、系统凭据库、Android OpenSSL 根证书注入与移动生命周期；待实施 |
 | [桌面与 Web](desktop-web.md) | 两种宿主、前端数据流、进程生命周期和部署 |
 | [界面设计语言](ui-design.md) | 画布与浮动岛屿、无分割线、自有外壳组件、标题栏插槽与命令面板 |
 | [「此刻」页面](now-page.md) | 第一期 Implemented（无 AI，仅自动测试与浏览器预览）；AI 部分 Proposed：占满主岛的问候与概览页，本地统计为底、AI 概述与对话为可选增强，动效与分期 |
