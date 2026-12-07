@@ -480,24 +480,91 @@ where
     }
 }
 
+struct PlatformTlsRoots {
+    /// Validated, deduplicated DER-encoded root CA certificates supplied by a
+    /// mobile host (e.g. Android `X509TrustManager` user/enterprise CAs).
+    extra_roots: Vec<Vec<u8>>,
+    verified_connector: Option<Result<native_tls::TlsConnector, &'static str>>,
+}
+
+fn platform_tls_roots() -> &'static Mutex<PlatformTlsRoots> {
+    static ROOTS: OnceLock<Mutex<PlatformTlsRoots>> = OnceLock::new();
+    ROOTS.get_or_init(|| {
+        Mutex::new(PlatformTlsRoots {
+            extra_roots: Vec::new(),
+            verified_connector: None,
+        })
+    })
+}
+
+fn build_native_tls_connector(
+    pinned: bool,
+    extra_roots: &[Vec<u8>],
+) -> Result<native_tls::TlsConnector, &'static str> {
+    let mut builder = native_tls::TlsConnector::builder();
+    builder
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .danger_accept_invalid_certs(pinned)
+        .danger_accept_invalid_hostnames(pinned);
+    if !pinned {
+        for der in extra_roots {
+            if let Ok(certificate) = native_tls::Certificate::from_der(der) {
+                builder.add_root_certificate(certificate);
+            }
+        }
+    }
+    builder.build().map_err(|_| "platform TLS unavailable")
+}
+
+/// Installs DER-encoded root CA certificates into the platform TLS fallback
+/// connector (used on Android to mirror `X509TrustManager` trust anchors into
+/// vendored OpenSSL). Malformed DER blobs are ignored; duplicates are collapsed.
+/// Returns the number of valid certificates retained.
+pub fn install_platform_tls_root_certs(der_certificates: Vec<Vec<u8>>) -> usize {
+    let mut accepted = Vec::new();
+    for der in der_certificates {
+        if !der.is_empty()
+            && native_tls::Certificate::from_der(&der).is_ok()
+            && !accepted.contains(&der)
+        {
+            accepted.push(der);
+        }
+    }
+    let count = accepted.len();
+    let mut state = platform_tls_roots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.extra_roots = accepted;
+    state.verified_connector = None;
+    count
+}
+
 /// The platform connector. `pinned` skips the library's own verification;
 /// the caller must then compare the peer certificate with the pin itself.
 fn platform_tls_connector(pinned: bool) -> Result<tokio_native_tls::TlsConnector, NetError> {
-    type Slot = OnceLock<Result<native_tls::TlsConnector, &'static str>>;
-    static VERIFIED: Slot = OnceLock::new();
-    static PINNED: Slot = OnceLock::new();
-    let slot = if pinned { &PINNED } else { &VERIFIED };
-    slot.get_or_init(|| {
-        native_tls::TlsConnector::builder()
-            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
-            .danger_accept_invalid_certs(pinned)
-            .danger_accept_invalid_hostnames(pinned)
-            .build()
-            .map_err(|_| "platform TLS unavailable")
-    })
-    .clone()
-    .map(tokio_native_tls::TlsConnector::from)
-    .map_err(|reason| NetError::Tls(reason.into()))
+    if pinned {
+        type Slot = OnceLock<Result<native_tls::TlsConnector, &'static str>>;
+        static PINNED: Slot = OnceLock::new();
+        return PINNED
+            .get_or_init(|| build_native_tls_connector(true, &[]))
+            .clone()
+            .map(tokio_native_tls::TlsConnector::from)
+            .map_err(|reason| NetError::Tls(reason.into()));
+    }
+    let mut state = platform_tls_roots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.verified_connector.is_none() {
+        let built = build_native_tls_connector(false, &state.extra_roots);
+        state.verified_connector = Some(built);
+    }
+    state
+        .verified_connector
+        .as_ref()
+        .expect("connector initialized above")
+        .clone()
+        .map(tokio_native_tls::TlsConnector::from)
+        .map_err(|reason| NetError::Tls(reason.into()))
 }
 
 /// The platform library cannot report which certificate it refused, so an
@@ -1124,5 +1191,151 @@ mod certificate_tests {
         })
         .await;
         assert_eq!(result, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn platform_tls_root_cert_injection_anchors_trust_and_preserves_name_and_pin_checks() {
+        use chrono::{Datelike, Duration as ChronoDuration, Utc};
+
+        let not_before_date = (Utc::now() - ChronoDuration::days(7)).date_naive();
+        let leaf_not_after_date = (Utc::now() + ChronoDuration::days(30)).date_naive();
+        let ca_not_after_date = (Utc::now() + ChronoDuration::days(365)).date_naive();
+        let not_before = rcgen::date_time_ymd(
+            not_before_date.year(),
+            not_before_date.month() as u8,
+            not_before_date.day() as u8,
+        );
+        let leaf_not_after = rcgen::date_time_ymd(
+            leaf_not_after_date.year(),
+            leaf_not_after_date.month() as u8,
+            leaf_not_after_date.day() as u8,
+        );
+        let ca_not_after = rcgen::date_time_ymd(
+            ca_not_after_date.year(),
+            ca_not_after_date.month() as u8,
+            ca_not_after_date.day() as u8,
+        );
+
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.distinguished_name = {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, "MailX Test Root CA");
+            dn
+        };
+        ca_params.serial_number = Some(1u64.into());
+        ca_params.not_before = not_before;
+        ca_params.not_after = ca_not_after;
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let ca_der = ca_cert.der().to_vec();
+        let ca_issuer = rcgen::Issuer::new(ca_params, ca_key);
+
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["legacy.example.test".to_owned()]).unwrap();
+        leaf_params.distinguished_name = {
+            let mut dn = rcgen::DistinguishedName::new();
+            dn.push(rcgen::DnType::CommonName, "legacy.example.test");
+            dn
+        };
+        leaf_params.serial_number = Some(2u64.into());
+        leaf_params.not_before = not_before;
+        leaf_params.not_after = leaf_not_after;
+        leaf_params.is_ca = rcgen::IsCa::NoCa;
+        leaf_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
+        leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
+        let leaf_der = leaf_cert.der().clone();
+
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(crypto_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![leaf_der.clone()],
+                    rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
+                )
+                .unwrap(),
+        );
+
+        let try_platform = |dialled: &'static str, pin: Option<CertificatePin>| {
+            let server_cfg = server_cfg.clone();
+            async move {
+                let (client, server) = tokio::io::duplex(16 * 1024);
+                let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+                let task = tokio::spawn(async move {
+                    if let Ok(mut stream) = acceptor.accept(server).await {
+                        let mut byte = [0];
+                        if stream.read_exact(&mut byte).await.is_ok() {
+                            let _ = stream.write_all(&byte).await;
+                        }
+                    }
+                });
+                let outcome = async {
+                    let mut stream = platform_handshake(Box::new(client), dialled, pin).await?;
+                    stream.write_all(b"p").await.unwrap();
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).await.unwrap();
+                    Ok::<(), NetError>(())
+                }
+                .await;
+                task.abort();
+                outcome
+            }
+        };
+
+        // Ensure clean starting state: without the CA installed, platform TLS refuses it.
+        assert_eq!(install_platform_tls_root_certs(Vec::new()), 0);
+        assert!(
+            matches!(
+                try_platform("legacy.example.test", None).await,
+                Err(NetError::Tls(_))
+            ),
+            "untrusted CA should fail platform handshake"
+        );
+
+        // Malformed and duplicate DER inputs are filtered out; valid CA anchors trust.
+        let installed = install_platform_tls_root_certs(vec![
+            Vec::new(),
+            b"not-valid-der".to_vec(),
+            ca_der.clone(),
+            ca_der.clone(),
+        ]);
+        assert_eq!(installed, 1);
+        assert_eq!(try_platform("legacy.example.test", None).await, Ok(()));
+
+        // Hostname verification remains strictly enforced even when the CA is trusted.
+        assert!(matches!(
+            try_platform("wrong.example.test", None).await,
+            Err(NetError::Tls(_))
+        ));
+
+        // Explicit certificate pin checking remains exact and unaffected by injected CAs.
+        let wrong_pin = CertificatePin::of(b"different-pin");
+        assert!(matches!(
+            try_platform("legacy.example.test", Some(wrong_pin)).await,
+            Err(NetError::Certificate(_))
+        ));
+        let exact_pin = CertificatePin::of(leaf_der.as_ref());
+        assert_eq!(
+            try_platform("legacy.example.test", Some(exact_pin)).await,
+            Ok(())
+        );
+
+        // Clearing injected roots restores rejection.
+        assert_eq!(install_platform_tls_root_certs(Vec::new()), 0);
+        assert!(matches!(
+            try_platform("legacy.example.test", None).await,
+            Err(NetError::Tls(_))
+        ));
     }
 }

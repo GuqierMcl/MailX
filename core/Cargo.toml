@@ -63,6 +63,11 @@ whatlang = "0.18.0"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Static OpenSSL build for the legacy-server TLS fallback on Android; iOS,
+# macOS and Windows use their built-in OS TLS stacks without OpenSSL.
+native-tls = { version = "0.2", features = ["vendored"] }
+
 [features]
 # Synthetic cache construction is excluded from normal desktop/core builds.
 test-support = []

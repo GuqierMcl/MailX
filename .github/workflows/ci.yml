@@ -291,6 +291,11 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run types:check
       - run: bun run rust:clippy
+      - name: Check mobile-ffi iOS targets
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cargo check -p mailx-mobile-ffi --locked --target aarch64-apple-ios --target aarch64-apple-ios-sim
       # nextest runs every test in its own process across all test binaries and
       # prints the slowest ones; the workspace has no doctests to run separately.
       - run: bun run rust:test:ci
