@@ -462,3 +462,29 @@ describe('http client link handling', () => {
     }
   })
 })
+
+describe('http client attachment downloads', () => {
+  it('reports that a download started instead of claiming the file was saved', async () => {
+    const createObjectURL = vi.fn(() => 'blob:attachment')
+    URL.createObjectURL = createObjectURL as unknown as typeof URL.createObjectURL
+    URL.revokeObjectURL = vi.fn() as typeof URL.revokeObjectURL
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response(new Blob(['bytes']), {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="notes.txt"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.saveAttachment('e1', 'e1:2')).resolves.toEqual({ status: 'downloaded' })
+      await expect(client.saveAttachmentArchive('e1', ['e1:2'])).resolves.toEqual({ status: 'downloaded' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(click).toHaveBeenCalledTimes(2)
+    } finally {
+      click.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})

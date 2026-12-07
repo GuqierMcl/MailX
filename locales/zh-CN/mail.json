@@ -17,6 +17,7 @@
   "saving": "正在保存",
   "saved": "已保存",
   "savedAfterFallback": "默认下载位置不可用，已保存到所选位置",
+  "downloadStarted": "已开始下载",
   "showInFolder": "在文件夹中显示",
   "remoteImagesNotice": "远程图片提示",
   "containsRemoteImages": "此邮件包含远程图片。",

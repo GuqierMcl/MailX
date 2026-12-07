@@ -755,11 +755,7 @@ export function createHttpClient(): MailxClient {
       triggerBrowserDownload(blob, filename === 'download.bin' ? 'attachments.zip' : filename)
       // The browser starts a download from wherever its own setting points; this
       // client neither chooses the directory nor learns where the file landed.
-      return {
-        status: 'saved',
-        usedDefaultDirectory: false,
-        fallbackFromMissingDirectory: false,
-      }
+      return { status: 'downloaded' }
     },
     async saveAttachment(emailId, attachmentId): Promise<AttachmentSaveOutcome> {
       const { blob, filename } = await requestBinary(
@@ -767,11 +763,7 @@ export function createHttpClient(): MailxClient {
       )
       triggerBrowserDownload(blob, filename)
       // As above: the outcome only means the browser accepted the download.
-      return {
-        status: 'saved',
-        usedDefaultDirectory: false,
-        fallbackFromMissingDirectory: false,
-      }
+      return { status: 'downloaded' }
     },
     revealSavedAttachment: async () => undefined,
     clearImageCache: () => rpc<void>('image_cache_clear'),
