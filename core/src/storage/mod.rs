@@ -194,8 +194,11 @@ impl Storage {
         let backend = MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         // POP3's ability to send depends on the account, not the protocol: the
-        // optional SMTP row is the only evidence. Server deletion stays off
-        // until the POP3 worker and its UIDL ledger are wired (Phase 4 T9).
+        // optional SMTP row is the only evidence. `supports_server_delete`
+        // stays off even though a POP3 account may delete from its maildrop:
+        // that deletion is the serial worker's own two-phase `DELE` over the
+        // UIDL ledger, never an IMAP/EWS write-back plan, so telling the
+        // write-back loop it could delete would be wrong.
         let capabilities = match backend {
             MailBackend::Pop3 => {
                 let has_smtp: bool = conn.query_row(

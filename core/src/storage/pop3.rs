@@ -364,6 +364,16 @@ impl Pop3LedgerState {
     }
 }
 
+/// One server message the round may delete from the maildrop now: the ledger
+/// row, and the identity the server listed it under. The message number is
+/// deliberately absent: it belongs to one session and is resolved there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pop3DueDeletion {
+    pub ledger_id: String,
+    pub uidl: String,
+    pub uidl_kind: String,
+}
+
 /// The outcome of one reconciliation: how many issued deletions the server
 /// confirmed, how many it rolled back, and how many messages left the server
 /// without MailX deleting them.
@@ -613,6 +623,11 @@ impl Storage {
     /// detached, so it is neither fetched back nor treated as still on the
     /// server.
     ///
+    /// A row the user deleted locally is not "gone" when it disappears — its
+    /// copy lives in a local folder and the server's copy may simply have been
+    /// deleted there too. A `delete_issued` row still takes part in the
+    /// confirmation, because MailX issued that deletion itself.
+    ///
     /// Only rows of the same identity kind take part: a `UIDL` listing says
     /// nothing about rows keyed by a fingerprint, and vice versa.
     pub(crate) fn pop3_reconcile_absences(
@@ -630,7 +645,8 @@ impl Storage {
                  WHERE account_id = ?1 AND mailbox_source_id = ?2 AND uidl_kind = ?3
                    AND state IN ('seen', 'fetched', 'body_skipped',
                                  'delete_pending', 'delete_issued')
-                   AND deleted_locally_at IS NULL",
+                   AND (deleted_locally_at IS NULL
+                        OR state IN ('delete_pending', 'delete_issued'))",
             )?
             .query_map(params![account_id, source_id, uidl_kind], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -685,6 +701,174 @@ impl Storage {
         }
         tx.commit()?;
         Ok(reconciliation)
+    }
+
+    /// Selects the server messages the account may delete now and records
+    /// them as `delete_pending`, so a crash before `DELE` cannot lose the
+    /// intent. A POP3 account has no folder cursor: the ledger row, the
+    /// account policy and the stored body are the whole address.
+    ///
+    /// A message whose body never landed locally (`body_skipped`, or a body
+    /// that failed to render) is never selected — "never delete what is not
+    /// fully stored here". `deleteAfterDays` is counted from the first
+    /// complete fetch (`fetched_at`) using the *current* days setting, so
+    /// changing the setting takes effect without a second clock. That anchor
+    /// is still provisional: the product has not confirmed whether it should
+    /// be the fetch date or the message's `Date` header (Phase 4 plan §5 Q3).
+    pub(crate) fn claim_due_pop3_deletions(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        now: &str,
+    ) -> Result<Vec<Pop3DueDeletion>, AppError> {
+        let Some(policy) = Self::pop3_policy_in(&self.db, account_id)? else {
+            return Ok(Vec::new());
+        };
+        // `keepForever` never deletes on the server, whatever else the row
+        // says. New saves refuse the contradiction, but a row written by an
+        // older build (or by hand) must still keep every server copy.
+        if !policy.leave_on_server.deletes_on_server() {
+            return Ok(Vec::new());
+        }
+        let now = parse_timestamp(now)?;
+        let tx = self.db.transaction()?;
+        type CandidateRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            bool,
+        );
+        let rows: Vec<CandidateRow> = {
+            let mut statement = tx.prepare(
+                "SELECT s.id, s.uidl, s.uidl_kind, s.state, s.fetched_at,
+                        s.deleted_locally_at, COALESCE(m.body_state = 'ready', 0)
+                 FROM pop3_uidl_state s
+                 LEFT JOIN messages m ON m.id = s.message_id
+                 WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
+                   AND s.state IN ('fetched', 'delete_pending')
+                 ORDER BY s.fetched_at, s.uidl",
+            )?;
+            statement
+                .query_map(params![account_id, source_id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        let mut due = Vec::new();
+        for (id, uidl, uidl_kind, state, fetched_at, deleted_locally_at, body_ready) in rows {
+            // Later rounds may find a permanent local delete already removed
+            // the body. Requiring it again would leave a deletion the account
+            // committed to sitting on the server for ever.
+            if state == "fetched" && !body_ready {
+                continue;
+            }
+            let due_by_policy = match policy.leave_on_server {
+                LeaveOnServerPolicy::KeepForever => false,
+                LeaveOnServerPolicy::DeleteAfterFetch => true,
+                LeaveOnServerPolicy::DeleteAfterDays => {
+                    match (policy.leave_on_server_days, fetched_at.as_deref()) {
+                        (Some(days), Some(fetched_at)) if days > 0 => {
+                            let Ok(fetched_at) = parse_timestamp(fetched_at) else {
+                                continue;
+                            };
+                            fetched_at + chrono::Duration::days(i64::from(days)) <= now
+                        }
+                        _ => false,
+                    }
+                }
+            };
+            let due_by_local_delete = policy.delete_on_server_when_deleted_locally
+                && policy.supports_uidl == Some(true)
+                && deleted_locally_at.is_some();
+            if !(due_by_policy || due_by_local_delete) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE pop3_uidl_state SET state = 'delete_pending'
+                 WHERE id = ?1 AND state = 'fetched'",
+                [&id],
+            )?;
+            due.push(Pop3DueDeletion {
+                ledger_id: id,
+                uidl,
+                uidl_kind,
+            });
+        }
+        tx.commit()?;
+        Ok(due)
+    }
+
+    /// Records that `DELE` was accepted for these rows. The server applies it
+    /// only when the session ends with `QUIT`, so this is not a deletion: the
+    /// next listing says whether it happened.
+    pub(crate) fn pop3_mark_delete_issued(
+        &mut self,
+        ids: &[String],
+        now: &str,
+    ) -> Result<(), AppError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        {
+            let mut statement = tx.prepare(
+                "UPDATE pop3_uidl_state SET state = 'delete_issued', delete_issued_at = ?2
+                 WHERE id = ?1 AND state = 'delete_pending'",
+            )?;
+            for id in ids {
+                statement.execute(params![id, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records that the user removed this message's local copy. The row stops
+    /// the server copy from being fetched back into Inbox, and when the
+    /// account asks for the server copy to go too, a UIDL-capable server has
+    /// the deletion advanced to `delete_pending` at once.
+    ///
+    /// `body_ready` keeps the data-safety rule: a message whose body never
+    /// landed here is never queued for deletion on the server. A server
+    /// without UIDL is not advanced (its identity cannot be re-confirmed
+    /// across rounds); the round's claim still reaches it when the fingerprint
+    /// is matched in the same session.
+    pub(crate) fn pop3_mark_deleted_locally_in(
+        tx: &rusqlite::Transaction<'_>,
+        account_id: &str,
+        message_id: &str,
+        body_ready: bool,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let advance = match Self::pop3_policy_in(tx, account_id)? {
+            Some(policy) => {
+                policy.leave_on_server.deletes_on_server()
+                    && policy.delete_on_server_when_deleted_locally
+                    && policy.supports_uidl == Some(true)
+                    && body_ready
+            }
+            None => false,
+        };
+        tx.execute(
+            "UPDATE pop3_uidl_state SET
+                deleted_locally_at = COALESCE(deleted_locally_at, ?3),
+                state = CASE WHEN ?4 AND state = 'fetched' THEN 'delete_pending' ELSE state END
+             WHERE account_id = ?1 AND message_id = ?2
+               AND state IN ('seen', 'fetched', 'body_skipped', 'delete_pending')",
+            params![account_id, message_id, now, advance],
+        )?;
+        Ok(())
     }
 
     /// Gives a drifted message its new server identity. The row keeps its
@@ -884,6 +1068,12 @@ fn decode_tls(value: &str) -> Result<TlsMode, AppError> {
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
 }
 
+fn parse_timestamp(value: &str) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|at| at.with_timezone(&chrono::Utc))
+        .map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -994,8 +1184,11 @@ mod tests {
     #[test]
     fn a_server_without_uidl_can_still_delete_when_the_user_asks() {
         let (_directory, db) = database();
-        // Every deleting combination the user may choose must be writeable on
-        // a server that cannot report UIDLs.
+        // The table records what is stored rather than what a save may choose:
+        // the account API refuses `keepForever` together with the local-delete
+        // linkage, but a row written by an older build (or by hand) must still
+        // be readable, and the worker must still honour `keepForever`. That is
+        // why every combination here stays writeable.
         for (policy, days) in [
             ("keepForever", None),
             ("deleteAfterFetch", None),

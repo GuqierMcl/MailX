@@ -483,6 +483,15 @@ impl MailxCore {
         self.accounts()?.check_account(id)
     }
 
+    /// Whether the account's stored connection is a POP3 one, read through the
+    /// same single resolution every other backend decision uses.
+    fn is_pop3(&self, account_id: &str) -> bool {
+        self.accounts()
+            .ok()
+            .and_then(|service| service.account_backend(account_id).ok())
+            .is_some_and(|backend| backend == crate::accounts::backend::MailBackend::Pop3)
+    }
+
     /// Starts the background workers one account's backend uses.
     ///
     /// A POP3 account gets its serial worker and never reaches `SyncManager`,
@@ -822,7 +831,14 @@ impl MailxCore {
         )?;
         // The worker learns the due time and sleeps until then.
         for account_id in &scheduled.account_ids {
-            self.sync.changes_waiting(account_id);
+            if self.is_pop3(account_id) {
+                // A POP3 account's device deletion runs in its own serial
+                // round, after the undo window; the write-back loop never
+                // serves it.
+                self.pop3.start(account_id);
+            } else {
+                self.sync.changes_waiting(account_id);
+            }
         }
         Ok(EmailDeletion {
             batch_id: scheduled.batch_id,
@@ -2108,6 +2124,45 @@ mod tests {
         .unwrap();
         assert!(seen.waited_for(1));
         assert!(core.pop3.has_worker(&account.id));
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn deleting_a_pop3_message_wakes_its_serial_worker_not_the_write_back() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m1",
+                    "Subject: One\r\nFrom: Alice <alice@example.com>\r\n\
+                     Message-ID: <m1@example.com>\r\n\r\nHello\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1), "the first round never finished");
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let stored = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(stored.len(), 1);
+
+        core.delete_emails(&[stored[0].id.clone()], false).unwrap();
+        // The device deletion runs in the serial round, so the deletion wakes
+        // it rather than the IMAP write-back loop.
+        assert!(seen.waited_for(2), "deleting did not reach the POP3 worker");
         assert!(!core.sync.has_worker(&account.id));
         assert!(!core.outbox.has_worker(&account.id));
     }

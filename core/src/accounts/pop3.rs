@@ -129,6 +129,27 @@ impl AccountService {
             .touch_pop3_ledger(account_id, source_id, uidls, now)
     }
 
+    /// The server messages this round may delete, already recorded as
+    /// `delete_pending`. The round resolves each identity to a session number
+    /// and issues `DELE` only for the ones it can confirm.
+    pub(crate) fn claim_due_pop3_deletions(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        now: &str,
+    ) -> Result<Vec<crate::storage::pop3::Pop3DueDeletion>, AppError> {
+        self.storage
+            .claim_due_pop3_deletions(account_id, source_id, now)
+    }
+
+    pub(crate) fn pop3_mark_delete_issued(
+        &mut self,
+        ids: &[String],
+        now: &str,
+    ) -> Result<(), AppError> {
+        self.storage.pop3_mark_delete_issued(ids, now)
+    }
+
     pub(crate) fn pop3_cleanup_tombstones(
         &mut self,
         account_id: &str,
