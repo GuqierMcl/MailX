@@ -44,6 +44,16 @@ describe("pr-triage", () => {
     ).toEqual(["area:sync", "area:compose", "area:mcp", "ci"]);
 
     expect(inferPrAreaLabels(["docs/guides/zh-CN/writing.md"])).toEqual(["website", "documentation"]);
+    expect(inferPrAreaLabels(["mobile-ffi/src/lib.rs"])).toEqual([
+      "platform:ios",
+      "platform:android",
+    ]);
+    expect(inferPrAreaLabels(["mobile/modules/mailx-core/ios/MailxCoreModule.swift"])).toEqual([
+      "platform:ios",
+    ]);
+    expect(inferPrAreaLabels(["mobile/modules/mailx-core/android/MailxCoreModule.kt"])).toEqual([
+      "platform:android",
+    ]);
   });
 
   test("inferPrSizeLabel ignores lockfiles and generated outputs", () => {

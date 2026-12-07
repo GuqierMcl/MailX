@@ -1,0 +1,968 @@
+//! C-ABI bridge exposing `mailx-core` to mobile host modules (Swift / Kotlin).
+//!
+//! All exported symbols are panic-safe (`catch_unwind`), enforce fail-closed
+//! platform `SecretStore` registration before opening `MailxCore`, clone host
+//! handles before executing blocking or async work, and serve untrusted email
+//! HTML strictly through the isolated binary body protocol.
+
+mod body_protocol;
+mod commands;
+mod secrets;
+
+use std::ffi::{CStr, CString, c_char};
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::slice;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use mailx_core::secrets::SecretStore;
+use mailx_core::{
+    ApiResult, AppError, CoreEvent, ErrorCode, EventSink, Events, MailxCore, SettingsStore,
+};
+use serde::Serialize;
+use serde_json::json;
+use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
+use uuid::Uuid;
+
+pub use body_protocol::MailxBodyResponse;
+pub use secrets::{
+    MailxHostStringFreeCallback, MailxSecretDeleteCallback, MailxSecretGetCallback,
+    MailxSecretSetCallback, SECRET_STATUS_LOCKED, SECRET_STATUS_OK, SECRET_STATUS_UNAVAILABLE,
+};
+
+use body_protocol::MobileBodyProtocol;
+use secrets::{PlatformSecretStore, SecretCallbacks};
+
+pub type MailxEventCallback = extern "C" fn(*const c_char);
+
+struct FfiEventSink;
+
+impl EventSink for FfiEventSink {
+    fn emit(&self, event: &CoreEvent) {
+        if let Ok(value) = serde_json::to_value(event) {
+            emit_envelope(&json!({
+                "kind": "core",
+                "event": value,
+            }));
+        }
+    }
+}
+
+struct MobileHost {
+    data_dir: PathBuf,
+    settings: Arc<SettingsStore>,
+    body_protocol: Arc<MobileBodyProtocol>,
+    // Declared before `runtime` so `MailxCore`'s `Closing::drop` runs while the
+    // Tokio runtime is still alive to abort and await background workers.
+    core: MailxCore,
+    runtime: Runtime,
+}
+
+impl Drop for MobileHost {
+    fn drop(&mut self) {
+        self.body_protocol.release_all();
+    }
+}
+
+/// Cloned handles taken out of the global host mutex before running potentially
+/// blocking or async network operations, preventing mutex contention or deadlock.
+pub(crate) struct HostHandles {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) settings: Arc<SettingsStore>,
+    pub(crate) body_protocol: Arc<MobileBodyProtocol>,
+    pub(crate) core: MailxCore,
+    pub(crate) runtime: Handle,
+}
+
+impl MobileHost {
+    fn handles(&self) -> HostHandles {
+        HostHandles {
+            data_dir: self.data_dir.clone(),
+            settings: self.settings.clone(),
+            body_protocol: self.body_protocol.clone(),
+            core: self.core.clone(),
+            runtime: self.runtime.handle().clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MobileHostStatus {
+    pub(crate) core_version: &'static str,
+    pub(crate) data_dir: String,
+    pub(crate) sqlite_path: String,
+    pub(crate) sqlite_exists: bool,
+    pub(crate) sqlite_size_bytes: u64,
+    pub(crate) account_count: usize,
+    pub(crate) locale: String,
+}
+
+fn event_listener_slot() -> &'static Mutex<Option<MailxEventCallback>> {
+    static LISTENER: OnceLock<Mutex<Option<MailxEventCallback>>> = OnceLock::new();
+    LISTENER.get_or_init(|| Mutex::new(None))
+}
+
+fn host_slot() -> &'static Mutex<Option<MobileHost>> {
+    static HOST: OnceLock<Mutex<Option<MobileHost>>> = OnceLock::new();
+    HOST.get_or_init(|| Mutex::new(None))
+}
+
+fn clone_handles() -> Result<HostHandles, AppError> {
+    let guard = host_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .map(MobileHost::handles)
+        .ok_or_else(|| AppError::new(ErrorCode::CoreNotReady))
+}
+
+fn emit_envelope(envelope: &serde_json::Value) {
+    let callback = {
+        let guard = event_listener_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard
+    };
+    let Some(callback) = callback else {
+        return;
+    };
+    let Ok(serialized) = serde_json::to_string(envelope) else {
+        return;
+    };
+    if let Ok(cstr) = CString::new(serialized) {
+        callback(cstr.as_ptr());
+    }
+}
+
+fn into_raw_c_string(text: String) -> *mut c_char {
+    match CString::new(text) {
+        Ok(cstr) => cstr.into_raw(),
+        Err(_) => CString::new(
+            r#"{"ok":false,"error":{"code":"internal","message":"NUL byte in FFI payload","field":null},"requestId":"ffi-error"}"#,
+        )
+        .expect("static fallback JSON contains no NUL bytes")
+        .into_raw(),
+    }
+}
+
+fn api_result_json<T: Serialize>(result: Result<T, AppError>) -> *mut c_char {
+    let envelope = ApiResult::from_result(result, Uuid::new_v4().to_string());
+    let json = serde_json::to_string(&envelope).unwrap_or_else(|_| {
+        r#"{"ok":false,"error":{"code":"internal","message":"Serialization failed","field":null},"requestId":"ffi-serialize"}"#.to_owned()
+    });
+    into_raw_c_string(json)
+}
+
+unsafe fn read_c_str(ptr: *const c_char, field: &str) -> Result<String, AppError> {
+    if ptr.is_null() {
+        return Err(AppError::validation(field));
+    }
+    let cstr = unsafe { CStr::from_ptr(ptr) };
+    cstr.to_str()
+        .map(|s| s.to_owned())
+        .map_err(|_| AppError::validation(field))
+}
+
+fn canonicalize_data_dir(raw_dir: &str) -> Result<PathBuf, AppError> {
+    let trimmed = raw_dir.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::validation("dataDir"));
+    }
+    let path = Path::new(trimmed);
+    fs::create_dir_all(path).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+pub(crate) fn build_host_status(
+    data_dir: &Path,
+    settings: &SettingsStore,
+    core: &MailxCore,
+) -> Result<MobileHostStatus, AppError> {
+    let sqlite_path = data_dir.join("mailx.sqlite3");
+    let metadata = fs::metadata(&sqlite_path).ok();
+    let sqlite_exists = metadata.is_some();
+    let sqlite_size_bytes = metadata.map(|m| m.len()).unwrap_or(0);
+    let account_count = core.accounts_list()?.len();
+    let locale = settings.get()?.effective_locale;
+    Ok(MobileHostStatus {
+        core_version: mailx_core::VERSION,
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        sqlite_path: sqlite_path.to_string_lossy().into_owned(),
+        sqlite_exists,
+        sqlite_size_bytes,
+        account_count,
+        locale: serde_json::to_value(locale)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "en".to_owned()),
+    })
+}
+
+fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
+    if !secrets::has_callbacks() {
+        return Err(AppError::new(ErrorCode::SecretStoreUnavailable));
+    }
+    let canonical_dir = canonicalize_data_dir(data_dir)?;
+    let mut guard = host_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if let Some(existing) = guard.as_ref()
+        && existing.data_dir == canonical_dir
+    {
+        return build_host_status(&existing.data_dir, &existing.settings, &existing.core);
+    }
+
+    // Drop any previous instance before opening the new directory lock.
+    *guard = None;
+
+    let settings = Arc::new(SettingsStore::open(&canonical_dir)?);
+    let runtime = RuntimeBuilder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let secret_store: Arc<dyn SecretStore> = Arc::new(PlatformSecretStore);
+    let events: Events = Arc::new(FfiEventSink);
+    let core = MailxCore::open(
+        &canonical_dir,
+        secret_store,
+        runtime.handle().clone(),
+        events,
+    )?;
+
+    let status = build_host_status(&canonical_dir, &settings, &core)?;
+    let host = MobileHost {
+        data_dir: canonical_dir,
+        settings,
+        body_protocol: Arc::new(MobileBodyProtocol::default()),
+        core,
+        runtime,
+    };
+    *guard = Some(host);
+    Ok(status)
+}
+
+fn shutdown_inner() -> bool {
+    let mut guard = host_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.take().is_some()
+}
+
+fn invoke_inner(command: &str, payload_json: Option<&str>) -> Result<serde_json::Value, AppError> {
+    let payload_str = payload_json
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("{}");
+    let _validate: serde_json::Value =
+        serde_json::from_str(payload_str).map_err(|_| AppError::validation("payload"))?;
+
+    // Release the global host mutex immediately so concurrent body/network work cannot deadlock.
+    let host = clone_handles()?;
+    commands::dispatch(host, command, payload_str)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mailx_set_event_listener(callback: Option<MailxEventCallback>) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut guard = event_listener_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = callback;
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mailx_set_secret_store(
+    get_cb: Option<MailxSecretGetCallback>,
+    set_cb: Option<MailxSecretSetCallback>,
+    delete_cb: Option<MailxSecretDeleteCallback>,
+    free_cb: Option<MailxHostStringFreeCallback>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        match (get_cb, set_cb, delete_cb, free_cb) {
+            (Some(get), Some(set), Some(delete), Some(free_str)) => {
+                secrets::set_callbacks(Some(SecretCallbacks {
+                    get,
+                    set,
+                    delete,
+                    free_str,
+                }));
+            }
+            _ => secrets::set_callbacks(None),
+        }
+    }));
+}
+
+/// # Safety
+/// If `count > 0`, `certs_ptr` must point to `count` valid pointers and `certs_len`
+/// must point to `count` corresponding byte lengths; each non-empty entry
+/// `certs_ptr[i]` must remain valid for `certs_len[i]` bytes during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_install_tls_root_certs(
+    certs_ptr: *const *const u8,
+    certs_len: *const usize,
+    count: usize,
+) -> usize {
+    catch_unwind(AssertUnwindSafe(|| {
+        if count == 0 || certs_ptr.is_null() || certs_len.is_null() {
+            return mailx_core::install_platform_tls_root_certs(Vec::new());
+        }
+        let ptrs = unsafe { slice::from_raw_parts(certs_ptr, count) };
+        let lens = unsafe { slice::from_raw_parts(certs_len, count) };
+        let mut der_certs = Vec::with_capacity(count);
+        for (&ptr, &len) in ptrs.iter().zip(lens.iter()) {
+            if !ptr.is_null() && len > 0 {
+                let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+                der_certs.push(bytes.to_vec());
+            }
+        }
+        mailx_core::install_platform_tls_root_certs(der_certs)
+    }))
+    .unwrap_or(0)
+}
+
+/// # Safety
+/// `data_dir` must either be null or point to a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_init(data_dir: *const c_char) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let dir = unsafe { read_c_str(data_dir, "dataDir") }?;
+        init_inner(&dir)
+    })) {
+        Ok(result) => api_result_json(result),
+        Err(_) => api_result_json::<MobileHostStatus>(Err(AppError::new(ErrorCode::Internal))),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mailx_shutdown() -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(shutdown_inner)) {
+        Ok(was_running) => api_result_json(Ok(was_running)),
+        Err(_) => api_result_json::<bool>(Err(AppError::new(ErrorCode::Internal))),
+    }
+}
+
+/// # Safety
+/// `command` and `payload_json` must either be null or point to valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_invoke(
+    command: *const c_char,
+    payload_json: *const c_char,
+) -> *mut c_char {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let cmd = unsafe { read_c_str(command, "command") }?;
+        let payload = if payload_json.is_null() {
+            None
+        } else {
+            Some(unsafe { read_c_str(payload_json, "payload") }?)
+        };
+        invoke_inner(&cmd, payload.as_deref())
+    })) {
+        Ok(result) => api_result_json(result),
+        Err(_) => api_result_json::<serde_json::Value>(Err(AppError::new(ErrorCode::Internal))),
+    }
+}
+
+/// # Safety
+/// `ptr` must either be null or a pointer previously returned by `mailx_init`,
+/// `mailx_shutdown`, or `mailx_invoke` that has not yet been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_string_free(ptr: *mut c_char) {
+    if ptr.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        drop(CString::from_raw(ptr));
+    }));
+}
+
+/// # Safety
+/// `url` must either be null or point to a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_body_fetch(url: *const c_char) -> MailxBodyResponse {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let Ok(raw_url) = (unsafe { read_c_str(url, "url") }) else {
+            return MailxBodyResponse::not_found();
+        };
+        let Ok(host) = clone_handles() else {
+            return MailxBodyResponse::not_found();
+        };
+        host.runtime.block_on(
+            host.body_protocol
+                .fetch(&host.core, &host.settings, &raw_url),
+        )
+    })) {
+        Ok(response) => response,
+        Err(_) => MailxBodyResponse::not_found(),
+    }
+}
+
+/// # Safety
+/// `response` must have been returned by `mailx_body_fetch` and not previously freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mailx_body_response_free(response: MailxBodyResponse) {
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        body_protocol::free_body_response(response);
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Serialize FFI tests because `HOST`, `LISTENER`, and `SECRET_CALLBACKS` are process-global.
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static GUARD: OnceLock<Mutex<()>> = OnceLock::new();
+        GUARD
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    static TEST_SECRETS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    static FORCED_SECRET_STATUS: AtomicI32 = AtomicI32::new(SECRET_STATUS_OK);
+    static EVENT_TX: OnceLock<Mutex<Option<mpsc::Sender<String>>>> = OnceLock::new();
+
+    fn test_secrets() -> &'static Mutex<HashMap<String, String>> {
+        TEST_SECRETS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn event_tx_slot() -> &'static Mutex<Option<mpsc::Sender<String>>> {
+        EVENT_TX.get_or_init(|| Mutex::new(None))
+    }
+
+    extern "C" fn test_secret_get(key: *const c_char, out_value: *mut *mut c_char) -> i32 {
+        let forced = FORCED_SECRET_STATUS.load(Ordering::SeqCst);
+        if forced != SECRET_STATUS_OK {
+            return forced;
+        }
+        let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap();
+        let guard = test_secrets().lock().unwrap();
+        match guard.get(key) {
+            Some(val) => {
+                unsafe { *out_value = CString::new(val.as_str()).unwrap().into_raw() };
+                SECRET_STATUS_OK
+            }
+            None => {
+                unsafe { *out_value = std::ptr::null_mut() };
+                SECRET_STATUS_OK
+            }
+        }
+    }
+
+    extern "C" fn test_secret_set(key: *const c_char, value: *const c_char) -> i32 {
+        let forced = FORCED_SECRET_STATUS.load(Ordering::SeqCst);
+        if forced != SECRET_STATUS_OK {
+            return forced;
+        }
+        let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap().to_owned();
+        let value = unsafe { CStr::from_ptr(value) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        test_secrets().lock().unwrap().insert(key, value);
+        SECRET_STATUS_OK
+    }
+
+    extern "C" fn test_secret_delete(key: *const c_char) -> i32 {
+        let forced = FORCED_SECRET_STATUS.load(Ordering::SeqCst);
+        if forced != SECRET_STATUS_OK {
+            return forced;
+        }
+        let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap();
+        test_secrets().lock().unwrap().remove(key);
+        SECRET_STATUS_OK
+    }
+
+    extern "C" fn test_host_free(ptr: *mut c_char) {
+        if !ptr.is_null() {
+            unsafe { drop(CString::from_raw(ptr)) };
+        }
+    }
+
+    extern "C" fn test_event_cb(json_ptr: *const c_char) {
+        if json_ptr.is_null() {
+            return;
+        }
+        let text = unsafe { CStr::from_ptr(json_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        if let Some(tx) = event_tx_slot().lock().unwrap().as_ref() {
+            let _ = tx.send(text);
+        }
+    }
+
+    fn install_test_secrets() {
+        FORCED_SECRET_STATUS.store(SECRET_STATUS_OK, Ordering::SeqCst);
+        test_secrets().lock().unwrap().clear();
+        mailx_set_secret_store(
+            Some(test_secret_get),
+            Some(test_secret_set),
+            Some(test_secret_delete),
+            Some(test_host_free),
+        );
+    }
+
+    fn take_json(ptr: *mut c_char) -> serde_json::Value {
+        assert!(!ptr.is_null());
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
+        unsafe { mailx_string_free(ptr) };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn call_init(dir: &Path) -> serde_json::Value {
+        let c_dir = CString::new(dir.to_string_lossy().as_ref()).unwrap();
+        take_json(unsafe { mailx_init(c_dir.as_ptr()) })
+    }
+
+    fn call_invoke(command: &str, payload: Option<serde_json::Value>) -> serde_json::Value {
+        let c_cmd = CString::new(command).unwrap();
+        let c_payload = payload.map(|v| CString::new(v.to_string()).unwrap());
+        let ptr = unsafe {
+            mailx_invoke(
+                c_cmd.as_ptr(),
+                c_payload.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            )
+        };
+        take_json(ptr)
+    }
+
+    fn closed_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn sample_imap_account_payload(port: u16) -> serde_json::Value {
+        json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": {
+                "displayName": "Test Mailbox",
+                "emailAddress": "alice@example.com",
+                "providerId": null,
+                "imap": {
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "tls": "implicit",
+                    "username": "alice@example.com"
+                },
+                "smtp": {
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "tls": "implicit",
+                    "username": "alice@example.com"
+                },
+                "authentication": {
+                    "kind": "password",
+                    "mode": "shared",
+                    "password": {
+                        "action": "replace",
+                        "value": "ephemeral-unit-test-secret"
+                    }
+                },
+                "route": { "kind": "direct" }
+            }
+        })
+    }
+
+    #[test]
+    fn init_fails_closed_without_secret_store_callbacks() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        mailx_set_secret_store(None, None, None, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let res = call_init(dir.path());
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"]["code"], "secretStoreUnavailable");
+    }
+
+    #[test]
+    fn secret_store_locked_status_maps_cleanly_without_leaking_strings() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        FORCED_SECRET_STATUS.store(SECRET_STATUS_LOCKED, Ordering::SeqCst);
+        let res = call_invoke(
+            "accounts_create",
+            Some(sample_imap_account_payload(closed_port())),
+        );
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["error"]["code"], "secretStoreLocked");
+
+        FORCED_SECRET_STATUS.store(SECRET_STATUS_OK, Ordering::SeqCst);
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn init_is_idempotent_and_switches_directories_and_shuts_down_cleanly() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+
+        let first = call_init(dir_a.path());
+        assert_eq!(first["ok"], true);
+        assert_eq!(first["data"]["sqliteExists"], true);
+
+        // Idempotent reuse for the same directory.
+        let second = call_init(dir_a.path());
+        assert_eq!(second["ok"], true);
+        assert_eq!(second["data"]["dataDir"], first["data"]["dataDir"]);
+
+        // Switching directory drops previous core and unlocks cleanly.
+        let switched = call_init(dir_b.path());
+        assert_eq!(switched["ok"], true);
+        assert_ne!(switched["data"]["dataDir"], first["data"]["dataDir"]);
+
+        // Explicit shutdown releases host so commands report coreNotReady.
+        let shut = take_json(mailx_shutdown());
+        assert_eq!(shut["ok"], true);
+        assert_eq!(shut["data"], true);
+
+        let after = call_invoke("host_status", None);
+        assert_eq!(after["ok"], false);
+        assert_eq!(after["error"]["code"], "coreNotReady");
+    }
+
+    #[test]
+    fn commands_round_trip_accounts_settings_validation_and_core_events() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let (tx, rx) = mpsc::channel();
+        *event_tx_slot().lock().unwrap() = Some(tx);
+        mailx_set_event_listener(Some(test_event_cb));
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        // Settings get + patch round-trip.
+        let snap = call_invoke("settings_get", None);
+        assert_eq!(snap["ok"], true);
+        let patched = call_invoke(
+            "settings_patch",
+            Some(json!({
+                "security": { "remoteImages": "never" }
+            })),
+        );
+        assert_eq!(patched["ok"], true);
+        assert_eq!(
+            patched["data"]["settings"]["security"]["remoteImages"],
+            "never"
+        );
+
+        // Unknown command and bad payload fail with validation errors.
+        let bad_cmd = call_invoke("nonexistent_command", None);
+        assert_eq!(bad_cmd["ok"], false);
+        assert_eq!(bad_cmd["error"]["code"], "validation");
+
+        let bad_activity = call_invoke("app_set_activity", Some(json!({ "activity": "invalid" })));
+        assert_eq!(bad_activity["ok"], false);
+        assert_eq!(bad_activity["error"]["code"], "validation");
+
+        assert_eq!(
+            call_invoke(
+                "app_set_activity",
+                Some(json!({ "activity": "background" }))
+            )["ok"],
+            true
+        );
+
+        // Account create -> get -> list -> update profile -> remove + event delivery.
+        let created = call_invoke(
+            "accounts_create",
+            Some(sample_imap_account_payload(closed_port())),
+        );
+        assert_eq!(created["ok"], true, "create failed: {created}");
+        let account_id = created["data"]["id"].as_str().unwrap().to_owned();
+
+        let fetched = call_invoke("accounts_get", Some(json!({ "accountId": account_id })));
+        assert_eq!(fetched["ok"], true);
+        assert_eq!(fetched["data"]["displayName"], "Test Mailbox");
+
+        let updated = call_invoke(
+            "accounts_update_profile",
+            Some(json!({
+                "accountId": account_id,
+                "profile": {
+                    "displayName": "Renamed Mobile Box",
+                    "color": "#2563eb"
+                }
+            })),
+        );
+        assert_eq!(updated["ok"], true, "update_profile failed: {updated}");
+        assert_eq!(updated["data"]["displayName"], "Renamed Mobile Box");
+        let new_rev = updated["data"]["revision"].as_u64().unwrap();
+
+        let removed = call_invoke(
+            "accounts_remove",
+            Some(json!({
+                "accountId": account_id,
+                "expectedRevision": new_rev,
+                "confirmAuthoritativeDestroy": false
+            })),
+        );
+        assert_eq!(removed["ok"], true, "remove failed: {removed}");
+
+        // Verify AccountRemoved CoreEvent arrived on the C callback.
+        let mut saw_removed = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if let Ok(raw) = rx.recv_timeout(Duration::from_millis(200))
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                && val["kind"] == "core"
+                && val["event"]["type"] == "accountRemoved"
+            {
+                saw_removed = true;
+                break;
+            }
+        }
+        assert!(
+            saw_removed,
+            "expected accountRemoved CoreEvent on FFI callback"
+        );
+
+        mailx_set_event_listener(None);
+        *event_tx_slot().lock().unwrap() = None;
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn install_tls_root_certs_accepts_der_and_ignores_invalid_entries() {
+        let _lock = test_lock();
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let valid_der = ca_cert.der().as_ref();
+        let bogus = b"not-a-der-cert";
+
+        let ptrs = [valid_der.as_ptr(), bogus.as_ptr()];
+        let lens = [valid_der.len(), bogus.len()];
+        let installed = unsafe { mailx_install_tls_root_certs(ptrs.as_ptr(), lens.as_ptr(), 2) };
+        assert_eq!(installed, 1);
+
+        // Clearing back to empty returns 0.
+        let cleared =
+            unsafe { mailx_install_tls_root_certs(std::ptr::null(), std::ptr::null(), 0) };
+        assert_eq!(cleared, 0);
+    }
+
+    #[test]
+    fn body_protocol_supports_custom_scheme_and_android_http_prefix_and_rejects_bad_urls() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        // Invalid/unregistered URL returns 404 with RESOURCE_CSP and frees cleanly.
+        let bad_url = CString::new("mailx-body://localhost/document/missing?token=nope").unwrap();
+        let resp = unsafe { mailx_body_fetch(bad_url.as_ptr()) };
+        assert_eq!(resp.status, 404);
+        assert_eq!(resp.body_len, 0);
+        unsafe { mailx_body_response_free(resp) };
+
+        // Verify OriginMode parsing & URL generation + bind_resources_with_prefix integration.
+        let html = r#"<p><a data-mailx-link="0">Visit</a><img data-mailx-cid="logo@example.com"><img data-mailx-remote="0"></p>"#;
+        let token = Uuid::new_v4().to_string();
+        let prefix = format!("https://appassets.androidplatform.net/mailx-body/{token}");
+        let bound =
+            mailx_core::mail::render::bind_resources_with_prefix(html, &prefix, |binding| {
+                match binding {
+                    mailx_core::mail::render::ResourceBinding::Part { content_id } => {
+                        Some(format!("{prefix}/part/email-1/{content_id}"))
+                    }
+                    mailx_core::mail::render::ResourceBinding::Remote { index } => {
+                        Some(format!("{prefix}/remote/email-1/{index}"))
+                    }
+                    mailx_core::mail::render::ResourceBinding::Link { index } => {
+                        Some(format!("{prefix}/link/email-1/{index}"))
+                    }
+                    _ => None,
+                }
+            });
+        assert!(
+            bound.contains(&format!("href=\"{prefix}/link/email-1/0\"")),
+            "expected bound link in Android HTTP prefix HTML: {bound}"
+        );
+        assert!(
+            bound.contains(&format!("src=\"{prefix}/part/email-1/logo@example.com\"")),
+            "expected bound cid part in Android HTTP prefix HTML: {bound}"
+        );
+        assert!(
+            bound.contains(&format!("src=\"{prefix}/remote/email-1/0\"")),
+            "expected bound remote image in Android HTTP prefix HTML: {bound}"
+        );
+
+        // Verify route parsing rejects query params on HTTP(S) prefix URLs and invalid prefixes.
+        let bad_prefix = call_invoke(
+            "email_prepare_body",
+            Some(json!({
+                "emailId": "nonexistent",
+                "originPrefix": "javascript:alert(1)"
+            })),
+        );
+        assert_eq!(bad_prefix["ok"], false);
+        assert_eq!(bad_prefix["error"]["code"], "validation");
+
+        // End-to-end test with a real imported MIME email containing an HTML link + remote image.
+        let eml_path = dir.path().join("sample.eml");
+        let raw_eml = concat!(
+            "From: Sender <sender@example.com>\r\n",
+            "To: Reader <reader@example.com>\r\n",
+            "Subject: Mobile Body Isolation Test\r\n",
+            "Message-ID: <mobile-body-e2e@example.com>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "\r\n",
+            "<html><body><script>window.evil=1</script><p>Hello <a href=\"https://example.com/docs\">Docs</a></p><img src=\"https://cdn.example.com/pixel.png\"></body></html>\r\n"
+        );
+        fs::write(&eml_path, raw_eml).unwrap();
+
+        let host = clone_handles().unwrap();
+        let local_folder = host.core.create_local_folder("MobileTest", None).unwrap();
+        let import_report = host
+            .core
+            .import_local_messages(&local_folder.id, &[eml_path])
+            .unwrap();
+        assert_eq!(import_report.imported, 1);
+        let page = call_invoke("emails_list", Some(json!({ "folderId": local_folder.id })));
+        assert_eq!(page["ok"], true);
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap().to_owned();
+
+        // 1) Custom scheme mode (iOS WKURLSchemeHandler)
+        let prepared_ios = call_invoke("email_prepare_body", Some(json!({ "emailId": email_id })));
+        assert_eq!(
+            prepared_ios["ok"], true,
+            "prepare iOS failed: {prepared_ios}"
+        );
+        let ios_url = prepared_ios["data"]["bodyUrl"].as_str().unwrap().to_owned();
+        let ios_token = prepared_ios["data"]["token"].as_str().unwrap().to_owned();
+        assert!(ios_url.starts_with("mailx-body://localhost/document/"));
+        assert_eq!(prepared_ios["data"]["linkCount"], 1);
+
+        let c_ios_url = CString::new(ios_url.as_str()).unwrap();
+        let ios_resp = unsafe { mailx_body_fetch(c_ios_url.as_ptr()) };
+        assert_eq!(ios_resp.status, 200);
+        let ios_csp = unsafe { CStr::from_ptr(ios_resp.csp) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let ios_body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(ios_resp.body_ptr, ios_resp.body_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mailx_body_response_free(ios_resp) };
+        assert!(
+            ios_csp.contains("script-src 'none'"),
+            "unexpected CSP: {ios_csp}"
+        );
+        assert!(ios_csp.contains("img-src data: mailx-body://localhost"));
+        assert!(!ios_body.contains("window.evil"));
+        assert!(ios_body.contains("mailx-body://localhost/link/"));
+
+        // Link resolution verifies against core DB binding.
+        let link = call_invoke(
+            "email_resolve_link",
+            Some(json!({
+                "emailId": email_id,
+                "token": ios_token,
+                "index": 0
+            })),
+        );
+        assert_eq!(link["ok"], true, "resolve_link failed: {link}");
+        assert_eq!(link["data"]["url"], "https://example.com/docs");
+
+        // Release invalidates token immediately.
+        assert_eq!(
+            call_invoke("email_release_body", Some(json!({ "token": ios_token })))["ok"],
+            true
+        );
+        let after_release = unsafe { mailx_body_fetch(c_ios_url.as_ptr()) };
+        assert_eq!(after_release.status, 404);
+        unsafe { mailx_body_response_free(after_release) };
+
+        // 2) Android HTTP(S) virtual origin prefix mode (WebViewAssetLoader)
+        let android_prefix = "https://appassets.androidplatform.net/mailx-body";
+        let prepared_android = call_invoke(
+            "email_prepare_body",
+            Some(json!({
+                "emailId": email_id,
+                "originPrefix": android_prefix,
+                "darkMode": true
+            })),
+        );
+        assert_eq!(
+            prepared_android["ok"], true,
+            "prepare Android failed: {prepared_android}"
+        );
+        let android_url = prepared_android["data"]["bodyUrl"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let android_token = prepared_android["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            android_url.starts_with(&format!("{android_prefix}/{android_token}/document/")),
+            "unexpected Android bodyUrl: {android_url}"
+        );
+        assert!(!android_url.contains('?'));
+
+        let c_android_url = CString::new(android_url.as_str()).unwrap();
+        let android_resp = unsafe { mailx_body_fetch(c_android_url.as_ptr()) };
+        assert_eq!(android_resp.status, 200);
+        let android_csp = unsafe { CStr::from_ptr(android_resp.csp) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let android_body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(
+                android_resp.body_ptr,
+                android_resp.body_len,
+            ))
+            .unwrap()
+            .to_owned()
+        };
+        unsafe { mailx_body_response_free(android_resp) };
+        assert!(android_csp.contains("script-src 'none'"));
+        assert!(android_csp.contains("img-src data: https://appassets.androidplatform.net"));
+        assert!(
+            android_body.contains(&format!("{android_prefix}/{android_token}/link/")),
+            "expected Android-prefixed bound link in body: {android_body}"
+        );
+        assert!(android_body.contains("filter:invert(1) hue-rotate(180deg)"));
+
+        // Cross-origin prefix spoofing with the valid token must return 404.
+        let spoofed_url = CString::new(format!(
+            "https://evil.example.com/mailx-body/{android_token}/document/{email_id}"
+        ))
+        .unwrap();
+        let spoofed_resp = unsafe { mailx_body_fetch(spoofed_url.as_ptr()) };
+        assert_eq!(spoofed_resp.status, 404);
+        unsafe { mailx_body_response_free(spoofed_resp) };
+
+        let _ = take_json(mailx_shutdown());
+    }
+}
