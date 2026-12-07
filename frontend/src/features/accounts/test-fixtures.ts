@@ -86,7 +86,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onFlagWriteBack: vi.fn<MailxClient['onFlagWriteBack']>().mockReturnValue(() => undefined),
     deleteEmails: vi.fn<MailxClient['deleteEmails']>().mockResolvedValue({ batchId: 'batch-1', undoUntil: '2099-01-01T00:00:00.000Z', permanent: false, skippedIds: [] }),
     undoDelete: vi.fn<MailxClient['undoDelete']>().mockResolvedValue(undefined),
-    moveEmails: vi.fn<MailxClient['moveEmails']>().mockResolvedValue({ batchId: 'move-1', undoUntil: '2099-01-01T00:00:00.000Z', skippedIds: [] }),
+    moveEmails: vi.fn<MailxClient['moveEmails']>().mockResolvedValue({ batchId: 'move-1', undoUntil: '2099-01-01T00:00:00.000Z', undoable: true, skippedIds: [] }),
     undoMove: vi.fn<MailxClient['undoMove']>().mockResolvedValue(undefined),
     getVerificationCode: vi.fn<MailxClient['getVerificationCode']>().mockImplementation(async (emailId) => ({ emailId, state: 'notFound', code: null, recognitionId: null })),
     copyVerificationCode: vi.fn<MailxClient['copyVerificationCode']>().mockImplementation(async (emailId) => ({ emailId, accountId: rows[0]?.id ?? 'account', cleanup: 'disabled', deletion: null })),

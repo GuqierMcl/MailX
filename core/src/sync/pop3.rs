@@ -1857,4 +1857,77 @@ mod tests {
         );
         assert!(folder_messages(&harness, crate::mail::FolderRole::Inbox).is_empty());
     }
+
+    #[test]
+    fn mail_moved_into_the_local_trash_is_not_fetched_back_into_the_inbox() {
+        let (harness, seen, runtime) = harness(
+            Script::new("alice", SUITE)
+                .with_messages(vec![message("m1", "First"), message("m2", "Second")]),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        assert_eq!(stored.len(), 2);
+        let moved = stored
+            .iter()
+            .find(|mail| mail.subject == "First")
+            .unwrap()
+            .id
+            .clone();
+        let trash = lock_service(&harness.service)
+            .mail_folders(&harness.account_id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Trash)
+            .unwrap()
+            .id;
+
+        let queued = lock_service(&harness.service)
+            .schedule_move(
+                std::slice::from_ref(&moved),
+                &trash,
+                crate::storage::moves::MoveMode::All,
+                Utc::now(),
+                chrono::Duration::seconds(5),
+            )
+            .unwrap();
+        assert!(queued.immediate, "a local target is moved at once");
+
+        // The server still lists both messages; the round must not fetch the
+        // one the user filed away back into the inbox.
+        let retr_before = seen
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with("RETR"))
+            .count();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let retr_after = seen
+            .commands()
+            .iter()
+            .filter(|line| line.starts_with("RETR"))
+            .count();
+        assert_eq!(retr_after, retr_before, "a moved message was fetched again");
+
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Inbox),
+            ["Second"]
+        );
+        let in_trash = lock_service(&harness.service)
+            .list_emails(&EmailListQuery {
+                folder_role: Some(crate::mail::FolderRole::Trash),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(in_trash.len(), 1);
+        assert_eq!(in_trash[0].id, moved, "the row keeps its local id");
+        assert_eq!(link_state(&harness, &moved), "detached");
+
+        // The ledger row now knows the user put it away.
+        let row = ledger(&harness)
+            .into_iter()
+            .find(|row| row.message_id.as_deref() == Some(moved.as_str()))
+            .unwrap();
+        assert!(row.deleted_locally_at.is_some());
+        assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
+    }
 }

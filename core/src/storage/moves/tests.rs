@@ -588,3 +588,431 @@ fn a_copy_sync_stores_before_the_move_lands_is_not_new_mail() {
         .unwrap();
     assert!(arrivals.is_empty());
 }
+
+/// A POP3 account with its three folders (server Inbox, local Sent and local
+/// Trash) and two messages in the server Inbox.
+struct Pop3Fixture {
+    service: AccountService,
+    db: Connection,
+    account_id: String,
+    inbox: String,
+    sent: String,
+    trash: String,
+    first: String,
+    second: String,
+    _directory: TempDir,
+}
+
+fn pop3_setup() -> Pop3Fixture {
+    let directory = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(directory.path(), secrets).unwrap();
+    let account = service
+        .create(
+            serde_json::from_value(json!({
+                "requestId": Uuid::new_v4().to_string(),
+                "config": {
+                    "displayName": "POP3",
+                    "emailAddress": "alice@example.com",
+                    "providerId": null,
+                    "backend": "pop3",
+                    "pop3": {"host": "127.0.0.1", "port": 110, "tls": "none",
+                             "username": "alice", "leaveOnServer": "keepForever"},
+                    "authentication": {"kind": "password", "mode": "pop3",
+                                       "password": {"action": "replace", "value": "mail-secret"}},
+                    "route": {"kind": "direct"},
+                },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let folders = service.mail_folders(&account.id).unwrap();
+    let folder = |role: FolderRole| {
+        folders
+            .iter()
+            .find(|folder| folder.role == role)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let inbox = folder(FolderRole::Inbox);
+    let sent = folder(FolderRole::Sent);
+    let trash = folder(FolderRole::Trash);
+    let first = Uuid::new_v4().to_string();
+    let second = Uuid::new_v4().to_string();
+    // Stored the way a POP3 round stores mail: the row and its ledger entry in
+    // one transaction.
+    let store =
+        |uidl: &str, message_id_header: &str, size: u64| crate::storage::pop3::Pop3MessageStore {
+            ledger_id: None,
+            uidl: uidl.to_owned(),
+            uidl_kind: "uidl",
+            size: Some(size),
+            message_id_header: Some(message_id_header.to_owned()),
+            state: crate::storage::pop3::Pop3LedgerState::Fetched,
+        };
+    let now = "2026-10-31T00:00:00.000Z";
+    service
+        .pop3_store_message(
+            &account.id,
+            &account.mailbox_source_id,
+            &inbox,
+            store("uidl-1", "message-1@example.test", 400),
+            crate::storage::sequenced::SequencedMessage {
+                message_id: first.clone(),
+                header: record(1, false),
+                body: None,
+                body_failure: None,
+            },
+            now,
+        )
+        .unwrap();
+    service
+        .pop3_store_message(
+            &account.id,
+            &account.mailbox_source_id,
+            &inbox,
+            store("uidl-2", "message-2@example.test", 400),
+            crate::storage::sequenced::SequencedMessage {
+                message_id: second.clone(),
+                header: record(2, true),
+                body: None,
+                body_failure: None,
+            },
+            now,
+        )
+        .unwrap();
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    Pop3Fixture {
+        service,
+        db,
+        account_id: account.id,
+        inbox,
+        sent,
+        trash,
+        first,
+        second,
+        _directory: directory,
+    }
+}
+
+fn row_of(f: &Pop3Fixture, id: &str) -> (String, u32, u32, String, String) {
+    f.db.query_row(
+        "SELECT folder_id, uid_validity, uid, sync_link_state, body_retention
+         FROM messages WHERE id = ?1",
+        [id],
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
+    )
+    .unwrap()
+}
+
+fn counts(f: &Pop3Fixture, folder_id: &str) -> (u32, u32) {
+    f.db.query_row(
+        "SELECT total_count, unread_count FROM folders WHERE id = ?1",
+        [folder_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pop3_mail_moves_into_the_local_trash_at_once_and_keeps_its_row() {
+    let mut f = pop3_setup();
+    let before_search: i64 =
+        f.db.query_row(
+            "SELECT rowid FROM search_docs WHERE email_id = ?1",
+            [&f.first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let before_conversation: Option<String> =
+        f.db.query_row(
+            "SELECT conversation_id FROM messages WHERE id = ?1",
+            [&f.first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // A stored body row is carried along with the message, never rebuilt.
+    f.db.execute(
+        "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
+            sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 10,
+            'hello', '<p>hello</p>', 1, '[]', 0, 0, '2026-10-31T00:00:00.000Z')",
+        [&f.first],
+    )
+    .unwrap();
+
+    let scheduled = f
+        .service
+        .schedule_move(
+            std::slice::from_ref(&f.first),
+            &f.trash,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert!(scheduled.immediate, "a local move is done at once");
+    assert_eq!(scheduled.due_at, now());
+    assert!(scheduled.skipped_ids.is_empty());
+
+    let (folder, validity, uid, link, retention) = row_of(&f, &f.first);
+    assert_eq!(folder, f.trash);
+    assert_eq!(validity, crate::mail::PROXY_GENERATION.get());
+    assert_eq!(uid, 1, "the target folder mints its own UIDs");
+    assert_eq!(link, "detached", "the row no longer names a server copy");
+    assert_eq!(retention, "authoritative");
+
+    let after_search: i64 =
+        f.db.query_row(
+            "SELECT rowid FROM search_docs WHERE email_id = ?1",
+            [&f.first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_search, before_search, "the search row is not rebuilt");
+    let after_conversation: Option<String> =
+        f.db.query_row(
+            "SELECT conversation_id FROM messages WHERE id = ?1",
+            [&f.first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(after_conversation, before_conversation);
+    let bodies: i64 =
+        f.db.query_row(
+            "SELECT COUNT(*) FROM message_bodies WHERE message_id = ?1",
+            [&f.first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bodies, 1);
+
+    // No server work is queued and nothing can be taken back.
+    let queued: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_moves", [], |row| row.get(0))
+            .unwrap();
+    assert_eq!(queued, 0);
+    let account = f.account_id.clone();
+    let (due, abandoned) = f
+        .service
+        .claim_due_moves(&account, now() + Duration::seconds(6))
+        .unwrap();
+    assert!(due.is_empty() && abandoned == 0);
+    assert_eq!(
+        f.service.cancel_move(&scheduled.batch_id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+
+    // Both folders count the rows they now hold.
+    assert_eq!(counts(&f, &f.inbox), (1, 0));
+    assert_eq!(counts(&f, &f.trash), (1, 1));
+
+    // A second move mints the next UID in the same folder.
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&f.second),
+            &f.sent,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert_eq!(row_of(&f, &f.second).2, 1);
+    f.service
+        .schedule_move(
+            std::slice::from_ref(&f.first),
+            &f.sent,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    let (folder, validity, uid, _, _) = row_of(&f, &f.first);
+    assert_eq!((folder.as_str(), validity, uid), (f.sent.as_str(), 1, 2));
+}
+
+#[test]
+fn local_container_mail_moves_between_its_folders_in_place() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = crate::storage::Storage::open(directory.path()).unwrap();
+    let from = storage.create_local_folder("Inbox-ish", None).unwrap();
+    let to = storage.create_local_folder("Saved", None).unwrap();
+    let message_id = Uuid::new_v4().to_string();
+    storage
+        .store_sequenced_message_batch(
+            &from.account_id,
+            "local",
+            &from.id,
+            crate::storage::sequenced::BatchDefaults {
+                sync_link_state: crate::mail::SyncLinkState::LocalOnly,
+                body_retention: crate::mail::BodyRetention::Authoritative,
+            },
+            &[crate::storage::sequenced::SequencedMessage {
+                message_id: message_id.clone(),
+                header: record(1, false),
+                body: None,
+                body_failure: None,
+            }],
+        )
+        .unwrap();
+    let scheduled = storage
+        .schedule_move(
+            std::slice::from_ref(&message_id),
+            &to.id,
+            super::MoveMode::All,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert!(scheduled.immediate);
+
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    let row: (String, u32, u32, String) = db
+        .query_row(
+            "SELECT folder_id, uid_validity, uid, sync_link_state FROM messages WHERE id = ?1",
+            [&message_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (to.id.clone(), 1, 1, "local_only".to_owned()));
+    let count = |id: &str| -> (u32, u32) {
+        db.query_row(
+            "SELECT total_count, unread_count FROM folders WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(&from.id), (0, 0));
+    assert_eq!(count(&to.id), (1, 1));
+}
+
+#[test]
+fn a_local_target_needs_an_account_that_owns_local_folders() {
+    let mut f = setup();
+    let first = id(&f, &f.inbox.clone(), 1);
+    // A local folder inside an IMAP account is not something a move may use:
+    // IMAP files mail on the server only.
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name,
+            delimiter, role, selectable, attributes, unread_count, total_count, uid_next,
+            uid_validity, synced_at, origin)
+         VALUES ('local-here', ?1, ?2, 'local:here', NULL, 'Local', NULL, 'other', 1, '[]',
+            0, 0, NULL, 1, '2026-10-31T00:00:00.000Z', 'local')",
+        params![f.inbox.account_id, f.inbox.mailbox_source_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO folder_seq (folder_id, generation, highest_uid) VALUES ('local-here', 1, 0)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                "local-here",
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+
+    // Another account's folder is copying plus deleting, which a move is not.
+    let elsewhere = f.service.create_local_folder("Elsewhere", None).unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &elsewhere.id,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    // The target the message already sits in is refused as before.
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&first),
+                &f.inbox.folder_id,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+    assert_eq!(listed(&f, &f.inbox).len(), 3);
+}
+
+#[test]
+fn a_draft_or_a_queued_deletion_keeps_a_message_out_of_a_local_folder() {
+    let mut f = pop3_setup();
+    // The POP3 container has no Drafts folder, so give the account one.
+    f.db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name,
+            delimiter, role, selectable, attributes, unread_count, total_count, uid_next,
+            uid_validity, synced_at, origin)
+         SELECT 'pop3-drafts', id, mailbox_source_id, 'local:drafts', NULL, 'Drafts',
+            NULL, 'drafts', 1, '[]', 0, 0, NULL, 1, '2026-10-31T00:00:00.000Z', 'local'
+         FROM accounts WHERE id = ?1",
+        [&f.account_id],
+    )
+    .unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&f.first),
+                "pop3-drafts",
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::Validation
+    );
+
+    // A message already waiting to be deleted cannot also be moved.
+    f.service
+        .schedule_deletion(
+            std::slice::from_ref(&f.second),
+            true,
+            now(),
+            Duration::seconds(5),
+        )
+        .unwrap();
+    assert_eq!(
+        f.service
+            .schedule_move(
+                std::slice::from_ref(&f.second),
+                &f.sent,
+                super::MoveMode::All,
+                now(),
+                Duration::seconds(5),
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    // And it is still where it was.
+    assert_eq!(row_of(&f, &f.second).0, f.inbox);
+}

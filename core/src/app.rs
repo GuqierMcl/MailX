@@ -851,8 +851,10 @@ impl MailxCore {
     }
 
     /// Moves emails to another folder of the same account. They show in the
-    /// target at once and move on the server once the undo window passes;
-    /// the local email ids stay the same. See `storage::moves` for the rules.
+    /// target at once. A server folder moves on the server once the undo
+    /// window passes; a local folder (the account's own Trash, or a folder of
+    /// the local container) is done at once. Either way the local email ids
+    /// stay the same. See `storage::moves` for the rules.
     pub fn move_emails(
         &self,
         email_ids: &[String],
@@ -880,12 +882,17 @@ impl MailxCore {
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
-        self.sync.changes_waiting(&scheduled.account_id);
+        // Nothing is waiting on a server for a local move, so there is no
+        // worker to wake and no window to take it back.
+        if !scheduled.immediate {
+            self.sync.changes_waiting(&scheduled.account_id);
+        }
         Ok(EmailMove {
             batch_id: scheduled.batch_id,
             undo_until: scheduled
                 .due_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            undoable: !scheduled.immediate,
             skipped_ids: scheduled.skipped_ids,
         })
     }

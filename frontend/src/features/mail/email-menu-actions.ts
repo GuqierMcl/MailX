@@ -35,7 +35,7 @@ export type EmailMenuCallbacks = {
   onDelete?: (email: EmailSummary) => void
   /** Opens the folder picker for the message. */
   onMove?: (email: EmailSummary) => void
-  /** Whether the message can be moved to another folder (server mail of an IMAP account, outside Drafts). */
+  /** Whether the message can be moved to another folder of its account (server mail, or a local folder it owns, outside Drafts). */
   canMove?: (email: EmailSummary) => boolean
   /** Opens the local folder picker to save a copy of the message. */
   onSaveToLocal?: (email: EmailSummary) => void

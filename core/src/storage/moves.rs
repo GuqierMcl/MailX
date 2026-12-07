@@ -1,12 +1,18 @@
-//! Moves to another server folder of the same account.
+//! Moves to another folder of the same account.
 //!
-//! Asking to move shows the messages in the target folder at once (lists read
-//! `message_moves`) and schedules the server work a few seconds later, so the
-//! user can still take it back. The messages row keeps its server location in
-//! the source folder until the server confirms; then the account's write-back
-//! worker rewrites the row to the new folder and UID, keeping its local id and
-//! so every cache attached to it. A move that cannot be done shows the message
-//! in its source folder again. See `docs/architecture/mail-move.md`.
+//! A move onto a server folder shows the messages in the target at once (lists
+//! read `message_moves`) and schedules the server work a few seconds later, so
+//! the user can still take it back. The messages row keeps its server location
+//! in the source folder until the server confirms; then the account's
+//! write-back worker rewrites the row to the new folder and UID, keeping its
+//! local id and so every cache attached to it. A move that cannot be done
+//! shows the message in its source folder again.
+//!
+//! A move into a local folder (the local container, or a POP3 account's own
+//! Sent and Trash) has no server counterpart to wait for: the rows move in the
+//! same transaction that accepted the request, keeping their ids, bodies,
+//! conversations and search entries. See `docs/architecture/mail-move.md` and
+//! §4.4 of `docs/architecture/local-first-mail-model.md`.
 
 use std::collections::HashSet;
 
@@ -15,7 +21,9 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 use super::{Storage, search_index};
+use crate::accounts::backend::MailBackend;
 use crate::error::{AppError, ErrorCode};
+use crate::mail::PROXY_GENERATION;
 
 /// The most messages one request may move, as for deletions.
 pub(crate) const MAX_MOVE_BATCH: usize = 500;
@@ -38,10 +46,14 @@ fn is_filing_folder(role: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ScheduledMove {
     pub(crate) batch_id: String,
+    /// When the worker may carry out a server move; `now` for a local one.
     pub(crate) due_at: DateTime<Utc>,
     pub(crate) account_id: String,
     /// Ids a `partial` request skipped, in input order.
     pub(crate) skipped_ids: Vec<String>,
+    /// The messages already moved between local folders. Nothing waits for a
+    /// worker, so the caller has no undo window to offer and no worker to wake.
+    pub(crate) immediate: bool,
 }
 
 /// A due move as the write-back worker needs it.
@@ -120,6 +132,81 @@ fn give_back(tx: &Transaction<'_>, message_id: &str) -> Result<bool, AppError> {
     Ok(true)
 }
 
+/// Moves one row into a local folder of the same account, keeping its id.
+///
+/// The fresh UID comes from the target folder's `folder_seq`, so a local
+/// folder never reuses a number; bodies, parts, conversations and search
+/// entries key on the message id and stay exactly as they are. Mail linked to
+/// a server becomes `detached`: this row no longer names the copy the server
+/// keeps. POP3 mail filed into the account's Trash also records
+/// `deleted_locally_at`, so a delete-on-server policy can act on it and the
+/// ledger never treats it as mail still waiting in the server's inbox. Other
+/// local folders need no ledger mark: the UIDL stays known, so the next round
+/// does not fetch it again either.
+/// The folders and roles one local move touches.
+struct LocalMove<'a> {
+    account_id: &'a str,
+    message_id: &'a str,
+    source_role: &'a str,
+    target_folder_id: &'a str,
+    target_role: &'a str,
+}
+
+fn move_into_local_folder(
+    tx: &Transaction<'_>,
+    movement: &LocalMove<'_>,
+    pop3: bool,
+    stamp: &str,
+) -> Result<(), AppError> {
+    let LocalMove {
+        account_id,
+        message_id,
+        source_role,
+        target_folder_id,
+        target_role,
+    } = *movement;
+    let body_ready: Option<String> = tx
+        .prepare_cached("SELECT body_state FROM messages WHERE id = ?1")?
+        .query_row([message_id], |row| row.get(0))
+        .optional()?;
+    let uid = super::folder_seq::allocate_next(tx, target_folder_id, PROXY_GENERATION)?;
+    tx.prepare_cached(
+        "UPDATE messages
+         SET folder_id = ?2, uid_validity = ?3, uid = ?4,
+             sync_link_state = CASE WHEN sync_link_state = 'linked' THEN 'detached'
+                                    ELSE sync_link_state END,
+             updated_at = ?5
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        message_id,
+        target_folder_id,
+        PROXY_GENERATION.get(),
+        uid,
+        stamp
+    ])?;
+    // Leaving or entering the inbox ends any local archive of it.
+    if source_role == "inbox" || target_role == "inbox" {
+        clear_archive(tx, message_id)?;
+    }
+    if target_role != "inbox" {
+        super::snoozes::clear_orphaned_for_message(tx, message_id)?;
+    }
+    if pop3 && target_role == "trash" {
+        // The same rule a delete to Trash follows: mark the ledger so the
+        // server copy is never fetched back, and advance the UIDL for a
+        // delete-on-server policy only when the stored body allows it.
+        Storage::pop3_mark_deleted_locally_in(
+            tx,
+            account_id,
+            message_id,
+            body_ready.as_deref() == Some("ready"),
+            stamp,
+        )?;
+    }
+    Ok(())
+}
+
 /// Mail moved into an inbox must show there, not as archived or snoozed on this device.
 pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<(), AppError> {
     tx.prepare_cached(
@@ -135,12 +222,14 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
 }
 
 impl Storage {
-    /// Shows the messages in `target_folder_id` and schedules the server move
-    /// for `due_at`.
+    /// Moves the messages to `target_folder_id` and, for a server folder,
+    /// schedules the server work for `due_at`.
     ///
     /// The target must be a selectable, non-Drafts folder of the same account
-    /// and server (`validation` otherwise; `notFound` when it is gone), and
-    /// the account must use IMAP (`unsupported` for Exchange). Every message
+    /// and server (`validation` otherwise; `notFound` when it is gone). A
+    /// server folder needs a backend that can move mail there (`unsupported`
+    /// for Exchange); a local folder moves at once and needs no server, so
+    /// POP3 accounts and the local container take that path. Every message
     /// must be visible, from the generation the cursor trusts, not waiting to
     /// be deleted or moved, outside Drafts and outside the target. Without
     /// `partial` any message that fails this fails the whole request; with it
@@ -166,10 +255,11 @@ impl Storage {
         }
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
-        let target: Option<(String, String, String, bool, bool)> = tx
+        let target: Option<(String, String, String, bool, bool, String)> = tx
             .query_row(
                 "SELECT f.account_id, f.mailbox_source_id, f.role, f.selectable,
-                        EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail'))
+                        EXISTS (SELECT 1 FROM json_each(f.attributes) WHERE lower(value) IN ('\\all', '\\allmail')),
+                        f.origin
                  FROM folders f JOIN accounts a ON a.id = f.account_id
                       AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.id = ?1",
@@ -181,20 +271,34 @@ impl Storage {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((account_id, source_id, target_role, selectable, target_is_all_mail)) = target
+        let Some((
+            account_id,
+            source_id,
+            target_role,
+            selectable,
+            target_is_all_mail,
+            target_origin,
+        )) = target
         else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        let supports_move = backends
+        let dispatch = backends
             .get(&account_id)
-            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
-            .capabilities
-            .supports_server_move;
-        if !supports_move {
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        // A local folder has no server side, so there is no server move to
+        // require. Only a backend that owns local folders may file mail into
+        // one; an IMAP or Exchange account keeps the server path.
+        let local_target = target_origin == crate::mail::FolderOrigin::Local.as_db_str();
+        if local_target {
+            if !matches!(dispatch.backend, MailBackend::Pop3 | MailBackend::Local) {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+        } else if !dispatch.capabilities.supports_server_move {
             return Err(AppError::new(ErrorCode::Unsupported));
         }
         if !selectable || target_role == "drafts" {
@@ -208,7 +312,10 @@ impl Storage {
         }
         let batch_id = Uuid::new_v4().to_string();
         let due_at = now + delay;
+        let stamp = timestamp(now);
         let mut skipped_ids: Vec<String> = Vec::new();
+        // Folders whose counts a local move changed, read from their rows after.
+        let mut touched: HashSet<String> = HashSet::new();
         let mut scheduled = 0;
         for id in ids {
             let row: Option<(String, String, String, String, u32, u32, bool)> = tx
@@ -271,6 +378,24 @@ impl Storage {
                 }
                 return Err(AppError::new(ErrorCode::Validation));
             }
+            if local_target {
+                move_into_local_folder(
+                    &tx,
+                    &LocalMove {
+                        account_id: &account_id,
+                        message_id: id,
+                        source_role: &role,
+                        target_folder_id,
+                        target_role: &target_role,
+                    },
+                    dispatch.backend == MailBackend::Pop3,
+                    &stamp,
+                )?;
+                touched.insert(folder_id);
+                touched.insert(target_folder_id.to_owned());
+                scheduled += 1;
+                continue;
+            }
             tx.prepare_cached(
                 "INSERT INTO message_moves (
                     message_id, batch_id, account_id, mailbox_source_id, folder_id,
@@ -287,7 +412,7 @@ impl Storage {
                 uid,
                 target_folder_id,
                 timestamp(due_at),
-                timestamp(now),
+                stamp,
             ])?;
             shift_unread(&tx, id, &folder_id, target_folder_id)?;
             if target_role == "inbox" {
@@ -298,12 +423,18 @@ impl Storage {
         if scheduled == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
+        // A local move is already done: both folders' counts come from the
+        // rows they now hold.
+        for folder_id in &touched {
+            super::sequenced::recount_folder(&tx, folder_id, &stamp)?;
+        }
         tx.commit()?;
         Ok(ScheduledMove {
             batch_id,
-            due_at,
+            due_at: if local_target { now } else { due_at },
             account_id,
             skipped_ids,
+            immediate: local_target,
         })
     }
 

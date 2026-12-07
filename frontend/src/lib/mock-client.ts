@@ -1569,12 +1569,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         pendingMoves.set(email.summary.id, batchId)
         if (target.role === 'inbox') email.summary.archived = false
       }
+      // A folder on this device has no server to wait for: the move is done and
+      // there is nothing to take back.
+      if (target.origin === 'local') {
+        for (const { email } of moved) pendingMoves.delete(email.summary.id)
+        return { batchId, undoUntil: new Date().toISOString(), undoable: false, skippedIds }
+      }
       const timer = setTimeout(() => {
         moveBatches.delete(batchId)
         for (const { email } of moved) pendingMoves.delete(email.summary.id)
       }, MOCK_DELETE_UNDO_MS)
       moveBatches.set(batchId, { timer, moved })
-      return { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), skippedIds }
+      return { batchId, undoUntil: new Date(Date.now() + MOCK_DELETE_UNDO_MS).toISOString(), undoable: true, skippedIds }
     },
     async undoMove(batchId) {
       const batch = moveBatches.get(batchId)

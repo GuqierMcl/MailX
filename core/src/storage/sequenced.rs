@@ -137,7 +137,7 @@ impl Storage {
             )?;
             uids.push(uid);
         }
-        Self::recount_sequenced_folder(tx, folder_id, timestamp)?;
+        recount_folder(tx, folder_id, timestamp)?;
         Ok(uids)
     }
 
@@ -403,27 +403,29 @@ impl Storage {
         )?;
         Ok(())
     }
+}
 
-    /// The folder's counts come from the rows it holds; POP3 has no STATUS.
-    fn recount_sequenced_folder(
-        tx: &rusqlite::Connection,
-        folder_id: &str,
-        timestamp: &str,
-    ) -> Result<(), AppError> {
-        tx.execute(
-            "UPDATE folders SET
-                total_count = (SELECT COUNT(*) FROM messages m
-                    WHERE m.folder_id = ?1 AND m.remote_state = 'present'
-                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
-                unread_count = (SELECT COUNT(*) FROM messages m
-                    WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.is_read = 0
-                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
-                synced_at = ?2
-             WHERE id = ?1",
-            params![folder_id, timestamp],
-        )?;
-        Ok(())
-    }
+/// A folder's counts come from the rows it holds; POP3 has no STATUS and a
+/// local folder has no server at all. Hidden deletions are not counted, as a
+/// server would not report them either.
+pub(super) fn recount_folder(
+    tx: &rusqlite::Connection,
+    folder_id: &str,
+    timestamp: &str,
+) -> Result<(), AppError> {
+    tx.execute(
+        "UPDATE folders SET
+            total_count = (SELECT COUNT(*) FROM messages m
+                WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
+            unread_count = (SELECT COUNT(*) FROM messages m
+                WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.is_read = 0
+                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)),
+            synced_at = ?2
+         WHERE id = ?1",
+        params![folder_id, timestamp],
+    )?;
+    Ok(())
 }
 
 fn encode_flags(flags: &[String]) -> Result<String, AppError> {
