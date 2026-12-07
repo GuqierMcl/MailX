@@ -29,6 +29,11 @@ export type AccountDraft = {
   pop3: ConnectionDraft
   /** Whether a new POP3 account also sends through SMTP. */
   pop3Smtp: boolean
+  /**
+   * One-time: mark the mail already on the server read when the account's
+   * first complete sync finishes. Off unless the user asks.
+   */
+  pop3MarkHistoryRead: boolean
   /** Track explicit edits only for new presets with domain-specific defaults. */
   endpointOverrides?: Partial<Record<Protocol, Partial<Record<EndpointField, true>>>>
   mode: AuthenticationMode
@@ -78,6 +83,7 @@ export function initialDraft(account: Account | null, provider?: MailProvider): 
       : { host: '', tls: 'implicit', ...provider?.preset?.smtp, port: String(provider?.preset?.smtp.port ?? 465), username: '' },
     pop3: savedPop3 ?? { host: '', tls: 'implicit', port: '995', username: '' },
     pop3Smtp: Boolean(account && 'pop3' in account && account.smtp),
+    pop3MarkHistoryRead: Boolean(account && 'pop3' in account && account.pop3.markHistoryReadOnFirstSync),
     ...(!account && provider?.preset?.serversByDomain ? { endpointOverrides: {} } : {}),
     mode: password?.mode ?? 'shared',
     sharedPassword: secret(password?.imap.passwordConfigured),
@@ -202,14 +208,27 @@ export function connection(value: ConnectionDraft, protocol: Protocol, emailAddr
 /**
  * A POP3 receive endpoint keeps its saved server-copy policy: this form edits
  * the connection, not what happens to the server's copy afterwards.
+ *
+ * A local delete can only mean a server delete when the server copy is being
+ * deleted anyway, so a "keep forever" account never submits that combination;
+ * the settings screen explains the same rule where the user meets it.
  */
-export function pop3Connection(value: ConnectionDraft, emailAddress: string, saved: Pop3Connection | null): Pop3Connection {
+export function pop3Connection(
+  value: ConnectionDraft,
+  emailAddress: string,
+  saved: Pop3Connection | null,
+  markHistoryRead = saved?.markHistoryReadOnFirstSync ?? false,
+): Pop3Connection {
   const endpoint = connection(value, 'pop3', emailAddress)
+  const leaveOnServer = saved?.leaveOnServer ?? 'keepForever'
   return {
     ...endpoint,
-    leaveOnServer: saved?.leaveOnServer ?? 'keepForever',
+    leaveOnServer,
     ...(saved?.leaveOnServerDays != null ? { leaveOnServerDays: saved.leaveOnServerDays } : {}),
-    deleteOnServerWhenDeletedLocally: saved?.deleteOnServerWhenDeletedLocally ?? false,
+    deleteOnServerWhenDeletedLocally: leaveOnServer === 'keepForever'
+      ? false
+      : saved?.deleteOnServerWhenDeletedLocally ?? false,
+    markHistoryReadOnFirstSync: markHistoryRead,
   }
 }
 
@@ -238,7 +257,7 @@ export function draftToConnection(draft: AccountDraft, account: Account | null, 
   const providerId = account ? account.providerId : provider?.id ?? null
   if (isPop3Draft(account, provider)) {
     const saved = account && 'pop3' in account ? account.pop3 : null
-    const pop3 = pop3Connection(draft.pop3, emailAddress, saved)
+    const pop3 = pop3Connection(draft.pop3, emailAddress, saved, draft.pop3MarkHistoryRead)
     // Without an outgoing server the account is receive-only; the outbox never starts.
     const smtp = draft.pop3Smtp ? connection(draft.smtp, 'smtp', emailAddress) : null
     return {

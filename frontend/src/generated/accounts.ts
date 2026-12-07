@@ -62,6 +62,18 @@ leaveOnServerDays?: number,
  */
 deleteOnServerWhenDeletedLocally: boolean,
 /**
+ * Mark the mail that was already on the server as read once, on the round
+ * that completes this account's first full sync. Mail that arrives later
+ * keeps whatever state the server gave it. Off unless the user asks.
+ */
+markHistoryReadOnFirstSync: boolean,
+/**
+ * When the first complete sync finished, and therefore when the one-time
+ * option above stopped applying. Part of the account's sync history, not
+ * a setting: written by the round and ignored on input.
+ */
+initialSyncCompletedAt?: string,
+/**
  * What the last CAPA probe said about `UIDL`. A probe result, not a
  * setting: written by the sync round and ignored on input. Absent means
  * not probed yet.

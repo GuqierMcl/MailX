@@ -1035,6 +1035,10 @@ fn validate_pop3_endpoint(
     connection: &mut Pop3Connection,
     default_username: &str,
 ) -> Result<(), AppError> {
+    // The first-sync completion stamp is a record of a sync round, not a
+    // setting: whatever a client sends is dropped, and the stored stamp is
+    // what the account reports.
+    connection.initial_sync_completed_at = None;
     validate_host(&mut connection.host, "pop3.host")?;
     if connection.port == 0 {
         return Err(AppError::validation("pop3.port"));

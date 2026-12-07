@@ -37,6 +37,7 @@ export function examplePop3Account(overrides: Partial<Extract<Account, { backend
     pop3: {
       host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'me',
       leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false, supportsUidl: true,
+      markHistoryReadOnFirstSync: false,
     },
     authentication: { kind: 'pop3', pop3: { id: 'auth-p', generation: 1, credentialConfigured: true, trust: 'trusted' } },
     route: { kind: 'direct' }, routeRevision: 1, defaultRouteRevision: null,

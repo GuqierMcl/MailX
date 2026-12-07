@@ -332,14 +332,16 @@ async fn sync_maildrop(
     let mut uidl_mode = state.policy.supports_uidl != Some(false);
 
     // An empty maildrop with nothing in the ledger is the common quiet round:
-    // there is nothing to list, nothing to reconcile and nothing to read.
+    // there is nothing to list, nothing to reconcile and nothing to read. It
+    // still counts as a complete round, so the one-time history option is
+    // settled here rather than waiting for the first message to arrive.
     if session.stat().await? == 0 && state.ledger.is_empty() {
         let quit = session.quit().await;
-        return Ok(if quit.is_ok() {
-            Round::Synced
-        } else {
-            Round::Retry
-        });
+        if quit.is_err() {
+            return Ok(Round::Retry);
+        }
+        settle_first_sync(service, account_id, &state, events)?;
+        return Ok(Round::Synced);
     }
 
     let listed = session.list().await?;
@@ -452,11 +454,11 @@ async fn sync_maildrop(
     if !arrivals.is_empty() {
         announce(service, account_id, arrivals, events);
     }
-    Ok(if quit.is_ok() {
-        Round::Synced
-    } else {
-        Round::Retry
-    })
+    if quit.is_err() {
+        return Ok(Round::Retry);
+    }
+    settle_first_sync(service, account_id, &state, events)?;
+    Ok(Round::Synced)
 }
 
 fn candidates_from_uidl(
@@ -870,6 +872,54 @@ fn arrival(message: &SequencedMessage) -> Option<NewMailMessage> {
     })
 }
 
+/// Settles the one-time "mark the history read" option at the end of a
+/// complete round.
+///
+/// The option has exactly one chance: the first round that finishes. Everything
+/// in the inbox at that point came from the server before the round finished,
+/// which is the history the user asked to settle; mail arriving afterwards is
+/// later and keeps whatever state the server gave it. The option being off
+/// still spends the chance — turning it on later must not touch messages that
+/// have since arrived. A storage failure returns before the completion stamp,
+/// so the next round tries again instead of losing the choice.
+fn settle_first_sync(
+    service: &Arc<Mutex<AccountService>>,
+    account_id: &str,
+    state: &Pop3State,
+    events: &Events,
+) -> Result<(), Pop3Error> {
+    if state.policy.initial_sync_completed {
+        return Ok(());
+    }
+    if state.policy.mark_history_read_on_first_sync {
+        let marked = {
+            let mut service = lock_service(service);
+            service.mark_scope_read(&crate::mail::MarkReadScope::Folder {
+                folder_id: state.folder_id.clone(),
+            })
+        };
+        let (_, effects, _) = marked.map_err(|_| Pop3Error::Io)?;
+        if effects.changed_count != 0 {
+            // A POP3 account has no flag write-back, so this is a local state
+            // change like any other: lists and counts refetch from it.
+            events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: effects.account_ids,
+                    email_ids: effects.email_ids,
+                    source: crate::events::MailChangeSource::User,
+                    kind: crate::events::MailStateChangeKind::Flags,
+                    changed_count: effects.changed_count,
+                    undo_token: None,
+                },
+            ));
+        }
+    }
+    let mut service = lock_service(service);
+    service
+        .pop3_mark_initial_sync_completed(account_id, &now())
+        .map_err(|_| Pop3Error::Io)
+}
+
 fn announce(
     service: &Arc<Mutex<AccountService>>,
     account_id: &str,
@@ -946,6 +996,23 @@ mod tests {
         serde_json::from_value(json!({
             "requestId": Uuid::new_v4().to_string(),
             "config": pop3_config(port, leave_on_server, days, delete_locally),
+        }))
+        .unwrap()
+    }
+
+    /// A POP3 account that optionally asks for its first-sync history to be
+    /// marked read. The delete policy is the default one.
+    fn request_with(
+        port: u16,
+        leave_on_server: &str,
+        days: Option<u16>,
+        mark_history_read: bool,
+    ) -> CreateAccountRequest {
+        let mut config = pop3_config(port, leave_on_server, days, false);
+        config["pop3"]["markHistoryReadOnFirstSync"] = json!(mark_history_read);
+        serde_json::from_value(json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": config,
         }))
         .unwrap()
     }
@@ -1215,6 +1282,72 @@ mod tests {
             .count();
         assert_eq!(retr_after, retr_before, "a known message was fetched twice");
         assert_eq!(messages(&harness).len(), 2);
+    }
+
+    /// Subjects of the inbox messages still unread, in a stable order so a
+    /// test can compare the whole set rather than the list's sort.
+    fn unread(harness: &Harness) -> Vec<String> {
+        let mut subjects: Vec<String> = messages(harness)
+            .into_iter()
+            .filter(|mail| !mail.is_read)
+            .map(|mail| mail.subject)
+            .collect();
+        subjects.sort();
+        subjects
+    }
+
+    #[test]
+    fn the_history_read_option_stays_off_and_touches_nothing() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .with_messages(vec![message("m1", "First"), message("m2", "Second")]),
+            |port| request_with(port, "keepForever", None, false),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        // Off by default: every stored message keeps the state the server gave
+        // it, and a later arrival is not marked either.
+        assert_eq!(unread(&harness), vec!["First", "Second"]);
+        seen.deliver(message("m3", "Third"));
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(unread(&harness), vec!["First", "Second", "Third"]);
+    }
+
+    #[test]
+    fn the_history_read_option_marks_only_the_first_round() {
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE)
+                .with_messages(vec![message("m1", "First"), message("m2", "Second")]),
+            |port| request_with(port, "keepForever", None, true),
+        );
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        // The first complete round is what the option is for: the mail that
+        // was already on the server reads as settled...
+        assert!(unread(&harness).is_empty(), "{:?}", messages(&harness));
+        assert_eq!(messages(&harness).len(), 2);
+
+        // ...and the option is spent. A message that arrives afterwards keeps
+        // the server's state even though the setting is still on.
+        seen.deliver(message("m3", "Third"));
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(unread(&harness), vec!["Third"]);
+    }
+
+    #[test]
+    fn an_empty_first_round_also_spends_the_history_read_option() {
+        let (harness, seen, runtime) = harness_with(Script::new("alice", SUITE), |port| {
+            request_with(port, "keepForever", None, true)
+        });
+        // Nothing is on the server yet, so the first round marks nothing — but
+        // it is still the account's first complete round.
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert!(messages(&harness).is_empty());
+
+        // Mail arriving afterwards was never part of the history.
+        seen.deliver(message("m1", "Later"));
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        assert_eq!(unread(&harness), vec!["Later"]);
     }
 
     #[test]

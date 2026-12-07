@@ -74,6 +74,9 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
   const savedPop3 = account?.authentication.kind === 'pop3' ? account.authentication.pop3 : null
   const savedSmtp = account?.authentication.kind === 'pop3' ? account.authentication.smtp : null
   const hasSmtp = draft.pop3Smtp
+  // The first-sync option is spent once a complete round has finished; a new
+  // account has not synced yet, so it is always open there.
+  const firstSyncDone = Boolean(account && 'pop3' in account && account.pop3.initialSyncCompletedAt)
 
   function edit(update: (current: AccountDraft) => AccountDraft) {
     test.current?.abort()
@@ -242,6 +245,19 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
         </div>
         <ConnectionFields protocol="pop3" value={draft.pop3} emailAddress={draft.emailAddress} error={error} fixedEndpoint={false}
           onChange={(field, value) => changeServer('pop3', field, value)} />
+        {/* The first complete round is the only moment this can apply, and it
+            starts as soon as the account exists, so the choice belongs here.
+            Once that round has finished, the option can change nothing. */}
+        <SettingsGroup title={t('accounts:pop3FirstSyncTitle')} description={t('accounts:pop3FirstSyncHint')}>
+          <Field orientation="horizontal" className="items-center gap-x-6">
+            <FieldContent className="gap-1">
+              <FieldLabel htmlFor="pop3.markHistoryRead" className="text-sm leading-snug font-medium">{t('accounts:pop3MarkHistoryRead')}</FieldLabel>
+              <FieldDescription>{t(firstSyncDone ? 'accounts:pop3MarkHistoryReadSpent' : 'accounts:pop3MarkHistoryReadHint')}</FieldDescription>
+            </FieldContent>
+            <Switch id="pop3.markHistoryRead" checked={draft.pop3MarkHistoryRead} disabled={firstSyncDone}
+              onCheckedChange={(value) => change('pop3MarkHistoryRead', value)} />
+          </Field>
+        </SettingsGroup>
         <SettingsGroup title={t('accounts:pop3OutgoingTitle')} description={t('accounts:pop3OutgoingDescription')}>
           <Field orientation="horizontal" className="items-center gap-x-6">
             <FieldContent className="gap-1">

@@ -33,6 +33,11 @@ pub(crate) struct Pop3Policy {
     pub leave_on_server: LeaveOnServerPolicy,
     pub leave_on_server_days: Option<u16>,
     pub delete_on_server_when_deleted_locally: bool,
+    pub mark_history_read_on_first_sync: bool,
+    /// Whether a complete round has already happened. The completion stamp is
+    /// not the setting; it is what makes the option one-time, and it survives
+    /// every settings save.
+    pub initial_sync_completed: bool,
 }
 
 /// The receive endpoint and optional outgoing endpoint of one account.
@@ -52,6 +57,19 @@ impl StoredPop3Connection {
 /// What the last CAPA probe found, kept across a connection rewrite.
 pub(crate) type Pop3Probe = (Option<bool>, Option<bool>);
 
+/// What a saved account carries across a connection rewrite: facts about the
+/// server and its sync history rather than anything the settings produce, so
+/// they survive a save unchanged.
+pub(crate) struct Pop3Carried<'a> {
+    /// The stored `UIDL`/`TOP` verdict.
+    pub probe: Option<Pop3Probe>,
+    /// When the first complete round finished; `None` while it has not.
+    pub initial_sync_completed_at: Option<&'a str>,
+}
+
+/// The policy columns of one `pop3_connections` row, in select order.
+type Pop3PolicyRow = (Option<bool>, String, Option<i64>, bool, String, bool);
+
 /// One `pop3_connections` row, as the driver returns it.
 struct Pop3Row {
     host: String,
@@ -65,6 +83,8 @@ struct Pop3Row {
     delete_locally: bool,
     supports_uidl: Option<bool>,
     supports_top: Option<bool>,
+    mark_history_read: bool,
+    initial_sync_completed_at: Option<String>,
 }
 
 impl Storage {
@@ -97,7 +117,8 @@ impl Storage {
             .query_row(
                 "SELECT host,port,tls,username,auth_profile_id,trusted_certificate,
                         leave_on_server_policy,leave_on_server_days,
-                        delete_on_server_when_deleted_locally,supports_uidl,supports_top
+                        delete_on_server_when_deleted_locally,supports_uidl,supports_top,
+                        mark_history_read_on_first_sync,initial_sync_completed_at
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
                 |row| {
@@ -113,6 +134,8 @@ impl Storage {
                         delete_locally: row.get(8)?,
                         supports_uidl: row.get(9)?,
                         supports_top: row.get(10)?,
+                        mark_history_read: row.get(11)?,
+                        initial_sync_completed_at: row.get(12)?,
                     })
                 },
             )
@@ -129,6 +152,8 @@ impl Storage {
             delete_locally,
             supports_uidl,
             supports_top,
+            mark_history_read,
+            initial_sync_completed_at,
         }) = row
         else {
             return Ok(None);
@@ -177,6 +202,8 @@ impl Storage {
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
                 leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
                 delete_on_server_when_deleted_locally: delete_locally,
+                mark_history_read_on_first_sync: mark_history_read,
+                initial_sync_completed_at,
                 supports_uidl,
                 supports_top,
             },
@@ -195,24 +222,39 @@ impl Storage {
         conn: &Connection,
         account_id: &str,
     ) -> Result<Option<Pop3Policy>, AppError> {
-        let row: Option<(Option<bool>, String, Option<i64>, bool)> = conn
+        let row: Option<Pop3PolicyRow> = conn
             .query_row(
                 "SELECT supports_uidl, leave_on_server_policy, leave_on_server_days,
-                        delete_on_server_when_deleted_locally
+                        delete_on_server_when_deleted_locally,
+                        COALESCE(initial_sync_completed_at, ''),
+                        mark_history_read_on_first_sync
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        row.map(|(supports_uidl, policy, days, delete_locally)| {
-            Ok(Pop3Policy {
-                supports_uidl,
-                leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
-                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
-                leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
-                delete_on_server_when_deleted_locally: delete_locally,
-            })
-        })
+        row.map(
+            |(supports_uidl, policy, days, delete_locally, completed_at, mark_history_read)| {
+                Ok(Pop3Policy {
+                    supports_uidl,
+                    leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                    leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
+                    delete_on_server_when_deleted_locally: delete_locally,
+                    mark_history_read_on_first_sync: mark_history_read,
+                    initial_sync_completed: !completed_at.is_empty(),
+                })
+            },
+        )
         .transpose()
     }
 
@@ -250,8 +292,8 @@ impl Storage {
 
     /// Writes the endpoint rows of a POP3 account. Profile ids come from the
     /// authentication summary the caller is committing in the same journal.
-    /// `probe` carries the stored `UIDL`/`TOP` verdict, which belongs to the
-    /// server rather than to the settings being saved.
+    /// `carried` holds what belongs to the server and the sync history rather
+    /// than to the settings being saved.
     pub(crate) fn write_pop3_connection(
         tx: &rusqlite::Transaction<'_>,
         account_id: &str,
@@ -259,15 +301,16 @@ impl Storage {
         smtp: Option<&ConnectionConfig>,
         pop3_profile_id: &str,
         smtp_profile_id: Option<&str>,
-        probe: Option<Pop3Probe>,
+        carried: Pop3Carried<'_>,
     ) -> Result<(), AppError> {
-        let (supports_uidl, supports_top) = probe.unwrap_or((None, None));
+        let (supports_uidl, supports_top) = carried.probe.unwrap_or((None, None));
         tx.execute(
             "INSERT INTO pop3_connections(
                 account_id,host,port,tls,username,auth_profile_id,trusted_certificate,
                 leave_on_server_policy,leave_on_server_days,
-                delete_on_server_when_deleted_locally,supports_uidl,supports_top)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                delete_on_server_when_deleted_locally,mark_history_read_on_first_sync,
+                supports_uidl,supports_top,initial_sync_completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 account_id,
                 pop3.host,
@@ -279,8 +322,10 @@ impl Storage {
                 pop3.leave_on_server.as_db_str(),
                 pop3.leave_on_server_days.map(i64::from),
                 pop3.delete_on_server_when_deleted_locally,
+                pop3.mark_history_read_on_first_sync,
                 supports_uidl.map(i64::from),
                 supports_top.map(i64::from),
+                carried.initial_sync_completed_at,
             ],
         )?;
         if let (Some(smtp), Some(profile)) = (smtp, smtp_profile_id) {
@@ -922,6 +967,38 @@ impl Storage {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// When this account's first complete round finished, if it has. Read
+    /// back on a settings save so the stamp survives the connection rewrite.
+    pub(crate) fn pop3_initial_sync_completed_at_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        conn.query_row(
+            "SELECT initial_sync_completed_at FROM pop3_connections WHERE account_id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(AppError::from)
+        .map(Option::flatten)
+    }
+
+    /// Records when the first complete sync round finished. A stamp already
+    /// there is left alone: the option has exactly one chance, and a later
+    /// round is never a first one.
+    pub(crate) fn mark_pop3_initial_sync_completed(
+        &mut self,
+        account_id: &str,
+        now: &str,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pop3_connections SET initial_sync_completed_at = ?2
+             WHERE account_id = ?1 AND initial_sync_completed_at IS NULL",
+            params![account_id, now],
+        )?;
         Ok(())
     }
 

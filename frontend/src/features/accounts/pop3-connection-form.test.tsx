@@ -38,12 +38,32 @@ describe('POP3 connection form', () => {
       pop3: {
         host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'me@pop3.example.com',
         leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false,
+        // The one-time history option is off unless the user turns it on.
+        markHistoryReadOnFirstSync: false,
       },
       authentication: { kind: 'password', mode: 'pop3', password: { action: 'replace', value: 'synthetic-secret' }, smtpPassword: null },
       route: { kind: 'direct' },
     })
     expect(connection).not.toHaveProperty('smtp')
     expect(connection).not.toHaveProperty('imap')
+  })
+
+  it('offers the first-sync history option and sends it when chosen', async () => {
+    const client = testClient()
+    const onSubmit = vi.fn()
+    render(<Pop3ConnectionForm client={client} account={null} provider={POP3_PROVIDER} {...props()} onSubmit={onSubmit} />)
+
+    // The form is where a new account decides this, because the first round
+    // starts as soon as the account exists.
+    const toggle = screen.getByRole('switch', { name: '把历史邮件标记为已读' })
+    expect(toggle).not.toBeChecked()
+    fillReceiveOnly()
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+    const connection = onSubmit.mock.calls[0][0] as ConnectionInput & { pop3: Record<string, unknown> }
+    expect(connection.pop3.markHistoryReadOnFirstSync).toBe(true)
   })
 
   it('adds an outgoing server only after the switch is turned on', async () => {
@@ -104,7 +124,7 @@ describe('POP3 connection form', () => {
         emailAddress: 'me@pop3.example.com', imap: { host: '', port: '993', tls: 'implicit', username: '' },
         smtp: { host: 'smtp.example.com', port: '587', tls: 'startTls', username: '' },
         pop3: { host: 'pop3.example.com', port: '110', tls: 'none', username: '' },
-        pop3Smtp: false, mode: 'shared', sharedPassword: { replace: true, value: '' }, imapPassword: { replace: true, value: '' },
+        pop3Smtp: false, pop3MarkHistoryRead: false, mode: 'shared', sharedPassword: { replace: true, value: '' }, imapPassword: { replace: true, value: '' },
         smtpPassword: { replace: true, value: '' }, pop3Password: { replace: true, value: 'synthetic-secret' },
         routeKind: 'direct', proxyKind: 'socks5', proxyHost: '', proxyPort: '1080', proxyAuth: false,
         proxyUsername: '', proxyPassword: { replace: true, value: '' }, imageProxyDns: false, confirmImageProxyDns: false,
@@ -133,6 +153,7 @@ describe('POP3 connection form', () => {
       pop3: {
         host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'me',
         leaveOnServer: 'deleteAfterDays', leaveOnServerDays: 7, deleteOnServerWhenDeletedLocally: true, supportsUidl: true,
+        markHistoryReadOnFirstSync: false,
       },
     })
     const client = testClient([account])

@@ -479,5 +479,12 @@
   "pop3DeleteLocalMirrorHint": "Deleting a downloaded message also removes the server's copy. Without it, the server keeps its copy.",
   "pop3PolicySaved": "Server copy settings saved",
   "pop3LeaveOnServerDaysInvalid": "Enter a number of days from 1 to 3650.",
-  "saveSettings": "Save"
+  "saveSettings": "Save",
+  "pop3LeaveOnServerLabel": "What happens to the server copy after download",
+  "pop3DeleteLocalMirrorKeepForeverHint": "With every copy kept on the server, deleting here leaves the server's mail alone. To delete on both sides, set the policy above to delete after download or after some days.",
+  "pop3FirstSyncTitle": "First sync",
+  "pop3FirstSyncHint": "Once this account finishes its first complete sync, you can mark the history that was already on the server as read. It happens only that once; mail arriving later is unaffected.",
+  "pop3MarkHistoryRead": "Mark history as read",
+  "pop3MarkHistoryReadHint": "After the first complete sync, mark the mail that was already on the server as read. Mail arriving afterwards keeps the state the server gave it. Off by default.",
+  "pop3MarkHistoryReadSpent": "The first sync has finished. This option applies only to that one time, so it can no longer change which messages are marked read."
 }

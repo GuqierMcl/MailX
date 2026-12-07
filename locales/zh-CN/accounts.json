@@ -479,5 +479,12 @@
   "pop3DeleteLocalMirrorHint": "删除已下载的邮件时同时删除服务器上的副本；不开启则服务器保留副本。",
   "pop3PolicySaved": "服务器副本设置已保存",
   "pop3LeaveOnServerDaysInvalid": "请输入 1 到 3650 之间的天数。",
-  "saveSettings": "保存"
+  "saveSettings": "保存",
+  "pop3LeaveOnServerLabel": "下载后如何处理服务器上的邮件",
+  "pop3DeleteLocalMirrorKeepForeverHint": "服务器保留全部副本时，本机删除不会改动服务器上的邮件。要联动删除，先把上面的策略改为下载后删除或按天删除。",
+  "pop3FirstSyncTitle": "首次同步",
+  "pop3FirstSyncHint": "这个账号第一次完整同步完成后，可以选择把当时已经在服务器上的历史邮件标记为已读。只执行一次，之后收到的邮件不受影响。",
+  "pop3MarkHistoryRead": "把历史邮件标记为已读",
+  "pop3MarkHistoryReadHint": "首次完整同步结束后，把这次同步之前就已在服务器上的邮件标记为已读。之后收到的邮件保持服务器上的原样。默认关闭。",
+  "pop3MarkHistoryReadSpent": "首次同步已经完成，这个选项只在那一次生效，现在已经无法再改变哪些邮件被标记为已读。"
 }
