@@ -193,8 +193,16 @@ describe('reader address chips and popovers', () => {
         </TooltipProvider>,
       )
 
-      expect(screen.getByRole('button', { name: 'Alice <alice@example.com>' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Bob <bob@example.com>' })).toBeInTheDocument()
+      const fromTrigger = screen.getByRole('button', { name: 'Alice <alice@example.com>' })
+      expect(within(fromTrigger).getByText('Alice')).toHaveClass('font-semibold')
+      expect(within(fromTrigger).getByText('alice@example.com')).toHaveClass('text-blue-600')
+      expect(fromTrigger).not.toHaveTextContent('<alice@example.com>')
+
+      const toTrigger = screen.getByRole('button', { name: 'Bob <bob@example.com>' })
+      expect(toTrigger).toHaveClass('text-blue-600')
+      expect(within(toTrigger).getByText('Bob')).toHaveClass('font-medium')
+      expect(within(toTrigger).getByText('<bob@example.com>')).toBeInTheDocument()
+
       expect(screen.getByRole('button', { name: 'Carol <carol@example.com>' })).toBeInTheDocument()
       expect(screen.getByText('回复给：')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Reply Desk <reply@example.com>' })).toBeInTheDocument()

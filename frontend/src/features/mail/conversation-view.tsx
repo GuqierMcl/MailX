@@ -1065,9 +1065,12 @@ function ExpandedCard({
                   if (!isActive) onActivate()
                   setRecipientsOpen((value) => !value)
                 }}
-                className="min-w-0 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                className="group/recipients min-w-0 truncate text-xs text-muted-foreground transition-colors focus-visible:underline focus-visible:outline-none"
               >
-                {t('mail:toLabel')}{recipients.text}
+                {t('mail:toLabel')}
+                <span className="text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/recipients:underline dark:text-blue-400 dark:decoration-blue-400/70">
+                  {recipients.text}
+                </span>
               </button>
             )}
           </div>
@@ -1161,17 +1164,18 @@ function ExpandedCard({
       {/* Expandable full sender + recipient details (To / Cc / Reply-To) */}
       {recipientsOpen && email && (
         <div className="flex flex-col gap-0.5 px-4 pb-2 pl-[52px] text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-baseline">
+          <div className="flex min-w-0 items-baseline">
             <AddressBoundary
               client={client}
               address={summary.from}
               resetKey={summary.id}
-              className="break-words"
+              className="max-w-full truncate"
             >
               <AddressChip
                 client={client}
                 accountId={summary.accountId}
                 address={summary.from}
+                variant="sender"
                 actions={addressActions}
                 onOpen={() => { if (!isActive) onActivate() }}
               />

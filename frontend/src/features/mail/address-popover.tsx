@@ -30,7 +30,6 @@ import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
-import { displayName } from './format'
 import { sanitizeDraftRecipient } from './mailto'
 import { SenderAvatar } from './sender-avatar'
 
@@ -154,22 +153,37 @@ export function AddressChip({
   const name = address.name?.trim()
   const triggerContent = variant === 'sender'
     ? label !== undefined
-      ? <span className="truncate">{label}</span>
-      : (
-        <>
-          <span className="max-w-full shrink-0 truncate">{displayName(address)}</span>
-          {name && (
-            <span className="ml-1 min-w-0 truncate font-normal text-muted-foreground">
-              &lt;{trimmedAddress}&gt;
-            </span>
-          )}
-        </>
+      ? (
+        <span className="truncate font-semibold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+          {label}
+        </span>
       )
-    : (
-      <span className="break-words">
-        {label ?? (name ? `${name} <${trimmedAddress}>` : trimmedAddress)}
-      </span>
-    )
+      : name
+        ? (
+          <>
+            <span className="max-w-full shrink-0 truncate font-semibold text-foreground">
+              {name}
+            </span>
+            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          </>
+        )
+        : (
+          <span className="max-w-full truncate font-semibold text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            {trimmedAddress}
+          </span>
+        )
+    : label !== undefined
+      ? <span className="break-words font-medium">{label}</span>
+      : name
+        ? (
+          <span className="break-words">
+            <span className="font-medium">{name}</span>
+            <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
+          </span>
+        )
+        : <span className="break-words">{trimmedAddress}</span>
 
   return (
     <Popover
@@ -184,8 +198,8 @@ export function AddressChip({
         title={title || undefined}
         className={cn(
           variant === 'sender'
-            ? 'inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-muted'
-            : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-muted data-popup-open:text-foreground',
+            ? 'group/address inline-flex max-w-full min-w-0 cursor-pointer items-baseline rounded-md px-1.5 py-0.5 -mx-1.5 -my-0.5 text-left transition-colors hover:bg-blue-500/8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12'
+            : 'inline cursor-pointer rounded px-1 py-0.5 -mx-1 -my-0.5 text-left text-blue-600 decoration-blue-600/70 underline-offset-3 transition-colors hover:bg-blue-500/8 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none data-popup-open:bg-blue-500/12 data-popup-open:underline dark:text-blue-400 dark:decoration-blue-400/70',
           className,
         )}
       >
