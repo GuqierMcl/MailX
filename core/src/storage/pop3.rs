@@ -724,14 +724,10 @@ impl Storage {
         let Some(policy) = Self::pop3_policy_in(&self.db, account_id)? else {
             return Ok(Vec::new());
         };
-        // `keepForever` on its own is the user's promise that nothing leaves
-        // the server. The local-delete linkage is a separate, explicit act by
-        // the user ("when I delete here, delete there too"), so it can still
-        // reach a server under `keepForever` — but only when it was switched
-        // on, never because of the fetch policy.
-        if !policy.leave_on_server.deletes_on_server()
-            && !policy.delete_on_server_when_deleted_locally
-        {
+        // `keepForever` never deletes on the server, whatever else the row
+        // says. New saves refuse the contradiction, but a row written by an
+        // older build (or by hand) must still keep every server copy.
+        if !policy.leave_on_server.deletes_on_server() {
             return Ok(Vec::new());
         }
         let now = parse_timestamp(now)?;
@@ -857,7 +853,8 @@ impl Storage {
     ) -> Result<(), AppError> {
         let advance = match Self::pop3_policy_in(tx, account_id)? {
             Some(policy) => {
-                policy.delete_on_server_when_deleted_locally
+                policy.leave_on_server.deletes_on_server()
+                    && policy.delete_on_server_when_deleted_locally
                     && policy.supports_uidl == Some(true)
                     && body_ready
             }
@@ -1187,8 +1184,11 @@ mod tests {
     #[test]
     fn a_server_without_uidl_can_still_delete_when_the_user_asks() {
         let (_directory, db) = database();
-        // Every deleting combination the user may choose must be writeable on
-        // a server that cannot report UIDLs.
+        // The table records what is stored rather than what a save may choose:
+        // the account API refuses `keepForever` together with the local-delete
+        // linkage, but a row written by an older build (or by hand) must still
+        // be readable, and the worker must still honour `keepForever`. That is
+        // why every combination here stays writeable.
         for (policy, days) in [
             ("keepForever", None),
             ("deleteAfterFetch", None),

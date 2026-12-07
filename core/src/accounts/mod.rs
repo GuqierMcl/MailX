@@ -1069,6 +1069,16 @@ fn validate_pop3_endpoint(
             }
         }
     }
+    // "Keep everything on the server" and "delete there when I delete here"
+    // contradict each other. Refuse the pair rather than save a switch the
+    // account would never act on.
+    if connection.leave_on_server == LeaveOnServerPolicy::KeepForever
+        && connection.delete_on_server_when_deleted_locally
+    {
+        return Err(AppError::validation(
+            "pop3.deleteOnServerWhenDeletedLocally",
+        ));
+    }
     Ok(())
 }
 

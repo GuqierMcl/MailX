@@ -943,6 +943,19 @@ mod tests {
         days: Option<u16>,
         delete_locally: bool,
     ) -> CreateAccountRequest {
+        serde_json::from_value(json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": pop3_config(port, leave_on_server, days, delete_locally),
+        }))
+        .unwrap()
+    }
+
+    fn pop3_config(
+        port: u16,
+        leave_on_server: &str,
+        days: Option<u16>,
+        delete_locally: bool,
+    ) -> serde_json::Value {
         let mut pop3 = json!({
             "host": "127.0.0.1",
             "port": port,
@@ -954,23 +967,44 @@ mod tests {
         if let Some(days) = days {
             pop3["leaveOnServerDays"] = json!(days);
         }
-        serde_json::from_value(json!({
-            "requestId": Uuid::new_v4().to_string(),
-            "config": {
-                "displayName": "POP3",
-                "emailAddress": "alice@example.com",
-                "providerId": null,
-                "backend": "pop3",
-                "pop3": pop3,
-                "authentication": {
-                    "kind": "password",
-                    "mode": "pop3",
-                    "password": {"action": "replace", "value": SUITE},
-                },
-                "route": {"kind": "direct"},
-            }
-        }))
-        .unwrap()
+        json!({
+            "displayName": "POP3",
+            "emailAddress": "alice@example.com",
+            "providerId": null,
+            "backend": "pop3",
+            "pop3": pop3,
+            "authentication": {
+                "kind": "password",
+                "mode": "pop3",
+                "password": {"action": "replace", "value": SUITE},
+            },
+            "route": {"kind": "direct"},
+        })
+    }
+
+    fn update_policy(
+        service: &mut AccountService,
+        account: &crate::accounts::types::Account,
+        port: u16,
+        leave_on_server: &str,
+        days: Option<u16>,
+        delete_locally: bool,
+    ) -> Result<crate::accounts::types::Account, crate::AppError> {
+        let mut config = pop3_config(port, leave_on_server, days, delete_locally);
+        config["authentication"]["password"] = json!({"action": "keep"});
+        // Profile fields belong to their own request; the connection input
+        // rejects them.
+        let object = config.as_object_mut().unwrap();
+        object.remove("displayName");
+        object.remove("color");
+        let request: crate::accounts::types::UpdateConnectionRequest =
+            serde_json::from_value(json!({
+                "accountId": account.id,
+                "expectedRevision": account.revision,
+                "connection": config,
+            }))
+            .unwrap();
+        service.update_connection(request)
     }
 
     fn message(uidl: &str, subject: &str) -> TestMessage {
@@ -1330,6 +1364,112 @@ mod tests {
     }
 
     #[test]
+    fn saving_the_server_copy_policy_keeps_only_combinations_the_worker_honours() {
+        let (harness, _seen, _runtime) =
+            harness(Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]));
+        let port = lock_service(&harness.service)
+            .get(&harness.account_id)
+            .unwrap()
+            .connection
+            .pop3()
+            .unwrap()
+            .port;
+
+        // Legal pairs save, and the saved values read back exactly.
+        for (policy, days, delete_locally) in [
+            ("keepForever", None, false),
+            ("deleteAfterFetch", None, false),
+            ("deleteAfterFetch", None, true),
+            ("deleteAfterDays", Some(7), true),
+        ] {
+            let saved = {
+                let mut service = lock_service(&harness.service);
+                let current = service.get(&harness.account_id).unwrap();
+                update_policy(&mut service, &current, port, policy, days, delete_locally)
+            }
+            .unwrap_or_else(|error| {
+                panic!("{policy} with delete_locally={delete_locally}: {error:?}")
+            });
+            let pop3 = saved.connection.pop3().unwrap().clone();
+            assert_eq!(pop3.leave_on_server.as_db_str(), policy);
+            assert_eq!(pop3.leave_on_server_days, days);
+            assert_eq!(pop3.delete_on_server_when_deleted_locally, delete_locally);
+        }
+
+        // `keepForever` plus the linkage is refused, flagged on the field the
+        // form must show, and nothing is written by the refused save.
+        let refused = {
+            let mut service = lock_service(&harness.service);
+            let current = service.get(&harness.account_id).unwrap();
+            update_policy(&mut service, &current, port, "keepForever", None, true)
+        };
+        let error = refused.unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Validation);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("pop3.deleteOnServerWhenDeletedLocally")
+        );
+        assert_eq!(
+            lock_service(&harness.service)
+                .get(&harness.account_id)
+                .unwrap()
+                .connection
+                .pop3()
+                .unwrap()
+                .leave_on_server,
+            crate::accounts::types::LeaveOnServerPolicy::DeleteAfterDays
+        );
+
+        // Creating the same contradiction is refused too.
+        let create: CreateAccountRequest = serde_json::from_value(json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": pop3_config(port, "keepForever", None, true),
+        }))
+        .unwrap();
+        let error = lock_service(&harness.service).create(create).unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Validation);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("pop3.deleteOnServerWhenDeletedLocally")
+        );
+    }
+
+    #[test]
+    fn a_keep_forever_row_can_never_delete_from_the_server_even_if_it_says_otherwise() {
+        // A row written by an older build could carry both `keepForever` and
+        // the linkage. New saves refuse that, but the worker must still keep
+        // every server copy it finds in such a row.
+        let (harness, seen, runtime) = harness_with(
+            Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
+            |port| request_with_policy(port, "keepForever", None, false),
+        );
+        database(&harness)
+            .execute(
+                "UPDATE pop3_connections SET delete_on_server_when_deleted_locally = 1",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+        let stored = messages(&harness);
+        delete_now(&harness, &[stored[0].id.clone()], false);
+        assert!(matches!(sync(&harness, &runtime), Round::Synced));
+
+        assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
+        assert_eq!(seen.maildrop_len(), 1);
+        let rows = ledger(&harness);
+        assert!(rows[0].deleted_locally_at.is_some());
+        assert_ne!(
+            rows[0].state,
+            crate::storage::pop3::Pop3LedgerState::DeletePending,
+            "keepForever must not advance a local delete to delete_pending"
+        );
+        assert_eq!(
+            folder_messages(&harness, crate::mail::FolderRole::Trash),
+            ["First"]
+        );
+    }
+
+    #[test]
     fn keep_forever_never_deletes_on_the_server_even_when_the_user_deletes() {
         // `keepForever` with no local-delete linkage: the user keeps every
         // server copy, so deleting here must never send `DELE`.
@@ -1524,12 +1664,12 @@ mod tests {
 
     #[test]
     fn a_local_delete_advances_the_server_copy_when_the_user_asked_for_it() {
-        // `keepForever` plus the linkage: the fetch policy alone never deletes,
-        // but the user's separate "delete there when I delete here" switch
-        // does, because they asked for exactly that.
+        // A days policy that has not expired yet: the fetch policy alone is
+        // not what deletes. The user's separate "delete there when I delete
+        // here" switch is.
         let (harness, seen, runtime) = harness_with(
             Script::new("alice", SUITE).with_messages(vec![message("m1", "First")]),
-            |port| request_with_policy(port, "keepForever", None, true),
+            |port| request_with_policy(port, "deleteAfterDays", Some(30), true),
         );
         assert!(matches!(sync(&harness, &runtime), Round::Synced));
         let stored = messages(&harness);
@@ -1564,7 +1704,7 @@ mod tests {
             Script::new("alice", SUITE)
                 .without_uidl()
                 .with_messages(vec![message("m1", "First")]),
-            |port| request_with_policy(port, "keepForever", None, true),
+            |port| request_with_policy(port, "deleteAfterDays", Some(30), true),
         );
         assert!(matches!(sync(&harness, &runtime), Round::Synced));
         let stored = messages(&harness);
