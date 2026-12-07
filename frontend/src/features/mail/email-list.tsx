@@ -233,15 +233,15 @@ export function EmailList(props: EmailListProps) {
             ) : (
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 {focusedInboxControl ? (
-                  <h1 className="min-w-0 text-base font-semibold">
+                  <h1 className="-ml-1.5 flex min-w-0 text-base font-semibold">
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         data-slot="inbox-mode-trigger"
                         aria-label={t('mail:inboxViewModeMenu')}
-                        className="-ml-1.5 inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-base font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className="flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-base font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       >
-                        <span className="min-w-0 truncate">{title}</span>
-                        <HugeiconsIcon icon={ArrowDown01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        <span className="min-w-0 truncate" title={title}>{title}</span>
+                        <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="start" className="w-60">
                         <DropdownMenuItem
@@ -268,12 +268,12 @@ export function EmailList(props: EmailListProps) {
                     </DropdownMenu>
                   </h1>
                 ) : (
-                  <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
+                  <h1 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h1>
                 )}
                 {account ? (
-                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink" />
+                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
                 ) : (
-                  accountName && <span className="min-w-0 shrink truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+                  accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
                 )}
               </div>
             )}
@@ -361,11 +361,11 @@ function CategoryTitle({
             : 'text-emerald-700 dark:text-emerald-400',
         )}
       />
-      <h1 className="min-w-0 truncate text-base font-semibold">{heading.title}</h1>
+      <h1 className="min-w-0 truncate text-base font-semibold" title={heading.title}>{heading.title}</h1>
       {account ? (
-        <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink" />
+        <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
       ) : (
-        accountName && <span className="min-w-0 shrink truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+        accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
       )}
     </div>
   )
