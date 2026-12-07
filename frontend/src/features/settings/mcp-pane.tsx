@@ -13,7 +13,7 @@ import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
 import { WebInstanceSecuritySummary, WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
 import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
-import { webBackend } from '@/lib/dev-mock'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
 import { mcpClientSnippet } from '@/features/mcp/client-snippet'
@@ -27,7 +27,7 @@ export function McpPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
   const queryClient = useQueryClient()
   const security = useContext(WebInstanceSecurityContext)
-  const remoteDisabled = webBackend && security?.remoteMcpEnabled !== true
+  const remoteDisabled = !supports('nativeMcpAgentSetup') && security?.remoteMcpEnabled !== true
   const settings = useSettings(client)
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
@@ -40,7 +40,7 @@ export function McpPane({ client }: { client: MailxClient }) {
   const config = useQuery({
     queryKey: ['mcp', 'clientConfig'],
     queryFn: () => client.getMcpClientConfig(),
-    enabled: !webBackend,
+    enabled: supports('nativeMcpAgentSetup'),
     retry: false,
     staleTime: Infinity,
   })
@@ -121,7 +121,7 @@ export function McpPane({ client }: { client: MailxClient }) {
       </ul>}
       {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
-    {webBackend ? (
+    {!supports('nativeMcpAgentSetup') ? (
       security?.remoteMcpEnabled && <div className="flex flex-col gap-3">
         {security.mcpOAuthMode === 'builtin' && <WebRemoteMcpOAuthClients />}
         <WebRemoteMcpTokens />

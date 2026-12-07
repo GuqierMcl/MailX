@@ -548,6 +548,7 @@ async fn search_lists_mail_with_cursor_and_filters() {
                 "from",
                 "hasAttachment",
                 "id",
+                "isPriority",
                 "isRead",
                 "isStarred",
                 "localOnly",
@@ -831,6 +832,7 @@ async fn read_email_returns_headers_and_attachment_shape() {
             "folderId",
             "from",
             "id",
+            "isPriority",
             "isRead",
             "isStarred",
             "localOnly",
@@ -3049,5 +3051,66 @@ async fn wildcard_senders_are_resolved_within_the_grant_and_keep_auto_bcc_privat
             .unwrap();
         assert_eq!(read["senderEmailAddress"], "support@dept.test");
         assert_eq!(read["autoBcc"], 1);
+    }
+}
+
+#[tokio::test]
+async fn search_filters_by_priority_and_hides_blocked_senders() {
+    let f = fx();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'vip@example.test' WHERE id = ?1",
+        params![f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'blocked@example.test' WHERE id = ?1",
+        params![f.emails[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = 'other@example.test' WHERE id = ?1",
+        params![f.emails[2]],
+    )
+    .unwrap();
+    f.core
+        .set_sender_rule(
+            "vip@example.test",
+            crate::SenderRuleState {
+                is_priority: true,
+                is_blocked: false,
+            },
+        )
+        .unwrap();
+    f.core
+        .set_sender_rule(
+            "blocked@example.test",
+            crate::SenderRuleState {
+                is_priority: false,
+                is_blocked: true,
+            },
+        )
+        .unwrap();
+
+    for ctx in both() {
+        let all = f.call(&ctx, "mail_search", json!({})).unwrap();
+        let all_ids: Vec<&str> = all["emails"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert!(!all_ids.contains(&f.emails[1].as_str()));
+        assert_eq!(all_ids.len(), 2);
+
+        let prio = f
+            .call(&ctx, "mail_search", json!({ "priority": true }))
+            .unwrap();
+        let prio_rows = prio["emails"].as_array().unwrap();
+        assert_eq!(prio_rows.len(), 1);
+        assert_eq!(prio_rows[0]["id"], f.emails[0]);
+        assert_eq!(prio_rows[0]["isPriority"], true);
+
+        let read_vip = f.read(&ctx, 0, json!({})).unwrap();
+        assert_eq!(read_vip["isPriority"], true);
     }
 }

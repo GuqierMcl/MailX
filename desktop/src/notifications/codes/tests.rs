@@ -20,6 +20,7 @@ fn mail() -> NewMail {
                     format!("Message {i}")
                 },
                 received_at: "2026-11-13T10:00:00Z".into(),
+                is_priority: false,
             })
             .collect(),
     }
@@ -171,6 +172,7 @@ fn tokens_are_opaque_bounded_expiring_and_not_recreated_after_restart() {
         "mail".into(),
         "001234".into(),
         "sender@example.test".into(),
+        false,
         now,
     );
     assert!(uuid::Uuid::parse_str(&token).is_ok());
@@ -187,6 +189,7 @@ fn tokens_are_opaque_bounded_expiring_and_not_recreated_after_restart() {
             "mail".into(),
             "001234".into(),
             "sender@example.test".into(),
+            false,
             now,
         );
     }
@@ -215,6 +218,10 @@ fn disabling_preview_or_muting_revokes_copy_and_consumption_is_explicit() {
             muted_senders: vec!["sender@example.test".into()],
             ..NotificationSettings::default()
         },
+        NotificationSettings {
+            priority_only: true,
+            ..NotificationSettings::default()
+        },
     ] {
         let mut store = ActionStore::default();
         let token = store.insert(
@@ -222,17 +229,36 @@ fn disabling_preview_or_muting_revokes_copy_and_consumption_is_explicit() {
             "mail".into(),
             "001234".into(),
             "Sender@Example.test".into(),
+            false,
             now,
         );
         store.retain_allowed(&settings);
         assert!(store.get(&token, now).is_none());
     }
     let mut store = ActionStore::default();
+    let priority_only = NotificationSettings {
+        priority_only: true,
+        ..NotificationSettings::default()
+    };
+    let priority_token = store.insert(
+        "account".into(),
+        "mail".into(),
+        "001234".into(),
+        "vip@example.test".into(),
+        true,
+        now,
+    );
+    store.retain_allowed(&priority_only);
+    assert!(store.get(&priority_token, now).is_some());
+    store.retain_unblocked("VIP@Example.test");
+    assert!(store.get(&priority_token, now).is_none());
+
     let token = store.insert(
         "account".into(),
         "mail".into(),
         "001234".into(),
         "sender@example.test".into(),
+        false,
         now,
     );
     store.retain_allowed(&NotificationSettings::default());

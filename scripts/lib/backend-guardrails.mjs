@@ -21,6 +21,7 @@ const WORKSPACE_RUST_SRC_DIRS = [
   "desktop/src",
   "mcp-server/src",
   "mcp-bridge/src",
+  "mobile-ffi/src",
 ];
 
 /**

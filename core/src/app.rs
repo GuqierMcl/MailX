@@ -25,7 +25,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
     ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
+    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder, SenderRuleState,
+    SenderRulesSnapshot,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -685,6 +686,41 @@ impl MailxCore {
     pub fn set_contact_aggregation(&self, address: &str, aggregated: bool) -> Result<(), AppError> {
         self.accounts()?
             .set_contact_aggregation(address, aggregated)
+    }
+
+    /// Configured global priority and local block sender rules, together with
+    /// the user's own addresses that cannot be blocked.
+    pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {
+        self.accounts()?.list_sender_rules()
+    }
+
+    /// Sets or clears global priority / local block flags for an exact sender
+    /// address, returning the prior state. Emits `MailStateChanged` when changed
+    /// so lists, badge counts, conversations, and overviews refresh.
+    pub fn set_sender_rule(
+        &self,
+        address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        let previous = self.accounts()?.set_sender_rule(address, state)?;
+        if previous != state {
+            self.events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: Vec::new(),
+                    email_ids: Vec::new(),
+                    source: crate::events::MailChangeSource::User,
+                    kind: crate::events::MailStateChangeKind::SenderRule,
+                    changed_count: 1,
+                    undo_token: None,
+                },
+            ));
+        }
+        Ok(previous)
+    }
+
+    /// Whether the sender of `email_id` is currently blocked by local sender rules.
+    pub fn is_email_sender_blocked(&self, email_id: &str) -> Result<bool, AppError> {
+        self.accounts()?.is_message_sender_blocked(email_id)
     }
 
     /// The sanitized HTML the reader shows for a message whose body is cached,

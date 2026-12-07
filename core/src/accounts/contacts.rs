@@ -5,7 +5,7 @@ use std::{cmp::Reverse, collections::HashMap, collections::HashSet};
 use super::AccountService;
 use crate::{
     AppError,
-    mail::{ContactAggregation, ContactSuggestion},
+    mail::{ContactAggregation, ContactSuggestion, SenderRuleState, SenderRulesSnapshot},
     storage::contacts::{CandidateFilter, ContactStats},
 };
 
@@ -41,6 +41,35 @@ pub(crate) fn normalize_sender_address(value: &str, field: &str) -> Result<Strin
     Ok(value.to_ascii_lowercase())
 }
 
+/// An exact email address as stored and compared in sender rules: trimmed and
+/// ASCII-lowercased. Rejects wildcards (`@domain` / `*@domain`), whitespace,
+/// and addresses without a domain label before SQL sees them.
+pub(crate) fn normalize_exact_sender_address(value: &str, field: &str) -> Result<String, AppError> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > 320
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AppError::validation(field));
+    }
+    let Some((local, domain)) = value.split_once('@') else {
+        return Err(AppError::validation(field));
+    };
+    if local.is_empty()
+        || local.contains('*')
+        || domain.is_empty()
+        || domain.contains('@')
+        || domain.contains('*')
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || domain.contains("..")
+    {
+        return Err(AppError::validation(field));
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
 impl AccountService {
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
         self.storage.list_contact_aggregations()
@@ -54,6 +83,85 @@ impl AccountService {
     ) -> Result<(), AppError> {
         let address = normalize_sender_address(address, "address")?;
         self.storage.set_contact_aggregation(&address, aggregated)
+    }
+
+    pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {
+        let rules = self.storage.list_sender_rules()?;
+        let mut own_addresses = self.storage.contact_own_addresses(None)?;
+        own_addresses.sort();
+        own_addresses.dedup();
+        Ok(SenderRulesSnapshot {
+            rules,
+            own_addresses,
+        })
+    }
+
+    /// Sets or clears priority/block flags for an exact sender address,
+    /// enforcing mutual exclusion and rejecting blocking any of the user's own
+    /// addresses. Returns the previous rule state for single-step undo.
+    pub fn set_sender_rule(
+        &mut self,
+        address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        if state.is_priority && state.is_blocked {
+            return Err(AppError::validation("rule"));
+        }
+        let address = normalize_exact_sender_address(address, "address")?;
+        if state.is_blocked
+            && self
+                .storage
+                .contact_own_addresses(None)?
+                .iter()
+                .any(|own| own == &address)
+        {
+            return Err(AppError::validation("address"));
+        }
+        self.storage.set_sender_rule(&address, state)
+    }
+
+    /// Filters blocked senders out of newly arrived inbox mail and tags
+    /// priority senders before `CoreEvent::NewMail` leaves the core.
+    pub(crate) fn prepare_new_mail(
+        &self,
+        account_id: &str,
+        account_name: String,
+        arrivals: Vec<crate::events::NewMailMessage>,
+    ) -> Result<Option<crate::events::NewMail>, AppError> {
+        if arrivals.is_empty() {
+            return Ok(None);
+        }
+        let addresses: Vec<String> = arrivals
+            .iter()
+            .map(|message| message.from.address.clone())
+            .collect();
+        let rules = self.storage.sender_rules_for_addresses(&addresses)?;
+        let mut messages = Vec::with_capacity(arrivals.len());
+        for mut message in arrivals {
+            let key = message.from.address.trim().to_ascii_lowercase();
+            let rule = rules.get(&key).copied().unwrap_or_default();
+            if rule.is_blocked {
+                continue;
+            }
+            message.is_priority = rule.is_priority;
+            messages.push(message);
+        }
+        if messages.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(crate::events::NewMail {
+            account_id: account_id.to_owned(),
+            account_name,
+            count: u32::try_from(messages.len()).unwrap_or(u32::MAX),
+            messages,
+        }))
+    }
+
+    pub(crate) fn sender_rules_for_addresses(
+        &self,
+        addresses: &[String],
+    ) -> Result<std::collections::HashMap<String, SenderRuleState>, AppError> {
+        self.storage.sender_rules_for_addresses(addresses)
     }
 
     /// Recipient suggestions for a composer address field (sending.md

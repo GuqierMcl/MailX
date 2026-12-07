@@ -9,6 +9,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   mutedAccounts: [],
   mutedSenders: [],
   trayFlash: false,
+  priorityOnly: false,
 }
 
 /** Same as the core's defaults: the app icon counts every account. */

@@ -7,6 +7,10 @@ import { LifecycleContext } from '@/features/lifecycle/lifecycle-context'
 import type { LifecycleClient, LifecycleSnapshot } from '@/features/lifecycle/lifecycle-client'
 import { SettingsDialog } from './settings-dialog'
 
+// jsdom has no Tauri webview; each test says which shell it wants to present.
+const hostSupports = vi.hoisted(() => vi.fn((): boolean => true))
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: hostSupports }))
+
 const work = exampleAccount()
 const home = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人', emailAddress: 'lin@x.io' })
 
@@ -62,6 +66,14 @@ describe('notification settings', () => {
     // Base UI switches are spans: disabled shows as aria-disabled.
     await waitFor(() => expect(within(dialog).getByRole('switch', { name: '显示通知内容' })).toHaveAttribute('aria-disabled', 'true'))
     expect(within(dialog).getByRole('button', { name: '发送测试通知' })).toBeDisabled()
+  })
+
+  it('toggles notify-only-for-priority-senders setting', async () => {
+    const { client, dialog } = renderPane()
+    const prioritySwitch = await within(dialog).findByRole('switch', { name: '仅优先发件人发送通知' })
+    expect(prioritySwitch).not.toBeChecked()
+    await userEvent.click(prioritySwitch)
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, priorityOnly: true })
   })
 
   it('plays a chosen MailX sound right away and offers to play it again', async () => {
@@ -158,6 +170,21 @@ describe('notification settings', () => {
     client.testNotification.mockRejectedValueOnce(new Error('denied'))
     await userEvent.click(within(dialog).getByRole('button', { name: '发送测试通知' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('发送失败')
+  })
+
+  it('offers no notification sample in a browser, which raises none of its own', async () => {
+    hostSupports.mockImplementation(() => false)
+    try {
+      const { dialog } = renderPane()
+      await within(dialog).findByRole('switch', { name: '显示通知内容' })
+      expect(within(dialog).queryByRole('button', { name: '发送测试通知' })).not.toBeInTheDocument()
+      expect(within(dialog).queryByRole('button', { name: '试听' })).not.toBeInTheDocument()
+      // The sound choice itself stays: it is what a desktop host would play later.
+      expect(within(dialog).getByRole('combobox', { name: '提示音' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('switch', { name: '仅优先发件人发送通知' })).toBeInTheDocument()
+    } finally {
+      hostSupports.mockImplementation(() => true)
+    }
   })
 
   it('puts the previous value back when saving fails', async () => {

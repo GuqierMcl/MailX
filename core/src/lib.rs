@@ -117,6 +117,7 @@ pub use mail::action_items::{
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::install_platform_tls_root_certs;
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
 pub use send::types::*;
 pub use settings::{

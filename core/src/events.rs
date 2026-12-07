@@ -81,6 +81,7 @@ pub enum MailStateChangeKind {
     Unsnooze,
     UndoSnooze,
     SnoozeAwakened,
+    SenderRule,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's
@@ -164,6 +165,9 @@ pub struct NewMailMessage {
     pub subject: String,
     /// RFC 3339 timestamp.
     pub received_at: String,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
 }
 
 /// One snoozed inbox message whose reminder time has arrived.
@@ -175,6 +179,9 @@ pub struct SnoozeDueItem {
     pub account_name: String,
     pub from: MailAddress,
     pub subject: String,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
 }
 
 /// One or more snoozed messages woke back into Inbox together.
@@ -188,8 +195,8 @@ pub struct SnoozeDue {
 
 impl SnoozeDue {
     /// Filters items under the user's notification settings for desktop delivery.
-    /// Returns `None` when notifications are disabled or every due item belongs
-    /// to a muted account.
+    /// Returns `None` when notifications are disabled or every item is suppressed
+    /// by muted accounts, muted senders, or `priority_only`.
     pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<SnoozeDue> {
         if !settings.enabled || self.count == 0 {
             return None;
@@ -197,7 +204,11 @@ impl SnoozeDue {
         let mut items: Vec<SnoozeDueItem> = self
             .items
             .iter()
-            .filter(|item| !settings.muted_accounts.contains(&item.account_id))
+            .filter(|item| {
+                !settings.muted_accounts.contains(&item.account_id)
+                    && !settings.is_sender_muted(&item.from.address)
+                    && (!settings.priority_only || item.is_priority)
+            })
             .cloned()
             .collect();
         if items.is_empty() {
@@ -264,16 +275,21 @@ impl NewMail {
             return None;
         }
         let mut delivered = self.clone();
-        if !settings.muted_senders.is_empty() && !delivered.messages.is_empty() {
+        if (!settings.muted_senders.is_empty() || settings.priority_only)
+            && !delivered.messages.is_empty()
+        {
             let before = delivered.messages.len();
-            delivered
-                .messages
-                .retain(|message| !settings.is_sender_muted(&message.from.address));
-            let muted = before.saturating_sub(delivered.messages.len()) as u32;
-            delivered.count = delivered.count.saturating_sub(muted);
+            delivered.messages.retain(|message| {
+                !settings.is_sender_muted(&message.from.address)
+                    && (!settings.priority_only || message.is_priority)
+            });
+            let filtered = before.saturating_sub(delivered.messages.len()) as u32;
+            delivered.count = delivered.count.saturating_sub(filtered);
             if delivered.count == 0 || delivered.messages.is_empty() {
                 return None;
             }
+        } else if settings.priority_only && delivered.messages.is_empty() {
+            return None;
         }
         if !settings.show_preview {
             delivered.messages.clear();
@@ -379,6 +395,7 @@ mod tests {
             },
             subject: subject.into(),
             received_at: "2026-10-22T08:00:00.000Z".into(),
+            is_priority: false,
         }
     }
 
@@ -496,5 +513,75 @@ mod tests {
         assert_eq!(private_kept.count, 1);
         assert!(private_kept.messages.is_empty());
         assert_eq!(private_kept.summary(), ("工作".into(), "1 封新邮件".into()));
+    }
+
+    #[test]
+    fn delivery_filters_by_priority_only_setting() {
+        let priority_only = NotificationSettings {
+            priority_only: true,
+            muted_senders: vec!["muted-vip@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        let msg =
+            |id: &str, name: Option<&str>, address: &str, subject: &str, is_priority: bool| {
+                NewMailMessage {
+                    is_priority,
+                    ..message(id, name, address, subject)
+                }
+            };
+        let batch = mail(
+            3,
+            vec![
+                msg("1", Some("Regular"), "reg@x.io", "regular", false),
+                msg(
+                    "2",
+                    Some("Muted VIP"),
+                    "muted-vip@x.io",
+                    "muted priority",
+                    true,
+                ),
+                msg("3", Some("Boss"), "boss@x.io", "urgent", true),
+            ],
+        );
+        let delivered = batch.for_delivery(&priority_only).unwrap();
+        assert_eq!(delivered.count, 1);
+        assert_eq!(delivered.messages.len(), 1);
+        assert_eq!(delivered.messages[0].email_id, "3");
+        assert_eq!(delivered.summary(), ("Boss".into(), "urgent".into()));
+
+        let non_priority = mail(1, vec![msg("4", Some("Regular"), "reg@x.io", "fyi", false)]);
+        assert_eq!(non_priority.for_delivery(&priority_only), None);
+
+        let snooze_due = SnoozeDue {
+            count: 2,
+            items: vec![
+                SnoozeDueItem {
+                    email_id: "s1".into(),
+                    account_id: "a1".into(),
+                    account_name: "工作".into(),
+                    from: MailAddress {
+                        name: Some("Regular".into()),
+                        address: "reg@x.io".into(),
+                    },
+                    subject: "later".into(),
+                    is_priority: false,
+                },
+                SnoozeDueItem {
+                    email_id: "s2".into(),
+                    account_id: "a1".into(),
+                    account_name: "工作".into(),
+                    from: MailAddress {
+                        name: Some("Boss".into()),
+                        address: "boss@x.io".into(),
+                    },
+                    subject: "important".into(),
+                    is_priority: true,
+                },
+            ],
+        };
+        let kept_snooze = snooze_due.for_delivery(&priority_only).unwrap();
+        assert_eq!(kept_snooze.count, 1);
+        assert_eq!(kept_snooze.items.len(), 1);
+        assert_eq!(kept_snooze.items[0].email_id, "s2");
     }
 }

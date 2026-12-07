@@ -1,13 +1,14 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
+import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { Mailbox } from './mailbox'
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 
 /** Shown in the tooltip; the shortcut itself is handled by the workbench. */
-export const COMPOSE_SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘N' : 'Ctrl N'
+export const COMPOSE_SHORTCUT = isMac ? '⌘N' : 'Ctrl N'
 
 /**
  * Icons of the folders under an account. Server drafts and archive folders look
@@ -39,6 +40,8 @@ export type MailSidebarProps = {
   draftCount: number
   /** Unfinished sends (queued, sending, failed, unknown); the entry only appears when there are some. */
   outboxCount: number
+  /** Whether there are locally blocked senders (shows "Blocked" under More). */
+  showBlocked?: boolean
   /** Starts the account's next sync round now. */
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */

@@ -75,6 +75,7 @@ impl AutoCopy {
 struct Policy {
     revision: Option<u64>,
     enabled: bool,
+    priority_only: bool,
     // Disabling and re-enabling must not resurrect work admitted before opt-out.
     epoch: u64,
     copied: VecDeque<String>,
@@ -92,11 +93,13 @@ impl Policy {
             return;
         }
         let enabled = snapshot.settings.mail.auto_copy_verification_codes;
-        if enabled != self.enabled {
+        let priority_only = snapshot.settings.notifications.priority_only;
+        if enabled != self.enabled || (priority_only && !self.priority_only) {
             self.epoch = self.epoch.wrapping_add(1);
             self.pending = None;
         }
         self.enabled = enabled;
+        self.priority_only = priority_only;
         self.revision = Some(snapshot.revision);
     }
 
@@ -104,14 +107,21 @@ impl Policy {
     /// Bursts coalesce to five newest pending candidates instead of losing the
     /// newest event while the worker waits on older network reads.
     fn enqueue(&mut self, messages: Vec<Message>) -> bool {
-        if !self.enabled || messages.is_empty() {
+        if !self.enabled {
+            return false;
+        }
+        let filtered: Vec<Message> = messages
+            .into_iter()
+            .filter(|message| !self.priority_only || message.is_priority)
+            .collect();
+        if filtered.is_empty() {
             return false;
         }
         let pending = self.pending.get_or_insert_with(|| Batch {
             epoch: self.epoch,
             messages: Vec::new(),
         });
-        pending.messages.extend(messages);
+        pending.messages.extend(filtered);
         sort_candidates(&mut pending.messages);
         if self.workers >= MAX_WORKERS {
             return false;
@@ -131,6 +141,7 @@ impl Policy {
     fn admit(&self, epoch: u64, message: &Message, deadline: Instant) -> Result<(), AppError> {
         let rank = (message.received_at, message.email_id.clone());
         if !self.enabled
+            || (self.priority_only && !message.is_priority)
             || self.epoch != epoch
             || Instant::now() >= deadline
             || self.copied.contains(&message.email_id)
@@ -155,6 +166,7 @@ impl Policy {
 struct Message {
     email_id: String,
     received_at: DateTime<Utc>,
+    is_priority: bool,
 }
 
 struct Batch {
@@ -186,6 +198,7 @@ fn candidates(mail: &NewMail, now: DateTime<Utc>) -> Vec<Message> {
             Some(Message {
                 email_id: message.email_id.clone(),
                 received_at,
+                is_priority: message.is_priority,
             })
         })
         .collect::<Vec<_>>();

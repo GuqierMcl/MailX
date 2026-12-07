@@ -9,7 +9,7 @@ use crate::{
     AppError, ErrorCode,
     events::NewMailMessage,
     mail::{
-        ArchiveScope, AttachmentSummary, BodyFailureCode, BodyRetention, BodyState,
+        ArchiveScope, AttachmentSummary, BlockedScope, BodyFailureCode, BodyRetention, BodyState,
         ConversationPage, Coverage, EmailBody, EmailDetail, EmailListQuery, EmailPage,
         EmailRecipients, EmailSelection, EmailSummary, FolderOrigin, FolderRole, LOCAL_SENT_PREFIX,
         MailAddress, OfflineState, PreviewState, SelectedEmail, SenderGroup, SnoozeScope,
@@ -57,6 +57,27 @@ pub(super) use snoozed_sql;
 macro_rules! awakened_sql {
     () => {
         "(f.role = 'inbox' AND EXISTS (SELECT 1 FROM message_snoozes s WHERE s.account_id = m.account_id AND s.mailbox_source_id = m.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL))"
+    };
+}
+
+/// Global sender rule predicates matched on ASCII-lowercased `from_address`.
+macro_rules! priority_sql {
+    () => {
+        "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_priority = 1)"
+    };
+}
+pub(super) use priority_sql;
+
+macro_rules! blocked_sql {
+    () => {
+        "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)"
+    };
+}
+pub(super) use blocked_sql;
+
+macro_rules! local_priority_sql {
+    () => {
+        "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(json_extract(o.envelope, '$.from')) AND sr.is_priority = 1)"
     };
 }
 
@@ -498,6 +519,7 @@ impl Storage {
                     },
                     subject: row.get(3)?,
                     received_at: row.get(4)?,
+                    is_priority: false,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -683,8 +705,9 @@ impl Storage {
         validated: &ValidatedEmailQuery,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
-        let (content, local_content, terms, snooze_scope) = content_filters(query)?;
         let scoped_folders = self.scoped_folders(query)?;
+        let (content, local_content, terms, snooze_scope, blocked_scope) =
+            content_filters(query, &scoped_folders)?;
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
                 items: Vec::new(),
@@ -710,7 +733,8 @@ impl Storage {
         let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
-            && !matches!(query.archive, Some(ArchiveScope::Only));
+            && !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(blocked_scope, BlockedScope::Only);
 
         let mut values: Vec<Value> = Vec::new();
         let mut prefix = String::new();
@@ -890,7 +914,10 @@ impl Storage {
                 .collect::<Vec<_>>()
                 .join(" UNION ALL ");
             values.push(page_limit.into());
-            format!("{prefix}{union} ORDER BY 25 DESC, 1 DESC LIMIT ?")
+            format!(
+                "{prefix}{union} ORDER BY {} DESC, 1 DESC LIMIT ?",
+                SUMMARY_LEN + 4
+            )
         };
         let mut statement = self.db.prepare(&sql)?;
         let mapped = statement
@@ -975,8 +1002,9 @@ impl Storage {
         }
         all_values.push(page_limit.into());
         let sql = format!(
-            "{} ORDER BY 25 ASC, 1 ASC LIMIT ?",
-            snooze_arms.join(" UNION ALL ")
+            "{} ORDER BY {} ASC, 1 ASC LIMIT ?",
+            snooze_arms.join(" UNION ALL "),
+            SUMMARY_LEN + 4
         );
         let mut statement = self.db.prepare(&sql)?;
         let mapped = statement
@@ -1059,8 +1087,9 @@ impl Storage {
         query: &EmailListQuery,
         limit: u32,
     ) -> Result<EmailSelection, AppError> {
-        let (content, local_content, _, snooze_scope) = content_filters(query)?;
         let scoped_folders = self.scoped_folders(query)?;
+        let (content, local_content, _, snooze_scope, blocked_scope) =
+            content_filters(query, &scoped_folders)?;
         if scoped_folders.is_empty() {
             return Ok(EmailSelection {
                 items: Vec::new(),
@@ -1110,7 +1139,8 @@ impl Storage {
         let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
-            && !matches!(query.archive, Some(ArchiveScope::Only));
+            && !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(blocked_scope, BlockedScope::Only);
 
         let mut msg_extra_clauses = content.clauses.clone();
         let msg_extra_values = content.values.clone();
@@ -1324,14 +1354,16 @@ impl Storage {
                 possibly_incomplete: false,
             });
         }
-        let sql =
-            format!("SELECT {SUMMARY_COLUMNS}, m.conversation_id {VISIBLE_MESSAGES} AND m.id = ?1");
-        let (own_checked, conversation_id) = self
+        let sql = format!(
+            "SELECT {SUMMARY_COLUMNS}, m.conversation_id, COALESCE(f.role, '') IN ('junk', 'trash') {VISIBLE_MESSAGES} AND m.id = ?1"
+        );
+        let (own_checked, conversation_id, seed_in_junk_or_trash) = self
             .db
             .query_row(&sql, [email_id], |row| {
                 Ok((
                     summary_with_anomaly(row)?,
                     row.get::<_, Option<String>>(SUMMARY_LEN)?,
+                    row.get::<_, bool>(SUMMARY_LEN + 1)?,
                 ))
             })
             .optional()?
@@ -1347,22 +1379,37 @@ impl Storage {
                 possibly_incomplete: false,
             });
         };
+        let seed_blocked_addr = own
+            .is_blocked
+            .then(|| own.from.address.trim().to_ascii_lowercase())
+            .filter(|addr| !addr.is_empty());
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS}, m.message_id_header, COALESCE(f.role, '') = 'sent'
              {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
              AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
-             ORDER BY m.received_at ASC, m.id ASC"
+             AND (NOT {} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))
+             ORDER BY m.received_at ASC, m.id ASC",
+            blocked_sql!()
         );
         let raw_rows = self
             .db
             .prepare(&sql)?
-            .query_map(params![own.account_id, conversation_id, email_id], |row| {
-                Ok((
-                    summary_with_anomaly(row)?,
-                    row.get::<_, Option<String>>(SUMMARY_LEN)?,
-                    row.get::<_, bool>(SUMMARY_LEN + 1)?,
-                ))
-            })?
+            .query_map(
+                params![
+                    own.account_id,
+                    conversation_id,
+                    email_id,
+                    seed_in_junk_or_trash,
+                    seed_blocked_addr,
+                ],
+                |row| {
+                    Ok((
+                        summary_with_anomaly(row)?,
+                        row.get::<_, Option<String>>(SUMMARY_LEN)?,
+                        row.get::<_, bool>(SUMMARY_LEN + 1)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut rows = Vec::with_capacity(raw_rows.len());
         for (checked, header, is_sent) in raw_rows {
@@ -1414,10 +1461,12 @@ impl Storage {
                 possibly_incomplete: false,
             });
         }
-        let conversation: Option<String> = self.db.query_row(
-            "SELECT conversation_id FROM messages WHERE id = ?1",
+        let (conversation, seed_in_junk_or_trash): (Option<String>, bool) = self.db.query_row(
+            "SELECT m.conversation_id, COALESCE(f.role, '') IN ('junk', 'trash')
+             FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
+             WHERE m.id = ?1",
             [email_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let Some(conversation) = conversation else {
             return Ok(ConversationPage {
@@ -1425,6 +1474,10 @@ impl Storage {
                 possibly_incomplete: false,
             });
         };
+        let seed_blocked_addr = own
+            .is_blocked
+            .then(|| own.from.address.trim().to_ascii_lowercase())
+            .filter(|addr| !addr.is_empty());
         let sql = format!(
             "WITH ranked AS (
                SELECT {SUMMARY_COLUMNS}, m.id AS cursor_id, m.received_at AS cursor_at,
@@ -1434,10 +1487,12 @@ impl Storage {
                         ORDER BY (m.id = ?3) DESC, (COALESCE(f.role, '') = 'sent') ASC,
                                  m.received_at ASC, m.id ASC) AS copy_rank
                {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
-                 AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3))
+                 AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
+                 AND (NOT {} OR m.id = ?3 OR ?7 OR (?8 IS NOT NULL AND lower(m.from_address) = ?8)))
              SELECT * FROM ranked WHERE copy_rank = 1
                AND (?4 IS NULL OR cursor_at > ?4 OR (cursor_at = ?4 AND cursor_id > ?5))
-             ORDER BY cursor_at ASC, cursor_id ASC LIMIT ?6"
+             ORDER BY cursor_at ASC, cursor_id ASC LIMIT ?6",
+            blocked_sql!()
         );
         let raw_messages = self
             .db
@@ -1449,7 +1504,9 @@ impl Storage {
                     email_id,
                     after.map(|p| p.0),
                     after.map(|p| p.1),
-                    limit
+                    limit,
+                    seed_in_junk_or_trash,
+                    seed_blocked_addr,
                 ],
                 summary_with_anomaly,
             )?
@@ -1752,12 +1809,19 @@ const SUMMARY_COLUMNS: &str = concat!(
     shown_folder!(),
     ", m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.state = 'pending'), m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, ",
     archived_sql!(),
-    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id), m.body_failure, m.sync_link_state"
+    ", EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id), m.body_failure, m.sync_link_state, ",
+    priority_sql!(),
+    ", ",
+    blocked_sql!()
 );
-const SUMMARY_LEN: usize = 21;
-/// Same 21 columns for a local Sent copy; `to` is the stored recipient preview
+const SUMMARY_LEN: usize = 23;
+/// Same 23 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
-const LOCAL_SUMMARY_COLUMNS: &str = "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only'";
+const LOCAL_SUMMARY_COLUMNS: &str = concat!(
+    "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only', ",
+    local_priority_sql!(),
+    ", 0"
+);
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -1909,6 +1973,8 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             snoozed_until: None,
             snooze_awakened_at: None,
             snooze_pending: None,
+            is_priority: row.get(21)?,
+            is_blocked: row.get(22)?,
             match_snippet: None,
             sender_group: None,
         },
@@ -1983,6 +2049,7 @@ fn grouping(query: &EmailListQuery) -> bool {
         && query.text.is_none()
         && query.from_address.is_none()
         && !matches!(query.snooze, Some(SnoozeScope::Only))
+        && !matches!(query.blocked, Some(BlockedScope::Only))
 }
 
 /// A sender with an aggregation rule; written NULL-safe so it works as `NOT`.
@@ -2040,12 +2107,14 @@ fn indexed_bodies_sql(filter: &ScopeFilter) -> String {
 /// sender grouping), built separately for server messages and local Sent copies.
 fn content_filters(
     query: &EmailListQuery,
+    scoped_folders: &[ScopedFolder],
 ) -> Result<
     (
         ScopeFilter,
         ScopeFilter,
         Option<super::search_index::SearchTerms>,
         SnoozeScope,
+        BlockedScope,
     ),
     AppError,
 > {
@@ -2073,6 +2142,33 @@ fn content_filters(
         filter.add("m.is_flagged = ?", i64::from(starred));
         // Local Sent copies cannot carry stars. Filter before pagination.
         if starred {
+            local.clauses.push("0 = 1".into());
+        }
+    }
+    if let Some(priority) = query.priority {
+        if priority {
+            filter.clauses.push(priority_sql!().into());
+            local.clauses.push(local_priority_sql!().into());
+        } else {
+            filter.clauses.push(format!("NOT {}", priority_sql!()));
+            local.clauses.push(format!("NOT {}", local_priority_sql!()));
+        }
+    }
+    let default_blocked = if !scoped_folders.is_empty()
+        && scoped_folders
+            .iter()
+            .all(|folder| matches!(folder.role.as_str(), "junk" | "trash"))
+    {
+        BlockedScope::Include
+    } else {
+        BlockedScope::Exclude
+    };
+    let blocked_scope = query.blocked.unwrap_or(default_blocked);
+    match blocked_scope {
+        BlockedScope::Include => {}
+        BlockedScope::Exclude => filter.clauses.push(format!("NOT {}", blocked_sql!())),
+        BlockedScope::Only => {
+            filter.clauses.push(blocked_sql!().into());
             local.clauses.push("0 = 1".into());
         }
     }
@@ -2139,7 +2235,7 @@ fn content_filters(
         filter.add("m.received_at < ?", before.clone());
         local.add("o.accepted_at < ?", before.clone());
     }
-    Ok((filter, local, terms, snooze_scope))
+    Ok((filter, local, terms, snooze_scope, blocked_scope))
 }
 
 /// Shared account/folder scope for message rows and coverage; filters on message

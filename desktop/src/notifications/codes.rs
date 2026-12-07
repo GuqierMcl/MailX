@@ -59,7 +59,12 @@ pub(crate) fn write_verification_code(
             .filter(|entry| {
                 entry.email_id == email_id
                     && entry.recognition_id == recognition_id
-                    && copy_allowed(&policy.settings, &entry.account_id, &entry.sender_address)
+                    && copy_allowed(
+                        &policy.settings,
+                        &entry.account_id,
+                        &entry.sender_address,
+                        entry.is_priority,
+                    )
             })
             .ok_or_else(|| mailx_core::AppError::new(mailx_core::ErrorCode::Forbidden))?;
         let _ = entry;
@@ -163,6 +168,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                 .filter(|message| {
                     is_candidate_subject(&message.subject)
                         && !settings.is_sender_muted(&message.from.address)
+                        && (!settings.priority_only || message.is_priority)
                 })
                 .take(MAX_CODE_NOTICES)
             {
@@ -180,7 +186,9 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                 {
                     break;
                 }
-                if current.is_sender_muted(&message.from.address) {
+                if current.is_sender_muted(&message.from.address)
+                    || (current.priority_only && !message.is_priority)
+                {
                     continue;
                 }
                 let result = tokio::time::timeout_at(
@@ -265,6 +273,7 @@ struct Delivery {
     shown: Shown,
     code: Option<Candidate>,
     sender_address: Option<String>,
+    is_priority: bool,
 }
 
 /// Detected messages leave the ordinary account summary, so each arrival is
@@ -284,6 +293,7 @@ fn plan_batch(
             shown: plan_localized(mail, settings, focused, locale).unwrap(),
             code: None,
             sender_address: None,
+            is_priority: false,
         }];
     }
     let mut remaining = mail.clone();
@@ -310,6 +320,7 @@ fn plan_batch(
             shown,
             code: Some(code.clone()),
             sender_address: Some(message.from.address.clone()),
+            is_priority: message.is_priority,
         });
     }
     remaining
@@ -321,6 +332,7 @@ fn plan_batch(
             shown,
             code: None,
             sender_address: None,
+            is_priority: false,
         });
     }
     for delivery in deliveries.iter_mut().skip(1) {
@@ -355,6 +367,7 @@ fn deliver(
                     email_id,
                     recognition_id,
                     delivery.sender_address.unwrap_or_default(),
+                    delivery.is_priority,
                     std::time::Instant::now(),
                 );
             let notice = super::CodeNotification {
@@ -380,7 +393,13 @@ fn deliver(
         }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (delivery.code, delivery.sender_address, locale, recognition);
+    let _ = (
+        delivery.code,
+        delivery.sender_address,
+        delivery.is_priority,
+        locale,
+        recognition,
+    );
     show(app, delivery.shown);
 }
 
@@ -423,6 +442,22 @@ pub(crate) fn retire_codes(app: &AppHandle, account_id: &str) {
     let _ = (app, account_id);
 }
 
+/// Immediately invalidates any pending native verification-code copy tokens
+/// for a sender address after that sender is locally blocked.
+pub(crate) fn revoke_sender_codes(app: &AppHandle, sender_address: &str) {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(state) = app.try_state::<CodeState>() {
+        let target = sender_address.trim();
+        state
+            .actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain_unblocked(target);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (app, sender_address);
+}
+
 #[cfg(target_os = "macos")]
 use super::macos as native;
 #[cfg(windows)]
@@ -436,6 +471,7 @@ struct CodeEntry {
     email_id: String,
     recognition_id: String,
     sender_address: String,
+    is_priority: bool,
     expires: std::time::Instant,
 }
 
@@ -453,6 +489,7 @@ impl ActionStore {
         email_id: String,
         recognition_id: String,
         sender_address: String,
+        is_priority: bool,
         now: std::time::Instant,
     ) -> String {
         self.entries.retain(|entry| entry.expires > now);
@@ -466,6 +503,7 @@ impl ActionStore {
             email_id,
             recognition_id,
             sender_address,
+            is_priority,
             expires: now + super::CODE_ACTION_TTL,
         });
         token
@@ -481,17 +519,37 @@ impl ActionStore {
         self.entries.retain(|entry| entry.token != token);
     }
     fn retain_allowed(&mut self, settings: &NotificationSettings) {
-        self.entries
-            .retain(|entry| copy_allowed(settings, &entry.account_id, &entry.sender_address));
+        self.entries.retain(|entry| {
+            copy_allowed(
+                settings,
+                &entry.account_id,
+                &entry.sender_address,
+                entry.is_priority,
+            )
+        });
+    }
+    fn retain_unblocked(&mut self, sender_address: &str) {
+        self.entries.retain(|entry| {
+            !entry
+                .sender_address
+                .trim()
+                .eq_ignore_ascii_case(sender_address)
+        });
     }
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn copy_allowed(settings: &NotificationSettings, account_id: &str, sender_address: &str) -> bool {
+fn copy_allowed(
+    settings: &NotificationSettings,
+    account_id: &str,
+    sender_address: &str,
+    is_priority: bool,
+) -> bool {
     settings.enabled
         && settings.show_preview
         && !settings.muted_accounts.iter().any(|id| id == account_id)
         && !settings.is_sender_muted(sender_address)
+        && (!settings.priority_only || is_priority)
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -589,7 +647,12 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
                     if desktop
                         .notification_settings()
                         .is_some_and(|(settings, _)| {
-                            copy_allowed(&settings, &entry.account_id, &entry.sender_address)
+                            copy_allowed(
+                                &settings,
+                                &entry.account_id,
+                                &entry.sender_address,
+                                entry.is_priority,
+                            )
                         })
                     {
                         copy_unavailable(app, snapshot.effective_locale, Some(&entry));

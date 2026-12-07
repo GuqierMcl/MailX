@@ -113,6 +113,7 @@
   "inbox": "Inbox",
   "statNew": "New",
   "statUnread": "Unread",
+  "statPriorityUnread": "Priority unread",
   "starredUnread": "Unread starred",
   "codes": "Verification codes",
   "codeLabel": "Code {{code}}",

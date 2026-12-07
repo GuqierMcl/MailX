@@ -17,13 +17,14 @@ type SaveState =
   | { kind: 'idle' }
   | { kind: 'saving' }
   | { kind: 'saved'; revealToken?: string; fallback: boolean }
+  | { kind: 'started' }
   | { kind: 'failed'; failure: ClientFailure }
 
 function useSaveState() {
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   useEffect(() => {
-    if (state.kind !== 'saved') return
-    const duration = state.revealToken || state.fallback ? 6000 : 2500
+    if (state.kind !== 'saved' && state.kind !== 'started') return
+    const duration = state.kind === 'saved' && (state.revealToken || state.fallback) ? 6000 : 2500
     const timer = setTimeout(() => setState({ kind: 'idle' }), duration)
     return () => clearTimeout(timer)
   }, [state])
@@ -31,12 +32,23 @@ function useSaveState() {
 }
 
 function toSavedState(outcome: AttachmentSaveOutcome): SaveState {
+  // The browser hands the bytes to its own download machinery and never learns
+  // where they landed, so it can only report that a download began.
+  if (outcome.status === 'downloaded') return { kind: 'started' }
   if (outcome.status === 'cancelled') return { kind: 'idle' }
   return {
     kind: 'saved',
     revealToken: outcome.revealToken,
     fallback: outcome.fallbackFromMissingDirectory,
   }
+}
+
+function DownloadStarted({ className }: { className?: string }) {
+  return (
+    <span role="status" className={cn('inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground', className)}>
+      {t('mail:downloadStarted')}
+    </span>
+  )
 }
 
 function SavedStatus({ state, onReveal, className }: {
@@ -85,7 +97,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full' }: 
     try {
       const result = await client.saveAttachmentArchive(emailId, ids)
       setSave(toSavedState(result))
-      if (result.status === 'saved') setSelecting(false)
+      if (result.status !== 'cancelled') setSelecting(false)
     } catch (error) {
       setSave({ kind: 'failed', failure: clientFailure(error) })
     }
@@ -130,6 +142,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full' }: 
       {(mode === 'full' || (mode === 'compact' && expanded)) && items}
       {save.kind === 'failed' && <span role="alert" className="text-xs text-destructive">{errorText(save.failure)}</span>}
       {save.kind === 'saved' && <SavedStatus state={save} onReveal={reveal} />}
+      {save.kind === 'started' && <DownloadStarted />}
     </section>
   )
 }
@@ -192,6 +205,7 @@ function AttachmentItem({ client, emailId, attachment, directSave }: {
         )}
       </div>
       {state.kind === 'saved' && <SavedStatus state={state} onReveal={reveal} className="px-1" />}
+      {state.kind === 'started' && <DownloadStarted className="px-1" />}
       {state.kind === 'failed' && <span role="alert" className="px-1 text-xs text-destructive">{errorText(state.failure)}</span>}
     </li>
   )

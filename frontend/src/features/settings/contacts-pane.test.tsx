@@ -5,33 +5,139 @@ import { DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { render as baseRender, screen, waitFor, within } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
-import type { ContactAggregation } from '@/generated/accounts'
+import type { ContactAggregation, SenderRule, SenderRulesSnapshot } from '@/generated/accounts'
 import { createQueryClient, contactKeys, mailKeys } from '@/lib/query-client'
 import { ContactsPane } from './contacts-pane'
 
 const rule = (address: string, name: string | null, overrides: Partial<ContactAggregation> = {}): ContactAggregation =>
   ({ address, name, messageCount: 5, latestReceivedAt: '2020-03-04T08:00:00.000Z', createdAt: '2026-10-01T00:00:00.000Z', ...overrides })
 
-function setup(rules: ContactAggregation[]) {
+const senderRule = (address: string, name: string | null, overrides: Partial<SenderRule> = {}): SenderRule => ({
+  address,
+  name,
+  isPriority: true,
+  isBlocked: false,
+  messageCount: 4,
+  latestReceivedAt: '2020-03-04T08:00:00.000Z',
+  updatedAt: '2026-10-02T00:00:00.000Z',
+  ...overrides,
+})
+
+function setup(
+  aggregations: ContactAggregation[],
+  senderSnapshot: SenderRulesSnapshot = { rules: [], ownAddresses: ['me@example.com'] },
+  onViewContact?: (person: { address: string; name: string | null }) => void,
+) {
   const client = testClient()
-  let current = rules
+  let current = aggregations
+  let currentRules = senderSnapshot.rules.map((item) => ({ ...item }))
+
   client.listContactAggregations.mockImplementation(async () => current)
   client.setContactAggregation.mockImplementation(async (address, aggregated) => {
-    if (!aggregated) current = current.filter((item) => item.address !== address)
+    const key = address.trim().toLowerCase()
+    if (!aggregated) {
+      current = current.filter((item) => item.address !== key)
+    } else if (!current.some((item) => item.address === key)) {
+      current = [...current, rule(key, null, { messageCount: 0, latestReceivedAt: null })]
+    }
   })
+
+  client.listSenderRules.mockImplementation(async () => ({
+    rules: currentRules,
+    ownAddresses: senderSnapshot.ownAddresses,
+  }))
+  client.setSenderRule.mockImplementation(async (address, isPriority, isBlocked) => {
+    const key = address.trim().toLowerCase()
+    const existing = currentRules.find((item) => item.address === key)
+    const previous = {
+      isPriority: existing?.isPriority ?? false,
+      isBlocked: existing?.isBlocked ?? false,
+    }
+    if (!isPriority && !isBlocked) {
+      currentRules = currentRules.filter((item) => item.address !== key)
+    } else if (existing) {
+      existing.isPriority = isPriority
+      existing.isBlocked = isBlocked
+    } else {
+      currentRules = [...currentRules, senderRule(key, null, { isPriority, isBlocked, messageCount: 0, latestReceivedAt: null })]
+    }
+    return previous
+  })
+
   const queryClient = createQueryClient()
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-  baseRender(<QueryClientProvider client={queryClient}><ContactsPane client={client} /><Toaster /></QueryClientProvider>)
+  baseRender(
+    <QueryClientProvider client={queryClient}>
+      <ContactsPane client={client} onViewContact={onViewContact} />
+      <Toaster />
+    </QueryClientProvider>,
+  )
   return { client, invalidate }
 }
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('contacts settings page', () => {
+  it('lists priority and blocked rules across tabs, supports manual input suggestions and validation, and opens contact mail', async () => {
+    const onViewContact = vi.fn()
+    const { client } = setup(
+      [],
+      {
+        ownAddresses: ['me@example.com'],
+        rules: [
+          senderRule('vip@example.com', 'Alice', { isPriority: true, isBlocked: false, messageCount: 8 }),
+          senderRule('spam@example.com', 'Spammer', { isPriority: false, isBlocked: true, messageCount: 2 }),
+        ],
+      },
+      onViewContact,
+    )
+    client.suggestContacts.mockResolvedValue([
+      { name: 'Carol', address: 'carol@example.com' },
+    ])
+
+    // Priority tab is selected initially with badge counts on tabs.
+    expect(await screen.findByRole('tab', { name: '优先 (1)' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '已屏蔽 (1)' })).toBeInTheDocument()
+    expect(screen.getByText('Alice')).toBeInTheDocument()
+    expect(screen.getByText('vip@example.com')).toBeInTheDocument()
+
+    // Clicking "查看此联系人的邮件" forwards contact to opener.
+    await userEvent.click(screen.getByRole('button', { name: '查看此联系人的邮件' }))
+    expect(onViewContact).toHaveBeenCalledWith({ address: 'vip@example.com', name: 'Alice' })
+
+    // Invalid / wildcard / malformed domain addresses show inline error without calling setSenderRule.
+    const input = screen.getByPlaceholderText('输入完整邮箱地址添加…')
+    for (const bad of ['*@example.com', 'a@.com', 'a@b..c']) {
+      await userEvent.clear(input)
+      await userEvent.type(input, bad)
+      await userEvent.click(screen.getByRole('button', { name: '添加' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('暂不支持通配符或整域规则')
+    }
+    expect(client.setSenderRule).not.toHaveBeenCalled()
+
+    // Autocomplete suggestion adds priority sender immediately.
+    await userEvent.clear(input)
+    await userEvent.type(input, 'carol')
+    const option = await screen.findByRole('button', { name: /carol@example\.com/ })
+    await userEvent.pointer({ keys: '[MouseLeft>]', target: option })
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith('carol@example.com', true, false))
+
+    // Switching to Blocked tab blocks blocking own address and supports unblock.
+    await userEvent.click(screen.getByRole('tab', { name: '已屏蔽 (1)' }))
+    expect(await screen.findByText('Spammer')).toBeInTheDocument()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'me@example.com')
+    await userEvent.click(screen.getByRole('button', { name: '添加' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('不能屏蔽自己的邮箱地址')
+    await userEvent.click(screen.getByRole('button', { name: '解除屏蔽 Spammer' }))
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith('spam@example.com', false, false))
+  })
+
   it('lists each grouped contact with name, address and message count', async () => {
     setup([rule('wang@example.com', '王芳', { messageCount: 12 }), rule('news@example.com', null, { messageCount: 3, latestReceivedAt: null })])
-    expect(await screen.findByText('邮件聚合')).toBeInTheDocument()
-    expect(screen.getByText(/收成一行/)).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
+    const group = await screen.findByRole('group', { name: '邮件聚合' })
+    expect(within(group).getByText(/收成一行/)).toBeInTheDocument()
     const items = screen.getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(within(items[0]).getByText('王芳')).toBeInTheDocument()
@@ -43,6 +149,7 @@ describe('contacts settings page', () => {
 
   it('stops grouping a contact and refreshes the page and the lists', async () => {
     const { client, invalidate } = setup([rule('wang@example.com', '王芳'), rule('li@example.com', '李雷')])
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
     await userEvent.click(await screen.findByRole('button', { name: '取消聚合 王芳' }))
     expect(client.setContactAggregation).toHaveBeenCalledWith('wang@example.com', false)
     await waitFor(() => expect(screen.queryByText('王芳')).not.toBeInTheDocument())
@@ -54,6 +161,7 @@ describe('contacts settings page', () => {
   it('says so when stopping fails and keeps the contact', async () => {
     const { client } = setup([rule('wang@example.com', '王芳')])
     client.setContactAggregation.mockRejectedValue(new Error('io'))
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
     await userEvent.click(await screen.findByRole('button', { name: '取消聚合 王芳' }))
     expect((await screen.findAllByText('无法取消聚合')).length).toBeGreaterThan(0)
     expect(screen.getByText('王芳')).toBeInTheDocument()
@@ -61,6 +169,7 @@ describe('contacts settings page', () => {
 
   it('explains how to add contacts when there are none', async () => {
     setup([])
+    await userEvent.click(await screen.findByRole('tab', { name: '邮件聚合' }))
     expect(await screen.findByText('还没有聚合的联系人')).toBeInTheDocument()
     expect(screen.getByText(/在邮件上点右键即可添加/)).toBeInTheDocument()
     expect(screen.queryByRole('listitem')).not.toBeInTheDocument()
@@ -70,8 +179,12 @@ describe('contacts settings page', () => {
     const client = testClient()
     client.listContactAggregations.mockRejectedValueOnce(new Error('io')).mockResolvedValue([rule('wang@example.com', '王芳')])
     baseRender(<QueryClientProvider client={createQueryClient()}><ContactsPane client={client} /></QueryClientProvider>)
-    expect(await screen.findByText('无法读取聚合的联系人')).toBeInTheDocument()
+
+    await userEvent.click(await screen.findByRole('tab', { name: '静音通知' }))
     expect(await screen.findByText('还没有静音的发件人')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: '邮件聚合' }))
+    expect(await screen.findByText('无法读取聚合的联系人')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('王芳')).toBeInTheDocument()
   })
@@ -86,6 +199,7 @@ describe('contacts settings page', () => {
     })
     client.updateSettings.mockClear()
 
+    await userEvent.click(await screen.findByRole('tab', { name: /静音通知/ }))
     expect(await screen.findByText('alerts@service.example')).toBeInTheDocument()
     const mutedSection = screen.getByRole('group', { name: '静音通知' })
     expect(within(mutedSection).getByText('王芳')).toBeInTheDocument()
@@ -100,10 +214,5 @@ describe('contacts settings page', () => {
     client.updateSettings.mockRejectedValueOnce(new Error('disk full'))
     await userEvent.click(screen.getByRole('button', { name: '恢复 alerts@service.example 的通知' }))
     expect(await within(mutedSection).findByRole('alert')).toHaveTextContent('设置保存失败')
-  })
-
-  it('explains how to mute senders when none are muted', async () => {
-    setup([])
-    expect(await screen.findByText('还没有静音的发件人')).toBeInTheDocument()
   })
 })

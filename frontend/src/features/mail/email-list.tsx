@@ -32,7 +32,7 @@ import { usePreviewRequests } from './use-preview-requests'
 import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 
-export type ListFilter = 'all' | 'unread'
+export type ListFilter = 'all' | 'unread' | 'priority'
 
 export type ListSyncStatus = {
   phase: 'waiting' | 'syncing' | 'idle' | 'failed'
@@ -61,7 +61,7 @@ export type HistoryCoveragePrompt = {
   onAdjustSyncRange?: () => void
 }
 
-type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'> & {
+type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated' | 'onSetPriority' | 'isPriority' | 'onBlockSender' | 'onUnblockSender' | 'isBlocked' | 'isOwnSender'> & {
   swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
@@ -77,6 +77,8 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   onScrollOffset?: (offset: number) => void
   /** A sent-role view (a Sent folder or the unified Sent): rows name the recipients, not the sender. */
   sentView?: boolean
+  /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
+  blockedView?: boolean
   /** The snoozed view: sorted ascending by due time, showing reminder times instead of date buckets. */
   snoozedView?: boolean
   emails: EmailSummary[]
@@ -151,8 +153,9 @@ export type RevealRequest = { id: string; seq: number }
 
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, account, accountName, contact, filter, onFilterChange, selection, selectionActions } = props
+  const { title, account, accountName, contact, filter, onFilterChange, selection, selectionActions, sentView = false, blockedView = false } = props
   const selecting = Boolean(selection?.active && selectionActions)
+  const showPriorityFilter = !sentView && !blockedView
   useSelectionKeys(selecting ? selection : undefined, selectionActions)
   return (
     <Tabs
@@ -184,6 +187,7 @@ export function EmailList(props: EmailListProps) {
             <TabsList className={selection && selectionActions ? undefined : 'ml-auto'}>
               <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
               <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>
+              {showPriorityFilter && <TabsTrigger value="priority">{t('mail:priorityFilter')}</TabsTrigger>}
             </TabsList>
           </>
         )}
@@ -240,7 +244,7 @@ function useSelectionKeys(selection: ListSelection | undefined, actions: Selecti
   }, [exit, selectAll])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -278,7 +282,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       ? t('mail:folderSyncQueued')
       : t('mail:headersWillAppear')
   const searching = Boolean(search || hasDateFilter)
-  const filtered = searching || filter === 'unread'
+  const filtered = searching || filter === 'unread' || filter === 'priority'
   // A local folder has no server to wait for; say what can actually be done there.
   const localEmpty = localFolderRole === 'trash'
     ? { title: t('mail:localTrashEmpty'), description: t('mail:localTrashEmptyHint') }
@@ -292,9 +296,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{localEmpty?.title ?? syncTitle}</EmptyTitle>
-          <EmptyDescription>{localEmpty?.description ?? syncDescription}</EmptyDescription>
-          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          <EmptyTitle>{blockedView ? t('mail:noBlockedMail') : localEmpty?.title ?? syncTitle}</EmptyTitle>
+          <EmptyDescription>{blockedView ? t('mail:noBlockedMailHint') : localEmpty?.description ?? syncDescription}</EmptyDescription>
+          {!blockedView && !localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
       </Empty>
     )
@@ -306,8 +310,8 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={searching ? Search01Icon : InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
-          <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
+          <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : filter === 'priority' ? t('mail:noPriorityMail') : t('mail:noMailYet')}</EmptyTitle>
+          <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : filter === 'priority' ? t('mail:noPriorityMailHint') : t('mail:newMailWillAppear')}</EmptyDescription>
           {!localEmpty && syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
           {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
@@ -326,6 +330,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       selection={selection}
       verification={verification}
       viewingContact={contact?.address ?? null} onViewContact={onViewContact} onAggregate={onAggregate} isAggregated={isAggregated}
+      onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
       initialScrollTop={initialScrollTop} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
       hasDateFilter={hasDateFilter} onDateGroup={onDateGroup}
@@ -422,9 +427,9 @@ type VirtualRowsProps = {
   onDateGroup?: (group: SearchableDateGroup) => void
   swipe?: InboxSwipe
   moving?: MoveMenu
-} & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
+} & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated' | 'onSetPriority' | 'isPriority' | 'onBlockSender' | 'onUnblockSender' | 'isBlocked' | 'isOwnSender'>
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -845,6 +850,12 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             onViewContact={sentView ? undefined : onViewContact}
             onAggregate={sentView ? undefined : onAggregate}
             isAggregated={menu.email.senderGroup ? () => true : isAggregated}
+            onSetPriority={sentView ? undefined : onSetPriority}
+            isPriority={isPriority}
+            onBlockSender={sentView ? undefined : onBlockSender}
+            onUnblockSender={sentView ? undefined : onUnblockSender}
+            isBlocked={isBlocked}
+            isOwnSender={isOwnSender}
             viewingContact={viewingContact}
             finalFocus={() => {
               // Back to where focus was (the row, after Shift+F10 or the menu key);

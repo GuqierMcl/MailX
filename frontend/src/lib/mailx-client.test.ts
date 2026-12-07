@@ -462,3 +462,35 @@ describe('http client link handling', () => {
     }
   })
 })
+
+describe('http client attachment downloads', () => {
+  it('reports that a download started instead of claiming the file was saved', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:attachment')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // A string body, not a `Blob`: this file runs under jsdom, where `Blob` and
+      // the runtime's `Response` can come from different realms and constructing
+      // one with the other throws on some Node versions.
+      .mockImplementation(async () => new Response('bytes', {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="notes.txt"' },
+      }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.saveAttachment('e1', 'e1:2')).resolves.toEqual({ status: 'downloaded' })
+      await expect(client.saveAttachmentArchive('e1', ['e1:2'])).resolves.toEqual({ status: 'downloaded' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(click).toHaveBeenCalledTimes(2)
+      expect(createObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+    } finally {
+      click.mockRestore()
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})

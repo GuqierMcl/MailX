@@ -685,6 +685,9 @@ describe('auto-height body document and feedback guard', () => {
 
     render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
     const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    // The window message listener is registered in a passive effect; flushing it
+    // first keeps a busy CI runner from delivering the event before it exists.
+    await act(async () => {})
 
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -794,6 +797,9 @@ describe('auto-height body document and feedback guard', () => {
     )
     const frames = await screen.findAllByTitle('邮件 HTML 正文') as HTMLIFrameElement[]
     expect(frames).toHaveLength(2)
+    // Both frames register their window message listener in a passive effect;
+    // flush it before dispatching so a busy runner cannot drop the event.
+    await act(async () => {})
 
     // Open menu in first iframe.
     act(() => {

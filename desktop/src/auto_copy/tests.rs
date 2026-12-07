@@ -19,6 +19,7 @@ fn message(id: &str, seconds: i64) -> Message {
     Message {
         email_id: id.into(),
         received_at: DateTime::from_timestamp(seconds, 0).unwrap(),
+        is_priority: false,
     }
 }
 
@@ -238,6 +239,7 @@ fn candidate_selection_is_recent_sorted_bounded_and_ignores_ordinary_mail() {
                     2 => DateTime::from_timestamp(2001, 0).unwrap().to_rfc3339(),
                     _ => DateTime::from_timestamp(1900 + i, 0).unwrap().to_rfc3339(),
                 },
+                is_priority: false,
             })
             .collect(),
     };
@@ -317,5 +319,56 @@ fn opt_out_waits_for_an_admitted_write_and_rejects_later_ones() {
             panic!("revoked")
         })
         .is_err()
+    );
+}
+
+#[test]
+fn priority_only_filters_non_priority_candidates_and_admissions() {
+    let priority_message = |id: &str, seconds: i64| Message {
+        is_priority: true,
+        ..message(id, seconds)
+    };
+    let mut policy = Policy::default();
+    policy.apply(&snapshot(1, true));
+    let initial_epoch = policy.epoch;
+
+    let mut priority_snap = snapshot(2, true);
+    priority_snap.settings.notifications.priority_only = true;
+    policy.apply(&priority_snap);
+    assert!(policy.epoch > initial_epoch);
+    assert!(
+        policy
+            .admit(initial_epoch, &priority_message("stale", 1), deadline())
+            .is_err()
+    );
+
+    assert!(!policy.enqueue(vec![message("ordinary", 2)]));
+    assert!(policy.pending.is_none());
+    assert!(
+        policy
+            .admit(policy.epoch, &message("ordinary", 2), deadline())
+            .is_err()
+    );
+
+    assert!(policy.enqueue(vec![message("ordinary", 2), priority_message("vip", 3)]));
+    let batch = policy.next_batch().unwrap();
+    assert_eq!(batch.messages.len(), 1);
+    assert_eq!(batch.messages[0].email_id, "vip");
+    assert!(
+        write(
+            &mut policy,
+            batch.epoch,
+            &batch.messages[0],
+            deadline(),
+            || Ok(())
+        )
+        .is_ok()
+    );
+
+    policy.apply(&snapshot(3, true));
+    assert!(
+        policy
+            .admit(policy.epoch, &message("ordinary-after", 4), deadline())
+            .is_ok()
     );
 }

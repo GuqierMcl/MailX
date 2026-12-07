@@ -2,7 +2,6 @@ import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { convertFileSrc, isTauri } from '@tauri-apps/api/core'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -15,7 +14,7 @@ import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus } from '@
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurity } from '@/features/settings/settings-queries'
-import { getActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { bodyAutoSizeEnabled, bodyDocumentUrl, bodySandbox, bodyScriptsEnabled } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
@@ -24,7 +23,6 @@ import {
   AUTOSIZE_TIMEOUT_MS,
   FALLBACK_AUTO_HEIGHT,
   createHeightGuard,
-  isBodyAutosizeEnabled,
   postBodyHeightAck,
   postBodyHeightProbe,
   registerBodyHeightListener,
@@ -32,22 +30,6 @@ import {
 } from './body-height'
 
 const DevelopmentBody = mockBackend ? lazy(() => import('./development-body')) : null
-
-function bodyDocumentUrl(emailId: string, documentToken: string, dark: boolean, autoSize: boolean) {
-  if (!isTauri()) {
-    const base = getActiveWebBodyOrigin() ?? window.location.origin
-    const url = new URL(`${base}/body/${encodeURIComponent(emailId)}/${encodeURIComponent(documentToken)}/document`)
-    if (dark) url.searchParams.set('scheme', 'dark')
-    if (autoSize) url.searchParams.set('autosize', '1')
-    return url.href
-  }
-  const url = new URL(convertFileSrc('', 'mailx-body'))
-  url.pathname = `/document/${encodeURIComponent(emailId)}`
-  url.searchParams.set('token', documentToken)
-  if (dark) url.searchParams.set('scheme', 'dark')
-  if (autoSize) url.searchParams.set('autosize', '1')
-  return url.href
-}
 
 /** The translated variant of the body, which exists only once a translation has been made. */
 export type BodyTranslation = {
@@ -61,8 +43,10 @@ export type BodyTranslation = {
   onFailed: (failure: unknown) => void
 }
 
-export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
+export function BodyDocument({ client, emailId, hasRemoteImages = false, forceBlockRemoteImages = false, autoHeight = false, banner, translated = null, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto }: {
   client: MailxClient; emailId: string; hasRemoteImages?: boolean
+  /** Always keep remote images blocked (e.g. for locally blocked senders), overriding user security settings. */
+  forceBlockRemoteImages?: boolean
   /** Auto-size the iframe to its rendered content height (used in conversation card stream). */
   autoHeight?: boolean
   /** A notice shown above the body's own notices, inside the same column. */
@@ -81,8 +65,8 @@ export function BodyDocument({ client, emailId, hasRemoteImages = false, autoHei
   const [version, setVersion] = useState(0)
   if (!visible) return null
   if (settings.isPending) return <BodySkeleton />
-  // A settings read failure never silently grants remote access.
-  const policy = settings.data?.settings.security.remoteImages ?? 'ask'
+  // A settings read failure never silently grants remote access, and blocked senders always stay isolated.
+  const policy: RemoteImagePolicy = forceBlockRemoteImages ? 'never' : (settings.data?.settings.security.remoteImages ?? 'ask')
   const detect = settings.data?.settings.mail.detectActionItems ?? true
   return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}`} client={client} emailId={emailId} policy={policy} dark={dark}
     hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} banner={banner} translated={translated}
@@ -173,7 +157,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   onReload: () => void
 }) {
   useTranslation()
-  const effectiveAutoHeight = autoHeight && isBodyAutosizeEnabled()
+  const effectiveAutoHeight = autoHeight && bodyAutoSizeEnabled()
   const fallbackCapped = autoHeight && !effectiveAutoHeight
   const [documentToken, setDocumentToken] = useState<string | null>(null)
   const [error, setError] = useState<{ operation: 'prepare' | 'link' | 'images'; cause: ClientFailure } | null>(null)
@@ -338,7 +322,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
   useEffect(() => {
     if (!documentToken) return
     if (effectiveAutoHeight) guardRef.current.reset()
-    const source = isTauri() ? iframeRef.current?.contentWindow : null
+    const source = bodyScriptsEnabled() ? iframeRef.current?.contentWindow : null
     const stopMessages = source
       ? registerBodyHeightListener(source, {
           onHeight: effectiveAutoHeight
@@ -613,7 +597,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           scrolling={!heightClamped && !heightTimedOut ? 'no' : undefined}
-          src={bodyDocumentUrl(emailId, documentToken, dark, true)}
+          src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: true })}
           style={{ height: `${autoHeightPx}px` }}
           className={cn('block w-full border-0', surface, !autoHeightReady && 'opacity-0')}
           onLoad={handleFrameLoad}
@@ -624,9 +608,9 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         ref={iframeRef}
         key={documentToken}
         title={title ?? t('mail:htmlBody')}
-        sandbox={isTauri() ? 'allow-scripts' : 'allow-same-origin'}
+        sandbox={bodySandbox()}
         referrerPolicy="no-referrer"
-        src={bodyDocumentUrl(emailId, documentToken, dark, false)}
+        src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: false })}
         className={cn(
           fallbackCapped ? 'block h-[min(65vh,520px)] w-full border-0' : 'min-h-0 w-full flex-1 border-0',
           surface,

@@ -28,7 +28,7 @@ export type NowData = {
   attention: AttentionItem[]
   draftCount: number
   codes: ShownCode[]
-  inbox: { newMail: number; unread: number; starredUnread: number; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
+  inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
   attachments: RecentAttachment[]
   /** Absent while the overview is missing. */
   activity: OverviewActivity | undefined
@@ -71,6 +71,7 @@ export type NowRenderEnv = {
   actions: {
     onSelectMailbox: (mailbox: Mailbox) => void
     onOpenUnread: () => void
+    onOpenPriority?: () => void
     /** One person's mail across folders and accounts. */
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void

@@ -8,7 +8,8 @@
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 
 use super::{
-    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_state, snoozed_sql, summary,
+    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state,
+    priority_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
@@ -21,16 +22,20 @@ const INBOX: &str = concat!(
     "f.role = 'inbox' AND NOT ",
     archived_sql!(),
     " AND NOT ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    " AND NOT ",
+    blocked_sql!()
 );
 
 /// Every inbox row, locally archived mail included: activity counts mail as
-/// received whatever happened to it on this device afterwards.
+/// received whatever happened to it on this device afterwards (excluding locally blocked senders).
 /// The folder restriction is repeated as `m.folder_id IN (...)` so SQLite,
 /// which has no table statistics here, reads `messages_by_folder` by
 /// `received_at` range instead of scanning every message.
-const RECEIVED: &str =
-    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')";
+const RECEIVED: &str = concat!(
+    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox') AND NOT ",
+    blocked_sql!()
+);
 /// Sent-role rows, with the same planner hint.
 const SENT: &str =
     "f.role = 'sent' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'sent')";
@@ -199,7 +204,21 @@ impl Storage {
         Ok(self.db.query_row(
             &format!(
                 "SELECT COUNT(*) {VISIBLE_MESSAGES} AND m.is_flagged = 1 AND m.is_read = 0
-                 AND f.role <> 'junk' AND f.role <> 'trash'"
+                 AND f.role <> 'junk' AND f.role <> 'trash' AND NOT {}",
+                blocked_sql!()
+            ),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Unread messages from priority senders in the unified inbox scope
+    /// (excluding archived, snoozed, and locally blocked mail).
+    pub(crate) fn overview_priority_unread(&self) -> Result<u32, AppError> {
+        Ok(self.db.query_row(
+            &format!(
+                "SELECT COUNT(*) {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0 AND {}",
+                priority_sql!()
             ),
             [],
             |row| row.get(0),

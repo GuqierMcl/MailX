@@ -16,6 +16,7 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { FolderRole } from '@/generated/accounts'
 import {
@@ -112,7 +113,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, onMarkScopeRead }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -123,7 +124,7 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
   const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
-  const moreActive = isUnified('junk') || isUnified('trash') || (mailbox.kind === 'archived' && !mailbox.accountId)
+  const moreActive = isUnified('junk') || isUnified('trash') || (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked'
   const choose = (next: Mailbox) => () => onSelect(next)
 
   return (
@@ -199,6 +200,9 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
             <MenuRow icon={Archive03Icon} label={t('mail:archive')} count={archivedUnread} active={mailbox.kind === 'archived' && !mailbox.accountId} onClick={choose({ kind: 'archived', accountId: null })} />
             <MenuRow icon={SpamIcon} label={t('mail:junk')} dot={junkUnread} active={isUnified('junk')} onClick={choose({ kind: 'unified', role: 'junk' })} />
             <MenuRow icon={Delete02Icon} label={t('mail:trash')} active={isUnified('trash')} onClick={choose({ kind: 'unified', role: 'trash' })} />
+            {(showBlocked || mailbox.kind === 'blocked') && (
+              <MenuRow icon={UnavailableIcon} label={t('mail:blockedView')} active={mailbox.kind === 'blocked'} onClick={choose({ kind: 'blocked' })} />
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

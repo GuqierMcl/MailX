@@ -442,4 +442,61 @@ describe('reader address chips and popovers', () => {
     expect(await within(card).findByText('全局通知已关闭')).toBeInTheDocument()
     expect(within(card).getByRole('switch', { name: '新邮件通知' })).toHaveAttribute('aria-disabled', 'true')
   })
+
+  it('supports priority switch, priorityOnly notification hint, own-address guard, and block/unblock callbacks', async () => {
+    const client = testClient([account])
+    await client.updateSettings({
+      notifications: { ...DEFAULT_NOTIFICATIONS, priorityOnly: true },
+    })
+    const onSetPriority = vi.fn()
+    const onBlock = vi.fn()
+    const onUnblock = vi.fn()
+    const user = userEvent.setup()
+
+    const first = render(
+      <TooltipProvider>
+        <EmailView
+          client={client}
+          email={makeDetail()}
+          loading={false}
+          error={null}
+          downloading={false}
+          onDownload={vi.fn()}
+          onFlag={vi.fn()}
+          onClose={vi.fn()}
+          onRespond={vi.fn()}
+          addressActions={{
+            isPriority: (addr) => addr === 'bob@example.com',
+            onSetPriority,
+            isBlocked: (addr) => addr === 'carol@example.com',
+            onBlock,
+            onUnblock,
+            isOwnAddress: (addr) => addr === 'reply@example.com',
+          }}
+        />
+      </TooltipProvider>,
+    )
+
+    // Non-priority sender gets priorityOnly hint and offers priority switch + block button.
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
+    let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
+    expect(await within(card).findByText('已开启仅优先发件人发送通知')).toBeInTheDocument()
+    await user.click(within(card).getByRole('switch', { name: '标记为优先' }))
+    expect(onSetPriority).toHaveBeenCalledWith(ALICE, true)
+    await user.click(within(card).getByRole('button', { name: '屏蔽发件人' }))
+    expect(onBlock).toHaveBeenCalledWith(ALICE)
+
+    // Blocked sender offers Unblock and no Block button.
+    await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
+    card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
+    expect(within(card).queryByRole('button', { name: '屏蔽发件人' })).not.toBeInTheDocument()
+    await user.click(within(card).getByRole('button', { name: '解除屏蔽' }))
+    expect(onUnblock).toHaveBeenCalledWith(CAROL)
+
+    // Own address never offers Block.
+    await user.click(screen.getByRole('button', { name: 'Reply Desk <reply@example.com>' }))
+    card = await screen.findByRole('dialog', { name: 'reply@example.com 联系人卡片' })
+    expect(within(card).queryByRole('button', { name: '屏蔽发件人' })).not.toBeInTheDocument()
+    first.unmount()
+  })
 })

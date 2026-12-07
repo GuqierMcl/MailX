@@ -44,10 +44,11 @@ type SettingsDialogProps = {
   target: SettingsTarget | null
   onClose: () => void
   onReplayOnboarding?: () => void
+  onViewContact?: (person: { address: string; name: string | null }) => void
 }
 
 /** Application preferences. Email accounts have their own dialog. */
-export function SettingsDialog({ client, target, onClose, onReplayOnboarding }: SettingsDialogProps) {
+export function SettingsDialog({ client, target, onClose, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
   type NavItem = { id: SettingsSection; name: string; icon: IconSvgElement }
   const GROUPS: { id: string; heading: string; items: NavItem[] }[] = [
@@ -153,7 +154,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding }: 
               {section === 'shortcuts' && <ShortcutsPane client={client} />}
               {section === 'notifications' && <NotificationsPane client={client} />}
               {section === 'compose' && <ComposePane client={client} />}
-              {section === 'contacts' && <ContactsPane client={client} />}
+              {section === 'contacts' && <ContactsPane client={client} onViewContact={onViewContact} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
               {section === 'localFolders' && <LocalFoldersPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}

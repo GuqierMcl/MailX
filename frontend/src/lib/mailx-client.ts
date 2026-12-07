@@ -111,6 +111,8 @@ import type {
   FlagBatchOutcome,
   ContactAggregation,
   ContactSuggestion,
+  SenderRuleState,
+  SenderRulesSnapshot,
   MailOverview,
   MailOverviewQuery,
   TranslationCacheStats,
@@ -179,6 +181,8 @@ export type AttachmentSaveOutcome =
       usedDefaultDirectory: boolean
       fallbackFromMissingDirectory: boolean
     }
+  /** The browser accepted the bytes and started its own download; nothing confirms where they landed. */
+  | { status: 'downloaded' }
   | { status: 'cancelled' }
 
 export type OAuthDeviceCodePrompt = {
@@ -313,6 +317,10 @@ export interface MailxClient {
   markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
+  /** Global priority and blocked sender rules alongside own addresses. */
+  listSenderRules(): Promise<SenderRulesSnapshot>
+  /** Sets priority/blocked state for an exact sender address; returns previous state for Undo. */
+  setSenderRule(address: string, isPriority: boolean, isBlocked: boolean): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
   /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */
@@ -753,6 +761,18 @@ export const HOST_EVENTS = {
   assistantConversations: 'mailx://assistant-conversations',
   /** The event stream resumed after a gap; cached state may be stale. */
   resync: 'mailx://resync',
+  syncState: 'mailx://sync-state',
+  accountRemoved: 'mailx://account-removed',
+  flags: 'mailx://flags',
+  verificationCodeCopied: 'mailx://verification-code-copied',
+  verificationCodeChanged: 'mailx://verification-code-changed',
+  snoozeDue: 'mailx://snooze-due',
+  mailStateChanged: 'mailx://mail-state-changed',
+  deletions: 'mailx://deletions',
+  moves: 'mailx://moves',
+  emailPreviews: 'mailx://email-previews',
+  linkRequest: 'mailx://link-request',
+  actionItemRequest: 'mailx://action-item-request',
 } as const
 
 export type BodyLinkIdentity = { emailId: string; index: number; documentToken: string }
@@ -761,8 +781,6 @@ export type BodyLinkOpenOutcome = { mailto: string | null }
 export type BodyLinkKindOutcome = { kind: BodyLinkKind }
 export type BodyLinkRequest = BodyLinkIdentity & { url: string; requestId: string }
 export type BodyLinks = { documentToken: string; links: { emailId: string; index: number; url: string }[] }
-
-const SYNC_STATE_EVENT = 'mailx://sync-state'
 
 export function clientFailure(error: unknown): ClientFailure {
   if (error instanceof MailxClientError) return error.failure
@@ -898,6 +916,8 @@ export function createDesktopClient(): MailxClient {
     setFlags: (emailIds, flag, wanted) => call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     markScopeRead: (scope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
     selectEmails: (query) => call<EmailSelection>('emails_select', { query }),
+    listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules', {}),
+    setSenderRule: (address, isPriority, isBlocked) => call<SenderRuleState>('contacts_set_sender_rule', { address, isPriority, isBlocked }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations', {}),
     setContactAggregation: (address, aggregated) => call<void>('contacts_set_aggregation', { address, aggregated }),
     suggestContacts: (query, limit) => call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
@@ -962,7 +982,7 @@ export function createDesktopClient(): MailxClient {
       let disposed = false
       let unlisten: (() => void) | undefined
       getCurrentWebviewWindow()
-        .listen<AccountSyncState>(SYNC_STATE_EVENT, (event) => listener(event.payload))
+        .listen<AccountSyncState>(HOST_EVENTS.syncState, (event) => listener(event.payload))
         .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
       return () => {
         disposed = true

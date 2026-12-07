@@ -116,6 +116,20 @@ const AREA_PATH_RULES = [
     ],
   },
   {
+    label: "platform:ios",
+    patterns: [
+      /^mobile-ffi\//,
+      /^mobile\/(?!android\/|modules\/mailx-core\/android\/)/,
+    ],
+  },
+  {
+    label: "platform:android",
+    patterns: [
+      /^mobile-ffi\//,
+      /^mobile\/(?!ios\/|modules\/mailx-core\/ios\/)/,
+    ],
+  },
+  {
     label: "website",
     patterns: [/^website\//, /^docs\/guides\//, /^docs\/assets\/screenshots\//],
   },

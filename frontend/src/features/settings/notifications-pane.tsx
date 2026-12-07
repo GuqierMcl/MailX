@@ -13,6 +13,7 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import type { Account, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
@@ -74,6 +75,10 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
+      <SettingsRow label={t('settings:priorityOnlyNotifications')} description={t('settings:priorityOnlyNotificationsHint')} htmlFor="notifications.priorityOnly">
+        <Switch id="notifications.priorityOnly" checked={Boolean(notifications.priorityOnly)} disabled={off}
+          onCheckedChange={(priorityOnly) => update.mutate({ priorityOnly })} />
+      </SettingsRow>
       {trayFlashAvailable && (
         <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
           <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
@@ -81,7 +86,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         </SettingsRow>
       )}
       <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
-        {OWN_SOUNDS.includes(notifications.sound) && (
+        {supports('systemNotification') && OWN_SOUNDS.includes(notifications.sound) && (
           <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
             onClick={() => void client.previewSound(notifications.sound).catch(() => undefined)}>
             <HugeiconsIcon icon={PlayIcon} />
@@ -92,16 +97,19 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
             if (!sound) return
             update.mutate({ sound })
             // Hearing a sound is the point of choosing it.
-            if (OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
+            if (supports('systemNotification') && OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
           }}>
           <SelectTrigger id="notifications.sound" className="w-32"><SelectValue /></SelectTrigger>
           <SelectContent>{Object.entries(SOUNDS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
-        <TestNotification client={client} disabled={off} />
-      </SettingsRow>
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'trayFlash', 'sound']} />
+      {/* The browser raises no notification of its own, so there is nothing to sample. */}
+      {supports('systemNotification') && (
+        <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
+          <TestNotification client={client} disabled={off} />
+        </SettingsRow>
+      )}
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'priorityOnly', 'trayFlash', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

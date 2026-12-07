@@ -8,6 +8,9 @@ import { SettingsDialog, type SettingsTarget } from './settings-dialog'
 
 const SNIPPET = JSON.stringify({ mcpServers: { mailx: { command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'] } } }, null, 2)
 
+// jsdom has no Tauri webview; the pane under test is the desktop one.
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: () => true }))
+
 function renderMcp(client = testClient(), target: SettingsTarget = { section: 'mcp' }) {
   render(<><SettingsDialog client={client} target={target} onClose={vi.fn()} /><Toaster /></>)
   return { client, dialog: screen.getByRole('dialog', { name: '设置' }) }

@@ -630,6 +630,15 @@ impl BodyProtocol {
         explicit: bool,
         translation: Option<(String, bool)>,
     ) -> Result<PreparedBody, AppError> {
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = id.clone();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        let allow = allow && !sender_blocked;
+        let explicit = explicit && !sender_blocked;
         let prepared = self.prepare_variant(core, id, translation).await?;
         if allow {
             let mut documents = self.documents.lock().map_err(|_| missing())?;
@@ -745,6 +754,16 @@ impl BodyProtocol {
             Ok(document)
         };
         let document = allowed()?;
+        let sender_blocked = {
+            let core = core.clone();
+            let id_check = id.to_owned();
+            tokio::task::spawn_blocking(move || core.is_email_sender_blocked(&id_check))
+                .await
+                .map_err(|_| missing())??
+        };
+        if sender_blocked {
+            return Err(missing());
+        }
         let statuses = core.body_image_status(document.binding.email()?).await?;
         allowed()?;
         Ok(statuses)

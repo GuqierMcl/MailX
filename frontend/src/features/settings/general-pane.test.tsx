@@ -6,7 +6,12 @@ import { LifecycleContext } from '@/features/lifecycle/lifecycle-context'
 import type { LifecycleClient, LifecycleSnapshot } from '@/features/lifecycle/lifecycle-client'
 import { GeneralPane } from './general-pane'
 
-function show(patch: Partial<LifecycleSnapshot> = {}) {
+// jsdom has no Tauri webview; each test says which shell it wants to present.
+const hostSupports = vi.hoisted(() => vi.fn((): boolean => true))
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: hostSupports }))
+
+function show(patch: Partial<LifecycleSnapshot> = {}, desktop = true) {
+  hostSupports.mockImplementation(() => desktop)
   const client = testClient()
   const lifecycle: LifecycleClient = {
     getSnapshot: vi.fn(), onSnapshot: vi.fn(), resolveClose: vi.fn(),
@@ -146,5 +151,14 @@ describe('general window behavior settings', () => {
 
     releaseSave()
     await waitFor(() => expect(releaseSwitch).toBeChecked())
+  })
+
+  it('hides the downloads and autostart groups on a browser host', async () => {
+    show({}, false)
+    await screen.findByRole('combobox', { name: '语言' })
+    expect(screen.queryByText('下载')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择文件夹…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: '开机自启动' })).not.toBeInTheDocument()
+    expect(screen.getByText('窗口与后台运行')).toBeInTheDocument()
   })
 })

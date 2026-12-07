@@ -112,6 +112,8 @@ fn main() {
             "emails_select",
             "contacts_list_aggregations",
             "contacts_set_aggregation",
+            "contacts_list_sender_rules",
+            "contacts_set_sender_rule",
             "contacts_suggest",
             "attachments_save",
             "attachments_reveal",

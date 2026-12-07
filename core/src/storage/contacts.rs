@@ -5,15 +5,20 @@
 //! Also the reads behind recipient suggestions (sending.md section 17.4),
 //! built from mail already cached: no contact table is kept in step.
 
+use std::collections::HashMap;
+
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{params, params_from_iter};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use super::{
     Storage,
     messages::{LOCAL_COPIES, VISIBLE_MESSAGES},
     outbox::EXPLICIT_RECIPIENT,
 };
-use crate::{AppError, mail::ContactAggregation};
+use crate::{
+    AppError,
+    mail::{ContactAggregation, SenderRule, SenderRuleState},
+};
 
 /// The contact view leaves junk and trash out, so the counts do too.
 const OUTSIDE_JUNK: &str = "f.role NOT IN ('junk', 'trash')";
@@ -199,6 +204,120 @@ impl Storage {
             )
         });
         Ok(items)
+    }
+
+    /// Sets or clears priority/block flags for an already normalized sender
+    /// address, returning the state before the write. Deleting both flags removes
+    /// the row.
+    pub(crate) fn set_sender_rule(
+        &mut self,
+        address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        let tx = self.db.transaction()?;
+        let previous = tx
+            .query_row(
+                "SELECT is_priority, is_blocked FROM sender_rules WHERE address = ?1",
+                [address],
+                |row| {
+                    Ok(SenderRuleState {
+                        is_priority: row.get(0)?,
+                        is_blocked: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+            .unwrap_or_default();
+        if !state.is_priority && !state.is_blocked {
+            tx.execute("DELETE FROM sender_rules WHERE address = ?1", [address])?;
+        } else {
+            tx.execute(
+                "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(address) DO UPDATE SET
+                    is_priority = excluded.is_priority,
+                    is_blocked = excluded.is_blocked,
+                    updated_at = excluded.updated_at",
+                params![
+                    address,
+                    i64::from(state.is_priority),
+                    i64::from(state.is_blocked),
+                    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(previous)
+    }
+
+    /// Every configured sender rule with the newest visible sender name and
+    /// message count outside junk and trash, newest updated first.
+    pub(crate) fn list_sender_rules(&self) -> Result<Vec<SenderRule>, AppError> {
+        let sql = format!(
+            "SELECT r.address, r.is_priority, r.is_blocked, r.updated_at,
+                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
+                (SELECT m.from_name {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
+                    ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
+                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK})
+             FROM sender_rules r
+             ORDER BY r.updated_at DESC, r.address ASC"
+        );
+        let mut statement = self.db.prepare(&sql)?;
+        let items = statement
+            .query_map([], |row| {
+                let count: i64 = row.get(4)?;
+                let name: Option<String> = row.get(5)?;
+                Ok(SenderRule {
+                    address: row.get(0)?,
+                    name: name
+                        .map(|name| name.trim().to_owned())
+                        .filter(|name| !name.is_empty()),
+                    is_priority: row.get(1)?,
+                    is_blocked: row.get(2)?,
+                    message_count: u32::try_from(count).unwrap_or(u32::MAX),
+                    latest_received_at: row.get(6)?,
+                    updated_at: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(items)
+    }
+
+    /// Looks up rule states for a bounded batch of sender addresses (ASCII-lowercased
+    /// keys). Addresses without a rule row are omitted.
+    pub(crate) fn sender_rules_for_addresses(
+        &self,
+        addresses: &[String],
+    ) -> Result<HashMap<String, SenderRuleState>, AppError> {
+        if addresses.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut normalized: Vec<String> = addresses
+            .iter()
+            .map(|address| address.trim().to_ascii_lowercase())
+            .filter(|address| !address.is_empty())
+            .collect();
+        if normalized.is_empty() {
+            return Ok(HashMap::new());
+        }
+        normalized.sort();
+        normalized.dedup();
+        let mut statement = self.db.prepare(
+            "SELECT address, is_priority, is_blocked FROM sender_rules
+             WHERE address IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = statement
+            .query_map([keys(&normalized)?], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    SenderRuleState {
+                        is_priority: row.get(1)?,
+                        is_blocked: row.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Lowercased addresses that may match a suggestion query: senders, and

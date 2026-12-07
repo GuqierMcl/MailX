@@ -510,7 +510,14 @@ impl MailxCore {
         };
         let _request = request.lock().await;
         if let Some(image) = binding.cached_remote_image(&url).map_err(unavailable)? {
-            check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             return Ok(image);
         }
         if let Some(error) = binding
@@ -524,7 +531,14 @@ impl MailxCore {
         }
         let cache_key = remote_cache_key(binding, &url);
         if let Some(image) = self.images.get(&cache_key, REMOTE_IMAGE_TTL) {
-            check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             binding.cache_remote_image(url, &image)?;
             return Ok(image);
         }
@@ -533,6 +547,12 @@ impl MailxCore {
         let route = tokio::task::spawn_blocking(move || {
             let service = core.accounts().map_err(unavailable)?;
             check(&service, &saved).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&saved.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
             service
                 .image_route(&saved.identity.account_id)
                 .map_err(|error| match error {
@@ -555,7 +575,16 @@ impl MailxCore {
                 return Err(error);
             }
         };
-        check(&*self.accounts().map_err(unavailable)?, binding).map_err(unavailable)?;
+        {
+            let service = self.accounts().map_err(unavailable)?;
+            check(&service, binding).map_err(unavailable)?;
+            if service
+                .is_message_sender_blocked(&binding.identity.message_id)
+                .map_err(unavailable)?
+            {
+                return Err(ImageFetchError::Cancelled);
+            }
+        }
         binding.cache_remote_image(url, &image)?;
         self.images.put(&cache_key, &image);
         Ok(image)

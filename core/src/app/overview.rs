@@ -65,6 +65,10 @@ pub struct MailOverview {
     pub new_mail: NewMailOverview,
     /// Starred unread messages, in the Starred view's scope.
     pub starred_unread: u32,
+    /// Unread inbox messages from priority senders.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub priority_unread: u32,
     /// Senders with at least three unread messages in the unified inbox
     /// (locally archived mail left out), most unread first, then the most
     /// recent; at most five.
@@ -315,6 +319,7 @@ pub(crate) fn overview_at(
     Ok(MailOverview {
         new_mail,
         starred_unread: service.overview_starred_unread()?,
+        priority_unread: service.overview_priority_unread()?,
         unread_senders: service
             .overview_unread_senders(OVERVIEW_UNREAD_SENDER_MIN, OVERVIEW_SENDERS)?
             .into_iter()
