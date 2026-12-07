@@ -37,6 +37,7 @@ const PREFETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PREFETCH_NOTIFY_BATCH: usize = 4;
 const PREFETCH_SKIPPED_CAP: usize = 256;
+const MAX_BODY_FETCH_ATTEMPTS: u32 = 3;
 #[cfg(not(test))]
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
@@ -999,10 +1000,25 @@ async fn run(
             let timeouts = token
                 .prefetch
                 .then_some((PREFETCH_CONNECT_TIMEOUT, PREFETCH_FETCH_TIMEOUT));
-            metrics.attempts = 1;
-            let transfer_started = Instant::now();
-            let result = fetch_ews(&shared, &plan, &item, limit, timeouts).await;
-            metrics.transfer = transfer_started.elapsed();
+            let mut result = Err(ImapError::Protocol("body fetch did not run".into()));
+            let attempts = if token.prefetch {
+                1
+            } else {
+                MAX_BODY_FETCH_ATTEMPTS
+            };
+            for attempt in 1..=attempts {
+                metrics.attempts = attempt;
+                let transfer_started = Instant::now();
+                result = fetch_ews(&shared, &plan, &item, limit, timeouts).await;
+                metrics.transfer += transfer_started.elapsed();
+                if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
+                    break;
+                }
+                retry_pause(attempt).await;
+                if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+                    return FlightOutcome::Err(error);
+                }
+            }
             result
         }
         Err(error) => {
@@ -1055,26 +1071,45 @@ async fn run(
                     Err(error) => Err(error),
                 }
             } else {
-                let connect_started = Instant::now();
-                let result = async {
-                    let mut session = connect(&shared, &plan).await?;
-                    let mailbox = session.examine(&token.identity.remote_name).await?;
-                    if mailbox.uid_validity != token.identity.uid_validity {
-                        return Ok(None);
+                let mut fetched = Err(ImapError::Protocol("body fetch did not run".into()));
+                for attempt in 1..=MAX_BODY_FETCH_ATTEMPTS {
+                    metrics.attempts = attempt;
+                    let connect_started = Instant::now();
+                    let connect_result = async {
+                        let mut session = connect(&shared, &plan).await?;
+                        let mailbox = session.examine(&token.identity.remote_name).await?;
+                        Ok::<_, ImapError>((session, mailbox))
                     }
-                    metrics.connect = connect_started.elapsed();
-                    let transfer_started = Instant::now();
-                    let result = session
-                        .fetch_message(token.identity.uid, token.identity.size)
-                        .await;
-                    metrics.transfer = transfer_started.elapsed();
-                    result
+                    .await;
+                    metrics.connect += connect_started.elapsed();
+                    fetched = match connect_result {
+                        Err(error) => Err(error),
+                        Ok((_session, mailbox))
+                            if mailbox.uid_validity != token.identity.uid_validity =>
+                        {
+                            Ok(None)
+                        }
+                        Ok((session, _)) => {
+                            let transfer_started = Instant::now();
+                            let result = session
+                                .fetch_message(token.identity.uid, token.identity.size)
+                                .await;
+                            metrics.transfer += transfer_started.elapsed();
+                            result
+                        }
+                    };
+                    if fetched.is_ok()
+                        || attempt == MAX_BODY_FETCH_ATTEMPTS
+                        || !fetched.as_ref().is_err_and(retryable)
+                    {
+                        break;
+                    }
+                    retry_pause(attempt).await;
+                    if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
+                        return FlightOutcome::Err(error);
+                    }
                 }
-                .await;
-                if metrics.transfer == Duration::ZERO {
-                    metrics.connect = connect_started.elapsed();
-                }
-                result
+                fetched
             }
         }
     };
@@ -1159,6 +1194,22 @@ async fn fetch_ews(
     }
     let _ = shared;
     super::ews::fetch_mime_bounded(plan, item, limit, timeouts).await
+}
+
+fn retryable(error: &ImapError) -> bool {
+    match error {
+        ImapError::Timeout | ImapError::OAuthRejected | ImapError::Protocol(_) => true,
+        ImapError::Net(error) => !matches!(error, crate::net::NetError::Certificate(_)),
+        _ => false,
+    }
+}
+
+async fn retry_pause(attempt: u32) {
+    #[cfg(test)]
+    let base = [10, 25][attempt.saturating_sub(1) as usize];
+    #[cfg(not(test))]
+    let base = [80, 200][attempt.saturating_sub(1) as usize];
+    tokio::time::sleep(Duration::from_millis(base + u64::from(attempt * 3))).await;
 }
 
 async fn connect(
