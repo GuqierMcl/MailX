@@ -32,6 +32,15 @@ export function currentHost(): HostKind {
   return isTauri() ? 'desktop' : 'browser'
 }
 
+/**
+ * Whether the native bridge exists. Distinct from a capability: a development
+ * browser on synthetic data advertises desktop-like capabilities so the desktop
+ * UI can be previewed, but it has no IPC to call.
+ */
+export function onDesktopShell(): boolean {
+  return isTauri()
+}
+
 export function currentTransport(): TransportKind {
   if (isTauri()) return import.meta.env.DEV && import.meta.env.VITE_MAILX_SEED ? 'mock' : 'ipc'
   if (!import.meta.env.DEV || import.meta.env.VITE_MAILX_BACKEND === 'http') return 'http'

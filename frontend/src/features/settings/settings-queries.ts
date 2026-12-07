@@ -2,7 +2,7 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SettingsPatch, TranslationSettings } from '@/generated/accounts'
+import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -33,7 +33,8 @@ export function useSettings(client: MailxClient) {
 /** Canonical snapshots and pending edits stay separate, including across host events. */
 function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, section: K, defaults: AppSettings[K], optimistic = true) {
   const queryClient = useQueryClient()
-  return useMutation({
+  // The context is always a `SettingsEdit` that quotes the session the write belongs to.
+  return useMutation<SettingsSnapshot, unknown, Partial<AppSettings[K]>, SettingsEdit>({
     scope: { id: `settings-${section}` },
     mutationFn: (change: Partial<AppSettings[K]>) => {
       // Layout is shared by account ordering and independent width writers in
@@ -49,7 +50,7 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
       return optimistic ? beginSettingsEdit(queryClient, section, change) : { epoch }
     },
     onSuccess: (snapshot, _change, edit) => finishSettingsEdit(queryClient, edit, snapshot),
-    onError: (_error, _change, edit) => finishSettingsEdit(queryClient, edit),
+    onError: (_error, _change, edit) => { if (edit) finishSettingsEdit(queryClient, edit) },
   })
 }
 

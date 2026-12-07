@@ -73,8 +73,11 @@ export function latestSettingsSnapshot(client: QueryClient): SettingsSnapshot | 
  * Accept authoritative state before reapplying only edits still awaiting a result.
  * A result requested by a session that has since been reset is dropped, and the
  * current snapshot is returned instead of recreating the query.
+ *
+ * `epoch` is required: a caller that captured it *before* its request is the
+ * only way this can tell an answer from the current session from a late one.
  */
-export function acceptSettingsSnapshot(client: QueryClient, snapshot: SettingsSnapshot, epoch = settingsSession(client)): SettingsSnapshot {
+export function acceptSettingsSnapshot(client: QueryClient, snapshot: SettingsSnapshot, epoch: number): SettingsSnapshot {
   if (epoch !== settingsSession(client)) return latestSettingsSnapshot(client) ?? snapshot
   const state = stateFor(client)
   if (!state.committed || snapshot.revision > state.committed.revision) state.committed = snapshot
@@ -95,10 +98,10 @@ export function committedSettings(client: QueryClient): AppSettings | undefined 
   return stateFor(client).committed?.settings
 }
 
-export function finishSettingsEdit(client: QueryClient, edit: SettingsEdit | undefined, snapshot?: SettingsSnapshot) {
-  if (edit && edit.epoch !== settingsSession(client)) return
+export function finishSettingsEdit(client: QueryClient, edit: SettingsEdit, snapshot?: SettingsSnapshot) {
+  if (edit.epoch !== settingsSession(client)) return
   const state = stateFor(client)
-  if (edit?.token) state.edits.delete(edit.token)
-  if (snapshot) acceptSettingsSnapshot(client, snapshot, edit?.epoch)
+  if (edit.token) state.edits.delete(edit.token)
+  if (snapshot) acceptSettingsSnapshot(client, snapshot, edit.epoch)
   else publish(client, state)
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
 import type { EmailSummary, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { mailKeys, verificationCodeKeys } from '@/lib/query-client'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
@@ -76,7 +76,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
   }, [visible, reader])
   const queries = useQueries({
     queries: targets.map((target) => ({
-      queryKey: [...mailKeys.verificationCodes(), target.emailId, sourceIdentity, target.bodyState, target.allowFetch],
+      queryKey: [...verificationCodeKeys.email(target.emailId), sourceIdentity, target.bodyState, target.allowFetch],
       queryFn: ({ signal }: { signal: AbortSignal }) => limit(() => client.getVerificationCode(target.emailId, target.allowFetch), signal),
       staleTime: 30_000,
       gcTime: 5 * 60_000,
@@ -98,7 +98,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: (query) => query.queryKey[1] === 'email' && (!relevant || relevant.includes(String(query.queryKey[2]))) })
-    void queryClient.invalidateQueries({ queryKey: mailKeys.verificationCodes(), predicate: (query) => !relevant || relevant.includes(String(query.queryKey[2])) })
+    void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.all, predicate: (query) => !relevant || relevant.includes(String(query.queryKey[1])) })
   }, [queryClient])
   const undo = useCallback(async (batchId: string) => {
     try {
@@ -147,7 +147,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       }, COPIED_MS))
     } catch (error) {
       toast.error(t('mail:verificationCopyFailed'), { description: errorText(error) })
-      void queryClient.invalidateQueries({ queryKey: [...mailKeys.verificationCodes(), emailId] })
+      void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.email(emailId) })
     } finally {
       busyRef.current.delete(emailId)
       setBusyIds(new Set(busyRef.current))

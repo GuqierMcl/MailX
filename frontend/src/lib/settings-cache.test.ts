@@ -9,18 +9,18 @@ describe('settings snapshots and pending edits', () => {
     const cache = createQueryClient()
     const old = await testClient().getSettings()
     const latest: SettingsSnapshot = { ...old, revision: 2, effectiveLocale: 'en', settings: { ...old.settings, general: { language: 'en', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } } }
-    acceptSettingsSnapshot(cache, latest)
-    acceptSettingsSnapshot(cache, old)
+    acceptSettingsSnapshot(cache, latest, settingsSession(cache))
+    acceptSettingsSnapshot(cache, old, settingsSession(cache))
     expect(cache.getQueryData(settingsKeys.all)).toEqual(latest)
   })
 
   it('rolls back only the failed edit while retaining a newer language and another pending edit', async () => {
     const cache = createQueryClient()
     const initial = await testClient().getSettings()
-    acceptSettingsSnapshot(cache, initial)
+    acceptSettingsSnapshot(cache, initial, settingsSession(cache))
     const appearance = beginSettingsEdit(cache, 'appearance', { theme: 'dark' })
     const layout = beginSettingsEdit(cache, 'layout', { navWidth: 300 })
-    acceptSettingsSnapshot(cache, { ...initial, revision: 2, effectiveLocale: 'en', settings: { ...initial.settings, general: { language: 'en', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } } })
+    acceptSettingsSnapshot(cache, { ...initial, revision: 2, effectiveLocale: 'en', settings: { ...initial.settings, general: { language: 'en', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } } }, settingsSession(cache))
     finishSettingsEdit(cache, appearance)
     const result = cache.getQueryData<SettingsSnapshot>(settingsKeys.all)!
     expect(result.settings.general.language).toBe('en')
@@ -33,7 +33,7 @@ describe('settings snapshots and pending edits', () => {
   it('keeps queued UI edits out of the base used for saving another change', async () => {
     const cache = createQueryClient()
     const initial = await testClient().getSettings()
-    acceptSettingsSnapshot(cache, initial)
+    acceptSettingsSnapshot(cache, initial, settingsSession(cache))
     beginSettingsEdit(cache, 'appearance', { accentColor: '#2563eb' })
     beginSettingsEdit(cache, 'appearance', { interfaceFont: 'Pending font' })
     expect(committedSettings(cache)?.appearance).toEqual(initial.settings.appearance)
@@ -47,8 +47,8 @@ describe('settings snapshots and pending edits', () => {
     await cache.fetchQuery({
       queryKey: settingsKeys.all,
       queryFn: async () => {
-        const result = acceptSettingsSnapshot(cache, old)
-        queueMicrotask(() => acceptSettingsSnapshot(cache, latest))
+        const result = acceptSettingsSnapshot(cache, old, settingsSession(cache))
+        queueMicrotask(() => acceptSettingsSnapshot(cache, latest, settingsSession(cache)))
         return result
       },
       structuralSharing: (_previous, incoming) => latestSettingsSnapshot(cache) ?? incoming,
@@ -62,7 +62,7 @@ describe('settings session reset', () => {
     const cache = createQueryClient()
     const session = settingsSession(cache)
     const stale = await testClient().getSettings()
-    acceptSettingsSnapshot(cache, stale)
+    acceptSettingsSnapshot(cache, stale, session)
     expect(cache.getQueryData(settingsKeys.all)).toEqual(stale)
 
     cache.clear()
@@ -77,7 +77,7 @@ describe('settings session reset', () => {
   it('does not let a save from the previous session restore the snapshot or its pending edit', async () => {
     const cache = createQueryClient()
     const initial = await testClient().getSettings()
-    acceptSettingsSnapshot(cache, initial)
+    acceptSettingsSnapshot(cache, initial, settingsSession(cache))
     const edit = beginSettingsEdit(cache, 'appearance', { theme: 'dark' })
 
     cache.clear()
@@ -92,7 +92,7 @@ describe('settings session reset', () => {
   it('lands an ordinary save made in the new session', async () => {
     const cache = createQueryClient()
     const previous = await testClient().getSettings()
-    acceptSettingsSnapshot(cache, previous)
+    acceptSettingsSnapshot(cache, previous, settingsSession(cache))
     cache.clear()
     resetSettingsCache(cache)
 
@@ -111,12 +111,12 @@ describe('settings session reset', () => {
     const cache = createQueryClient()
     const previous = await testClient().getSettings()
     const staleSession = settingsSession(cache)
-    acceptSettingsSnapshot(cache, previous)
+    acceptSettingsSnapshot(cache, previous, staleSession)
     cache.clear()
     resetSettingsCache(cache)
 
     const current: SettingsSnapshot = { ...previous, revision: 1, effectiveLocale: 'en', settings: { ...previous.settings, general: { ...previous.settings.general, language: 'en' } } }
-    acceptSettingsSnapshot(cache, current)
+    acceptSettingsSnapshot(cache, current, settingsSession(cache))
     const kept = acceptSettingsSnapshot(cache, { ...previous, revision: 4 }, staleSession)
 
     expect(kept).toEqual(current)

@@ -1,4 +1,4 @@
-export { host, transport, os, isMac, webTransport, mockTransport, mockSeed, currentHost, currentTransport } from './env'
+export { host, transport, os, isMac, webTransport, mockTransport, mockSeed, currentHost, currentTransport, onDesktopShell } from './env'
 export type { HostKind, TransportKind, HostOs } from './env'
 export { capabilities, supports } from './capabilities'
 export type { Capability, CapabilityState } from './capabilities'

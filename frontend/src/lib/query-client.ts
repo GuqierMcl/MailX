@@ -31,18 +31,22 @@ export const mailKeys = {
   /** The Now page's summary; refetched with the folder tree after a sync round or a state change. */
   overviews: () => [...mailKeys.all, 'overview'] as const,
   overview: (since: string | null, dayStarts: string[] = []) => [...mailKeys.overviews(), since, dayStarts] as const,
-  /**
-   * Recognized codes. Nested under `all` so a sync round that changes or removes
-   * a message also drops its cached code; the desktop host additionally reports
-   * them directly, the browser has no such event.
-   */
-  verificationCodes: () => [...mailKeys.all, 'verification-codes'] as const,
 }
 
 /** The assistant's saved conversations (the history panel); the core's `assistant-conversations` event refetches them. */
 export const assistantKeys = {
   all: ['assistant'] as const,
   conversations: () => [...assistantKeys.all, 'conversations'] as const,
+}
+
+/**
+ * Recognized codes for the messages on screen. Kept out of `mailKeys` so that a
+ * broad mail invalidation does not re-run recognition for every visible row; a
+ * changed message drops its own entry from the sync event instead.
+ */
+export const verificationCodeKeys = {
+  all: ['verification-codes'] as const,
+  email: (emailId: string) => [...verificationCodeKeys.all, emailId] as const,
 }
 
 /** App preferences; sync rounds never touch them. */

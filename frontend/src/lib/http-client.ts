@@ -270,11 +270,30 @@ function openSafeExternalTab(urlText: string): void {
 
 const SSE_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
 
-type SessionProbe = () => Promise<{ status: number }>
+type SessionProbe = () => Promise<{ authenticated: boolean }>
 
 export type SseHubOptions = {
   /** Answers whether the session is still valid after the stream closes; tests replace it. */
   probeSession?: SessionProbe
+}
+
+const SESSION_PROBE_TIMEOUT_MS = 5_000
+
+/**
+ * `/api/v1/auth/session` answers 200 with `authenticated: false` for an expired
+ * cookie, so the status alone never says whether the session survived. Anything
+ * unreadable counts as alive: a wrong "expired" would log the user out.
+ */
+async function fetchSessionVerdict(): Promise<{ authenticated: boolean }> {
+  const response = await window.fetch('/api/v1/auth/session', {
+    credentials: 'same-origin',
+    signal: AbortSignal.timeout(SESSION_PROBE_TIMEOUT_MS),
+  })
+  if (response.status === 401) return { authenticated: false }
+  if (!response.ok) return { authenticated: true }
+  const envelope = (await response.json()) as { ok?: boolean; data?: { authenticated?: unknown } }
+  if (envelope.ok === false) return { authenticated: true }
+  return { authenticated: envelope.data?.authenticated !== false }
 }
 
 export class SseHub {
@@ -289,11 +308,12 @@ export class SseHub {
   /** The stream was closed with subscribers still gone; events may have passed. */
   private missedWhileClosed = false
   private probingSession = false
+  /** Bumped whenever a connection starts or the hub closes, so a slow probe cannot act on a newer stream. */
+  private generation = 0
   private readonly probeSession: SessionProbe
 
   constructor(options: SseHubOptions = {}) {
-    this.probeSession =
-      options.probeSession ?? (() => window.fetch('/api/v1/auth/session', { credentials: 'same-origin' }))
+    this.probeSession = options.probeSession ?? fetchSessionVerdict
   }
 
   subscribe<T>(event: string, listener: (payload: T) => void): () => void {
@@ -324,6 +344,7 @@ export class SseHub {
 
   private ensureConnected(): void {
     if (this.source || this.stopped || typeof EventSource === 'undefined') return
+    this.generation += 1
     const es = new EventSource('/api/v1/events', { withCredentials: true })
     es.addEventListener('mailx-state', (ev: MessageEvent) => {
       try {
@@ -383,10 +404,13 @@ export class SseHub {
     }
     if (this.probingSession) return
     this.probingSession = true
+    const generation = this.generation
     try {
-      const response = await this.probeSession()
-      if (this.stopped) return
-      if (response.status === 401) {
+      const verdict = await this.probeSession()
+      // A probe that answers after the tab reconnected or the user signed in
+      // again describes a session that has already been replaced.
+      if (this.stopped || generation !== this.generation) return
+      if (!verdict.authenticated) {
         // The session is gone: cached mail belongs to the previous session.
         notifyWebSessionExpired()
         this.close()
@@ -397,7 +421,7 @@ export class SseHub {
     } finally {
       this.probingSession = false
     }
-    this.scheduleReconnect()
+    if (generation === this.generation) this.scheduleReconnect()
   }
 
   private scheduleReconnect(): void {
@@ -422,6 +446,7 @@ export class SseHub {
 
   close(): void {
     this.stopped = true
+    this.generation += 1
     this.reconnectAttempt = 0
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)

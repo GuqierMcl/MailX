@@ -1,4 +1,4 @@
-import { currentHost } from './env'
+import { currentHost, mockTransport } from './env'
 
 /**
  * What the current shell can do, independent of which backend answers.
@@ -70,9 +70,19 @@ const BROWSER: Record<Capability, CapabilityState> = {
   nativeMcpAgentSetup: 'none',
 }
 
-export const capabilities: Record<Capability, CapabilityState> = currentHost() === 'desktop' ? DESKTOP : BROWSER
+/**
+ * A development browser on synthetic data stands in for the desktop core: that
+ * is how the desktop-only settings are previewed without the Tauri host. A
+ * build talking to `mailx-server` offers none of it, and neither does a
+ * packaged desktop app running without the host.
+ */
+function table(): Record<Capability, CapabilityState> {
+  return currentHost() === 'desktop' || mockTransport ? DESKTOP : BROWSER
+}
+
+export const capabilities: Record<Capability, CapabilityState> = table()
 
 /** Whether this shell offers the capability at all. */
 export function supports(capability: Capability): boolean {
-  return (currentHost() === 'desktop' ? DESKTOP : BROWSER)[capability] !== 'none'
+  return table()[capability] !== 'none'
 }

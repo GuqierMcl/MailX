@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { MailxClient } from '@/lib/mailx-client'
-import { acceptSettingsSnapshot } from '@/lib/settings-cache'
+import { acceptSettingsSnapshot, settingsSession } from '@/lib/settings-cache'
 
 type Watch = { ready?: Promise<void>; stop?: () => void; disposed: boolean; owners: number }
 const watches = new WeakMap<QueryClient, Watch>()
@@ -12,8 +12,10 @@ export function ensureSettingsWatch(client: MailxClient, queryClient: QueryClien
   const watch: Watch = existing ?? { disposed: false, owners: 0 }
   watches.set(queryClient, watch)
   watch.ready = client.onSettingsChanged(() => {
+    // Captured before the read, so a broadcast that arrives across a logout is dropped.
+    const epoch = settingsSession(queryClient)
     void client.getSettings().then((snapshot) => {
-      if (!watch.disposed) acceptSettingsSnapshot(queryClient, snapshot)
+      if (!watch.disposed) acceptSettingsSnapshot(queryClient, snapshot, epoch)
     }).catch(() => undefined)
   }).then((stop) => {
     if (watch.disposed) stop()

@@ -76,7 +76,7 @@ describe('SseHub', () => {
   })
 
   it('backs off while reconnects keep failing', () => {
-    const hub = new SseHub({ probeSession: () => Promise.resolve({ status: 200 }) })
+    const hub = new SseHub({ probeSession: () => Promise.resolve({ authenticated: true }) })
     const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
 
     for (const [attempt, delay] of [1_000, 2_000, 4_000].entries()) {
@@ -91,8 +91,10 @@ describe('SseHub', () => {
     stop()
   })
 
-  it('expires the session when the closed stream probes 401, and stops reconnecting', async () => {
-    const probe = vi.fn(() => Promise.resolve({ status: 401 }))
+  it('expires the session when the closed stream probes an unauthenticated session, and stops reconnecting', async () => {
+    // `/api/v1/auth/session` answers 200 with `authenticated: false` once the
+    // cookie is gone; the status alone never reports the expiry.
+    const probe = vi.fn(() => Promise.resolve({ authenticated: false }))
     const expired = vi.fn()
     const stopExpired = subscribeWebSessionExpired(expired)
     const hub = new SseHub({ probeSession: probe })
@@ -116,7 +118,7 @@ describe('SseHub', () => {
   })
 
   it('keeps the backoff when the closed stream probes a live session', async () => {
-    const probe = vi.fn(() => Promise.resolve({ status: 200 }))
+    const probe = vi.fn(() => Promise.resolve({ authenticated: true }))
     const hub = new SseHub({ probeSession: probe })
     const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
 
@@ -145,8 +147,90 @@ describe('SseHub', () => {
     stop()
   })
 
+  it('reads the expiry from the session envelope, not the HTTP status', async () => {
+    // The default probe is what runs in production; the injected one above would
+    // hide a wrong reading of `/api/v1/auth/session`.
+    const originalFetch = globalThis.fetch
+    const expired = vi.fn()
+    const stopExpired = subscribeWebSessionExpired(expired)
+    globalThis.fetch = vi.fn(() => Promise.resolve(
+      new Response(JSON.stringify({ ok: true, data: { authenticated: false, user: null }, requestId: 'r' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )) as unknown as typeof fetch
+    try {
+      const hub = new SseHub()
+      const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+      FakeEventSource.instances[0].emit('open')
+      FakeEventSource.instances[0].readyState = FakeEventSource.CLOSED
+      FakeEventSource.instances[0].emit('error')
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(expired).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(FakeEventSource.instances).toHaveLength(1)
+      stop()
+    } finally {
+      globalThis.fetch = originalFetch
+      stopExpired()
+    }
+  })
+
+  it('treats an unreadable probe as alive rather than logging the user out', async () => {
+    const originalFetch = globalThis.fetch
+    const expired = vi.fn()
+    const stopExpired = subscribeWebSessionExpired(expired)
+    globalThis.fetch = vi.fn(() => Promise.resolve(
+      new Response('<html>Bad Gateway</html>', { status: 502 }),
+    )) as unknown as typeof fetch
+    try {
+      const hub = new SseHub()
+      const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+      FakeEventSource.instances[0].emit('open')
+      FakeEventSource.instances[0].readyState = FakeEventSource.CLOSED
+      FakeEventSource.instances[0].emit('error')
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(expired).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(FakeEventSource.instances).toHaveLength(2)
+      stop()
+    } finally {
+      globalThis.fetch = originalFetch
+      stopExpired()
+    }
+  })
+
+  it('ignores a probe that answers after a newer connection started', async () => {
+    let resolveProbe: (value: { authenticated: boolean }) => void = () => undefined
+    const probe = vi.fn(() => new Promise<{ authenticated: boolean }>((resolve) => { resolveProbe = resolve }))
+    const expired = vi.fn()
+    const stopExpired = subscribeWebSessionExpired(expired)
+    const hub = new SseHub({ probeSession: probe })
+    const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+
+    FakeEventSource.instances[0].emit('open')
+    FakeEventSource.instances[0].readyState = FakeEventSource.CLOSED
+    FakeEventSource.instances[0].emit('error')
+    await vi.advanceTimersByTimeAsync(0)
+
+    // The user signs in again while the old probe is still in flight.
+    hub.close()
+    const stopAgain = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+    FakeEventSource.instances[1].emit('open')
+
+    resolveProbe({ authenticated: false })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(expired).not.toHaveBeenCalled()
+
+    stop()
+    stopAgain()
+    stopExpired()
+  })
+
   it('does not probe a stream that never opened', async () => {
-    const probe = vi.fn(() => Promise.resolve({ status: 401 }))
+    const probe = vi.fn(() => Promise.resolve({ authenticated: false }))
     const hub = new SseHub({ probeSession: probe })
     const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
 
