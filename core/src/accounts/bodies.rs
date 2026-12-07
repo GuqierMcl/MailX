@@ -136,4 +136,9 @@ impl AccountService {
     ) -> Result<bool, AppError> {
         self.storage.body_commit(identity, blob, rendered)
     }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bench_db_mut(&mut self) -> &mut rusqlite::Connection {
+        &mut self.storage.db
+    }
 }

@@ -227,7 +227,11 @@ impl MailxCore {
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
-        let bodies = Arc::new(BodyManager::new(&service, runtime.clone()));
+        let bodies = Arc::new(BodyManager::new(
+            &service,
+            runtime.clone(),
+            events.diagnostics(),
+        ));
         let previews = Arc::new(PreviewManager::new(
             &service,
             runtime.clone(),
@@ -798,7 +802,7 @@ impl MailxCore {
     }
 
     /// Test access to the body manager's fake connector.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn body_manager(&self) -> &Arc<BodyManager> {
         &self.bodies
     }

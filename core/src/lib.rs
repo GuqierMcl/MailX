@@ -12,6 +12,8 @@ pub mod ai;
 mod app;
 pub mod assistant;
 pub mod auth;
+#[cfg(feature = "test-support")]
+pub mod bench_support;
 pub mod diagnostics;
 pub mod drafts;
 pub mod error;

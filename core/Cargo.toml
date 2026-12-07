@@ -73,10 +73,16 @@ native-tls = { version = "0.2", features = ["vendored"] }
 test-support = []
 
 [dev-dependencies]
+criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
 # Test-only certificates for the fake SMTP servers.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[[bench]]
+name = "body_fetch"
+harness = false
+required-features = ["test-support"]
 
 [lints]
 workspace = true
