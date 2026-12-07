@@ -142,7 +142,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers; GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); auto-download can be disabled |
+| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |

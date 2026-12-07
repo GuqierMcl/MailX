@@ -554,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",

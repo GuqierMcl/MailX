@@ -1060,6 +1060,10 @@ export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "s
 
 export type MailSettings = {
 /**
+ * Fetch small, recently synced inbox messages before they are opened.
+ */
+prefetchInboxBodies: boolean,
+/**
  * Copy newly arrived, unambiguous verification codes to the system clipboard.
  * Independent of notification delivery; never cleans up the email.
  */

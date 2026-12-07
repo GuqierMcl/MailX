@@ -2286,9 +2286,15 @@ pub(crate) async fn settings_update(
                     let window = snapshot.settings.mail.sync_window;
                     let mark_read_on_archive_or_delete =
                         snapshot.settings.mail.mark_read_on_archive_or_delete;
+                    let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
+                    let revision = snapshot.revision;
+                    let prefetch_app = app.clone();
                     let _ = state
                         .run(move |core| {
                             core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
+                            if core.set_inbox_prefetch(prefetch, revision)? && prefetch {
+                                crate::inbox_prefetch::start_synced_accounts(&prefetch_app, core);
+                            }
                             core.set_sync_window(window).map(|_| ())
                         })
                         .await;

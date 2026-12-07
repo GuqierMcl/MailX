@@ -430,6 +430,8 @@ export interface MailxClient {
    */
   requestPreviews(emailIds: string[]): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
+  /** Desktop only. A background pass stored the full MIME of these messages. */
+  onInboxBodiesCached?(listener: (ids: string[]) => void): () => void
   /**
    * `translation` is the target language of the translated variant of the body;
    * the host serves it only while a current cached translation exists.
@@ -996,6 +998,7 @@ export function createDesktopClient(): MailxClient {
     fetchBody: (emailId) => call<EmailDetail>('emails_fetch_body', { emailId }),
     requestPreviews: (emailIds) => call<void>('emails_request_previews', { emailIds }),
     onEmailPreviews: (listener) => subscribe<EmailPreviews>('mailx://email-previews', listener),
+    onInboxBodiesCached: (listener) => subscribe<string[]>('mailx://inbox-bodies-cached', listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),

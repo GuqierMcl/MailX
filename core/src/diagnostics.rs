@@ -168,6 +168,10 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// An optional inbox download failed; records only the fixed reason code.
+    InboxPrefetchFailure {
+        code: crate::mail::BodyFailureCode,
+    },
     ReceivedAsFailure {
         code: crate::ErrorCode,
     },

@@ -773,6 +773,20 @@ impl MailxCore {
         self.bodies.fetch(email_id).await
     }
 
+    /// The desktop opts into warming its inbox cache through the same body manager.
+    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
+        self.bodies.set_prefetch_enabled(enabled, revision)
+    }
+
+    /// Queue a bounded pass for a successfully synced desktop account.
+    pub fn request_inbox_prefetch(
+        &self,
+        account_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_inbox(account_id, on_cached);
+    }
+
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
     /// whose calls are synchronous and run on blocking threads.
     pub(crate) fn fetch_body_blocking(

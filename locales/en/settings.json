@@ -651,6 +651,8 @@
   "nowReset": "Restore defaults",
   "nowResetLabel": "Restore defaults (Now)",
   "reading": "Reading",
+  "prefetchInboxBodies": "Download recent inbox messages in advance",
+  "prefetchInboxBodiesHint": "Download recent small messages and their attachments in the background after syncing so they are ready to open. Applies to IMAP and Exchange accounts.",
   "autoMarkAsRead": "Automatically mark messages as read when opened",
   "autoMarkAsReadHint": "When off, opening or viewing unread messages leaves them unread until you mark them manually from the toolbar, row actions, or by pressing U.",
   "markReadOnArchiveOrDelete": "Mark as read when archiving or deleting",

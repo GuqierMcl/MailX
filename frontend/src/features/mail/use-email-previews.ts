@@ -32,4 +32,16 @@ export function useEmailPreviews(client: MailxClient) {
         })),
       })
   }), [client, queryClient])
+  useEffect(() => client.onInboxBodiesCached?.((emailIds) => {
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    const cached = new Set(emailIds)
+    void queryClient.invalidateQueries({
+      queryKey: mailKeys.emailDetails(),
+      predicate: ({ queryKey }) => {
+        const id = mailKeys.emailIdFromDetailKey(queryKey)
+        return id !== null && cached.has(id)
+      },
+    })
+  }), [client, queryClient])
 }

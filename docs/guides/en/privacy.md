@@ -19,7 +19,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 
 | Connection | When | What is sent |
 | --- | --- | --- |
-| Your mail provider | Signing in, receiving and sending mail | Your sign-in details and your mail |
+| Your mail provider | Signing in, receiving and sending mail, and downloading recent inbox messages if enabled | Your sign-in details and your mail |
 | Microsoft sign-in | Adding an Outlook or Microsoft 365 account and staying signed in | Sign-in details; your password is typed only in the browser |
 | GitHub | Checking for updates at launch and while running; automatic download can be turned off | No mail content |
 | A translation service | After you agree to and use translation | The subject and text of the message |

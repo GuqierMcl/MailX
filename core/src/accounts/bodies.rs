@@ -110,6 +110,17 @@ impl AccountService {
         self.storage.body_reset(identity)
     }
 
+    pub(crate) fn body_prefetch_failed(
+        &mut self,
+        identity: &BodyIdentity,
+        code: BodyFailureCode,
+    ) -> Result<bool, AppError> {
+        let reset = self.storage.body_reset(identity)?;
+        self.storage
+            .emit_diagnostic(crate::diagnostics::DiagnosticEvent::InboxPrefetchFailure { code });
+        Ok(reset)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,

@@ -16,6 +16,7 @@ mod diagnostics;
 mod eventkit;
 mod fonts;
 mod identities;
+mod inbox_prefetch;
 mod lifecycle;
 mod locale;
 mod mcp;
@@ -166,6 +167,7 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
+                        inbox_prefetch::after_sync(&handle, sync_state);
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),

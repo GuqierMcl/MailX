@@ -646,6 +646,8 @@
   "nowReset": "恢复默认",
   "nowResetLabel": "恢复默认（此刻）",
   "reading": "阅读",
+  "prefetchInboxBodies": "提前下载近期收件箱邮件",
+  "prefetchInboxBodiesHint": "同步后在后台下载近期的小型邮件及其附件，供打开时直接读取。适用于 IMAP 与 Exchange 邮箱。",
   "autoMarkAsRead": "打开邮件时自动标为已读",
   "autoMarkAsReadHint": "关闭后，打开或浏览未读邮件不会自动标为已读，你可以手动在工具栏、邮件行或按 U 标记。",
   "markReadOnArchiveOrDelete": "归档或删除时自动标为已读",
