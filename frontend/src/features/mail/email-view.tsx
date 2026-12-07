@@ -33,6 +33,8 @@ import { BodyDocument, BodySkeleton } from './body-document'
 import { ImageDetailsSlot } from './image-status'
 import { distinctReplyTo, formatFullTime, formatScheduledTime } from './format'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { BlockedBannerSlot, PriorityMarkerSlot } from './blocked-sender-banner'
+import { isSenderBlockedSafe } from './use-sender-rules'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
 import { ReaderToolbar } from './reader-toolbar'
@@ -225,8 +227,10 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
   const report = reportFailureTo(props.client)
+  const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
   return (
     <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} />
       {summary.snoozedUntil && (
         <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
           <span className="flex items-center gap-1.5 text-foreground">
@@ -276,6 +280,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
                     actions={props.addressActions}
                   />
                 </AddressBoundary>
+                <PriorityMarkerSlot summary={summary} actions={props.addressActions} report={report} className="ml-1.5 self-center" />
               </div>
               <AddressListRow
                 label={t('mail:toLabel')}
@@ -318,7 +323,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
             <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
           </FailureBoundary>}
           <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
-          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
+          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} senderBlocked={senderBlocked} {...props} /></ImageDetailsSlot.Provider>
         </div>
         {attachments.some((attachment) => !attachment.isInline) && <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />}
     </article>
@@ -336,7 +341,7 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get storage() { return t('mail:bodyStorageFailed') },
 }
 
-function Body({ email, providerId, client, downloading, onDownload, translation, actionItems, onMailto }: ContentProps) {
+function Body({ email, providerId, client, downloading, onDownload, translation, actionItems, senderBlocked = false, onMailto }: ContentProps & { senderBlocked?: boolean }) {
   useTranslation()
   const { body, summary, bodyFailure } = email
   // A body that can never arrive (`bodyUnavailable`) must not wait on a download:
@@ -352,7 +357,7 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
     {body.hasHtml
-      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0}
+      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0} forceBlockRemoteImages={senderBlocked}
         onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem} onMailto={onMailto}
         banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {

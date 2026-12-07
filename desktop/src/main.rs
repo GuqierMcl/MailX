@@ -439,6 +439,8 @@ fn main() {
             commands::emails_select,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
+            commands::contacts_list_sender_rules,
+            commands::contacts_set_sender_rule,
             commands::contacts_suggest,
             commands::emails_undo_archive,
             commands::emails_snooze,

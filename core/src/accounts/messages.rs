@@ -124,6 +124,10 @@ impl AccountService {
         self.storage.overview_starred_unread()
     }
 
+    pub(crate) fn overview_priority_unread(&self) -> Result<u32, AppError> {
+        self.storage.overview_priority_unread()
+    }
+
     pub(crate) fn overview_code_sources(
         &self,
         after: &str,
@@ -615,5 +619,9 @@ impl AccountService {
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {
         self.storage.mark_folder_flaggable(folder_id)
+    }
+
+    pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {
+        self.storage.is_message_sender_blocked(message_id)
     }
 }

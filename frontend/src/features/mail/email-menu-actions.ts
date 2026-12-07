@@ -4,6 +4,7 @@ import {
   ArchiveRestoreIcon,
   Delete02Icon,
   File01Icon,
+  FlashIcon,
   Folder01Icon,
   FolderExportIcon,
   Forward01Icon,
@@ -13,6 +14,7 @@ import {
   MailReply01Icon,
   MailReplyAll01Icon,
   StarIcon,
+  UnavailableIcon,
   UserMultiple02Icon,
   UserSearch01Icon,
   ViewIcon,
@@ -58,6 +60,18 @@ export type EmailMenuCallbacks = {
   onAggregate?: (email: EmailSummary, aggregate: boolean) => void
   /** Whether the sender's mail is already grouped. */
   isAggregated?: (email: EmailSummary) => boolean
+  /** Marks or unmarks the sender as priority. */
+  onSetPriority?: (email: EmailSummary, priority: boolean) => void
+  /** Whether the sender is marked as priority. */
+  isPriority?: (email: EmailSummary) => boolean
+  /** Blocks the sender locally. */
+  onBlockSender?: (email: EmailSummary) => void
+  /** Unblocks the sender locally. */
+  onUnblockSender?: (email: EmailSummary) => void
+  /** Whether the sender is currently blocked locally. */
+  isBlocked?: (email: EmailSummary) => boolean
+  /** Whether the sender is one of the user's own addresses. */
+  isOwnSender?: (email: EmailSummary) => boolean
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
   viewingContact?: string | null
 }
@@ -66,12 +80,13 @@ export type EmailMenuCallbacks = {
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'priority' | 'unpriority' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
     | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact'
+    | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
   destructive?: boolean
   /** Gets the click, so a Shift-click on a respond item can flip where it opens. */
@@ -84,7 +99,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, isAggregated, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
@@ -105,6 +120,18 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
     contact.push(isAggregated?.(email)
       ? { kind: 'unaggregate', label: 'mail:unaggregateContact', icon: UserMultiple02Icon, run: () => onAggregate(email, false) }
       : { kind: 'aggregate', label: 'mail:aggregateContact', icon: UserMultiple02Icon, run: () => onAggregate(email, true) })
+  }
+  const senderBlocked = isBlocked?.(email) ?? Boolean(email.isBlocked)
+  const senderPriority = !senderBlocked && (isPriority?.(email) ?? Boolean(email.isPriority))
+  if (hasContact && onSetPriority) {
+    contact.push(senderPriority
+      ? { kind: 'unpriority', label: 'mail:unmarkPriority', icon: FlashIcon, run: () => onSetPriority(email, false) }
+      : { kind: 'priority', label: 'mail:markPriority', icon: FlashIcon, run: () => onSetPriority(email, true) })
+  }
+  if (hasContact && senderBlocked && onUnblockSender) {
+    contact.push({ kind: 'unblockSender', label: 'mail:unblockSender', icon: UnavailableIcon, run: () => onUnblockSender(email) })
+  } else if (hasContact && !senderBlocked && !isOwnSender?.(email) && onBlockSender) {
+    contact.push({ kind: 'blockSender', label: 'mail:blockSender', icon: UnavailableIcon, destructive: true, run: () => onBlockSender(email) })
   }
   const flags: EmailMenuAction[] = onFlag && !localOnly
     ? [

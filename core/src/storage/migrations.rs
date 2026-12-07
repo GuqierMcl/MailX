@@ -402,6 +402,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["pop3_connections"],
         sql: include_str!("migrations/0060_pop3_first_sync.sql"),
     },
+    Migration {
+        version: 61,
+        description: "global sender priority and local block rules",
+        required_tables: &["sender_rules"],
+        sql: include_str!("migrations/0061_sender_rules.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -991,7 +997,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 60);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1907,7 +1913,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            60
+            61
         );
     }
 
@@ -2134,7 +2140,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 60);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2327,6 +2333,40 @@ mod tests {
                 .unwrap();
             assert_eq!(rows, 0, "{table} kept a row after the account went");
         }
+    }
+
+    #[test]
+    fn sender_rules_migration_adds_table_indexes_and_exclusion_check() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(60)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
+        db.execute(
+            "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+             VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+                 VALUES ('both@example.test', 1, 1, '2026-12-07T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "sender cannot be both priority and blocked"
+        );
+        for index in ["idx_sender_rules_priority", "idx_sender_rules_blocked"] {
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
     }
 
     #[test]

@@ -38,6 +38,9 @@ import type {
   FolderRole,
   MailAddress,
   MailStateChanged,
+  SenderRule,
+  SenderRuleState,
+  SenderRulesSnapshot,
   SnoozeDue,
   SnoozeOutcome,
   OverviewActivity,
@@ -281,7 +284,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const recipientsOf = (email: EmailDetail) => [...email.to, ...email.cc].map(({ address }) => address)
   function readerDetail(email: EmailDetail) {
     const reached = pickRecipientIdentity(currentIdentities(), email.summary.accountId, recipientsOf(email))
-    return clone({ ...email, receivedAs: reached && !reached.identity.isPrimary ? withoutSenderTag(reached.address) : null })
+    return clone({
+      ...email,
+      summary: summaryWithRules(email.summary),
+      receivedAs: reached && !reached.identity.isPrimary ? withoutSenderTag(reached.address) : null,
+    })
   }
   const ownAddresses = () => new Set([
     ...currentIdentities().filter((identity) => !identity.isWildcard).map((identity) => identity.address),
@@ -858,10 +865,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     // step, and only the folder tree is where a client reads that number from.
     if (flag === 'read') {
       const folder = folders.find((row) => row.id === email.summary.folderId)
-      if (email.summary.archived && folder) {
-        // Archived unread mail counts in the archived views, not in the inbox number.
-        folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount + (wanted ? -1 : 1))
-      } else if (folder?.countsKnown) folder.unreadCount = Math.max(0, folder.unreadCount + (wanted ? -1 : 1))
+      const hideBlocked = folder && (folder.role === 'inbox' || folder.role === 'archive' || folder.role === 'other')
+      if (!hideBlocked || !isBlockedSummary(email.summary)) {
+        if (email.summary.archived && folder) {
+          // Archived unread mail counts in the archived views, not in the inbox number.
+          folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount + (wanted ? -1 : 1))
+        } else if (folder?.countsKnown && !email.summary.snoozedUntil) {
+          folder.unreadCount = Math.max(0, folder.unreadCount + (wanted ? -1 : 1))
+        }
+      }
     }
     // The second account stands in for a server that cannot keep stars.
     if (flag === 'starred' && email.summary.accountId === accounts[1]?.id) return 'localOnly' as const
@@ -870,6 +882,46 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
 
   /** Aggregated sender addresses (lowercase) and when each rule was made. */
   const contactRules = new Map<string, string>()
+  /** Global exact-address priority/block rules. */
+  const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; updatedAt: string }>()
+
+  const normalizeExactSenderAddress = (value: string, field: string) => {
+    const address = value.trim().toLowerCase()
+    // eslint-disable-next-line no-control-regex
+    if (!address || address.length > 320 || /[\u0000-\u001f\u007f-\u009f\s*]/.test(address)) {
+      throw new MailxClientError({ code: 'validation', message: '请输入有效的邮箱地址。', field })
+    }
+    const parts = address.split('@')
+    if (parts.length !== 2 || !parts[0] || !parts[1].includes('.') || parts[1].startsWith('.') || parts[1].endsWith('.') || parts[1].includes('..')) {
+      throw new MailxClientError({ code: 'validation', message: '请输入有效的邮箱地址。', field })
+    }
+    return address
+  }
+
+  const ruleForAddress = (address: string) => senderRules.get(address.trim().toLowerCase())
+  const isBlockedSummary = (summary: EmailSummary) => !summary.localOnly && Boolean(ruleForAddress(summary.from.address)?.isBlocked)
+  const isPrioritySummary = (summary: EmailSummary) => !summary.localOnly && Boolean(ruleForAddress(summary.from.address)?.isPriority)
+  const summaryWithRules = (summary: EmailSummary): EmailSummary => ({
+    ...summary,
+    isPriority: isPrioritySummary(summary),
+    isBlocked: isBlockedSummary(summary),
+  })
+
+  function recomputeFolderUnreadCounts(folderId: string) {
+    const folder = folders.find((row) => row.id === folderId)
+    if (!folder) return
+    const hideBlocked = folder.role === 'inbox' || folder.role === 'archive' || folder.role === 'other'
+    const visible = emails.filter((row) => row.summary.folderId === folderId && (!hideBlocked || !isBlockedSummary(row.summary)))
+    if (folder.role === 'inbox') {
+      const snoozed = visible.filter((row) => !row.summary.localOnly && Boolean(row.summary.snoozedUntil))
+      const snoozedUnread = snoozed.filter((row) => !row.summary.isRead).length
+      folder.snoozedCount = snoozed.length > 0 ? snoozed.length : undefined
+      folder.snoozedUnreadCount = snoozedUnread > 0 ? snoozedUnread : undefined
+    }
+    folder.archivedCount = visible.filter((row) => row.summary.archived).length
+    folder.archivedUnreadCount = visible.filter((row) => row.summary.archived && !row.summary.isRead).length
+    folder.unreadCount = visible.filter((row) => !row.summary.isRead && !row.summary.archived && !row.summary.snoozedUntil).length
+  }
 
   /** Like the core: trimmed, non-empty, at most 320 characters, with an `@` and no control characters. */
   function senderAddress(value: string, field: string) {
@@ -894,6 +946,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const fromAddress = query.fromAddress == null ? null : senderAddress(query.fromAddress, 'fromAddress')
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
     const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
+    const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
+      || Boolean(query.folderId && folders.some((folder) => folder.id === query.folderId && (folder.role === 'junk' || folder.role === 'trash')))
+    const blockedScope = query.blocked ?? (scopedJunkOrTrash ? 'include' : 'exclude')
     const inScope = emails.filter((email) =>
       (after === null || Date.parse(email.summary.receivedAt) >= after) &&
       (before === null || Date.parse(email.summary.receivedAt) < before) &&
@@ -907,6 +962,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       (snoozeScope === 'include' || (snoozeScope === 'only') === Boolean(email.summary.snoozedUntil)) &&
       (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
       (query.starred == null || email.summary.isStarred === query.starred) &&
+      (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
+      (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
       (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
       // A local Sent copy's sender is the account's own address.
       (fromAddress == null || (email.summary.localOnly
@@ -923,13 +980,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     const matched = inScope
       .flatMap((email) => {
-        if (terms.length === 0) return [{ ...email.summary, matchSnippet: null }]
+        const enriched = summaryWithRules(email.summary)
+        if (terms.length === 0) return [{ ...enriched, matchSnippet: null }]
         const { matched, snippet } = matchEmail(email, terms)
-        return matched ? [{ ...email.summary, matchSnippet: snippet }] : []
+        return matched ? [{ ...enriched, matchSnippet: snippet }] : []
       })
       .sort(sortRows)
-    // Never in a text search, single-sender view, or Snoozed due-order view.
-    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only'
+    // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
+    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
     const isGrouped = (email: EmailSummary) => grouping && !email.localOnly && contactRules.has(email.from.address.toLowerCase())
     const groups = new Map<string, { total: number; unread: number }>()
     for (const email of matched) {
@@ -1264,6 +1322,75 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         truncated: items.length > 500,
       }
     },
+    async listSenderRules(): Promise<SenderRulesSnapshot> {
+      const own = [...ownAddresses()].sort()
+      const rules: SenderRule[] = [...senderRules.entries()].map(([address, state]) => {
+        const ownMsgs = emails
+          .filter((email) => {
+            if (email.summary.localOnly || email.summary.from.address.trim().toLowerCase() !== address) return false
+            const role = folders.find((f) => f.id === email.summary.folderId)?.role
+            return role !== 'junk' && role !== 'trash'
+          })
+          .map((email) => email.summary)
+          .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id))
+        return {
+          address,
+          name: ownMsgs.find((m) => m.from.name?.trim())?.from.name?.trim() ?? null,
+          isPriority: state.isPriority,
+          isBlocked: state.isBlocked,
+          messageCount: ownMsgs.length,
+          latestReceivedAt: ownMsgs[0]?.receivedAt ?? null,
+          updatedAt: state.updatedAt,
+        }
+      }).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.address.localeCompare(b.address))
+      return { rules, ownAddresses: own }
+    },
+    async setSenderRule(address, isPriority, isBlocked): Promise<SenderRuleState> {
+      const key = normalizeExactSenderAddress(address, 'address')
+      if (isPriority && isBlocked) {
+        throw new MailxClientError({ code: 'validation', message: '不能同时将发件人标记为优先和已屏蔽。', field: null })
+      }
+      if (isBlocked && ownAddresses().has(key)) {
+        throw new MailxClientError({ code: 'validation', message: '不能屏蔽自己的邮箱地址。', field: 'address' })
+      }
+      const prev = senderRules.get(key)
+      const previous: SenderRuleState = {
+        isPriority: prev?.isPriority ?? false,
+        isBlocked: prev?.isBlocked ?? false,
+      }
+      if (!isPriority && !isBlocked) {
+        senderRules.delete(key)
+      } else {
+        senderRules.set(key, { isPriority, isBlocked, updatedAt: new Date().toISOString() })
+      }
+      const touchedFolders = new Set<string>()
+      const touchedIds: string[] = []
+      const touchedAccounts = new Set<string>()
+      for (const email of emails) {
+        if (!email.summary.localOnly && email.summary.from.address.trim().toLowerCase() === key) {
+          email.summary.isPriority = isPriority
+          email.summary.isBlocked = isBlocked
+          touchedFolders.add(email.summary.folderId)
+          touchedIds.push(email.summary.id)
+          touchedAccounts.add(email.summary.accountId)
+        }
+      }
+      if (previous.isBlocked !== isBlocked) {
+        for (const fid of touchedFolders) recomputeFolderUnreadCounts(fid)
+      }
+      if (previous.isPriority !== isPriority || previous.isBlocked !== isBlocked) {
+        const event: MailStateChanged = {
+          accountIds: [...touchedAccounts],
+          emailIds: touchedIds.slice(0, 500),
+          source: 'user',
+          kind: 'senderRule',
+          changedCount: touchedIds.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+      return previous
+    },
     async listContactAggregations() {
       return [...contactRules].map(([address, createdAt]) => {
         const own = emails
@@ -1294,7 +1421,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const now = Date.now()
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
       const newestFirst = (a: EmailDetail, b: EmailDetail) => b.summary.receivedAt.localeCompare(a.summary.receivedAt) || b.summary.id.localeCompare(a.summary.id)
-      const inbox = emails.filter((email) => role(email) === 'inbox' && !email.summary.archived && !email.summary.snoozedUntil).sort(newestFirst)
+      const inbox = emails
+        .filter((email) => role(email) === 'inbox' && !email.summary.archived && !email.summary.snoozedUntil && !isBlockedSummary(email.summary))
+        .sort(newestFirst)
       const since = query.since == null ? null : Date.parse(query.since)
       if (since != null && Number.isNaN(since)) throw new MailxClientError({ code: 'validation', field: 'since', message: '配置参数无效。' })
       const fresh = since == null ? [] : inbox.filter((email) => Date.parse(email.summary.receivedAt) > since)
@@ -1317,7 +1446,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           senders: mockSenders(fresh, 1),
         },
         unreadSenders: mockSenders(inbox.filter((email) => !email.summary.isRead), 3),
-        starredUnread: emails.filter((email) => email.summary.isStarred && !email.summary.isRead && role(email) !== 'junk' && role(email) !== 'trash').length,
+        starredUnread: emails.filter((email) => email.summary.isStarred && !email.summary.isRead && !isBlockedSummary(email.summary) && role(email) !== 'junk' && role(email) !== 'trash').length,
+        priorityUnread: inbox.filter((email) => !email.summary.isRead && isPrioritySummary(email.summary)).length,
         verificationCodes: inbox.filter((email) => within(email, 15 * 60_000)).flatMap((email) => {
           const found = code(email)
           return found ? [{ emailId: email.summary.id, accountId: email.summary.accountId, folderId: email.summary.folderId, from: email.summary.from, code: found, receivedAt: email.summary.receivedAt, bodyState: email.summary.bodyState }] : []
@@ -1345,13 +1475,19 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async getConversation(emailId): Promise<ConversationPage> {
       const email = emails.find((row) => row.summary.id === emailId)
       if (!email) throw notFound()
+      const seedRole = folders.find((folder) => folder.id === email.summary.folderId)?.role
+      const includeBlocked = seedRole === 'junk' || seedRole === 'trash' || isBlockedSummary(email.summary)
       // The mock has no threading headers: group by subject within the account.
       const key = normalizedSubject(email.summary.subject)
       const related = key
-        ? emails.filter((row) => row.summary.accountId === email.summary.accountId && normalizedSubject(row.summary.subject) === key)
+        ? emails.filter((row) =>
+            row.summary.accountId === email.summary.accountId
+            && normalizedSubject(row.summary.subject) === key
+            && (includeBlocked || !isBlockedSummary(row.summary)),
+          )
         : [email]
       const messages = related
-        .map((row) => structuredClone(row.summary))
+        .map((row) => structuredClone(summaryWithRules(row.summary)))
         .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id))
       return { messages, possiblyIncomplete: false }
     },
@@ -1414,7 +1550,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => subtree.has(folder.id) && folder.selectable)
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && eligible.has(row.summary.folderId) && !row.summary.archived && !isSnoozed(row))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && eligible.has(row.summary.folderId) && !row.summary.archived && !isSnoozed(row) && (root.role === 'junk' || root.role === 'trash' || !isBlockedSummary(row.summary)))
       } else if (scope.kind === 'account') {
         if (!accounts.some((account) => account.id === scope.accountId)) throw notFound()
         const eligible = new Set(
@@ -1422,7 +1558,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => folder.accountId === scope.accountId && folder.selectable && !excludedRoles.has(folder.role))
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.accountId === scope.accountId && eligible.has(row.summary.folderId) && !isSnoozed(row))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.accountId === scope.accountId && eligible.has(row.summary.folderId) && !isSnoozed(row) && !isBlockedSummary(row.summary))
       } else if (scope.kind === 'archived') {
         if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
         const inboxes = new Set(
@@ -1430,7 +1566,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => folder.role === 'inbox' && folder.selectable && folder.origin === 'remote' && (!scope.accountId || folder.accountId === scope.accountId))
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.archived && inboxes.has(row.summary.folderId))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.archived && inboxes.has(row.summary.folderId) && !isBlockedSummary(row.summary))
       } else {
         if (!['inbox', 'archive', 'junk', 'trash'].includes(scope.role)) {
           throw new MailxClientError({ code: 'validation', message: '该视图不支持全部标为已读。', field: null })
@@ -1440,7 +1576,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => folder.role === scope.role && folder.selectable && folder.origin === 'remote')
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && matchingFolders.has(row.summary.folderId) && (scope.role !== 'inbox' || (!row.summary.archived && !isSnoozed(row))))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && matchingFolders.has(row.summary.folderId) && (scope.role !== 'inbox' || (!row.summary.archived && !isSnoozed(row))) && (scope.role === 'junk' || scope.role === 'trash' || !isBlockedSummary(row.summary)))
       }
       const changed: EmailDetail[] = []
       for (const email of targets) {
@@ -3240,6 +3376,8 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
       pendingChanges: false,
       matchSnippet: null,
       senderGroup: null,
+      isPriority: false,
+      isBlocked: false,
     }
     return {
       summary,

@@ -67,6 +67,8 @@ import {
 } from './conversation-state'
 import { RemoveLocalCopyDialog } from './email-view'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { BlockedBannerSlot, PriorityMarkerSlot } from './blocked-sender-banner'
+import { isSenderBlockedSafe } from './use-sender-rules'
 import { ReceivedAs } from './received-as'
 import { displayName, distinctReplyTo, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
@@ -941,6 +943,7 @@ function ExpandedCard({
   const onRetryDetail = isActive ? (activeBody?.onRetryDetail ?? (() => { void cardBody.detail.refetch() })) : (() => { void cardBody.detail.refetch() })
   const summary = email?.summary ?? message
   const localOnly = summary.localOnly === true
+  const senderBlocked = isSenderBlockedSafe(summary, addressActions)
   const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
 
   // Auto-mark unread expanded cards as read once loaded and visible in viewport.
@@ -1054,6 +1057,7 @@ function ExpandedCard({
                 />
               </AddressBoundary>
             </div>
+            {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
             {localOnly && <LocalOnlyMarker />}
             {recipients && (
               <button
@@ -1214,6 +1218,7 @@ function ExpandedCard({
 
       {/* Card Body & Add-ons */}
       <div className="flex flex-col gap-2 pb-1 text-sm">
+        <BlockedBannerSlot summary={summary} actions={addressActions} report={report} className="mt-0" />
         {isActive && aiSummary && (
           <div className="px-4 empty:hidden">
             <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
@@ -1259,6 +1264,7 @@ function ExpandedCard({
               client={client}
               downloading={bodyDownloading}
               onDownload={onDownload}
+              forceBlockRemoteImages={senderBlocked}
               translation={isActive ? translation : undefined}
               actionItems={isActive ? actionItems : undefined}
               onActionItemClick={onActionItemClick}
@@ -1298,6 +1304,7 @@ function CardBodyContent({
   client,
   downloading,
   onDownload,
+  forceBlockRemoteImages = false,
   translation,
   actionItems,
   onActionItemClick,
@@ -1310,6 +1317,7 @@ function CardBodyContent({
   client: MailxClient
   downloading: boolean
   onDownload: () => void
+  forceBlockRemoteImages?: boolean
   translation?: EmailTranslation
   actionItems?: EmailActionItemsState
   onActionItemClick: (item: DetectedActionItem) => void
@@ -1350,6 +1358,7 @@ function CardBodyContent({
           client={client}
           emailId={summary.id}
           hasRemoteImages={body.remoteImagesBlocked > 0}
+          forceBlockRemoteImages={forceBlockRemoteImages}
           autoHeight
           onHeightChange={onHeightChange}
           onFocus={onFocus}

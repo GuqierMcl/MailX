@@ -8,7 +8,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::
 
 use super::Storage;
 use super::archives::ArchiveEffects;
-use super::messages::{archived_sql, snoozed_sql};
+use super::messages::{archived_sql, blocked_sql, snoozed_sql};
 use crate::mail::{FolderRole, MarkReadScope};
 use crate::{AppError, ErrorCode};
 
@@ -512,9 +512,11 @@ impl Storage {
                            AND f.id IN (SELECT value FROM json_each(?3))
                            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                            AND NOT {}
-                           AND NOT {}",
+                           AND NOT {}
+                           AND (f.role IN ('junk', 'trash') OR NOT {})",
                         archived_sql!(),
-                        snoozed_sql!()
+                        snoozed_sql!(),
+                        blocked_sql!()
                     );
                     let mut stmt = tx.prepare(&sql)?;
                     stmt.query_map(params![account_id, source_id, encoded], |r| r.get(0))?
@@ -539,8 +541,10 @@ impl Storage {
                        AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
                        AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT {}
                        AND NOT {}",
-                    snoozed_sql!()
+                    snoozed_sql!(),
+                    blocked_sql!()
                 );
                 let mut stmt = tx.prepare(&sql)?;
                 stmt.query_map(params![account_id, source_id], |r| r.get(0))?
@@ -557,8 +561,10 @@ impl Storage {
                        AND f.selectable = 1 AND f.role = 'inbox' AND f.origin = 'remote'
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-                       AND {}",
-                    archived_sql!()
+                       AND {}
+                       AND NOT {}",
+                    archived_sql!(),
+                    blocked_sql!()
                 );
                 let mut values: Vec<Value> = Vec::new();
                 if let Some(aid) = account_id {
@@ -582,10 +588,15 @@ impl Storage {
                 ) {
                     return Err(AppError::new(ErrorCode::Validation));
                 }
-                let inbox_guard = if *role == FolderRole::Inbox {
-                    format!(" AND NOT {} AND NOT {}", archived_sql!(), snoozed_sql!())
-                } else {
-                    String::new()
+                let role_guards = match role {
+                    FolderRole::Inbox => format!(
+                        " AND NOT {} AND NOT {} AND NOT {}",
+                        archived_sql!(),
+                        snoozed_sql!(),
+                        blocked_sql!()
+                    ),
+                    FolderRole::Archive => format!(" AND NOT {}", blocked_sql!()),
+                    _ => String::new(),
                 };
                 let sql = format!(
                     "SELECT m.id
@@ -595,7 +606,7 @@ impl Storage {
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE m.remote_state = 'present' AND m.is_read = 0
                        AND f.selectable = 1 AND f.origin = 'remote' AND f.role = ?1
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id){inbox_guard}"
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id){role_guards}"
                 );
                 let mut stmt = tx.prepare(&sql)?;
                 stmt.query_map([role.as_db_str()], |r| r.get(0))?

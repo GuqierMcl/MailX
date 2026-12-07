@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Copy01Icon,
+  FlashIcon,
   Notification03Icon,
   PencilEdit02Icon,
   Search01Icon,
   SparklesIcon,
   Tick02Icon,
+  UnavailableIcon,
   UserMultiple02Icon,
   UserSearch01Icon,
 } from '@hugeicons/core-free-icons'
@@ -40,6 +42,12 @@ export type AddressActions = {
   onSearchAddress?: (address: string) => void
   isAggregated?: (address: string) => boolean
   onAggregate?: (person: MailAddress, aggregate: boolean) => void
+  isPriority?: (address: string) => boolean
+  onSetPriority?: (person: MailAddress, priority: boolean) => void
+  isBlocked?: (address: string) => boolean
+  onBlock?: (person: MailAddress) => void
+  onUnblock?: (person: MailAddress) => void
+  isOwnAddress?: (address: string) => boolean
 }
 
 function formattedAddress(address: MailAddress): string {
@@ -263,6 +271,12 @@ function AddressPopoverBody({
   )
   const canSearch = Boolean(actions?.onSearchAddress)
   const canAggregate = Boolean(actions?.isAggregated && actions?.onAggregate)
+  const senderBlocked = Boolean(actions?.isBlocked?.(canonical))
+  const senderPriority = !senderBlocked && Boolean(actions?.isPriority?.(canonical))
+  const ownAddress = Boolean(actions?.isOwnAddress?.(canonical))
+  const canPriority = Boolean(actions?.isPriority && actions?.onSetPriority)
+  const canUnblock = senderBlocked && Boolean(actions?.onUnblock)
+  const canBlock = !senderBlocked && !ownAddress && Boolean(actions?.onBlock)
 
   const notifications = settings.data?.settings.notifications
   const globalOff = notifications ? !notifications.enabled : false
@@ -276,7 +290,9 @@ function AddressPopoverBody({
     ? t('mail:addressCardNotificationsDisabled')
     : accountMuted
       ? t('mail:addressCardAccountMuted')
-      : undefined
+      : notifications?.priorityOnly && !senderPriority
+        ? t('mail:addressCardPriorityOnlyHint')
+        : undefined
 
   const assistantPrefs = settings.data?.settings.assistant
   const summaryPrefs = assistantPrefs?.summary ?? DEFAULT_EMAIL_SUMMARY
@@ -394,6 +410,15 @@ function AddressPopoverBody({
       )}
 
       <div className="flex flex-col gap-1 pt-0.5">
+        {canPriority && actions && (
+          <PreferenceRow
+            icon={FlashIcon}
+            label={t('mail:addressCardPriority')}
+            hint={t('mail:addressCardPriorityHint')}
+            checked={senderPriority}
+            onCheckedChange={(checked) => actions.onSetPriority!(address, checked)}
+          />
+        )}
         {canAggregate && actions && (
           <PreferenceRow
             icon={UserMultiple02Icon}
@@ -421,6 +446,34 @@ function AddressPopoverBody({
           />
         )}
       </div>
+      {(canUnblock || canBlock) && actions && (
+        <div className="flex flex-col gap-0.5 pt-0.5">
+          {canUnblock ? (
+            <ActionRow
+              icon={UnavailableIcon}
+              label={t('mail:unblockSender')}
+              onClick={(event) => {
+                event.stopPropagation()
+                onClose()
+                actions.onUnblock!(address)
+              }}
+            />
+          ) : canBlock && (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation()
+                onClose()
+                actions.onBlock!(address)
+              }}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <HugeiconsIcon icon={UnavailableIcon} className="size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate">{t('mail:blockSender')}</span>
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

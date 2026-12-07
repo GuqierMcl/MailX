@@ -40,6 +40,8 @@ export type MailSidebarProps = {
   draftCount: number
   /** Unfinished sends (queued, sending, failed, unknown); the entry only appears when there are some. */
   outboxCount: number
+  /** Whether there are locally blocked senders (shows "Blocked" under More). */
+  showBlocked?: boolean
   /** Starts the account's next sync round now. */
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */

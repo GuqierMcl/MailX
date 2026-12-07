@@ -211,7 +211,11 @@ impl Storage {
                 .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
             None => false,
         };
-        if !has_archives && !has_snoozes {
+        let has_blocked: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM sender_rules WHERE is_blocked = 1)")?
+            .query_row([], |row| row.get(0))?;
+        if !has_archives && !has_snoozes && !has_blocked {
             return Ok(rows.into_iter().map(|(folder, _)| folder).collect());
         }
         let mut archived_counts = if has_archives {
@@ -226,6 +230,7 @@ impl Storage {
                      AND m.mailbox_source_id = r.mailbox_source_id
                      AND m.folder_id = ?3 AND m.remote_state = 'present'
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                    UNION ALL
                    SELECT m.is_read
                    FROM message_archives r
@@ -236,6 +241,7 @@ impl Storage {
                      AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
                      AND m.folder_id = ?3 AND m.remote_state = 'present'
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                  )",
             )?)
         } else {
@@ -255,6 +261,7 @@ impl Storage {
                      AND m.folder_id = ?3 AND m.remote_state = 'present'
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                    UNION ALL
                    SELECT m.is_read
                    FROM message_snoozes s
@@ -267,7 +274,20 @@ impl Storage {
                      AND m.folder_id = ?3 AND m.remote_state = 'present'
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                  )",
+            )?)
+        } else {
+            None
+        };
+        let mut blocked_unread_stmt = if has_blocked {
+            Some(self.db.prepare_cached(
+                "SELECT COUNT(*) FROM messages m
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id) = ?3
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)",
             )?)
         } else {
             None
@@ -293,6 +313,15 @@ impl Storage {
                     folder.snoozed_unread_count = (snoozed_unread > 0).then_some(snoozed_unread);
                     folder.unread_count = folder.unread_count.saturating_sub(snoozed_unread);
                 }
+            }
+            if matches!(
+                folder.role,
+                FolderRole::Inbox | FolderRole::Archive | FolderRole::Other
+            ) && let Some(stmt) = blocked_unread_stmt.as_mut()
+            {
+                let blocked_unread: u32 =
+                    stmt.query_row(params![account_id, source_id, folder.id], |row| row.get(0))?;
+                folder.unread_count = folder.unread_count.saturating_sub(blocked_unread);
             }
             folders.push(folder);
         }

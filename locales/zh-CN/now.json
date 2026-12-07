@@ -107,6 +107,7 @@
   "inbox": "收件箱",
   "statNew": "新邮件",
   "statUnread": "未读",
+  "statPriorityUnread": "优先未读",
   "starredUnread": "星标未读",
   "codes": "验证码",
   "codeLabel": "验证码 {{code}}",

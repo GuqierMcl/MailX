@@ -71,6 +71,7 @@ import { useSaveToLocal } from './use-save-to-local'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { useContactAggregation } from './use-contact-aggregation'
+import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
@@ -289,6 +290,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     setSlide(null)
     setRestoreScroll(0)
     if (oneAtATime) setOpened(null)
+    const nextIsSent = (next.kind === 'unified' && next.role === 'sent') || (next.kind === 'folder' && next.folder.role === 'sent')
+    if (next.kind === 'blocked' || nextIsSent) {
+      setFilter((current) => current === 'priority' ? 'all' : current)
+    }
     setMailbox(next)
   }, [oneAtATime])
   // The inline composer sits in the reader (sending.md section 17.7). Opening it unfolds
@@ -412,17 +417,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
 
+  const senderRules = useSenderRules(client)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || totalSnoozedCount(folders, mailbox.accountId) === 0
   )
+  const blockedGone = mailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0
   // Persist the fallback during render so React re-renders before painting and
-  // a vanished Snoozed/Outbox view cannot stay latent in `mailbox` state.
-  if (outboxGone || snoozedGone) {
+  // a vanished Snoozed/Outbox/Blocked view cannot stay latent in `mailbox` state.
+  if (outboxGone || snoozedGone || blockedGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = outboxGone || snoozedGone
+  const activeMailbox: Mailbox = outboxGone || snoozedGone || blockedGone
     ? { kind: 'unified', role: 'inbox' }
     : mailbox.kind === 'folder' && !treeLoading
       ? currentFolder ? { kind: 'folder', folder: currentFolder } : { kind: 'unified', role: 'inbox' }
@@ -434,6 +441,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
   const starredView = activeMailbox.kind === 'starred'
+  const blockedView = activeMailbox.kind === 'blocked'
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : (archivedView || snoozedView) ? 'inbox' : null
   const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') ? activeMailbox.accountId : null
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
@@ -458,12 +466,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? activeMailbox.folder.role === 'trash' ? 'trash' as const : 'other' as const
     : undefined
   const contactView = mailView ? contact : null
-  const inboxView = mailView && !archivedView && !snoozedView && !starredView && !contactView
+  const inboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !contactView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
-      : starredView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+      : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
@@ -472,16 +480,30 @@ export function Workbench({ client }: { client: MailxClient }) {
     currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
   ]).sort())
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
+  const listPriorityFilter = filter === 'priority' && !blockedView && !sentView
   const listQuery = useMemo(() => contactView ? emailQuery({
     fromAddress: contactView.address,
     accountIds: contactView.accountId ? [contactView.accountId] : null,
     archive: 'include',
     snooze: 'include',
+    blocked: 'include',
     excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
+    unread: filter === 'unread' ? true : null,
+    ...(listPriorityFilter ? { priority: true } : {}),
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
+    limit: PAGE_SIZE,
+  }) : blockedView ? emailQuery({
+    archive: 'include',
+    snooze: 'include',
+    blocked: 'only',
+    excludeFolderRoles: STARRED_EXCLUDED_ROLES,
     unread: filter === 'unread' ? true : null,
     text: queryText || null,
     receivedAfter,
     receivedBefore,
+    groupSenders: false,
     limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
@@ -492,13 +514,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     starred: starredView ? true : null,
     excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     unread: filter === 'unread' ? true : null,
+    ...(listPriorityFilter ? { priority: true } : {}),
     text: queryText || null,
     receivedAfter,
     receivedBefore,
     // Grouped senders collapse into one row, in inbox views only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, selectedAccountId, filter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
+  }), [contactView, blockedView, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -1113,6 +1136,24 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     void compose.compose({ accountId: accountId ?? selectedAccountId ?? undefined, prefill })
   }, [compose, selectedAccountId])
+  const inJunkOrTrash = activeMailbox.kind === 'folder'
+    ? activeMailbox.folder.role === 'junk' || activeMailbox.folder.role === 'trash'
+    : activeMailbox.kind === 'unified' && (activeMailbox.role === 'junk' || activeMailbox.role === 'trash')
+  const openedSummary = body.email?.summary ?? (opened ? emails.find((item) => item.id === opened.id) : undefined)
+  const openedSender = openedSummary && !openedSummary.localOnly ? openedSummary.from.address.trim().toLowerCase() : null
+  const contactViewAddress = contactView?.address.trim().toLowerCase() ?? null
+  const { blockSender, isPriority, setPriority, isBlocked, unblockSender, isOwnAddress } = senderRules
+  const blockAddress = useCallback((person: MailAddress) => {
+    void blockSender(person.address, {
+      label: person.name?.trim() || person.address,
+      onBlocked: (normalized) => {
+        const keepingBlockedVisible = blockedView || inJunkOrTrash || contactViewAddress === normalized
+        if (!keepingBlockedVisible && openedSender === normalized) {
+          closeReader()
+        }
+      },
+    })
+  }, [blockSender, blockedView, closeReader, contactViewAddress, inJunkOrTrash, openedSender])
   const addressActions = useMemo<AddressActions>(() => ({
     onComposeTo: (recipient, intent, accountId) => {
       const sanitized = sanitizeDraftRecipient(recipient)
@@ -1143,18 +1184,30 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
     isAggregated: contactRules.isAddressAggregated,
     onAggregate: contactRules.setAddressAggregated,
+    isPriority,
+    onSetPriority: (person, priority) => { void setPriority(person.address, priority) },
+    isBlocked,
+    onBlock: blockAddress,
+    onUnblock: (person) => { void unblockSender(person.address) },
+    isOwnAddress,
   }), [
+    blockAddress,
     closeReader,
     compose,
     contact,
     contactRules.isAddressAggregated,
     contactRules.setAddressAggregated,
     contactView?.address,
+    isBlocked,
+    isOwnAddress,
+    isPriority,
     mailView,
     oneAtATime,
     openContactView,
     opened?.accountId,
     selectedAccountId,
+    setPriority,
+    unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
   const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
@@ -1180,6 +1233,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     showMailbox({ kind: 'unified', role: 'inbox' })
     setSearch(EMPTY_SEARCH)
     setFilter('unread')
+  }
+  // The Now page's priority unread link: the unified inbox with Priority filter active.
+  const openPriorityFromNow = () => {
+    showMailbox({ kind: 'unified', role: 'inbox' })
+    setSearch(EMPTY_SEARCH)
+    setFilter('priority')
   }
   // A person on the Now page: all of their mail across accounts, from the unified inbox.
   const openContactFromNow = (person: { address: string; name: string | null }) => {
@@ -1396,6 +1455,20 @@ export function Workbench({ client }: { client: MailxClient }) {
           setSettings(null)
           setOnboarding({ mode: 'replay', initialAct: 'welcome' })
         }}
+        onViewContact={(person) => {
+          setSettings(null)
+          setSearch(EMPTY_SEARCH)
+          setFilter('all')
+          if (!mailView) setMailbox({ kind: 'unified', role: 'inbox' })
+          savedScroll.current = liveScroll.current
+          setContact({
+            address: person.address.trim(),
+            name: person.name?.trim() || null,
+            accountId: mailView ? selectedAccountId : null,
+          })
+          setSlide('forward')
+          if (oneAtATime) closeReader()
+        }}
       />
       <QuickAiSetupDialog
         client={client}
@@ -1478,7 +1551,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
+  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchScope = !mailView ? mailboxTitle({ kind: 'unified', role: 'inbox' }) : contactView
     ? contactView.name ?? contactView.address
@@ -1563,6 +1636,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
     outboxCount,
+    showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
     client,
@@ -1625,11 +1699,14 @@ export function Workbench({ client }: { client: MailxClient }) {
             folderRole: listQuery.folderRole,
             archive: listQuery.archive,
             ...(listQuery.snooze ? { snooze: listQuery.snooze } : {}),
+            ...(listQuery.blocked ? { blocked: listQuery.blocked } : {}),
+            ...(listQuery.priority !== undefined ? { priority: listQuery.priority } : {}),
             starred: listQuery.starred,
             excludeFolderRoles: listQuery.excludeFolderRoles,
             fromAddress: listQuery.fromAddress,
             unread: listQuery.unread,
           } : { folderRole: 'inbox', unread: filter === 'unread' ? true : null }}
+          showBlocked={senderRules.blockedCount > 0 || blockedView}
           sourceIdentity={sourceIdentity}
           accounts={displayAccounts}
           folders={folders}
@@ -1674,6 +1751,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               selectMailbox(next)
             }}
             onOpenUnread={openUnreadFromNow}
+            onOpenPriority={openPriorityFromNow}
             onOpenContact={openContactFromNow}
             onOpenAccount={(accountId) => setAccountsTarget({ accountId })}
             onOpenEmail={openFromNow}
@@ -1756,7 +1834,14 @@ export function Workbench({ client }: { client: MailxClient }) {
               onViewContact={viewContact}
               onAggregate={contactRules.setAggregated}
               isAggregated={contactRules.isAggregated}
+              onSetPriority={(email, priority) => { void senderRules.setPriority(email.from.address, priority) }}
+              isPriority={(email) => senderRules.isPriority(email.from.address)}
+              onBlockSender={(email) => blockAddress(email.from)}
+              onUnblockSender={(email) => { void senderRules.unblockSender(email.from.address) }}
+              isBlocked={(email) => senderRules.isBlocked(email.from.address)}
+              isOwnSender={(email) => senderRules.isOwnAddress(email.from.address)}
               sentView={sentView}
+              blockedView={blockedView && !contactView}
               snoozedView={snoozedView && !contactView}
               emails={emails}
               accounts={showAccountBadges ? accounts : null}

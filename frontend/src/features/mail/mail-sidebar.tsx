@@ -24,6 +24,7 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -69,7 +70,7 @@ import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
@@ -259,6 +260,16 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
     )],
     ['junk', () => roleRow('junk', SpamIcon, t('mail:junk'), junkUnread ? <UnreadDot /> : null)],
     ['trash', () => roleRow('trash', Delete02Icon, t('mail:trash'))],
+    ...(showBlocked || mailbox.kind === 'blocked'
+      ? [['blocked', () => (
+        <SidebarMenuItem>
+          <SidebarMenuButton isActive={mailbox.kind === 'blocked'} onClick={() => onSelect({ kind: 'blocked' })}>
+            <HugeiconsIcon icon={UnavailableIcon} />
+            <span>{t('mail:blockedView')}</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      )] as [string, () => React.ReactNode]]
+      : []),
   ]
   const moreOpen = isOpen('more')
 
@@ -270,7 +281,7 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
     return rowId !== null && children.length > 1 && isOpen(rowId) && (role === 'inbox' || role === 'sent' || moreOpen)
   }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
-    : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
+    : (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked' ? ['more']
       : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
         ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
         : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]

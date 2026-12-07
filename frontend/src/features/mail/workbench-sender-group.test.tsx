@@ -123,7 +123,12 @@ describe('grouped sender rows', () => {
     await setup()
     fireEvent.contextMenu(groupRow())
     const menu = await screen.findByRole('menu', { name: '邮件菜单' })
-    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['查看此联系人的邮件', '取消聚合此联系人'])
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      '查看此联系人的邮件',
+      '取消聚合此联系人',
+      '标记为优先',
+      '屏蔽发件人',
+    ])
   })
 
   it('stops grouping from the menu', async () => {

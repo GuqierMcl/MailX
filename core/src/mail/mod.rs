@@ -450,6 +450,12 @@ pub struct EmailSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snooze_pending: Option<bool>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_blocked: bool,
     /// A server folder move of this message is queued and not yet confirmed.
     /// Internal only: never sent to the frontend; MCP folds it into its own
     /// `pendingChanges`.
@@ -492,6 +498,40 @@ pub struct ContactAggregation {
     pub message_count: u32,
     pub latest_received_at: Option<String>,
     pub created_at: String,
+}
+
+/// Global priority and local block flags for one exact sender address.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRuleState {
+    pub is_priority: bool,
+    pub is_blocked: bool,
+}
+
+/// A sender rule stored on this device, enriched with recent visible message counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRule {
+    /// Normalized (ASCII lowercase) exact sender address.
+    pub address: String,
+    /// Display name of the newest visible message from this address outside junk and trash.
+    pub name: Option<String>,
+    pub is_priority: bool,
+    pub is_blocked: bool,
+    /// Visible messages from this address in every account outside junk and trash.
+    #[ts(type = "number")]
+    pub message_count: u32,
+    pub latest_received_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// Configured sender rules together with the user's own addresses that cannot be blocked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderRulesSnapshot {
+    pub rules: Vec<SenderRule>,
+    /// Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
+    pub own_addresses: Vec<String>,
 }
 
 /// A recipient address offered while typing in the composer, built from mail
@@ -558,6 +598,18 @@ pub enum SnoozeScope {
     Include,
 }
 
+/// Which locally blocked senders' messages a list contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockedScope {
+    /// Hide blocked senders' messages (default for ordinary views and text search).
+    Exclude,
+    /// Only blocked senders' messages (the Blocked view).
+    Only,
+    /// Include both blocked and non-blocked senders' messages (default in Junk/Trash).
+    Include,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmailListQuery {
@@ -584,6 +636,12 @@ pub struct EmailListQuery {
     pub keep_ids: Vec<String>,
     /// Match the local desired star state, including pending server writes.
     pub starred: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub priority: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub blocked: Option<BlockedScope>,
     pub has_attachment: Option<bool>,
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.

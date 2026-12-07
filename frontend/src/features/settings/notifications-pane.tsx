@@ -75,6 +75,10 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
+      <SettingsRow label={t('settings:priorityOnlyNotifications')} description={t('settings:priorityOnlyNotificationsHint')} htmlFor="notifications.priorityOnly">
+        <Switch id="notifications.priorityOnly" checked={Boolean(notifications.priorityOnly)} disabled={off}
+          onCheckedChange={(priorityOnly) => update.mutate({ priorityOnly })} />
+      </SettingsRow>
       {trayFlashAvailable && (
         <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
           <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
@@ -105,7 +109,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
           <TestNotification client={client} disabled={off} />
         </SettingsRow>
       )}
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'trayFlash', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'priorityOnly', 'trayFlash', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

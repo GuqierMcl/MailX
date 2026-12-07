@@ -1099,3 +1099,92 @@ fn day_starts_are_validated() {
         None
     );
 }
+
+#[test]
+fn priority_unread_and_blocked_exclusion_in_overview() {
+    let mut f = setup();
+    let vip = "vip@example.test";
+    let blocked = "blocked@example.test";
+    let normal = "normal@example.test";
+
+    let inbox_ids = f.put(
+        0,
+        "INBOX",
+        &[
+            Mail {
+                starred: true,
+                attachment: true,
+                ..mail("vip-unread", 5)
+            },
+            Mail {
+                read: true,
+                ..mail("vip-read", 6)
+            },
+            Mail {
+                starred: true,
+                attachment: true,
+                ..mail("blocked-unread", 4)
+            },
+            mail("normal-unread", 3),
+        ],
+    );
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id IN (?1, ?3)",
+        params![inbox_ids[0], vip, inbox_ids[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![inbox_ids[2], blocked],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![inbox_ids[3], normal],
+    )
+    .unwrap();
+    f.set_preview(&inbox_ids[0], "Your verification code is 111222.");
+    f.set_preview(&inbox_ids[2], "Your verification code is 999888.");
+
+    // Junk/Trash priority unread must not inflate inbox priority_unread.
+    let junk_ids = f.put(0, "Junk", &[mail("vip-junk", 2)]);
+    f.db.execute(
+        "UPDATE messages SET from_address = ?2 WHERE id = ?1",
+        params![junk_ids[0], vip],
+    )
+    .unwrap();
+
+    f.service
+        .set_sender_rule(
+            vip,
+            crate::mail::SenderRuleState {
+                is_priority: true,
+                is_blocked: false,
+            },
+        )
+        .unwrap();
+    f.service
+        .set_sender_rule(
+            blocked,
+            crate::mail::SenderRuleState {
+                is_priority: false,
+                is_blocked: true,
+            },
+        )
+        .unwrap();
+
+    let overview = f.overview(Some(60));
+    assert_eq!(overview.priority_unread, 1);
+    assert_eq!(overview.starred_unread, 1);
+    assert_eq!(overview.new_mail.total, 3);
+    assert_eq!(overview.verification_codes.len(), 1);
+    assert_eq!(overview.verification_codes[0].email_id, inbox_ids[0]);
+    assert_eq!(overview.recent_attachments.len(), 1);
+    assert_eq!(overview.recent_attachments[0].email.id, inbox_ids[0]);
+    assert!(
+        overview
+            .unread_senders
+            .iter()
+            .all(|sender| sender.address != blocked)
+    );
+}

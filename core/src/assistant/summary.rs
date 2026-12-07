@@ -137,6 +137,13 @@ pub(crate) fn build_input(
             "Starred messages still unread: {}",
             overview.starred_unread
         );
+        if overview.priority_unread > 0 {
+            let _ = writeln!(
+                text,
+                "Unread messages from priority senders: {}",
+                overview.priority_unread
+            );
+        }
         if let Some(activity) = &overview.activity {
             let _ = writeln!(
                 text,
@@ -355,6 +362,7 @@ mod tests {
                 senders: vec![],
             },
             starred_unread: 2,
+            priority_unread: 0,
             unread_senders: vec![],
             verification_codes: vec![],
             code_candidates: vec![],

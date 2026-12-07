@@ -1,5 +1,5 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, MailOpen01Icon, StarIcon } from '@hugeicons/core-free-icons'
+import { Archive02Icon, FlashIcon, MailOpen01Icon, StarIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import type { EmailSummary } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
@@ -59,7 +59,11 @@ export function MailRowCard({ email, language, now, accountColor = null, account
         {/* Side by side when there is room, stacked in a narrow window. */}
         <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
           <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(email.from)}</span>
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{subject}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {email.isPriority && !email.isBlocked && <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />}
+            {email.isStarred && <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />}
+            <span className="min-w-0 truncate text-muted-foreground">{subject}</span>
+          </span>
         </span>
         {isNew && <span data-slot="now-new-tag" className="shrink-0 rounded-sm bg-foreground/5 px-1.5 py-px text-[11px] text-muted-foreground">{t('now:newTag')}</span>}
         {unread && <span data-slot="unread-dot" aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />}
@@ -83,6 +87,7 @@ export function MailRowCard({ email, language, now, accountColor = null, account
         <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
           <span className="truncate font-medium sm:w-32 sm:shrink-0">{displayName(email.from)}</span>
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {email.isPriority && !email.isBlocked && <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />}
             {email.isStarred && <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />}
             <span className="min-w-0 truncate text-muted-foreground">{subject}</span>
           </span>

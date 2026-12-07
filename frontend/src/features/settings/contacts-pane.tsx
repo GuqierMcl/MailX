@@ -1,137 +1,465 @@
+import { useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { HugeiconsIcon } from '@hugeicons/react'
-import { Notification03Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
-import type { ContactAggregation } from '@/generated/accounts'
+import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
+import { FlashIcon, Notification03Icon, UnavailableIcon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
+import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNotifications } from './settings-queries'
 
-/** Contact preferences: grouped senders and muted-notification senders. */
-export function ContactsPane({ client }: { client: MailxClient }) {
+type ContactsTab = 'priority' | 'grouped' | 'muted' | 'blocked'
+
+/** Contact preferences: priority senders, grouped senders, muted notifications, and blocked senders. */
+export function ContactsPane({ client, onViewContact }: {
+  client: MailxClient
+  onViewContact?: (person: { address: string; name: string | null }) => void
+}) {
   useTranslation()
   const queryClient = useQueryClient()
-  // The same query the message menu uses, so both always show the same rules.
-  const rules = useQuery({ queryKey: contactKeys.aggregations(), queryFn: () => client.listContactAggregations() })
-  const ungroup = useMutation({
-    mutationFn: (address: string) => client.setContactAggregation(address, false),
+  const [tab, setTab] = useState<ContactsTab>('priority')
+  const [draft, setDraft] = useState('')
+  const [inputError, setInputError] = useState<string | null>(null)
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+
+  const senderRules = useSenderRules(client)
+  const aggregations = useQuery({
+    queryKey: contactKeys.aggregations(),
+    queryFn: () => client.listContactAggregations(),
+  })
+  const groupMutation = useMutation({
+    mutationFn: ({ address, aggregated }: { address: string; aggregated: boolean }) =>
+      client.setContactAggregation(address, aggregated),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: contactKeys.aggregations() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     },
-    onError: (error) => toast.error(t('settings:contactsUngroupFailed'), { description: errorText(error) }),
+    onError: (error, variables) => {
+      toast.error(
+        variables.aggregated ? t('settings:contactsGroupFailed') : t('settings:contactsUngroupFailed'),
+        { description: errorText(error) },
+      )
+    },
   })
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
 
-  if (rules.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
+  const trimmedDraft = draft.trim()
+  const suggestions = useQuery({
+    queryKey: [...contactKeys.all, 'suggest', trimmedDraft],
+    queryFn: () => client.suggestContacts(trimmedDraft, 6),
+    enabled: suggestionsOpen && trimmedDraft.length > 0,
+  })
 
-  const ruleList = rules.data ?? []
-  const nameByAddress = new Map<string, string>()
-  for (const rule of ruleList) {
-    const name = rule.name?.trim()
-    if (name) nameByAddress.set(rule.address.trim().toLowerCase(), name)
+  const metaByAddress = useMemo(() => {
+    const map = new Map<string, { name: string | null; messageCount: number; latestReceivedAt: string | null }>()
+    for (const rule of aggregations.data ?? []) {
+      map.set(normalizeSenderAddress(rule.address), {
+        name: rule.name?.trim() || null,
+        messageCount: rule.messageCount,
+        latestReceivedAt: rule.latestReceivedAt,
+      })
+    }
+    for (const rule of senderRules.rules) {
+      const key = normalizeSenderAddress(rule.address)
+      const prev = map.get(key)
+      if (!prev) {
+        map.set(key, {
+          name: rule.name?.trim() || null,
+          messageCount: rule.messageCount,
+          latestReceivedAt: rule.latestReceivedAt,
+        })
+      } else if (!prev.name && rule.name?.trim()) {
+        prev.name = rule.name.trim()
+      }
+    }
+    return map
+  }, [aggregations.data, senderRules.rules])
+
+  if (senderRules.isLoading && aggregations.isPending) {
+    return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
   }
+
+  const ruleList = aggregations.data ?? []
+  const priorityList = senderRules.priorityRules
+  const blockedList = senderRules.blockedRules
+  const mutedReady = !settings.isPending && !settings.isError && Boolean(settings.data)
   const mutedSenders = settings.data?.settings.notifications.mutedSenders ?? []
+
   const unmute = (address: string) => {
-    const target = address.trim().toLowerCase()
-    const next = mutedSenders.filter((item) => item.trim().toLowerCase() !== target)
+    const target = normalizeSenderAddress(address)
+    const next = mutedSenders.filter((item) => normalizeSenderAddress(item) !== target)
     updateNotifications.mutate({ mutedSenders: next })
   }
 
-  return <SettingsPage>
-    <SettingsGroup title={t('settings:contactsGroupedTitle')} description={ruleList.length > 0 ? t('settings:contactsGroupedDescription') : undefined}>
-      {rules.isError ? (
-        <SettingsLoadError message={t('settings:contactsLoadFailed')} error={rules.error} onRetry={() => void rules.refetch()} disabled={rules.isFetching} />
-      ) : ruleList.length === 0 ? (
-        <Empty className="py-10">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><HugeiconsIcon icon={UserMultiple02Icon} /></EmptyMedia>
-            <EmptyTitle>{t('settings:contactsEmptyTitle')}</EmptyTitle>
-            <EmptyDescription>{t('settings:contactsGroupedDescription')}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <ul className="-mx-2 flex flex-col">
-          {ruleList.map((rule) => (
-            <ContactRow key={rule.address} rule={rule} busy={ungroup.isPending && ungroup.variables === rule.address} onUngroup={() => ungroup.mutate(rule.address)} />
-          ))}
-        </ul>
-      )}
-    </SettingsGroup>
-    <SettingsGroup title={t('settings:contactsMutedTitle')} description={mutedSenders.length > 0 ? t('settings:contactsMutedDescription') : undefined}>
-      {settings.isPending ? (
-        <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
-      ) : settings.isError ? (
-        <SettingsLoadError message={t('settings:contactsMutedLoadFailed')} error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
-      ) : mutedSenders.length === 0 ? (
-        <Empty className="py-10">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><HugeiconsIcon icon={Notification03Icon} /></EmptyMedia>
-            <EmptyTitle>{t('settings:contactsMutedEmptyTitle')}</EmptyTitle>
-            <EmptyDescription>{t('settings:contactsMutedDescription')}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
-        <ul className="-mx-2 flex flex-col">
-          {mutedSenders.map((address) => {
-            const name = nameByAddress.get(address.trim().toLowerCase()) ?? null
-            return (
-              <MutedSenderRow
-                key={address}
-                address={address}
-                name={name}
-                busy={updateNotifications.isPending}
-                onUnmute={() => unmute(address)}
-              />
-            )
-          })}
-        </ul>
-      )}
-      <SettingsSaveError update={updateNotifications} fields={['mutedSenders']} />
-    </SettingsGroup>
-  </SettingsPage>
-}
+  const addAddress = async (raw: string) => {
+    const normalized = normalizeSenderAddress(raw)
+    if (!isExactSenderAddress(normalized)) {
+      setInputError(t('settings:contactsInvalidAddress'))
+      return
+    }
+    if (tab === 'blocked' && senderRules.isOwnAddress(normalized)) {
+      setInputError(t('settings:contactsCannotBlockOwnAddress'))
+      return
+    }
+    if (tab === 'muted' && !mutedReady) return
+    setInputError(null)
+    setSuggestionsOpen(false)
 
-function ContactRow({ rule, busy, onUngroup }: { rule: ContactAggregation; busy: boolean; onUngroup: () => void }) {
-  const name = rule.name?.trim() || null
-  const label = name ?? rule.address
+    let ok: boolean
+    if (tab === 'priority') {
+      ok = await senderRules.setPriority(normalized, true)
+    } else if (tab === 'blocked') {
+      ok = await senderRules.blockSender(normalized, { silentToast: true })
+    } else if (tab === 'grouped') {
+      try {
+        await groupMutation.mutateAsync({ address: normalized, aggregated: true })
+        ok = true
+      } catch {
+        ok = false
+      }
+    } else {
+      const exists = mutedSenders.some((item) => normalizeSenderAddress(item) === normalized)
+      if (exists) {
+        ok = true
+      } else {
+        try {
+          await updateNotifications.mutateAsync({ mutedSenders: [...mutedSenders, normalized] })
+          ok = true
+        } catch {
+          ok = false
+        }
+      }
+    }
+    if (ok) {
+      setDraft('')
+    }
+  }
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    void addAddress(draft)
+  }
+
+  const switchTab = (next: ContactsTab) => {
+    setTab(next)
+    setInputError(null)
+    setSuggestionsOpen(false)
+  }
+
+  const tabLabel = (label: string, count: number) =>
+    count > 0 ? t('settings:contactsTabCount', { label, count }) : label
+
+  const busyAdding = senderRules.isPending || groupMutation.isPending || updateNotifications.isPending
+  const suggestionItems = suggestions.data ?? []
+
+  const groupMeta: Record<ContactsTab, { title: string; description: string; emptyIcon: IconSvgElement; emptyTitle: string; emptyDescription: string }> = {
+    priority: {
+      title: t('settings:contactsPriorityTitle'),
+      description: t('settings:contactsPriorityDescription'),
+      emptyIcon: FlashIcon,
+      emptyTitle: t('settings:contactsPriorityEmptyTitle'),
+      emptyDescription: t('settings:contactsPriorityDescription'),
+    },
+    grouped: {
+      title: t('settings:contactsGroupedTitle'),
+      description: t('settings:contactsGroupedDescription'),
+      emptyIcon: UserMultiple02Icon,
+      emptyTitle: t('settings:contactsEmptyTitle'),
+      emptyDescription: t('settings:contactsGroupedDescription'),
+    },
+    muted: {
+      title: t('settings:contactsMutedTitle'),
+      description: t('settings:contactsMutedDescription'),
+      emptyIcon: Notification03Icon,
+      emptyTitle: t('settings:contactsMutedEmptyTitle'),
+      emptyDescription: t('settings:contactsMutedDescription'),
+    },
+    blocked: {
+      title: t('settings:contactsBlockedTitle'),
+      description: t('settings:contactsBlockedDescription'),
+      emptyIcon: UnavailableIcon,
+      emptyTitle: t('settings:contactsBlockedEmptyTitle'),
+      emptyDescription: t('settings:contactsBlockedDescription'),
+    },
+  }
+
   return (
-    <li className="flex items-center gap-3 rounded-lg px-2 py-2">
-      <Avatar>
-        <AvatarFallback className="text-white" style={{ backgroundColor: `hsl(${avatarHue(rule.address)} 45% 42%)` }}>
-          {initials({ name, address: rule.address })}
-        </AvatarFallback>
-      </Avatar>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-baseline gap-2 text-sm">
-          <span className="truncate font-medium" title={label}>{label}</span>
-          {name && <span className="min-w-0 truncate text-xs text-muted-foreground" title={rule.address}>{rule.address}</span>}
-        </span>
-        <span className="truncate text-xs text-muted-foreground">
-          {rule.latestReceivedAt
-            ? t('settings:contactsMessageSummary', { count: rule.messageCount, date: formatListTime(rule.latestReceivedAt) })
-            : t('settings:contactsMessageCount', { count: rule.messageCount })}
-        </span>
-      </div>
-      <Button variant="outline" size="sm" disabled={busy} aria-label={t('settings:contactsUngroupLabel', { name: label })} onClick={onUngroup}>
-        {t('settings:contactsUngroup')}
-      </Button>
-    </li>
+    <SettingsPage>
+      <Tabs value={tab} onValueChange={(value) => switchTab(value as ContactsTab)} className="gap-4">
+        <TabsList>
+          <TabsTrigger value="priority">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
+          <TabsTrigger value="grouped">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
+          <TabsTrigger value="muted">{tabLabel(t('settings:contactsTabMuted'), mutedSenders.length)}</TabsTrigger>
+          <TabsTrigger value="blocked">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
+        </TabsList>
+
+        <form onSubmit={handleSubmit} className="relative flex flex-col gap-1.5">
+          <div className="flex items-center gap-2">
+            <Input
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value)
+                if (inputError) setInputError(null)
+                setSuggestionsOpen(true)
+              }}
+              onFocus={() => setSuggestionsOpen(true)}
+              onBlur={() => setSuggestionsOpen(false)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && suggestionsOpen && suggestionItems.length > 0) {
+                  event.stopPropagation()
+                  setSuggestionsOpen(false)
+                }
+              }}
+              placeholder={t('settings:contactsAddPlaceholder')}
+              aria-label={t('settings:contactsAddPlaceholder')}
+              aria-invalid={inputError ? true : undefined}
+              disabled={busyAdding}
+              className="flex-1"
+            />
+            <Button type="submit" size="sm" disabled={busyAdding || !trimmedDraft || (tab === 'muted' && !mutedReady)}>
+              {t('settings:contactsAddButton')}
+            </Button>
+          </div>
+          {inputError && <p role="alert" className="text-xs text-destructive">{inputError}</p>}
+          {suggestionsOpen && trimmedDraft.length > 0 && suggestionItems.length > 0 && (
+            <ul
+              role="listbox"
+              aria-label={t('settings:contactsSuggestionsLabel')}
+              className="absolute top-10 right-0 left-0 z-20 flex max-h-52 flex-col overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-border/70"
+            >
+              {suggestionItems.map((item) => (
+                <li key={item.address}>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => {
+                      event.preventDefault()
+                      void addAddress(item.address)
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-accent hover:text-accent-foreground"
+                  >
+                    <span className="truncate font-medium text-foreground">{item.name?.trim() || item.address}</span>
+                    {item.name?.trim() && <span className="truncate text-muted-foreground">{item.address}</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </form>
+
+        <TabsContent value="priority">
+          <SettingsGroup
+            title={groupMeta.priority.title}
+            description={priorityList.length > 0 ? groupMeta.priority.description : undefined}
+          >
+            {senderRules.isLoading ? (
+              <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
+            ) : senderRules.isError ? (
+              <SettingsLoadError
+                message={t('settings:contactsLoadFailed')}
+                error={senderRules.error}
+                onRetry={() => void senderRules.refetch()}
+                disabled={senderRules.isPending}
+              />
+            ) : priorityList.length === 0 ? (
+              <ContactsEmpty {...groupMeta.priority} />
+            ) : (
+              <ul className="-mx-2 flex flex-col">
+                {priorityList.map((rule) => {
+                  const name = rule.name?.trim() || null
+                  return (
+                    <ContactRuleRow
+                      key={rule.address}
+                      address={rule.address}
+                      name={name}
+                      subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                      onViewContact={onViewContact ? () => onViewContact({ address: rule.address, name }) : undefined}
+                      actionLabel={t('settings:contactsRemovePriority')}
+                      actionAriaLabel={t('settings:contactsRemovePriorityLabel', { name: name ?? rule.address })}
+                      busy={senderRules.isPending}
+                      onAction={() => void senderRules.setPriority(rule.address, false)}
+                    />
+                  )
+                })}
+              </ul>
+            )}
+          </SettingsGroup>
+        </TabsContent>
+
+        <TabsContent value="grouped">
+          <SettingsGroup
+            title={groupMeta.grouped.title}
+            description={ruleList.length > 0 ? groupMeta.grouped.description : undefined}
+          >
+            {aggregations.isError ? (
+              <SettingsLoadError
+                message={t('settings:contactsLoadFailed')}
+                error={aggregations.error}
+                onRetry={() => void aggregations.refetch()}
+                disabled={aggregations.isFetching}
+              />
+            ) : ruleList.length === 0 ? (
+              <ContactsEmpty {...groupMeta.grouped} />
+            ) : (
+              <ul className="-mx-2 flex flex-col">
+                {ruleList.map((rule) => {
+                  const name = rule.name?.trim() || null
+                  return (
+                    <ContactRuleRow
+                      key={rule.address}
+                      address={rule.address}
+                      name={name}
+                      subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                      onViewContact={onViewContact ? () => onViewContact({ address: rule.address, name }) : undefined}
+                      actionLabel={t('settings:contactsUngroup')}
+                      actionAriaLabel={t('settings:contactsUngroupLabel', { name: name ?? rule.address })}
+                      busy={groupMutation.isPending && groupMutation.variables?.address === rule.address}
+                      onAction={() => groupMutation.mutate({ address: rule.address, aggregated: false })}
+                    />
+                  )
+                })}
+              </ul>
+            )}
+          </SettingsGroup>
+        </TabsContent>
+
+        <TabsContent value="muted">
+          <SettingsGroup
+            title={groupMeta.muted.title}
+            description={mutedSenders.length > 0 ? groupMeta.muted.description : undefined}
+          >
+            {settings.isPending ? (
+              <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
+            ) : settings.isError ? (
+              <SettingsLoadError
+                message={t('settings:contactsMutedLoadFailed')}
+                error={settings.error}
+                onRetry={() => void settings.refetch()}
+                disabled={settings.isFetching}
+              />
+            ) : mutedSenders.length === 0 ? (
+              <ContactsEmpty {...groupMeta.muted} />
+            ) : (
+              <ul className="-mx-2 flex flex-col">
+                {mutedSenders.map((address) => {
+                  const meta = metaByAddress.get(normalizeSenderAddress(address))
+                  const name = meta?.name ?? null
+                  return (
+                    <ContactRuleRow
+                      key={address}
+                      address={address}
+                      name={name}
+                      subtitle={meta && meta.messageCount > 0 ? countSubtitle(meta.messageCount, meta.latestReceivedAt) : undefined}
+                      onViewContact={onViewContact ? () => onViewContact({ address, name }) : undefined}
+                      actionLabel={t('settings:contactsUnmute')}
+                      actionAriaLabel={t('settings:contactsUnmuteLabel', { name: name ?? address })}
+                      busy={updateNotifications.isPending}
+                      onAction={() => unmute(address)}
+                    />
+                  )
+                })}
+              </ul>
+            )}
+            <SettingsSaveError update={updateNotifications} fields={['mutedSenders']} />
+          </SettingsGroup>
+        </TabsContent>
+
+        <TabsContent value="blocked">
+          <SettingsGroup
+            title={groupMeta.blocked.title}
+            description={blockedList.length > 0 ? groupMeta.blocked.description : undefined}
+          >
+            {senderRules.isLoading ? (
+              <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
+            ) : senderRules.isError ? (
+              <SettingsLoadError
+                message={t('settings:contactsLoadFailed')}
+                error={senderRules.error}
+                onRetry={() => void senderRules.refetch()}
+                disabled={senderRules.isPending}
+              />
+            ) : blockedList.length === 0 ? (
+              <ContactsEmpty {...groupMeta.blocked} />
+            ) : (
+              <ul className="-mx-2 flex flex-col">
+                {blockedList.map((rule) => {
+                  const name = rule.name?.trim() || null
+                  return (
+                    <ContactRuleRow
+                      key={rule.address}
+                      address={rule.address}
+                      name={name}
+                      subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                      onViewContact={onViewContact ? () => onViewContact({ address: rule.address, name }) : undefined}
+                      actionLabel={t('settings:contactsUnblock')}
+                      actionAriaLabel={t('settings:contactsUnblockLabel', { name: name ?? rule.address })}
+                      busy={senderRules.isPending}
+                      onAction={() => void senderRules.unblockSender(rule.address, { silentToast: true })}
+                    />
+                  )
+                })}
+              </ul>
+            )}
+          </SettingsGroup>
+        </TabsContent>
+      </Tabs>
+    </SettingsPage>
   )
 }
 
-function MutedSenderRow({ address, name, busy, onUnmute }: { address: string; name: string | null; busy: boolean; onUnmute: () => void }) {
+function countSubtitle(count: number, latestReceivedAt: string | null) {
+  return count > 0 && latestReceivedAt
+    ? t('settings:contactsMessageSummary', { count, date: formatListTime(latestReceivedAt) })
+    : t('settings:contactsMessageCount', { count })
+}
+
+function ContactsEmpty({ emptyIcon, emptyTitle, emptyDescription }: {
+  emptyIcon: IconSvgElement
+  emptyTitle: string
+  emptyDescription: string
+}) {
+  return (
+    <Empty className="py-10">
+      <EmptyHeader>
+        <EmptyMedia variant="icon"><HugeiconsIcon icon={emptyIcon} /></EmptyMedia>
+        <EmptyTitle>{emptyTitle}</EmptyTitle>
+        <EmptyDescription>{emptyDescription}</EmptyDescription>
+      </EmptyHeader>
+    </Empty>
+  )
+}
+
+function ContactRuleRow({
+  address,
+  name,
+  subtitle,
+  onViewContact,
+  actionLabel,
+  actionAriaLabel,
+  busy,
+  onAction,
+}: {
+  address: string
+  name: string | null
+  subtitle?: string
+  onViewContact?: () => void
+  actionLabel: string
+  actionAriaLabel: string
+  busy: boolean
+  onAction: () => void
+}) {
   const label = name ?? address
   return (
     <li className="flex items-center gap-3 rounded-lg px-2 py-2">
@@ -143,10 +471,18 @@ function MutedSenderRow({ address, name, busy, onUnmute }: { address: string; na
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-medium" title={label}>{label}</span>
         {name && <span className="truncate text-xs text-muted-foreground" title={address}>{address}</span>}
+        {subtitle && <span className="truncate text-xs text-muted-foreground">{subtitle}</span>}
       </div>
-      <Button variant="outline" size="sm" disabled={busy} aria-label={t('settings:contactsUnmuteLabel', { name: label })} onClick={onUnmute}>
-        {t('settings:contactsUnmute')}
-      </Button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {onViewContact && (
+          <Button type="button" variant="ghost" size="sm" onClick={onViewContact}>
+            {t('mail:viewContactMail')}
+          </Button>
+        )}
+        <Button type="button" variant="outline" size="sm" disabled={busy} aria-label={actionAriaLabel} onClick={onAction}>
+          {actionLabel}
+        </Button>
+      </div>
     </li>
   )
 }
