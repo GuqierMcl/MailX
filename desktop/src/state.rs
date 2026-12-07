@@ -371,6 +371,10 @@ impl DesktopState {
                             snapshot.settings.mail.mark_read_on_archive_or_delete,
                         );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
+                        let _ = core.set_inbox_prefetch(
+                            snapshot.settings.mail.prefetch_inbox_bodies,
+                            snapshot.revision,
+                        );
                     }
                     *current = Some(core);
                     StartupStatus::Ready {

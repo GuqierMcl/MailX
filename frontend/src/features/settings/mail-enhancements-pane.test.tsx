@@ -6,6 +6,23 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 
 describe('mail enhancement settings', () => {
+  it('lets desktop users opt in to background inbox downloads', async () => {
+    const client = { ...testClient(), onInboxBodiesCached: () => () => undefined }
+    const { unmount } = render(<MailEnhancementsPane client={client} />)
+    const name = '提前下载近期收件箱邮件'
+    const toggle = screen.getByRole('switch', { name })
+    await waitFor(() => expect(toggle).toBeEnabled())
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, prefetchInboxBodies: true },
+    })
+    unmount()
+    render(<MailEnhancementsPane client={client} />)
+    await waitFor(() => expect(screen.getByRole('switch', { name })).toBeChecked())
+  })
+
   it('saves each swipe direction independently and restores it when settings reopen', async () => {
     const client = testClient()
     const { unmount } = render(<MailEnhancementsPane client={client} />)

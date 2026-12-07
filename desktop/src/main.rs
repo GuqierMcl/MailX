@@ -16,6 +16,7 @@ mod diagnostics;
 mod eventkit;
 mod fonts;
 mod identities;
+mod inbox_prefetch;
 mod lifecycle;
 mod locale;
 mod mcp;
@@ -166,6 +167,7 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
+                        inbox_prefetch::after_sync(&handle, sync_state);
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -346,6 +348,14 @@ fn main() {
             badge::setup(app.handle());
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
+            let prefetch_app = app.handle().clone();
+            state.add_ready_hook(move || {
+                if let Some(state) = prefetch_app.try_state::<state::DesktopState>()
+                    && let Ok(core) = state.core()
+                {
+                    inbox_prefetch::start_synced_accounts(&prefetch_app, &core);
+                }
+            });
             state.start_initialization();
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());

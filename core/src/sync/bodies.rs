@@ -2,8 +2,9 @@
 //! All short database operations acquire service before flights. Cancellation
 //! removes the flight under those same locks, including for queued blocking work.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
 use tokio::{
@@ -18,7 +19,7 @@ use crate::{
     accounts::{AccountService, sync_plan::PlanError},
     imap::{self, ImapError},
     mail::{
-        BodyFailureCode, EmailDetail,
+        BodyFailureCode, BodyState, EmailDetail, EmailListQuery, FolderRole,
         render::{self, MAX_MESSAGE_BYTES, SANITIZER_VERSION},
     },
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
@@ -26,16 +27,28 @@ use crate::{
 
 type Outcome = Result<(), AppError>;
 type Waiter = watch::Receiver<Option<Outcome>>;
+const PREFETCH_INBOX_LIMIT: u32 = 20;
+const PREFETCH_MAX_BYTES: usize = 1024 * 1024;
+const PREFETCH_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Foreground,
+    CachedOnly,
+    Prefetch,
+}
 
 #[derive(Clone)]
 struct Token {
     id: Uuid,
     identity: BodyIdentity,
+    prefetch: bool,
 }
 
 struct Flight {
     token: Token,
     cached: bool,
+    interruptible: bool,
     result: watch::Sender<Option<Outcome>>,
     abort: AbortHandle,
 }
@@ -44,6 +57,9 @@ struct Flight {
 struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
+    prefetch_enabled: bool,
+    prefetch_settings_revision: u64,
+    prefetch_accounts: HashSet<String>,
 }
 
 struct Shared {
@@ -100,7 +116,26 @@ impl BodyManager {
     }
 
     pub(crate) async fn fetch(&self, id: String) -> Result<EmailDetail, AppError> {
-        self.ensure(id.clone(), false).await?;
+        let (waiter, prefetched) = self
+            .register(id.clone(), ReadMode::Foreground)
+            .await?
+            .ok_or_else(stale)?;
+        let result = wait_for_body(waiter).await;
+        if prefetched
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code == ErrorCode::BodyNotCached)
+        {
+            // A speculative request has a smaller byte and time budget. The
+            // reader gets its normal download when that budget proved too small.
+            let (waiter, _) = self
+                .register(id.clone(), ReadMode::Foreground)
+                .await?
+                .ok_or_else(stale)?;
+            wait_for_body(waiter).await?;
+        } else {
+            result?;
+        }
         // Upgrade before handing off, so a closing core counts this reference.
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         self.runtime
@@ -144,26 +179,123 @@ impl BodyManager {
     /// Protocol reads can rebuild an older sanitizer result but never start a
     /// missing message's network download merely because a URL was requested.
     pub(crate) async fn refresh(&self, id: String) -> Outcome {
-        self.ensure(id, true).await
+        let (waiter, _) = self
+            .register(id, ReadMode::CachedOnly)
+            .await?
+            .ok_or_else(stale)?;
+        wait_for_body(waiter).await
     }
 
-    async fn ensure(&self, id: String, cached_only: bool) -> Outcome {
+    async fn register(
+        &self,
+        id: String,
+        mode: ReadMode,
+    ) -> Result<Option<(Waiter, bool)>, AppError> {
         let shared = self.shared.clone();
         let runtime = self.runtime.clone();
-        let mut waiter = self
-            .runtime
-            .spawn_blocking(move || register(shared, runtime, &id, cached_only))
+        self.runtime
+            .spawn_blocking(move || register(shared, runtime, &id, mode))
             .await
-            .map_err(|_| internal())??;
-        loop {
-            let result = waiter.borrow_and_update().clone();
-            if let Some(result) = result {
-                result?;
-                break;
-            }
-            waiter.changed().await.map_err(|_| internal())?;
+            .map_err(|_| internal())?
+    }
+
+    pub(crate) fn set_prefetch_enabled(
+        &self,
+        enabled: bool,
+        revision: u64,
+    ) -> Result<bool, AppError> {
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let mut service = crate::accounts::lock_service(&service);
+        let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+        if revision < flights.prefetch_settings_revision {
+            return Ok(false);
         }
-        Ok(())
+        flights.prefetch_settings_revision = revision;
+        let changed = flights.prefetch_enabled != enabled;
+        flights.prefetch_enabled = enabled;
+        if !enabled {
+            let ids: Vec<_> = flights
+                .messages
+                .iter()
+                .filter(|(_, flight)| flight.interruptible)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                interrupt_prefetch(&mut service, &mut flights, &id)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn prefetch_inbox(
+        self: &Arc<Self>,
+        account_id: String,
+        on_cached: impl FnOnce(Vec<String>) + Send + 'static,
+    ) {
+        let Ok(mut flights) = self.shared.flights.lock() else {
+            return;
+        };
+        if !flights.prefetch_enabled || !flights.prefetch_accounts.insert(account_id.clone()) {
+            return;
+        }
+        let manager = self.clone();
+        self.runtime.spawn(async move {
+            let cached = manager.prefetch_recent(&account_id).await;
+            if let Ok(mut flights) = manager.shared.flights.lock() {
+                flights.prefetch_accounts.remove(&account_id);
+            }
+            if !cached.is_empty() {
+                on_cached(cached);
+            }
+        });
+    }
+
+    async fn prefetch_recent(&self, account_id: &str) -> Vec<String> {
+        let Some(service) = self.shared.service.upgrade() else {
+            return Vec::new();
+        };
+        let account_id = account_id.to_owned();
+        let candidates = self
+            .runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                let account = service.get(&account_id)?;
+                if account.connection.backend() != crate::accounts::backend::MailBackend::ImapSmtp {
+                    return Ok(Vec::new());
+                }
+                let recent = service.list_emails(&EmailListQuery {
+                    account_ids: Some(vec![account_id]),
+                    folder_role: Some(FolderRole::Inbox),
+                    limit: Some(PREFETCH_INBOX_LIMIT),
+                    ..EmailListQuery::default()
+                })?;
+                Ok::<_, AppError>(
+                    recent
+                        .items
+                        .into_iter()
+                        .filter(|row| row.body_state == BodyState::Missing)
+                        .map(|row| row.id)
+                        .collect(),
+                )
+            })
+            .await;
+        let Ok(Ok(candidates)) = candidates else {
+            return Vec::new();
+        };
+        let mut cached = Vec::new();
+        for id in candidates {
+            match self.register(id.clone(), ReadMode::Prefetch).await {
+                Ok(Some((waiter, _))) => {
+                    if wait_for_body(waiter).await.is_err() {
+                        break;
+                    }
+                    cached.push(id);
+                }
+                Ok(None) => continue,
+                Err(_) => break,
+            }
+        }
+        cached
     }
 
     /// Caller holds service after a successful account update. No new flight or
@@ -231,6 +363,7 @@ impl BodyManager {
     pub(crate) fn shutdown(&self) -> Vec<AbortHandle> {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
+            flights.prefetch_enabled = false;
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
                 flight.result.send_replace(Some(Err(internal())));
@@ -251,19 +384,39 @@ fn register(
     shared: Arc<Shared>,
     runtime: Handle,
     id: &str,
-    cached_only: bool,
-) -> Result<Waiter, AppError> {
+    mode: ReadMode,
+) -> Result<Option<(Waiter, bool)>, AppError> {
     let service_arc = shared.service.upgrade().ok_or_else(internal)?;
     let mut service = crate::accounts::lock_service(&service_arc);
     let identity = service.body_identity(id)?;
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
-    if let Some(flight) = flights.messages.get(id)
+    let prefetch = mode == ReadMode::Prefetch;
+    if prefetch {
+        if !flights.prefetch_enabled
+            || flights
+                .messages
+                .values()
+                .any(|flight| flight.token.identity.account_id == identity.account_id)
+        {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if identity
+            .size
+            .is_none_or(|size| size > PREFETCH_MAX_BYTES as u64)
+            || service.get(&identity.account_id)?.connection.backend()
+                != crate::accounts::backend::MailBackend::ImapSmtp
+        {
+            return Ok(None);
+        }
+    }
+    if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
     {
-        if cached_only && !flight.cached {
+        if mode == ReadMode::CachedOnly && !flight.cached {
             return Err(stale());
         }
-        return Ok(flight.result.subscribe());
+        flight.interruptible = false;
+        return Ok(Some((flight.result.subscribe(), flight.token.prefetch)));
     }
     if let Some(flight) = flights.messages.remove(id) {
         flight.abort.abort();
@@ -271,8 +424,11 @@ fn register(
         service.body_reset(&identity)?;
     }
     let cached = service.body_cache(&identity)?;
-    if cached_only && cached.is_none() {
+    if mode == ReadMode::CachedOnly && cached.is_none() {
         return Err(stale());
+    }
+    if prefetch && cached.is_some() {
+        return Ok(None);
     }
     if cached
         .as_ref()
@@ -280,7 +436,7 @@ fn register(
     {
         let (tx, rx) = watch::channel(Some(Ok(())));
         drop(tx);
-        return Ok(rx);
+        return Ok(Some((rx, false)));
     }
     if cached.is_none() && !service.body_can_fetch_remote(&identity)? {
         // Permanent/stale failures (`tooLarge`, `corrupt`, `stale`), non-linked
@@ -288,7 +444,22 @@ fn register(
         // body downloads never trigger a network retry.
         let (tx, rx) = watch::channel(Some(Ok(())));
         drop(tx);
-        return Ok(rx);
+        return if prefetch {
+            Ok(None)
+        } else {
+            Ok(Some((rx, false)))
+        };
+    }
+    if !prefetch
+        && let Some(other_id) = flights
+            .messages
+            .iter()
+            .find(|(_, flight)| {
+                flight.interruptible && flight.token.identity.account_id == identity.account_id
+            })
+            .map(|(id, _)| id.clone())
+    {
+        interrupt_prefetch(&mut service, &mut flights, &other_id)?;
     }
     if cached.is_some() && !service.body_rebuild(&identity)? {
         return Err(stale());
@@ -310,6 +481,7 @@ fn register(
     let token = Token {
         id: Uuid::new_v4(),
         identity,
+        prefetch,
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
@@ -348,11 +520,33 @@ fn register(
         Flight {
             token,
             cached: is_cached,
+            interruptible: prefetch,
             result,
             abort: job.abort_handle(),
         },
     );
-    Ok(waiter)
+    Ok(Some((waiter, prefetch)))
+}
+
+async fn wait_for_body(mut waiter: Waiter) -> Outcome {
+    loop {
+        let result = waiter.borrow_and_update().clone();
+        if let Some(result) = result {
+            return result;
+        }
+        waiter.changed().await.map_err(|_| internal())?;
+    }
+}
+
+fn interrupt_prefetch(service: &mut AccountService, flights: &mut Flights, id: &str) -> Outcome {
+    if let Some(flight) = flights.messages.remove(id) {
+        flight.abort.abort();
+        flight
+            .result
+            .send_replace(Some(Err(AppError::new(ErrorCode::Conflict))));
+        service.body_reset(&flight.token.identity)?;
+    }
+    Ok(())
 }
 
 async fn store<T: Send + 'static>(
@@ -382,6 +576,13 @@ async fn store<T: Send + 'static>(
 }
 
 async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Outcome {
+    if token.prefetch {
+        store(shared, token, move |service, identity| {
+            service.body_prefetch_failed(identity, code)
+        })
+        .await?;
+        return Err(AppError::new(ErrorCode::BodyNotCached));
+    }
     store(shared, token, move |service, identity| {
         if service.body_fail(identity, code)? {
             Ok(())
@@ -459,17 +660,33 @@ async fn run(
                 Ok(plan) => plan,
                 Err(error) => return fail(&shared, &token, plan_failure(error)).await,
             };
-            async {
+            let fetch = async {
                 let mut session = connect(&shared, &plan).await?;
                 let mailbox = session.examine(&token.identity.remote_name).await?;
                 if mailbox.uid_validity != token.identity.uid_validity {
                     return Ok(None);
                 }
-                session
-                    .fetch_message(token.identity.uid, token.identity.size)
+                if token.prefetch {
+                    session
+                        .fetch_message_limited(
+                            token.identity.uid,
+                            token.identity.size,
+                            PREFETCH_MAX_BYTES,
+                        )
+                        .await
+                } else {
+                    session
+                        .fetch_message(token.identity.uid, token.identity.size)
+                        .await
+                }
+            };
+            if token.prefetch {
+                tokio::time::timeout(PREFETCH_TIMEOUT, fetch)
                     .await
+                    .unwrap_or(Err(ImapError::Timeout))
+            } else {
+                fetch.await
             }
-            .await
         }
     };
     let raw = match fetched {

@@ -1118,6 +1118,8 @@ pub enum SwipeAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailSettings {
+    /// Fetch small, recently synced inbox messages before they are opened.
+    pub prefetch_inbox_bodies: bool,
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
@@ -1141,6 +1143,7 @@ pub struct MailSettings {
 impl Default for MailSettings {
     fn default() -> Self {
         Self {
+            prefetch_inbox_bodies: false,
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
@@ -1947,6 +1950,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
+                    "prefetchInboxBodies",
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
