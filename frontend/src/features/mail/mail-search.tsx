@@ -4,6 +4,7 @@ import { useEffect, useId } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { isMac } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { dateSearchLabel, type MailSearchQuery } from './date-search'
 
@@ -16,7 +17,7 @@ type MailSearchProps = {
   onClear: () => void
 }
 
-const SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘K' : 'Ctrl K'
+const SHORTCUT = isMac ? '⌘K' : 'Ctrl K'
 
 /** The title-bar search entry: it opens the command palette and shows the applied search. */
 export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {

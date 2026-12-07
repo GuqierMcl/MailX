@@ -19,7 +19,15 @@
 
 ## 2. UI 数据流
 
-当前业务组件仅依赖 `MailxClient`，桌面实现使用 Tauri IPC，类型由 Rust DTO 生成。所有业务界面使用 shadcn 组件组合；无桌面宿主的浏览器显示能力不可用，不用 localStorage 模拟成功。未来 Web 实现使用同源 HTTP。领域 DTO 与错误保持一致，传输特有能力由 adapter 处理。
+当前业务组件仅依赖 `MailxClient`，桌面实现使用 Tauri IPC，Web 实现使用同源 HTTP 与 SSE，类型由 Rust DTO 生成。所有业务界面使用 shadcn 组件组合；无桌面宿主的浏览器显示能力不可用，不用 localStorage 模拟成功。领域 DTO 与错误保持一致，传输特有能力由 adapter 处理。
+
+宿主、传输与平台是三个独立的问题，统一由 `frontend/src/lib/host/` 回答，业务组件不再各自判断：
+
+- `host`（`desktop | browser`）表示当前应用外壳；`transport`（`ipc | http | mock`）表示数据从哪来。两者可以不同：桌面开发构建也能用合成数据。
+- `os`（`macos | windows | linux`）只由这一处解析，快捷键标签、撤销 / 重做修饰键和窗口外观都读它，不再各自嗅探 `navigator.platform` 或 UA。
+- `capabilities` 给出一张封闭的能力表（窗口外观、原生菜单、托盘、后台常驻、自启动、系统通知、原生保存目录、拖放、应用内更新、本机文件夹、MCP 本机配置等），取值为 `full | partial | none`。组件按能力显示或隐藏功能，不再按传输类型判断；桌面端仍可用 `LifecycleSnapshot`、`AutostartSnapshot` 在自己的能力范围内进一步收窄。
+- 阅读沙箱的地址、`sandbox` 属性与自动高度由 `host.body` 决定，安全不变量不再散落在组件里。
+- 事件名统一在 `HOST_EVENTS` 声明，桌面走 IPC、Web 走 SSE，两端的名称和负载一致。
 
 - 当前账号界面区分加载、保存中、成功、冲突和错误，提交后清空秘密输入。工作台的服务端数据由 TanStack Query 管理（`frontend/src/lib/query-client.ts`）：查询不按时间过期、不在窗口聚焦时刷新、不重试，何时刷新只由同步事件决定。账号与文件夹树、邮件分页（`useInfiniteQuery`）和邮件详情各有查询键，邮件列表的键包含账号服务器身份与过滤条件。任一目录数据变化时，所有已缓存的列表被标记为过期但不立即重拉；正在显示的列表仅在其覆盖目录的版本变化时重拉全部已加载页，其余列表在下次显示时更新。选中、过滤和搜索等界面状态仍是组件本地状态。
 - 交互状态层只保存布局、选中项、未提交交互状态；正文、凭证、发送结果不以 UI Store 为唯一事实来源。

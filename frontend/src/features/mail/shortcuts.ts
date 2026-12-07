@@ -6,6 +6,7 @@
  */
 
 import type { ParseKeys } from 'i18next'
+import { isMac } from '@/lib/host'
 
 export type ShortcutGroup = 'browse' | 'act' | 'respond'
 /** A message key of the `mail` namespace. */
@@ -32,7 +33,7 @@ export type ShortcutDefinition = {
   match?: string[]
 }
 
-export const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
+export const IS_MAC = isMac
 /** The platform's command modifier as shown on a key cap. */
 export const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl'
 

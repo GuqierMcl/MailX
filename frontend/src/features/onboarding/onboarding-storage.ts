@@ -1,4 +1,4 @@
-import { isTauri } from '@tauri-apps/api/core'
+import { host } from '@/lib/host'
 
 export const ONBOARDING_COMPLETED_KEY = 'mailx.onboarding.completed'
 
@@ -20,6 +20,6 @@ export function markOnboardingCompleted(): void {
 
 /** Dev/browser preview trigger (`?onboarding=1`) to inspect the full welcome guide on demand. */
 export function hasOnboardingPreviewParam(search = typeof window !== 'undefined' ? window.location.search : ''): boolean {
-  if (!import.meta.env.DEV && isTauri()) return false
+  if (!import.meta.env.DEV && host === 'desktop') return false
   return new URLSearchParams(search).get('onboarding') === '1'
 }

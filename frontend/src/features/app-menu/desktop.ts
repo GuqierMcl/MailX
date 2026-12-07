@@ -1,28 +1,29 @@
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { ApiResult } from '@/generated/accounts'
+import { onDesktopShell } from '@/lib/host'
 import type { CommandId, MenuGroup } from './model'
 
 export type MenuWindow = { label: string; title: string; focused: boolean }
 
 export async function listMenuWindows() {
-  if (!isTauri()) return []
+  if (!onDesktopShell()) return []
   const result = await invoke<ApiResult<MenuWindow[]>>('app_menu_windows')
   return result.ok ? result.data : []
 }
 
 export function updateNativeMenu(groups: MenuGroup[]) {
-  if (!isTauri()) return Promise.resolve()
+  if (!onDesktopShell()) return Promise.resolve()
   return invoke('app_menu_update', { groups })
 }
 
 export function focusMenuWindow(label: string) {
-  if (!isTauri()) return Promise.resolve()
+  if (!onDesktopShell()) return Promise.resolve()
   return invokeMenuCommand('app_menu_focus_window', { label })
 }
 
 export function forwardMenuCommand(id: CommandId) {
-  if (!isTauri()) return Promise.resolve()
+  if (!onDesktopShell()) return Promise.resolve()
   return invokeMenuCommand('app_menu_main_action', { id })
 }
 
@@ -32,11 +33,11 @@ async function invokeMenuCommand(command: string, args: Record<string, string>) 
 }
 
 export function currentMenuWindow() {
-  return isTauri() ? getCurrentWebviewWindow().label : 'main'
+  return onDesktopShell() ? getCurrentWebviewWindow().label : 'main'
 }
 
 export function listenToMenuEvent<T>(event: string, listener: (payload: T) => void, onSubscribed?: () => void) {
-  if (!isTauri()) return () => undefined
+  if (!onDesktopShell()) return () => undefined
   let disposed = false
   let unlisten: (() => void) | undefined
   void getCurrentWebviewWindow().listen<T>(event, ({ payload }) => listener(payload))

@@ -3,22 +3,46 @@ import type { AppSettings, SettingsSnapshot } from '@/generated/accounts'
 import { settingsKeys } from './query-client'
 
 type Edit = { section: keyof AppSettings; change: object }
-type State = { committed?: SettingsSnapshot; edits: Map<symbol, Edit> }
+type State = { epoch: number; committed?: SettingsSnapshot; edits: Map<symbol, Edit> }
+
+/** A pending edit together with the session that started it. */
+export type SettingsEdit = { epoch: number; token?: symbol }
+
 const states = new WeakMap<QueryClient, State>()
+const sessions = new WeakMap<QueryClient, number>()
+let sessionCounter = 0
+
+/**
+ * The number a write must quote to reach the current session. Requests capture
+ * it before they start, so one that resolves after a reset can be rejected.
+ */
+export function settingsSession(client: QueryClient): number {
+  let epoch = sessions.get(client)
+  if (epoch === undefined) {
+    sessionCounter += 1
+    epoch = sessionCounter
+    sessions.set(client, epoch)
+  }
+  return epoch
+}
 
 /**
  * Drops the committed snapshot and pending edits. A new session (a different
  * user, or the same user after logout) must never inherit the previous one:
- * revision numbers start over, so a stale snapshot would otherwise win.
+ * revision numbers start over, so a stale snapshot would otherwise win. The
+ * session number moves on as well, which rejects a request of the old session
+ * that is still in flight and would otherwise write its snapshot back.
  */
 export function resetSettingsCache(client: QueryClient): void {
+  sessionCounter += 1
+  sessions.set(client, sessionCounter)
   states.delete(client)
 }
 
 function stateFor(client: QueryClient): State {
   let state = states.get(client)
   if (!state) {
-    state = { committed: client.getQueryData(settingsKeys.all), edits: new Map() }
+    state = { epoch: settingsSession(client), committed: client.getQueryData(settingsKeys.all), edits: new Map() }
     states.set(client, state)
   }
   return state
@@ -34,6 +58,7 @@ function project(state: State): SettingsSnapshot | undefined {
 }
 
 function publish(client: QueryClient, state: State): SettingsSnapshot | undefined {
+  if (state.epoch !== settingsSession(client)) return undefined
   const snapshot = project(state)
   if (snapshot) client.setQueryData(settingsKeys.all, snapshot)
   return snapshot
@@ -44,19 +69,28 @@ export function latestSettingsSnapshot(client: QueryClient): SettingsSnapshot | 
   return project(stateFor(client))
 }
 
-/** Accept authoritative state before reapplying only edits still awaiting a result. */
-export function acceptSettingsSnapshot(client: QueryClient, snapshot: SettingsSnapshot): SettingsSnapshot {
+/**
+ * Accept authoritative state before reapplying only edits still awaiting a result.
+ * A result requested by a session that has since been reset is dropped, and the
+ * current snapshot is returned instead of recreating the query.
+ *
+ * `epoch` is required: a caller that captured it *before* its request is the
+ * only way this can tell an answer from the current session from a late one.
+ */
+export function acceptSettingsSnapshot(client: QueryClient, snapshot: SettingsSnapshot, epoch: number): SettingsSnapshot {
+  if (epoch !== settingsSession(client)) return latestSettingsSnapshot(client) ?? snapshot
   const state = stateFor(client)
   if (!state.committed || snapshot.revision > state.committed.revision) state.committed = snapshot
-  return publish(client, state)!
+  return publish(client, state) ?? snapshot
 }
 
-export function beginSettingsEdit(client: QueryClient, section: keyof AppSettings, change: object): symbol {
+export function beginSettingsEdit(client: QueryClient, section: keyof AppSettings, change: object): SettingsEdit {
   const token = Symbol(section)
+  const epoch = settingsSession(client)
   const state = stateFor(client)
   state.edits.set(token, { section, change })
   publish(client, state)
-  return token
+  return { epoch, token }
 }
 
 /** Pending UI edits must never be included in a different save request. */
@@ -64,9 +98,10 @@ export function committedSettings(client: QueryClient): AppSettings | undefined 
   return stateFor(client).committed?.settings
 }
 
-export function finishSettingsEdit(client: QueryClient, token: symbol | undefined, snapshot?: SettingsSnapshot) {
+export function finishSettingsEdit(client: QueryClient, edit: SettingsEdit, snapshot?: SettingsSnapshot) {
+  if (edit.epoch !== settingsSession(client)) return
   const state = stateFor(client)
-  if (token) state.edits.delete(token)
-  if (snapshot) acceptSettingsSnapshot(client, snapshot)
+  if (edit.token) state.edits.delete(edit.token)
+  if (snapshot) acceptSettingsSnapshot(client, snapshot, edit.epoch)
   else publish(client, state)
 }

@@ -1,9 +1,11 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { onDesktopShell } from '@/lib/host'
 import { createDesktopLifecycleClient } from './lifecycle-client'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn() }))
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(isTauri).mockReturnValue(true) })
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), onDesktopShell: vi.fn(() => true) }))
+beforeEach(() => { vi.clearAllMocks(); vi.mocked(isTauri).mockReturnValue(true); vi.mocked(onDesktopShell).mockReturnValue(true) })
 
 describe('desktop lifecycle boundary', () => {
   it('forwards only the selected request, choice, and explicit lifecycle actions', async () => {
@@ -36,7 +38,7 @@ describe('desktop lifecycle boundary', () => {
   })
 
   it('does not expose desktop controls in an ordinary browser', () => {
-    vi.mocked(isTauri).mockReturnValue(false)
+    vi.mocked(onDesktopShell).mockReturnValue(false)
     expect(createDesktopLifecycleClient()).toBeNull()
     expect(invoke).not.toHaveBeenCalled()
   })

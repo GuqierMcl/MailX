@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { FALLBACK_AUTO_HEIGHT, isBodyAutosizeEnabled, registerBodyHeightListener } from './body-height'
+import { bodyAutoSizeEnabled } from '@/lib/host'
+import { FALLBACK_AUTO_HEIGHT, registerBodyHeightListener } from './body-height'
 
 // Synthetic browser-only preview. This module is eliminated from production
 // and is never a fallback for desktop mail or protocol failures.
@@ -35,7 +36,7 @@ export default function DevelopmentBody({ translated = false, autoHeight = false
   onHeightChange?: (height: number) => void
   onFocus?: () => void
 }) {
-  const effectiveAutoHeight = autoHeight && isBodyAutosizeEnabled()
+  const effectiveAutoHeight = autoHeight && bodyAutoSizeEnabled()
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const [height, setHeight] = useState(FALLBACK_AUTO_HEIGHT)
   const notify = useEffectEvent((value: number) => { onHeightChange?.(value) })

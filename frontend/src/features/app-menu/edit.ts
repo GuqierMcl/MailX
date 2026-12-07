@@ -1,4 +1,5 @@
 import type { EditCommand } from './model'
+import { isMac } from '@/lib/host'
 
 const textInputs = 'textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="tel"], [type="email"], [type="password"])'
 
@@ -27,7 +28,7 @@ export async function runEdit(command: EditCommand, element: Element | null) {
   const context = editContext(element)
   if (!canEdit(command, context)) return
   if ((command === 'undo' || command === 'redo') && context.target?.closest('.tiptap')) {
-    const mac = /Mac|iP(?:hone|od|ad)/.test(navigator.platform)
+    const mac = isMac
     context.target.dispatchEvent(new KeyboardEvent('keydown', {
       key: command === 'redo' ? 'Z' : 'z', code: 'KeyZ', ctrlKey: !mac, metaKey: mac,
       shiftKey: command === 'redo', bubbles: true, cancelable: true,

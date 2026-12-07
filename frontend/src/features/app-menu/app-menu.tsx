@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isTauri } from '@tauri-apps/api/core'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -9,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import type { WindowChrome, WindowHost } from '@/features/window-chrome/window-host'
 import { windowRole } from '@/lib/composer-window'
+import { onDesktopShell } from '@/lib/host'
 import { cachedAppearance } from '@/lib/appearance'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/i18n/errors'
@@ -47,7 +47,7 @@ function previewMainWindow(): Window | null {
 export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: WindowChrome | null }) {
   const { t } = useTranslation('appMenu')
   const commands = useAppMenuState()
-  const desktop = chrome !== null && isTauri()
+  const desktop = chrome !== null && onDesktopShell()
   const composer = windowRole().kind === 'composer'
   const opener = composer && !desktop ? previewMainWindow() : null
   const mac = chrome?.platform === 'macos'

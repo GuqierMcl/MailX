@@ -3,7 +3,7 @@ import { CSPProvider } from '@base-ui/react/csp-provider'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
-import { isTauri } from '@tauri-apps/api/core'
+import { host, isMac } from './lib/host'
 import { applyAppearance, cachedAppearance } from './lib/appearance'
 import { installBrowserDefaultGuards } from './lib/browser-defaults'
 import { initializeLanguage } from './i18n/locale'
@@ -13,14 +13,14 @@ import { initializeLanguage } from './i18n/locale'
 applyAppearance(cachedAppearance())
 // macOS puts a window material behind the webview before JS runs; pre-enabling
 // translucency avoids an opaque first frame before `window_get_chrome` replies.
-if (isTauri() && /Mac/i.test(navigator.userAgent)) {
+if (host === 'desktop' && isMac) {
   document.documentElement.setAttribute('data-translucent', '')
 }
 initializeLanguage()
 
 // A packaged app should not act like a browser tab. Development builds keep
 // reload and the inspector for working on the UI.
-if (import.meta.env.PROD && isTauri()) installBrowserDefaultGuards()
+if (import.meta.env.PROD && host === 'desktop') installBrowserDefaultGuards()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

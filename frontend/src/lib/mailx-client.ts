@@ -751,6 +751,18 @@ export const HOST_EVENTS = {
   assistantConversations: 'mailx://assistant-conversations',
   /** The event stream resumed after a gap; cached state may be stale. */
   resync: 'mailx://resync',
+  syncState: 'mailx://sync-state',
+  accountRemoved: 'mailx://account-removed',
+  flags: 'mailx://flags',
+  verificationCodeCopied: 'mailx://verification-code-copied',
+  verificationCodeChanged: 'mailx://verification-code-changed',
+  snoozeDue: 'mailx://snooze-due',
+  mailStateChanged: 'mailx://mail-state-changed',
+  deletions: 'mailx://deletions',
+  moves: 'mailx://moves',
+  emailPreviews: 'mailx://email-previews',
+  linkRequest: 'mailx://link-request',
+  actionItemRequest: 'mailx://action-item-request',
 } as const
 
 export type BodyLinkIdentity = { emailId: string; index: number; documentToken: string }
@@ -759,8 +771,6 @@ export type BodyLinkOpenOutcome = { mailto: string | null }
 export type BodyLinkKindOutcome = { kind: BodyLinkKind }
 export type BodyLinkRequest = BodyLinkIdentity & { url: string; requestId: string }
 export type BodyLinks = { documentToken: string; links: { emailId: string; index: number; url: string }[] }
-
-const SYNC_STATE_EVENT = 'mailx://sync-state'
 
 export function clientFailure(error: unknown): ClientFailure {
   if (error instanceof MailxClientError) return error.failure
@@ -960,7 +970,7 @@ export function createDesktopClient(): MailxClient {
       let disposed = false
       let unlisten: (() => void) | undefined
       getCurrentWebviewWindow()
-        .listen<AccountSyncState>(SYNC_STATE_EVENT, (event) => listener(event.payload))
+        .listen<AccountSyncState>(HOST_EVENTS.syncState, (event) => listener(event.payload))
         .then((stop) => (disposed ? stop() : (unlisten = stop)), () => undefined)
       return () => {
         disposed = true
