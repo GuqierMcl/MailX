@@ -2145,10 +2145,12 @@ mod tests {
             "a restored message was fetched again"
         );
 
-        assert_eq!(
-            folder_messages(&harness, crate::mail::FolderRole::Inbox),
-            ["First", "Second"]
-        );
+        // Both fixtures share one `Date:` header, so `received_at` ties and the
+        // list breaks the tie on `m.id`, a random UUID. Compare the set, as
+        // `unread` does, instead of an order the fixture never fixed.
+        let mut inbox_subjects = folder_messages(&harness, crate::mail::FolderRole::Inbox);
+        inbox_subjects.sort();
+        assert_eq!(inbox_subjects, ["First", "Second"]);
         assert_eq!(
             folder_messages(&harness, crate::mail::FolderRole::Trash),
             Vec::<String>::new()
