@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { canSend } from '@/features/accounts/account-status'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
@@ -111,7 +112,7 @@ type ComposerProps = {
   initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -441,12 +442,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       setError({ key: 'composer:validation.senderUnavailable' })
       return null
     }
+    // A receive-only mailbox (POP3 without SMTP, or the local container) has no
+    // outgoing server at all, so it is not a credential problem to fix here.
+    if (!canSend(sender) && !identity?.smtp) {
+      setError({ key: 'composer:validation.receiveOnly' })
+      return null
+    }
     const usable = identity?.smtp ? aliasCredentialIssue(identity.smtp) === null : authentication.kind === 'ewsNtlm'
       ? authentication.credential.trust === 'trusted' && authentication.credential.passwordConfigured
       : authentication.kind === 'local'
         ? false
         : authentication.kind === 'pop3'
-          // A receive-only POP3 account has no outgoing server at all.
           ? authentication.smtp?.trust === 'trusted' && authentication.smtp.credentialConfigured
           : authentication.smtp.trust === 'trusted' && (authentication.kind === 'password' ? authentication.smtp.passwordConfigured : authentication.state === 'connected' && authentication.smtp.credentialConfigured)
     if (!usable) {

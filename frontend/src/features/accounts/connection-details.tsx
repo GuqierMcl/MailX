@@ -29,13 +29,14 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
         </DetailRow> : 'pop3' in account ? <>
         <DetailRow label={t('accounts:incomingServer')} value={server('POP3', account.pop3)}>
           {account.pop3.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
-          <ProtocolOutcome state={verification} protocol="imap" host={account.pop3.host} />
+          <ProtocolOutcome state={verification} protocol="imap" host={account.pop3.host}
+            onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('pop3', sha256))} />
         </DetailRow>
-        {account.smtp && <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
+        {account.smtp ? <DetailRow label={t('accounts:outgoingServer')} value={server('SMTP', account.smtp)}>
           {account.smtp.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
           <ProtocolOutcome state={verification} protocol="smtp" host={account.smtp.host}
             onTrustCertificate={onTrustCertificate && ((sha256) => onTrustCertificate('smtp', sha256))} />
-        </DetailRow>}
+        </DetailRow> : <DetailRow label={t('accounts:outgoingServer')} value={t('accounts:pop3ReceiveOnly')} />}
         </> : 'imap' in account ? <>
         <DetailRow label={t('accounts:incomingServer')} value={server('IMAP', account.imap)}>
           {account.imap.tls === 'none' && <p className="text-xs text-destructive">{t('accounts:plaintextWarning')}</p>}
@@ -50,7 +51,7 @@ export function ConnectionDetails({ account, verification, open, onOpenChange, o
         </> : (
           <DetailRow label={t('accounts:localContainer')} value={t('accounts:localContainerDetail')} />
         )}
-        {'imap' in account || 'ews' in account ? <>
+        {'imap' in account || 'ews' in account || 'pop3' in account ? <>
           <DetailRow label={t('accounts:credentials')} value={credentials(account, needsTrust(account))} />
           <DetailRow label={t('accounts:networkRoute')} value={route(account.route)} />
         </> : null}

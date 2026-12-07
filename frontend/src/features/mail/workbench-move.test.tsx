@@ -135,7 +135,7 @@ describe('moving mail into a local folder', () => {
     authentication: { kind: 'pop3', pop3: { id: 'auth-p', generation: 1, credentialConfigured: true, trust: 'trusted' } },
     route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null, connectionStatus: 'unverified',
     createdAt: '2026-10-16T00:00:00Z', updatedAt: '2026-10-16T00:00:00Z', backend: 'pop3',
-    pop3: { host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'alice', leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false },
+    pop3: { host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'alice', leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false, markHistoryReadOnFirstSync: false },
   }
   const remote = (id: string, role: Folder['role'], name = id): Folder => ({
     ...folder(id, role, name), accountId: pop3.id, origin: 'remote',

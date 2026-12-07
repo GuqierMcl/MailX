@@ -7,6 +7,7 @@ import type { ComposePrefill } from '@/features/mail/mailto'
 import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { canSend } from '@/features/accounts/account-status'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
 import type { InlineComposer } from './use-inline-composer'
@@ -82,7 +83,9 @@ export function useComposeActions(
 
   const compose = useCallback((intent?: OpenIntent) => run(async () => {
     const requested = intent?.accountId ?? contextAccountId
-    const known = requested && accounts.some((account) => account.id === requested) ? requested : null
+    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot
+    // send, so a new draft never starts on it; the core picks a sender instead.
+    const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null
     const draft = await client.createDraft({
       accountId: known,
       to: intent?.prefill?.to ?? [],

@@ -330,13 +330,11 @@ function LoadedAccount({ client, account, sync, edits, holdEdits, dropEdits, rel
           onSaved()
         } : undefined} />
       {'pop3' in account && (
-        <SettingsGroup title={t('accounts:pop3LeaveOnServer')}>
-          <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
-            onSaved={(saved) => {
-              replace(saved)
-              onSaved()
-            }} />
-        </SettingsGroup>
+        <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
+          onSaved={(saved) => {
+            replace(saved)
+            onSaved()
+          }} />
       )}
       <VerificationHelp report={verificationReport(verification.state)} client={client} providerId={account.providerId} />
       <section className={`${SETTINGS_CARD_CLASS} px-4`}>

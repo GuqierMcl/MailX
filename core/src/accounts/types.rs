@@ -133,6 +133,17 @@ pub struct Pop3Connection {
     /// Delete the server's copy when the user deletes the local one.
     #[serde(default)]
     pub delete_on_server_when_deleted_locally: bool,
+    /// Mark the mail that was already on the server as read once, on the round
+    /// that completes this account's first full sync. Mail that arrives later
+    /// keeps whatever state the server gave it. Off unless the user asks.
+    #[serde(default)]
+    pub mark_history_read_on_first_sync: bool,
+    /// When the first complete sync finished, and therefore when the one-time
+    /// option above stopped applying. Part of the account's sync history, not
+    /// a setting: written by the round and ignored on input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub initial_sync_completed_at: Option<String>,
     /// What the last CAPA probe said about `UIDL`. A probe result, not a
     /// setting: written by the sync round and ignored on input. Absent means
     /// not probed yet.

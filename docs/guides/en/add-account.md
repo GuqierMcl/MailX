@@ -91,6 +91,15 @@ If the server certificate can't be verified (common with self-signed certificate
 </details>
 
 <details>
+<summary><strong>Receive-only legacy mailboxes (POP3)</strong></summary>
+
+If your provider only offers POP3, choose **POP3** and enter the incoming server, port, encryption, username and password. A POP3 mailbox only receives by default: it cannot send, reply or forward, and it does not appear in the sender list. To send from it, turn on **Send with SMTP** in the form and fill in the outgoing server and password.
+
+Until you turn it on, the form keeps reminding you that the mailbox only receives. You can make it a sender later by editing the connection.
+
+</details>
+
+<details>
 <summary><strong>Other mailboxes (Manual setup)</strong></summary>
 
 If your provider is not listed, choose **Manual setup** and enter the incoming (IMAP) and outgoing (SMTP) server addresses, ports and encryption settings provided by your mail service.
@@ -116,3 +125,6 @@ Open **Accounts** in the sidebar to adjust any mailbox:
 - **Per-account proxy**: each mailbox can have its own proxy. If the proxy cannot be reached, MailX stops rather than quietly connecting directly.
 - **Status indicators**: an amber exclamation mark means a temporary network issue that MailX will retry on its own; a red mark means sync has stopped — open the account to see why and how to fix it.
 - **Remove account**: click **Remove account** in red at the bottom left to remove the account and its local cache from this computer. Mail on your provider's server is not deleted.
+- **Server copy (POP3)**: keep mail on the server after download, delete it after download, or delete it after a number of days. A deleted server copy cannot be recovered; mail already downloaded here is unaffected.
+- **Delete the server copy when I delete it here (POP3)**: unavailable while the policy keeps every copy, because then a local delete would have no server copy to remove.
+- **Mark history as read on first sync (POP3)**: off by default. When on, the end of this account's first complete sync marks the mail that was already on the server as read, once. Mail arriving afterwards keeps the state the server gave it. Once that first sync has finished, the option can no longer change anything.

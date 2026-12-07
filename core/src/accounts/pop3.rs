@@ -150,6 +150,18 @@ impl AccountService {
         self.storage.pop3_mark_delete_issued(ids, now)
     }
 
+    /// Records that the account's first complete sync round finished. The
+    /// stamp is not a setting: it is what keeps the one-time history option
+    /// from applying twice, so nothing but a new mailbox source clears it.
+    pub(crate) fn pop3_mark_initial_sync_completed(
+        &mut self,
+        account_id: &str,
+        now: &str,
+    ) -> Result<(), AppError> {
+        self.storage
+            .mark_pop3_initial_sync_completed(account_id, now)
+    }
+
     pub(crate) fn pop3_cleanup_tombstones(
         &mut self,
         account_id: &str,

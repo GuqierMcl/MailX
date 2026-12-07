@@ -14,6 +14,7 @@ import { clearSecrets, type AccountDraft } from './account-draft'
 import { nextAccountColor } from './account-color'
 import { ConnectionForm } from './connection-form'
 import { EwsConnectionForm } from './ews-connection-form'
+import { Pop3ConnectionForm } from './pop3-connection-form'
 import { useLeaveGuard } from './leave-guard'
 import { ProfileFields } from './profile-fields'
 import { ProviderPicker } from './provider-picker'
@@ -27,6 +28,7 @@ const PROFILE_FIELDS = new Set(['displayName', 'color', 'senderName', 'useProvid
 type Step =
   | { kind: 'method'; selected: MailProvider | null }
   | { kind: 'ews'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
+  | { kind: 'pop3'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
   | { kind: 'connection'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
   /** Step 2 of a browser sign-in provider: sign in first, the address is learned from it. */
   | { kind: 'signIn'; method: MailProvider; resume?: AccountDraft; error?: ClientFailure }
@@ -188,13 +190,19 @@ export function AddAccountFlow({
   const showConnection = (method: MailProvider, resume?: AccountDraft, error?: ClientFailure, way: 'forward' | 'back' = 'forward') => {
     setDirection(way)
     setVerified(false)
-    setStep(method.connectionKind === 'ews' ? { kind: 'ews', method, resume, error } : method.signIn ? { kind: 'signIn', method, resume, error } : { kind: 'connection', method, resume, error })
+    setStep(method.connectionKind === 'ews'
+      ? { kind: 'ews', method, resume, error }
+      : method.connectionKind === 'pop3'
+      ? { kind: 'pop3', method, resume, error }
+      : method.signIn
+      ? { kind: 'signIn', method, resume, error }
+      : { kind: 'connection', method, resume, error })
     setFormVersion((version) => version + 1)
   }
 
   const back = () => {
     // The chosen method stays selected, so going back and forth is one click.
-    if (step.kind === 'connection' || step.kind === 'signIn' || step.kind === 'ews') {
+    if (step.kind === 'connection' || step.kind === 'signIn' || step.kind === 'ews' || step.kind === 'pop3') {
       guard.leave(() => {
         setDirection('back')
         setVerified(false)
@@ -283,6 +291,23 @@ export function AddAccountFlow({
         {step.kind === 'ews' && (
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             <EwsConnectionForm key={formVersion} client={client} account={null}
+              initialDraft={step.resume} initialError={step.error}
+              submitLabel={t('accounts:next')} submittingLabel={t('accounts:next')}
+              onBack={back} onBusyChange={guard.setBusy} onDirtyChange={(dirty) => dirty && guard.setDirty(true)}
+              onVerifiedChange={setVerified}
+              onSubmit={(connection, draft) => {
+                setDirection('forward')
+                setStep({ kind: 'profile', method: step.method, connection, draft })
+                if (!nameTouched) setDisplayName(connection.emailAddress)
+                setNameError(null)
+                setSaveError(null)
+                guard.setDirty(true)
+              }} />
+          </div>
+        )}
+        {step.kind === 'pop3' && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <Pop3ConnectionForm key={formVersion} client={client} account={null} provider={step.method}
               initialDraft={step.resume} initialError={step.error}
               submitLabel={t('accounts:next')} submittingLabel={t('accounts:next')}
               onBack={back} onBusyChange={guard.setBusy} onDirtyChange={(dirty) => dirty && guard.setDirty(true)}

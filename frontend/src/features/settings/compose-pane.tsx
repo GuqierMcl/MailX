@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
+import { canSend } from '@/features/accounts/account-status'
 import type { ComposeOpenMode } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -37,7 +38,9 @@ export function ComposePane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const compose = settings.data.settings.compose
-  const list = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
+  // A receive-only mailbox (POP3 without SMTP, or the local container) can never
+  // be the sender, so it is not offered as the default one.
+  const list = sortAccountsForDisplay((accounts.data ?? []).filter(canSend), settings.data.settings.layout.accountOrder)
   // An account that was deleted since reads as automatic, which is also what the core does with it.
   const accountValue = list.some((account) => account.id === compose.defaultAccountId) ? compose.defaultAccountId : AUTOMATIC
   const accountItems: Record<string, string> = { [AUTOMATIC]: t('settings:automaticSender'), ...Object.fromEntries(list.map((account) => [account.id, `${account.displayName}（${account.emailAddress}）`])) }

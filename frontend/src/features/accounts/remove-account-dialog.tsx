@@ -24,10 +24,13 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
   useTranslation()
   const [summary, setSummary] = useState<Summary | null>(null)
   const [failure, setFailure] = useState<ClientFailure | null>(null)
+  // Mail stored only here (every POP3 message is) needs a second, explicit confirmation.
+  const [confirmDestroy, setConfirmDestroy] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [version, setVersion] = useState(0)
   const pending = useRef(false)
   const cancel = useRef<HTMLButtonElement | null>(null)
+  const pop3 = 'pop3' in account
   useEffect(() => {
     let alive = true
     void Promise.all([client.listDrafts(account.id), client.listOutbox({ accountId: account.id })]).then(([drafts, outbox]) => {
@@ -36,18 +39,24 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
     return () => { alive = false }
   }, [client, account.id, version])
 
-  async function remove() {
+  async function remove(confirm: boolean) {
     if (pending.current || !summary) return
     pending.current = true
     setBusy(true)
     setFailure(null)
     onBusyChange(true)
     try {
-      const result = await client.removeAccount({ accountId: account.id, expectedRevision: account.revision })
+      const result = await client.removeAccount({
+        accountId: account.id, expectedRevision: account.revision,
+        ...(confirm ? { confirmAuthoritativeDestroy: true } : {}),
+      })
       onRemoved(result)
       toast.success(t('accounts:accountRemoved'), result.credentialsPending ? { description: t('accounts:credentialCleanupPending') } : undefined)
     } catch (cause) {
-      setFailure(clientFailure(cause))
+      const failed = clientFailure(cause)
+      // The core asks before it destroys mail that exists only on this device.
+      if (failed.code === 'authoritativeDestroyConfirmationRequired') setConfirmDestroy(failed.affectedCount ?? 0)
+      else setFailure(failed)
     } finally {
       pending.current = false
       setBusy(false)
@@ -65,11 +74,16 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
             <span className="block text-sm text-foreground">{t('accounts:removeAccountDescription')}</span>
             <span className="block">{t('accounts:removeAccountComposerHint')}</span>
             <span className="block">{t('accounts:removeAccountDeliveryHint')}</span>
+            {pop3 && <span className="block">{t('accounts:removeAccountPop3Hint')}</span>}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-3 text-sm">
           {summary ? <p className="text-xs text-muted-foreground">{t('accounts:removeAccountSummary', { drafts: summary.drafts, queued: summary.queued })}</p> : !failure && <p role="status">{t('accounts:loadingRemovalSummary')}</p>}
           {!!summary?.unknown && <p className="text-destructive">{t('accounts:removeAccountUnknown', { unknown: summary.unknown })}</p>}
+          {confirmDestroy !== null && <div role="alert" className="space-y-2">
+            <p className="text-destructive">{t('accounts:removeAccountLocalOnly', { count: confirmDestroy })}</p>
+            <p className="text-xs text-muted-foreground">{t('accounts:removeAccountLocalOnlyHint')}</p>
+          </div>}
           {failure && <div role="alert" className="space-y-2 text-destructive">
             <p>{failure.code === 'alreadySending' ? t('accounts:removeAccountSending') : failure.code === 'conflict' ? t('accounts:removeAccountConflict') : errorText(failure)}</p>
             {!summary && <Button variant="outline" onClick={() => { setFailure(null); setVersion((value) => value + 1) }}>{t('accounts:retryLoad')}</Button>}
@@ -78,8 +92,10 @@ export function RemoveAccountDialog({ account, client, onClose, onBusyChange, on
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel ref={cancel} disabled={busy}>{t('composer:action.cancel')}</AlertDialogCancel>
-          <Button variant="destructive" disabled={!summary || busy || !client.available} onClick={() => void remove()}>
-            {t(busy ? 'accounts:removingAccount' : 'accounts:removeAccount')}
+          <Button variant="destructive" disabled={!summary || busy || !client.available} onClick={() => void remove(confirmDestroy !== null)}>
+            {busy
+              ? t('accounts:removingAccount')
+              : confirmDestroy !== null ? t('accounts:removeAccountConfirmLocalOnly') : t('accounts:removeAccount')}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
