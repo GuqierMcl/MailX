@@ -9,7 +9,7 @@ MailX has no mail server of its own. The desktop app stores mail and passwords o
 
 ## Kept on your computer
 
-- **Mail**: message lists, downloaded messages, drafts and attachments are stored locally. MailX does not encrypt these files itself, so protect your computer with a password.
+- **Mail**: message lists, downloaded messages, drafts and attachments are stored locally. MailX does not encrypt these files itself, so protect your computer with a password. A POP3 mailbox downloads every message whole; whether the server keeps its copy is up to the setting you choose, and deleting the server copy leaves this device's copy in place.
 - **Passwords and keys**: kept in the system's own password store (macOS Keychain, Windows Credential Manager or the Secret Service on Linux) and never shown again.
 - **AI chats, email summaries and translations**: stored locally.
 
@@ -37,6 +37,8 @@ If you turn on summarizing emails as you open them, or always summarize certain 
 With a model that runs on your computer, such as Ollama, mail goes only to that model. Magpie also runs locally, but it may forward requests to the upstream services you configured, so those requests may leave your computer. You can take back your agreement at any time in Settings.
 
 Each mail account can have its own proxy. If the proxy cannot be reached, MailX stops; it never quietly connects without it.
+
+Read and star state on a POP3 mailbox stays on this computer and is not written back to your provider, so other devices will not see those changes. If you turn off encryption for a POP3 account, the receiving password and the full messages it downloads travel in plain text, and MailX asks you to confirm that when you add or edit the connection.
 
 ## Letting other AI tools use your mail
 

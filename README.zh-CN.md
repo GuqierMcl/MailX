@@ -90,7 +90,7 @@
 
 Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱
 
-不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
+不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 
 <sub>服务商名称与 Logo 为其各自所有者的商标，仅用于标识服务商。</sub>
 

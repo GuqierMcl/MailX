@@ -1213,6 +1213,38 @@ type EwsSettingsDiscovery = {
 
 发件箱 `serverReply.code` 对 SMTP 保持数字，对 EWS 为 `null`，不伪造 SMTP 返回码。旧持久化数字记录仍可读取，accepted/failed/unknown 状态语义不变。
 
+### POP3 账号、服务器副本策略与首次同步选项
+
+POP3 使用互斥连接分支 `backend: "pop3"`：`pop3: { host, port, tls, username, trustedCertificate?, leaveOnServer, leaveOnServerDays?, deleteOnServerWhenDeletedLocally, markHistoryReadOnFirstSync, initialSyncCompletedAt?, supportsUidl?, supportsTop? }`，可选的 `smtp: { host, port, tls, username, trustedCertificate? }`。没有 SMTP 时账号只收信。密码认证使用独立形状 `{ kind: "password", mode: "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null }`：收信与发信是两个秘密，配置了 SMTP 时 `smtpPassword` 必填，否则必须为空；POP3 不接受 OAuth 或其他密码模式，其他后端也不接受 `mode: "pop3"`，两种情况都返回 `validation`（字段 `authentication`）。返回的认证摘要为 `{ kind: "pop3", pop3: { id, generation, credentialConfigured, trust }, smtp? }`，没有 SMTP 时省略 `smtp`；摘要不含密码。
+
+```ts
+type LeaveOnServerPolicy = "keepForever" | "deleteAfterFetch" | "deleteAfterDays";
+type Pop3Connection = {
+  host: string; port: number; tls: TlsMode; username: string; trustedCertificate?: string;
+  leaveOnServer: LeaveOnServerPolicy; leaveOnServerDays?: number;
+  deleteOnServerWhenDeletedLocally: boolean;
+  markHistoryReadOnFirstSync: boolean;
+  initialSyncCompletedAt?: string; // 只读：同步轮次写入，输入被丢弃
+  supportsUidl?: boolean;         // 只读：CAPA 探测结果，输入被丢弃
+  supportsTop?: boolean;          // 只读：同上
+};
+```
+
+服务器副本策略（产品定案）：
+
+- **按天删除以首次完整拉取为起点。** `deleteAfterDays` 从该邮件第一次完整下载到本机的时间（`fetched_at`）起算，使用保存时的当前天数；改天数立即按新值生效，不需要重新同步，也不看邮件头 `Date`。
+- **默认保留全部副本，且不与联动删信并存。** `leaveOnServer` 默认 `keepForever`、`deleteOnServerWhenDeletedLocally` 默认 `false`。`deleteAfterDays` 必须携带 1–3650 的 `leaveOnServerDays`，其他策略不准携带（字段 `pop3.leaveOnServerDays`）。`keepForever` 与 `deleteOnServerWhenDeletedLocally = true` 互相矛盾，同样返回 `validation`（字段 `pop3.deleteOnServerWhenDeletedLocally`），工作线程遇到旧数据里的这种组合也不会删服务器副本。
+- **无 UIDL 仍允许用户删服，但联动删信不执行。** 服务器不支持 `UIDL` 时，`deleteAfterFetch` 与 `deleteAfterDays` 照常生效（按天删除在每轮用指纹重新匹配后发出 `DELE`），但「在本机删除时也删除服务器副本」不会把邮件推进为删服——没有稳定编号就无法跨轮确认为同一封。界面在选中会删信的策略时显示风险提示（`supportsUidl === false` 且策略不是 `keepForever`），保存本身不被拒绝。
+- **首次同步默认保留未读，选项只生效一次。** `markHistoryReadOnFirstSync` 默认 `false`；打开后，账号第一轮完整同步结束时把当时已在收件箱的邮件标为已读，只执行一次。关闭时首轮同样写入完成时刻，因此之后再打开不会追溯处理。`initialSyncCompletedAt` 非空表示机会已经用过，界面据此禁用开关；客户端提交该字段会被忽略，切换收信服务器（新的邮箱来源）时它随旧来源清空。
+
+`supportsUidl` / `supportsTop` 是服务器事实而非设置：由同步轮次在 `CAPA` 后写入，连接保存与输入校验都会丢弃客户端提交的值；`supportsUidl` 为 `false` 后同步改用指纹身份，探测永远不会改写用户已选的删服策略。
+
+POP3 的服务器副本策略与首次同步选项没有独立的设置命令：界面通过 `accounts_update_connection` 提交完整连接（`expectedRevision`、密码用 `keep`），成功后推进 `revision` 并重连。`.pop3` 端点校验字段沿用 IMAP：`pop3.host`、`pop3.port`、`pop3.username`、`pop3.trustedCertificate`（`none` 时不得携带，格式不符返回 `validation`）。`initialSyncCompletedAt`、`supportsUidl`、`supportsTop` 即使出现在请求里也不会被保存：完成时刻由输入校验清空，探测结果只由同步轮次写入；请求中的未知字段仍被拒绝。
+
+连接验证（`accounts_verify_draft_connection` / `accounts_verify_account_connection`）对 POP3 复用既有报告结构：`imap` 槽承载收信服务器结果，`smtp` 槽承载可选的发信服务器结果；没有 SMTP 时 `smtp.status` 为 `failed`、`code = unsupported`（阶段 `configuration`），这只表示没有可验证的发信端点，不代表收信失败。`imap.status = verified` 表示问候、`CAPA` 与 `USER` / `PASS` 登录成功，验证只登录并 `QUIT`，不读邮件、不改状态。`certificate` 结果同样带回被拒证书摘要，用户把其中的 `sha256` 写入 `pop3.trustedCertificate`（或 `smtp.trustedCertificate`）再保存。持久化的同步状态、新邮件通知与失败分类见[邮件同步](../architecture/mail-sync.md#pop3-serial-sync)。
+
+POP3 账号的本地文件夹（预置的「已发送」「已删除」）在列表中照常出现，`folders_list` 等读取接口不做特殊处理；「移动到…」「保存到本地文件夹…」与删除规则见下文对应章节，POP3 邮件移入本地文件夹时同时写入 `pop3_uidl_state.deleted_locally_at`。收信服务器变更属于新邮箱来源，旧来源中只在本机的邮件未确认销毁时返回 `authoritativeDestroyConfirmationRequired`（附 `affectedCount`），与 EWS / IMAP 相同；界面在 POP3 连接表单里用 `confirmAuthoritativeDestroy: true` 二次提交。
+
 ### 移除本机账号
 
 `MailxClient.removeAccount(request)` 调用主窗口专用 `accounts_remove`，参数为 `{ request: { accountId, expectedRevision } }`。UUID 和版本由 core 校验，未知字段被拒绝，启动必须 Ready；写信窗口、邮件正文、HTTP 和 MCP 没有此操作权限。
