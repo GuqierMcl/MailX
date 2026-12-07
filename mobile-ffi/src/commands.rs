@@ -1,5 +1,9 @@
 //! Command dispatcher bridging mobile JSON-RPC invocations onto `MailxCore`.
 
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
 use mailx_core::{
     Activity, AppError, CancelConnectionVerification, CancelDraftVerification,
     CreateAccountRequest, EmailListQuery, ErrorCode, MailChangeSource, MarkReadScope, MessageFlag,
@@ -8,6 +12,7 @@ use mailx_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::{HostHandles, build_host_status};
 
@@ -138,6 +143,86 @@ struct VerificationCodeCopyArgs {
 struct MobileVerificationCodeCopy {
     code: String,
     outcome: VerificationCodeCopyOutcome,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportAttachmentArgs {
+    email_id: String,
+    attachment_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedAttachment {
+    path: String,
+    file_name: String,
+    mime_type: String,
+    size_bytes: usize,
+}
+
+const ATTACHMENT_CACHE_DIR: &str = "attachment-cache";
+const ATTACHMENT_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const ATTACHMENT_CACHE_MAX_ENTRIES: usize = 64;
+
+fn export_attachment_to_cache(
+    data_dir: &Path,
+    file_name: &str,
+    mime_type: String,
+    bytes: &[u8],
+) -> Result<ExportedAttachment, AppError> {
+    let safe_name = Path::new(file_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .unwrap_or("attachment");
+
+    let cache_root = data_dir.join(ATTACHMENT_CACHE_DIR);
+    fs::create_dir_all(&cache_root).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    prune_attachment_cache(&cache_root);
+
+    let entry_dir = cache_root.join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&entry_dir).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let target = entry_dir.join(safe_name);
+    fs::write(&target, bytes).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+
+    Ok(ExportedAttachment {
+        path: target.to_string_lossy().into_owned(),
+        file_name: safe_name.to_owned(),
+        mime_type,
+        size_bytes: bytes.len(),
+    })
+}
+
+fn prune_attachment_cache(cache_root: &Path) {
+    let Ok(entries) = fs::read_dir(cache_root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut kept = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let expired = now
+            .duration_since(modified)
+            .map(|age| age > ATTACHMENT_CACHE_TTL)
+            .unwrap_or(false);
+        if expired {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            kept.push((modified, path));
+        }
+    }
+    if kept.len() >= ATTACHMENT_CACHE_MAX_ENTRIES {
+        kept.sort_by_key(|(modified, _)| *modified);
+        let excess = kept.len() + 1 - ATTACHMENT_CACHE_MAX_ENTRIES;
+        for (_, path) in kept.into_iter().take(excess) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -295,6 +380,19 @@ pub(crate) fn dispatch(
                 args.index,
             ))?;
             Ok(json!({ "url": url }))
+        }
+        "attachment_export_to_cache" => {
+            let args: ExportAttachmentArgs = parse_payload(payload_str)?;
+            let file = host.runtime.block_on(
+                host.core
+                    .attachment_content(args.email_id, args.attachment_id),
+            )?;
+            to_json(export_attachment_to_cache(
+                &host.data_dir,
+                &file.info.file_name,
+                file.info.mime_type,
+                &file.bytes,
+            )?)
         }
 
         // Triage & organize

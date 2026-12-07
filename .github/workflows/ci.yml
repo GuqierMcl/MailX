@@ -49,6 +49,7 @@ jobs:
     outputs:
       kind: ${{ steps.filter.outputs.kind }}
       website: ${{ steps.filter.outputs.website }}
+      mobile: ${{ steps.filter.outputs.mobile }}
       platform: ${{ steps.filter.outputs.platform }}
       code: ${{ steps.filter.outputs.kind == 'code' }}
     steps:
@@ -72,10 +73,11 @@ jobs:
           # how it is judged. A missing classifier or any error runs everything.
           kind=code
           website=true
+          mobile=true
           platform=true
           finish() {
-            echo "kind=$kind  website=$website  platform=$platform"
-            { echo "kind=$kind"; echo "website=$website"; echo "platform=$platform"; } >> "$GITHUB_OUTPUT"
+            echo "kind=$kind  website=$website  mobile=$mobile  platform=$platform"
+            { echo "kind=$kind"; echo "website=$website"; echo "mobile=$mobile"; echo "platform=$platform"; } >> "$GITHUB_OUTPUT"
             exit 0
           }
           base_scripts="$RUNNER_TEMP/base/scripts"
@@ -94,10 +96,14 @@ jobs:
           if [ "$EVENT" = "pull_request" ] && [ "$DRAFT" = "true" ]; then
             kind=draft
             website=false
+            mobile=false
             finish
           fi
           if [ "$EVENT" = "pull_request" ]; then
             git worktree add --detach "$RUNNER_TEMP/base" "$BASE" || finish
+            if ! git diff --name-only "$BASE...$HEAD" | grep -qE '^(mobile/|frontend/src/generated/|locales/|\.github/workflows/ci\.yml$)'; then
+              mobile=false
+            fi
             # Only a classifier that answers `platform=false` narrows the Rust
             # checks; an older one without the line, or an error, keeps them all.
             if read_scope "$BASE...$HEAD" && grep -qx 'platform=false' <<< "$scope"; then
@@ -105,10 +111,13 @@ jobs:
             fi
             if grep -qx 'scope=docs' <<< "$scope"; then
               kind=docs
+              mobile=false
             elif grep -qx 'scope=site' <<< "$scope"; then
               kind=site
+              mobile=false
             elif is_release "$BASE" "$HEAD"; then
               kind=release
+              mobile=false
             fi
             if [ -f "$base_scripts/check-changelog-pr.mjs" ]; then
               if ! bun "$base_scripts/check-changelog-pr.mjs" "$BASE" "$HEAD" "$kind" "$PR_LABELS"; then
@@ -136,8 +145,10 @@ jobs:
             if [ "$ci" = "success" ]; then
               if grep -qx 'site-only=true' <<< "$scope"; then
                 kind=site
+                mobile=false
               elif is_release "$BEFORE" "$GITHUB_SHA"; then
                 kind=release
+                mobile=false
               fi
             fi
           fi
@@ -206,6 +217,21 @@ jobs:
       - run: bun run lint
       - run: bun run frontend:test
       - run: bun run build
+
+  mobile:
+    name: Mobile TypeScript checks
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile --cwd mobile
+      - run: bun run mobile:typecheck
+      - run: bun run mobile:test
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -320,7 +346,7 @@ jobs:
   #   - anything failed or was cancelled, or change detection broke: fail.
   result:
     name: CI result
-    needs: [changes, release, website, frontend, rust]
+    needs: [changes, release, website, frontend, mobile, rust]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -330,12 +356,14 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           KIND: ${{ needs.changes.outputs.kind }}
           SITE_NEEDED: ${{ needs.changes.outputs.website }}
+          MOBILE_NEEDED: ${{ needs.changes.outputs.mobile }}
           WEBSITE: ${{ needs.website.result }}
           RELEASE: ${{ needs.release.result }}
           FRONTEND: ${{ needs.frontend.result }}
+          MOBILE: ${{ needs.mobile.result }}
           RUST: ${{ needs.rust.result }}
         run: |
-          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  rust: $RUST"
+          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED, mobile=$MOBILE_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  mobile: $MOBILE  rust: $RUST"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::Change detection did not succeed, so nothing can be trusted."
             exit 1
@@ -358,6 +386,19 @@ jobs:
             false) settled "$WEBSITE" ;;
             *)
               echo "::error::Unexpected change detection output website='$SITE_NEEDED'."
+              exit 1
+              ;;
+          esac
+          case "$MOBILE_NEEDED" in
+            true)
+              if [ "$MOBILE" != "success" ]; then
+                echo "::error::Mobile files changed, so the mobile checks must pass."
+                exit 1
+              fi
+              ;;
+            false) settled "$MOBILE" ;;
+            *)
+              echo "::error::Unexpected change detection output mobile='$MOBILE_NEEDED'."
               exit 1
               ;;
           esac

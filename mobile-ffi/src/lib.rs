@@ -965,4 +965,75 @@ mod tests {
 
         let _ = take_json(mailx_shutdown());
     }
+
+    #[test]
+    fn attachment_export_to_cache_writes_sandboxed_file_with_exact_bytes() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        let eml_path = dir.path().join("with-attachment.eml");
+        let raw_eml = concat!(
+            "From: Sender <sender@example.com>\r\n",
+            "To: Reader <reader@example.com>\r\n",
+            "Subject: Attachment Test\r\n",
+            "Message-ID: <mobile-attachment-e2e@example.com>\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"bnd123\"\r\n",
+            "\r\n",
+            "--bnd123\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "See attached.\r\n",
+            "--bnd123\r\n",
+            "Content-Type: text/plain; name=\"../notes.txt\"\r\n",
+            "Content-Disposition: attachment; filename=\"../notes.txt\"\r\n",
+            "\r\n",
+            "Hello mobile attachment!\r\n",
+            "--bnd123--\r\n"
+        );
+        fs::write(&eml_path, raw_eml).unwrap();
+
+        let host = clone_handles().unwrap();
+        let folder = host.core.create_local_folder("Attachments", None).unwrap();
+        let report = host
+            .core
+            .import_local_messages(&folder.id, &[eml_path])
+            .unwrap();
+        assert_eq!(report.imported, 1);
+
+        let page = call_invoke("emails_list", Some(json!({ "folderId": folder.id })));
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap().to_owned();
+        let detail = call_invoke("email_get", Some(json!({ "emailId": email_id })));
+        assert_eq!(detail["ok"], true);
+        let attachment_id = detail["data"]["attachments"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let exported = call_invoke(
+            "attachment_export_to_cache",
+            Some(json!({
+                "emailId": email_id,
+                "attachmentId": attachment_id,
+            })),
+        );
+        assert_eq!(exported["ok"], true, "export failed: {exported}");
+        let exported_path = PathBuf::from(exported["data"]["path"].as_str().unwrap());
+        assert!(exported_path.starts_with(host.data_dir.join("attachment-cache")));
+        assert!(!exported["data"]["fileName"].as_str().unwrap().contains('/'));
+        assert!(
+            !exported["data"]["fileName"]
+                .as_str()
+                .unwrap()
+                .contains("..")
+        );
+        let content = fs::read(&exported_path).unwrap();
+        assert_eq!(content, b"Hello mobile attachment!");
+
+        let _ = take_json(mailx_shutdown());
+    }
 }

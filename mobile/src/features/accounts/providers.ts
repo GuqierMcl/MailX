@@ -1,0 +1,180 @@
+import type { TlsMode } from "@mailx/generated/accounts";
+
+import feishuLogo from "@mailx/provider-assets/feishu.png";
+import icloudMailLogo from "@mailx/provider-assets/icloud-mail.png";
+import larkLogo from "@mailx/provider-assets/lark.png";
+import mail139Logo from "@mailx/provider-assets/mail-139.png";
+import netease126Logo from "@mailx/provider-assets/netease-126.png";
+import netease163Logo from "@mailx/provider-assets/netease-163.png";
+import neteaseYeahLogo from "@mailx/provider-assets/netease-yeah.png";
+import qqmailLogo from "@mailx/provider-assets/qqmail.png";
+import sinaMailLogo from "@mailx/provider-assets/sina-mail.png";
+
+export interface MobileProviderServers {
+  imap: { host: string; port: number; tls: TlsMode };
+  smtp: { host: string; port: number; tls: TlsMode };
+}
+
+export interface MobileMailProvider {
+  id: string | null;
+  nameZh: string;
+  nameEn: string;
+  domainHint: string;
+  credentialKind: "authorizationCode" | "appPassword" | "password";
+  logo?: number;
+  logoShape?: "launcher";
+  servers?: MobileProviderServers;
+  helpZh: string;
+  helpEn: string;
+}
+
+export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
+  {
+    id: "qq",
+    nameZh: "QQ 邮箱",
+    nameEn: "QQ Mail",
+    domainHint: "qq.com",
+    credentialKind: "authorizationCode",
+    logo: qqmailLogo,
+    servers: {
+      imap: { host: "imap.qq.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.qq.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 QQ 邮箱网页版设置中开启 IMAP/SMTP 服务并使用生成的授权码登录。",
+    helpEn: "Enable IMAP/SMTP in QQ Mail web settings and sign in with your authorization code.",
+  },
+  {
+    id: "netease-163",
+    nameZh: "网易 163 邮箱",
+    nameEn: "NetEase 163",
+    domainHint: "163.com",
+    credentialKind: "authorizationCode",
+    logo: netease163Logo,
+    servers: {
+      imap: { host: "imap.163.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.163.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在网易邮箱网页版开启 IMAP/SMTP 服务并填写客户端授权密码。",
+    helpEn: "Enable IMAP/SMTP in NetEase web settings and use your client authorization code.",
+  },
+  {
+    id: "netease-126",
+    nameZh: "网易 126 邮箱",
+    nameEn: "NetEase 126",
+    domainHint: "126.com",
+    credentialKind: "authorizationCode",
+    logo: netease126Logo,
+    servers: {
+      imap: { host: "imap.126.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.126.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 126 邮箱网页版开启 IMAP/SMTP 服务并填写客户端授权密码。",
+    helpEn: "Enable IMAP/SMTP in 126 Mail web settings and use your client authorization code.",
+  },
+  {
+    id: "netease-yeah",
+    nameZh: "网易 yeah.net 邮箱",
+    nameEn: "NetEase Yeah.net",
+    domainHint: "yeah.net",
+    credentialKind: "authorizationCode",
+    logo: neteaseYeahLogo,
+    servers: {
+      imap: { host: "imap.yeah.net", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.yeah.net", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 yeah.net 邮箱网页版开启 IMAP/SMTP 服务并填写客户端授权密码。",
+    helpEn: "Enable IMAP/SMTP in Yeah.net web settings and use your client authorization code.",
+  },
+  {
+    id: "sina",
+    nameZh: "新浪邮箱",
+    nameEn: "Sina Mail",
+    domainHint: "sina.com",
+    credentialKind: "authorizationCode",
+    logo: sinaMailLogo,
+    servers: {
+      imap: { host: "imap.sina.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.sina.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在新浪邮箱网页版“客户端 POP/IMAP/SMTP”设置中开启服务并使用授权码登录。",
+    helpEn: "Enable IMAP/SMTP in Sina Mail web settings and sign in with your client authorization code.",
+  },
+  {
+    id: "139",
+    nameZh: "中国移动 139 邮箱",
+    nameEn: "China Mobile 139",
+    domainHint: "139.com",
+    credentialKind: "authorizationCode",
+    logo: mail139Logo,
+    servers: {
+      imap: { host: "imap.139.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.139.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 139 邮箱安全设置中开启客户端收发并使用授权码登录。",
+    helpEn: "Enable IMAP/SMTP in 139 Mail security settings and use your authorization code.",
+  },
+  {
+    id: "icloud",
+    nameZh: "iCloud 邮箱",
+    nameEn: "iCloud Mail",
+    domainHint: "icloud.com",
+    credentialKind: "appPassword",
+    logo: icloudMailLogo,
+    servers: {
+      imap: { host: "imap.mail.me.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.mail.me.com", port: 587, tls: "startTls" },
+    },
+    helpZh:
+      "请填写主 @icloud.com/@me.com/@mac.com 地址，并在 account.apple.com 生成应用专用密码。若收发认证失败，请点开下方“高级设置”核对或修改 IMAP/SMTP 登录用户名（如仅填 @ 前部分或 Apple 账户主地址）。",
+    helpEn:
+      "Use your primary @icloud.com/@me.com/@mac.com address and an App-Specific Password from account.apple.com. If auth fails, expand Advanced Settings to adjust the IMAP/SMTP login username.",
+  },
+  {
+    id: "feishu",
+    nameZh: "飞书邮箱",
+    nameEn: "Feishu Mail",
+    domainHint: "organization",
+    credentialKind: "appPassword",
+    logo: feishuLogo,
+    logoShape: "launcher",
+    servers: {
+      imap: { host: "imap.feishu.cn", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.feishu.cn", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在飞书邮箱设置中开启第三方邮箱客户端登录并生成专用密码。",
+    helpEn: "Enable third-party email client access in Feishu Mail and use a dedicated password.",
+  },
+  {
+    id: "lark",
+    nameZh: "Lark 邮箱",
+    nameEn: "Lark Mail",
+    domainHint: "organization",
+    credentialKind: "appPassword",
+    logo: larkLogo,
+    logoShape: "launcher",
+    servers: {
+      imap: { host: "imap.larksuite.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.larksuite.com", port: 465, tls: "implicit" },
+    },
+    helpZh: "请在 Lark Mail 设置中开启第三方客户端并生成专用密码。",
+    helpEn: "Enable third-party client access in Lark Mail and use a dedicated password.",
+  },
+  {
+    id: null,
+    nameZh: "通用 IMAP / SMTP",
+    nameEn: "Generic IMAP / SMTP",
+    domainHint: "custom",
+    credentialKind: "password",
+    helpZh: "手动填写服务器地址、端口、加密方式与代理，支持自定义服务器高级安全选项。",
+    helpEn: "Manually configure server hosts, ports, encryption, proxy routing, and custom-server security options.",
+  },
+];
+
+export function findMobileProvider(
+  providerId: string | null | undefined,
+): MobileMailProvider {
+  return (
+    MOBILE_PROVIDERS.find((item) => item.id === (providerId ?? null)) ??
+    MOBILE_PROVIDERS[MOBILE_PROVIDERS.length - 1]
+  );
+}

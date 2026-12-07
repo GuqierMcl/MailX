@@ -134,3 +134,11 @@ Desktop.ini
 # Local secret-scan reports
 gitleaks-*.json
 trufflehog-*.json
+
+# Mobile Expo CNG & compiled native Rust FFI artifacts
+/mobile/.expo/
+/mobile/expo-env.d.ts
+/mobile/ios/
+/mobile/android/
+/mobile/modules/mailx-core-bridge/ios/MailxMobileFfi.xcframework/
+/mobile/modules/mailx-core-bridge/android/src/main/jniLibs/
