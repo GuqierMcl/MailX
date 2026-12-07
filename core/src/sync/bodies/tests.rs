@@ -791,10 +791,13 @@ async fn account_removal_settles_pending_bodies_and_rejects_late_completion() {
         ErrorCode::NotFound
     );
     assert!(request.send(Err(ImapError::Timeout)).is_err());
-    assert!(matches!(
-        fail(&fixture.manager.shared, &token, BodyFailureCode::Network).await,
-        FlightOutcome::Err(error) if error.code == ErrorCode::NotFound
-    ));
+    assert_eq!(
+        match fail(&fixture.manager.shared, &token, BodyFailureCode::Network).await {
+            FlightOutcome::Err(error) => error.code,
+            _ => panic!("expected stale failure"),
+        },
+        ErrorCode::NotFound
+    );
     complete(
         &fixture.manager.shared,
         &token,
@@ -839,10 +842,13 @@ async fn restart_settles_waiters_and_old_completion_cannot_replace_new_body() {
     assert_ready(&finished(replacement).await.unwrap());
     // Represents a previously queued blocking continuation that outlived its
     // async worker: the generation check must reject its failure/commit action.
-    assert!(matches!(
-        fail(&fixture.manager.shared, &token, BodyFailureCode::Network).await,
-        FlightOutcome::Err(error) if error.code == ErrorCode::NotFound
-    ));
+    assert_eq!(
+        match fail(&fixture.manager.shared, &token, BodyFailureCode::Network).await {
+            FlightOutcome::Err(error) => error.code,
+            _ => panic!("expected stale failure"),
+        },
+        ErrorCode::NotFound
+    );
     complete(
         &fixture.manager.shared,
         &token,
@@ -867,23 +873,37 @@ async fn known_oversize_is_persisted_without_opening_any_connection() {
 #[tokio::test]
 async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed() {
     let mut fixture = fixture(&[None, None]);
-    for (error, expected) in [
+    for (error, expected, retry) in [
         (
             ImapError::Authentication("private-marker".into()),
             BodyFailureCode::Authentication,
+            false,
         ),
         (
             ImapError::Net(crate::net::NetError::Connect("private-marker".into())),
             BodyFailureCode::Network,
+            true,
         ),
         (
             ImapError::Protocol("private-marker".into()),
             BodyFailureCode::Protocol,
+            true,
         ),
-        (ImapError::Timeout, BodyFailureCode::Network),
+        (ImapError::Timeout, BodyFailureCode::Network, true),
     ] {
         let job = fetch(&fixture, 0);
-        assert!(connection(&mut fixture).await.send(Err(error)).is_ok());
+        let tries = if retry { 3 } else { 1 };
+        for attempt in 0..tries {
+            assert!(
+                connection(&mut fixture)
+                    .await
+                    .send(Err(error.clone()))
+                    .is_ok()
+            );
+            if attempt + 1 < tries {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
         let result = finished(job).await.unwrap();
         assert_eq!(result.summary.body_state, BodyState::Failed);
         assert_eq!(result.body_failure, Some(expected));
@@ -907,6 +927,19 @@ async fn connection_failures_persist_only_controlled_codes_and_retry_can_succeed
     let no_retry = finished(fetch(&fixture, 1)).await.unwrap();
     assert_eq!(no_retry.body_failure, Some(BodyFailureCode::TooLarge));
     assert!(fixture.connections.try_recv().is_err());
+
+    {
+        let events = fixture.diagnostics.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            crate::diagnostics::DiagnosticEvent::BodyFetch {
+                outcome: BodyFetchOutcome::Failed,
+                attempts: 3,
+                failure: Some(BodyFailureCode::Network),
+                ..
+            }
+        )));
+    }
 
     let job = fetch(&fixture, 0);
     let request = connection(&mut fixture).await;
@@ -1014,15 +1047,19 @@ async fn account_revision_change_restarts_old_work_without_reusing_its_session()
     assert!(request.send(Ok(new_session)).is_ok());
     release.send(()).unwrap();
     assert_ready(&finished(new_job).await.unwrap());
-    assert!(matches!(
-        fail(
+    assert_eq!(
+        match fail(
             &fixture.manager.shared,
             &old_token,
-            BodyFailureCode::ProviderPolicy
+            BodyFailureCode::ProviderPolicy,
         )
-        .await,
-        FlightOutcome::Err(error) if error.code == ErrorCode::NotFound
-    ));
+        .await
+        {
+            FlightOutcome::Err(error) => error.code,
+            _ => panic!("expected stale failure"),
+        },
+        ErrorCode::NotFound
+    );
     assert_eq!(state(&fixture, 0), BodyState::Ready);
     server.await.unwrap();
 }
@@ -1106,7 +1143,11 @@ async fn an_unwritable_failure_state_returns_storage_error_instead_of_claiming_s
         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;",
     )
     .unwrap();
-    assert!(request.send(Err(ImapError::Timeout)).is_ok());
+    assert!(
+        request
+            .send(Err(ImapError::Authentication("rejected".into())))
+            .is_ok()
+    );
     assert_eq!(
         finished(job).await.unwrap_err().code,
         ErrorCode::StorageUnavailable
@@ -1211,14 +1252,19 @@ async fn body_fetch_emits_typed_diagnostics_for_download_cache_hit_rebuild_and_f
 
     // 1) Failed download emits Failed with controlled error code and no private text.
     let failed_job = fetch(&fixture, 0);
-    assert!(
-        connection(&mut fixture)
-            .await
-            .send(Err(ImapError::Net(crate::net::NetError::Connect(
-                "private.example.invalid".into(),
-            ))))
-            .is_ok()
-    );
+    for attempt in 0..3 {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "private.example.invalid".into(),
+                ))))
+                .is_ok()
+        );
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
     assert_eq!(
         finished(failed_job).await.unwrap().body_failure,
         Some(BodyFailureCode::Network)
@@ -1277,7 +1323,7 @@ async fn body_fetch_emits_typed_diagnostics_for_download_cache_hit_rebuild_and_f
         DiagnosticEvent::BodyFetch {
             mode: BodyFetchMode::Foreground,
             outcome: BodyFetchOutcome::Failed,
-            attempts: 1,
+            attempts: 3,
             failure: Some(BodyFailureCode::Network),
             ..
         }
@@ -1321,4 +1367,54 @@ async fn body_fetch_emits_typed_diagnostics_for_download_cache_hit_rebuild_and_f
             ..
         }
     )));
+}
+
+#[tokio::test]
+async fn transient_failure_retries_and_downloads_on_second_attempt() {
+    let mut fixture = fixture(&[None]);
+    let job = fetch(&fixture, 0);
+    assert!(
+        connection(&mut fixture)
+            .await
+            .send(Err(ImapError::Protocol("EOF".into())))
+            .is_ok()
+    );
+    let request = connection(&mut fixture).await;
+    let (session, release, server) = session(1, 7, RAW).await;
+    assert!(request.send(Ok(session)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(job).await.unwrap());
+    server.await.unwrap();
+    assert!(
+        fixture
+            .diagnostics
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(
+                event,
+                crate::diagnostics::DiagnosticEvent::BodyFetch {
+                    outcome: BodyFetchOutcome::Downloaded,
+                    attempts: 2,
+                    ..
+                }
+            ))
+    );
+}
+
+#[tokio::test]
+async fn retiring_account_during_backoff_prevents_another_connection() {
+    let mut fixture = fixture(&[None]);
+    let job = fetch(&fixture, 0);
+    assert!(
+        connection(&mut fixture)
+            .await
+            .send(Err(ImapError::Timeout))
+            .is_ok()
+    );
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    fixture.manager.retire(&fixture.account.id);
+    assert!(finished(job).await.is_err());
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(fixture.connections.try_recv().is_err());
 }
