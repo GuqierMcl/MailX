@@ -99,11 +99,30 @@ impl MailxCore {
             if selected.is_empty() || selected.len() != ids.len() {
                 return Err(AppError::validation("attachmentIds"));
             }
-            let (identity, raw, blobs) = {
+            let (identity, partial_has_selected_regular_attachment) = {
                 let accounts = core.accounts()?;
                 let identity = accounts.body_identity(&email_id)?;
-                let (raw, _) = accounts.body_stamp(&identity)?.ok_or_else(missing)?;
-                (identity, raw, accounts.body_blobs())
+                let partial = accounts.body_is_partial(&identity)?;
+                let mut requires_full = false;
+                if partial {
+                    for index in &selected {
+                        if let Some((_, part)) = accounts.body_attachment(&identity, *index)?
+                            && !part.is_inline
+                        {
+                            requires_full = true;
+                            break;
+                        }
+                    }
+                }
+                (identity, requires_full)
+            };
+            if partial_has_selected_regular_attachment {
+                core.ensure_full_body_blocking(&email_id)?;
+            }
+            let (raw, blobs) = {
+                let accounts = core.accounts()?;
+                let raw = accounts.body_stamp(&identity)?.ok_or_else(missing)?.0;
+                (raw, accounts.body_blobs())
             };
             let message = core.read_attachment_snapshot(&identity, &raw, &blobs)?;
             render::attachment_archive(&message, selected)
@@ -119,13 +138,24 @@ impl MailxCore {
         attachment_id: &str,
     ) -> Result<AttachmentFile, AppError> {
         let index = part_index(email_id, attachment_id)?;
-        let (identity, raw, part, blobs) = {
+        let (identity, partial, part) = {
             let service = self.accounts()?;
             let identity = service.body_identity(email_id)?;
+            let partial = service.body_is_partial(&identity)?;
+            let (_, part) = service
+                .body_attachment(&identity, index)?
+                .ok_or_else(missing)?;
+            (identity, partial, part)
+        };
+        if partial && !part.is_inline {
+            self.ensure_full_body_blocking(email_id)?;
+        }
+        let (raw, blobs, part) = {
+            let service = self.accounts()?;
             let (raw, part) = service
                 .body_attachment(&identity, index)?
                 .ok_or_else(missing)?;
-            (identity, raw, part, service.body_blobs())
+            (raw, service.body_blobs(), part)
         };
         let message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
         let content = render::attachment_content(&message, index).map_err(|_| missing())?;

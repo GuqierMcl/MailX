@@ -935,16 +935,21 @@ pub(crate) async fn emails_prepare_body(
             mailx_core::RemoteImagePolicy::Ask => args.load_remote_images,
             mailx_core::RemoteImagePolicy::Never => false,
         };
-        protocol
+        let core = state.core()?;
+        let result = protocol
             .prepare_with_images(
-                &state.core()?,
-                args.email_id,
+                &core,
+                args.email_id.clone(),
                 allow,
                 policy == mailx_core::RemoteImagePolicy::Ask && args.load_remote_images,
                 args.translation
                     .map(|target| (target, settings.translation.include_quotes)),
             )
-            .await
+            .await;
+        if result.is_ok() {
+            crate::inbox_prefetch::after_read(window.app_handle(), &core, args.email_id);
+        }
+        result
     }
     .await;
     Ok(respond(result))

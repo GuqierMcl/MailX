@@ -97,12 +97,12 @@ describe('the About page', () => {
     })
     expect(await within(dialog).findByText('正在下载 0.2.0（45%）…')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: '查看进度' }))
-    expect(await screen.findByRole('dialog', { name: 'MailX 0.2.0' })).toBeInTheDocument()
-    await userEvent.keyboard('{Escape}')
+    const progress = await screen.findByRole('dialog', { name: 'MailX 0.2.0' })
+    await userEvent.click(within(progress).getByRole('button', { name: '后台继续' }))
 
-    await userEvent.click(within(dialog).getByRole('button', { name: '本次更新内容' }))
-    expect(await screen.findByRole('dialog', { name: '已更新至 MailX 0.1.0' })).toBeInTheDocument()
-    await userEvent.keyboard('{Escape}')
+    await userEvent.click(await within(dialog).findByRole('button', { name: '本次更新内容' }))
+    const notes = await screen.findByRole('dialog', { name: '已更新至 MailX 0.1.0' })
+    await userEvent.click(within(notes).getByText('关闭', { selector: 'button' }))
 
     act(() => emit({ canInstall: true, phase: 'ready', version: '0.2.0', current: '0.1.0', notes: null, date: null }))
     await userEvent.click(await within(dialog).findByRole('button', { name: '立即重启' }))

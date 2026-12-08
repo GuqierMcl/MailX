@@ -810,6 +810,7 @@ export function createHttpClient(): MailxClient {
     getConversation: (emailId) => rpc<ConversationPage>('emails_get_conversation', { emailId }),
     fetchBody: (emailId) => rpc<EmailDetail>('emails_fetch_body', { emailId }),
     requestPreviews: (emailIds) => rpc<void>('emails_request_previews', { emailIds }),
+    onInboxBodiesCached: (listener) => sse.subscribe<string[]>('mailx://inbox-bodies-cached', listener),
     onEmailPreviews: (listener) => sse.subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) =>
       requestJson<{ documentToken: string }>(`/api/v1/emails/${encodeURIComponent(emailId)}/body/prepare`, {

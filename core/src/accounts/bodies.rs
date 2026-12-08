@@ -16,6 +16,10 @@ impl AccountService {
         self.storage.body_identity(id)
     }
 
+    pub(crate) fn body_prefetch_neighbors(&self, id: &str) -> Result<Vec<String>, AppError> {
+        self.storage.body_prefetch_neighbors(id)
+    }
+
     pub(crate) fn body_current(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
         self.storage.body_identity_current(identity)
     }
@@ -121,6 +125,10 @@ impl AccountService {
         Ok(reset)
     }
 
+    pub(crate) fn body_is_partial(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        self.storage.body_is_partial(identity)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,
@@ -128,6 +136,7 @@ impl AccountService {
         self.storage.body_cache(identity)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn body_commit(
         &mut self,
         identity: &BodyIdentity,
@@ -135,5 +144,21 @@ impl AccountService {
         rendered: &Rendered,
     ) -> Result<bool, AppError> {
         self.storage.body_commit(identity, blob, rendered)
+    }
+
+    pub(crate) fn body_commit_download(
+        &mut self,
+        identity: &BodyIdentity,
+        blob: &StoredBlob,
+        rendered: &Rendered,
+        is_partial: bool,
+    ) -> Result<bool, AppError> {
+        self.storage
+            .body_commit_download(identity, blob, rendered, is_partial)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bench_db_mut(&mut self) -> &mut rusqlite::Connection {
+        &mut self.storage.db
     }
 }

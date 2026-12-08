@@ -227,7 +227,11 @@ impl MailxCore {
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
-        let bodies = Arc::new(BodyManager::new(&service, runtime.clone()));
+        let bodies = Arc::new(BodyManager::new(
+            &service,
+            runtime.clone(),
+            events.diagnostics(),
+        ));
         let previews = Arc::new(PreviewManager::new(
             &service,
             runtime.clone(),
@@ -779,6 +783,14 @@ impl MailxCore {
     }
 
     /// Queue a bounded pass for a successfully synced desktop account.
+    pub fn request_neighbor_prefetch(
+        &self,
+        email_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_neighbors(email_id, on_cached);
+    }
+
     pub fn request_inbox_prefetch(
         &self,
         account_id: String,
@@ -797,8 +809,37 @@ impl MailxCore {
         self.bodies.fetch_blocking(email_id, timeout)
     }
 
+    pub(crate) fn fetch_body_full_blocking(
+        &self,
+        email_id: String,
+        timeout: std::time::Duration,
+    ) -> Result<EmailDetail, crate::sync::bodies::BlockingFetchError> {
+        self.bodies.fetch_full_blocking(email_id, timeout)
+    }
+
+    pub(crate) fn ensure_full_body_blocking(&self, email_id: &str) -> Result<(), AppError> {
+        let partial = {
+            let service = self.accounts()?;
+            let identity = service.body_identity(email_id)?;
+            service.body_is_partial(&identity)?
+        };
+        if partial {
+            self.fetch_body_full_blocking(email_id.to_owned(), std::time::Duration::from_secs(120))
+                .map_err(|error| match error {
+                    crate::sync::bodies::BlockingFetchError::App(error) => error,
+                    crate::sync::bodies::BlockingFetchError::Timeout => {
+                        AppError::new(ErrorCode::BodyFetchFailed)
+                    }
+                    crate::sync::bodies::BlockingFetchError::Unavailable => {
+                        AppError::new(ErrorCode::Internal)
+                    }
+                })?;
+        }
+        Ok(())
+    }
+
     /// Test access to the body manager's fake connector.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn body_manager(&self) -> &Arc<BodyManager> {
         &self.bodies
     }
@@ -979,7 +1020,7 @@ impl MailxCore {
             }
         }
         for id in email_ids {
-            self.bodies.fetch(id.clone()).await?;
+            self.bodies.fetch_full(id.clone()).await?;
         }
         let copied_ids = self
             .accounts()?
@@ -1096,7 +1137,20 @@ impl MailxCore {
         origin: DraftOrigin,
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
-        let source = self.accounts()?.draft_source(&request)?;
+        let mut source = self.accounts()?.draft_source(&request)?;
+        if matches!(source, crate::accounts::DraftSource::Fresh { .. })
+            && request.kind == crate::DraftKind::Forward
+        {
+            let should_upgrade = {
+                let service = self.accounts()?;
+                let identity = service.body_identity(&request.email_id)?;
+                service.body_is_partial(&identity)? && service.body_can_fetch_remote(&identity)?
+            };
+            if should_upgrade {
+                self.ensure_full_body_blocking(&request.email_id)?;
+                source = self.accounts()?.draft_source(&request)?;
+            }
+        }
         let (detail, account_address, message_id, raw) = match source {
             crate::accounts::DraftSource::Existing(draft) => return Ok((draft, false)),
             crate::accounts::DraftSource::Fresh {

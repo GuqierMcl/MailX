@@ -496,12 +496,18 @@ pub async fn apply_settings_patch(
     if changes_mail {
         let sync_window = snapshot.settings.mail.sync_window;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
-        let _ = runtime
+        let enabled = snapshot.settings.mail.prefetch_inbox_bodies;
+        let revision = snapshot.revision;
+        let changed = runtime
             .run_blocking(move |core| {
                 core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
-                core.set_sync_window(sync_window).map(|_| ())
+                let _ = core.set_sync_window(sync_window);
+                core.set_inbox_prefetch(enabled, revision)
             })
             .await;
+        if enabled && matches!(changed, Ok(true)) {
+            runtime.start_synced_inbox_prefetch();
+        }
     }
     if let Ok(val) = serde_json::to_value(SettingsChanged {
         revision: snapshot.revision,
@@ -853,12 +859,18 @@ pub async fn dispatch(
             let translation = args
                 .translation
                 .map(|target| (target, settings.translation.include_quotes));
-            to_json(
-                runtime
-                    .body_store
-                    .prepare_email(&runtime.core, args.email_id, allow, explicit, translation)
-                    .await?,
-            )
+            let prepared = runtime
+                .body_store
+                .prepare_email(
+                    &runtime.core,
+                    args.email_id.clone(),
+                    allow,
+                    explicit,
+                    translation,
+                )
+                .await?;
+            runtime.request_neighbor_prefetch(args.email_id);
+            to_json(prepared)
         }
         "emails_release_body" => {
             let args: BodyTokenArgs = parse_args(payload)?;

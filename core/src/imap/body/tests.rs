@@ -1,5 +1,57 @@
 use super::*;
 
+#[test]
+fn bodystructure_plans_sections_and_synthesizes_a_readable_partial_mime_tree() {
+    let structure = concat!(
+        "((((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 12 1 NIL NIL NIL)",
+        "(\"TEXT\" \"HTML\" (\"CHARSET\" \"utf-8\") NIL NIL \"8BIT\" 40 1 NIL NIL NIL)",
+        "\"ALTERNATIVE\" (\"BOUNDARY\" \"alt\") NIL NIL)",
+        "(\"IMAGE\" \"PNG\" (\"NAME\" \"inline.png\") \"<inline@example.test>\" NIL \"BASE64\" 20 NIL (\"INLINE\" (\"FILENAME\" \"inline.png\")) NIL)",
+        "\"RELATED\" (\"BOUNDARY\" \"related\") NIL NIL)",
+        "(\"APPLICATION\" \"PDF\" (\"NAME\" \"report.pdf\") NIL NIL \"BASE64\" 120000 NIL (\"ATTACHMENT\" (\"FILENAME\" \"report.pdf\")) NIL)",
+        "\"MIXED\" (\"BOUNDARY\" \"mixed\") NIL NIL)"
+    );
+    let plan = partial_plan(structure).unwrap().unwrap();
+    assert_eq!(plan.sections, ["HEADER", "1.1.1", "1.1.2", "1.2"]);
+
+    let mut parts = HashMap::new();
+    parts.insert(
+        "HEADER".to_owned(),
+        b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"mixed\"\r\n\r\n".to_vec(),
+    );
+    parts.insert("1.1.1".to_owned(), b"plain body".to_vec());
+    parts.insert(
+        "1.1.2".to_owned(),
+        b"<p>body<img src=\"cid:inline@example.test\"></p>".to_vec(),
+    );
+    parts.insert("1.2".to_owned(), b"aW5saW5l\r\n".to_vec());
+    let raw = synthesize_partial(&plan, &parts).unwrap();
+    let partial = crate::mail::render::render_stored(&raw, "synthetic-message", true).unwrap();
+    assert_eq!(partial.plain_text.as_deref(), Some("plain body"));
+    let image = partial
+        .parts
+        .iter()
+        .find(|part| part.content_id.as_deref() == Some("inline@example.test"))
+        .unwrap();
+    assert!(image.is_inline);
+    let attachment = partial
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("report.pdf"))
+        .unwrap();
+    assert_eq!(attachment.size, 90_000);
+    let external = crate::mail::render::render(&raw, "synthetic-message").unwrap();
+    assert_eq!(
+        external
+            .parts
+            .iter()
+            .find(|part| part.filename.as_deref() == Some("report.pdf"))
+            .unwrap()
+            .size,
+        0
+    );
+}
+
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 async fn scripted_fetch(response: Vec<u8>, limits: Limits) -> Result<Option<Vec<u8>>, ImapError> {

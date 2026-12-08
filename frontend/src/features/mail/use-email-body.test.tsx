@@ -1,13 +1,14 @@
 import { StrictMode, type ReactNode } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { EmailDetail } from '@/generated/accounts'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import type { MailxClient } from '@/lib/mailx-client'
 import { clearRemovedAccount } from './account-removal'
-import { bodyIdentity, useEmailBody } from './use-email-body'
+import { BODY_AUTO_RETRY_COOLDOWN_MS, bodyIdentity, useConversationCardBody, useEmailBody } from './use-email-body'
+import { createBodyDownloadQueue } from './body-download-queue'
 
 const account = exampleAccount()
 const state = exampleSyncState()
@@ -130,5 +131,89 @@ describe('on-demand body queries', () => {
     const { result } = renderHook(() => useEmailBody(client, null, [account], { [account.id]: state }), { wrapper })
     expect(result.current.email).toBeNull()
     expect(client.getEmail).not.toHaveBeenCalled()
+  })
+
+  it('keeps failed body attempts locked during cooldown and retries transient failures after it', async () => {
+    const { client, wrapper } = setup()
+    let oneState = mail('one')
+    client.getEmail.mockImplementation(async (id) => id === 'one' ? oneState : mail('two', true))
+    let now = 1_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    client.fetchBody
+      .mockImplementation(async (id) => {
+        if (id !== 'one') return mail(id, true)
+        if (oneState.summary.bodyState === 'missing') {
+          oneState = { ...oneState, summary: { ...oneState.summary, bodyState: 'failed' } }
+          throw new Error('temporary network failure')
+        }
+        oneState = mail('one', true)
+        return oneState
+      })
+    const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    now += BODY_AUTO_RETRY_COOLDOWN_MS - 1
+    rerender({ id: 'two' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ id: 'one' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('one'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    now += BODY_AUTO_RETRY_COOLDOWN_MS
+    rerender({ id: 'two' })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ id: 'one' })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(2)
+    clock.mockRestore()
+  })
+
+  it.each(['providerPolicy', 'authentication'] as const)('does not automatically retry %s after cooldown', async (bodyFailure) => {
+    const { client, wrapper } = setup()
+    let now = 5_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    client.fetchBody.mockResolvedValue({ ...mail(), summary: { ...mail().summary, bodyState: 'failed' }, bodyFailure })
+    const { result, rerender } = renderHook(({ id }) => useEmailBody(client, { id, accountId: account.id }, [account], { [account.id]: state }), { wrapper, initialProps: { id: 'one' } })
+    await waitFor(() => expect(result.current.email?.bodyFailure).toBe(bodyFailure))
+    now += BODY_AUTO_RETRY_COOLDOWN_MS
+    rerender({ id: 'two' })
+    rerender({ id: 'one' })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+    expect(client.fetchBody).toHaveBeenCalledTimes(1)
+    clock.mockRestore()
+  })
+
+  it('applies attempt cooldown and transient recovery to conversation cards', async () => {
+    const { client, wrapper } = setup()
+    let oneState = mail('one')
+    client.getEmail.mockImplementation(async (id) => id === 'one' ? oneState : mail('two', true))
+    let now = 10_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    client.fetchBody
+      .mockImplementation(async (id) => {
+        if (id !== 'one') return mail(id, true)
+        if (oneState.summary.bodyState === 'missing') {
+          oneState = { ...oneState, summary: { ...oneState.summary, bodyState: 'failed' } }
+          throw new Error('temporary protocol failure')
+        }
+        oneState = mail('one', true)
+        return oneState
+      })
+    const queue = createBodyDownloadQueue()
+    const props = { client, message: { id: 'one', accountId: account.id }, identity: bodyIdentity(account, state), queue, enabled: true, priority: 1 }
+    const { result, rerender } = renderHook(({ message }) => useConversationCardBody({ ...props, message }), { wrapper, initialProps: { message: props.message } })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+    now += BODY_AUTO_RETRY_COOLDOWN_MS - 1
+    rerender({ message: { id: 'two', accountId: account.id } })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ message: props.message })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('one'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(1)
+    now += BODY_AUTO_RETRY_COOLDOWN_MS
+    rerender({ message: { id: 'two', accountId: account.id } })
+    await waitFor(() => expect(result.current.email?.summary.id).toBe('two'))
+    rerender({ message: props.message })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('ready'))
+    expect(client.fetchBody.mock.calls.filter(([id]) => id === 'one')).toHaveLength(2)
+    clock.mockRestore()
   })
 })
