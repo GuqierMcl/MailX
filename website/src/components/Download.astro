@@ -10,11 +10,17 @@ const release = await latestRelease()
 const find = (id: DownloadId): Download | undefined => release?.downloads[id]
 type Link = { id: string; label: string; download: Download | undefined }
 type LinkGroup = { label?: string; links: Link[] }
+type Command = { label: string; value: string; copy: string; copied: string }
 const linuxArchitectures: LinuxArchitecture[] = ['x64', 'arm64']
 const linuxFormats = ['appimage', 'deb', 'rpm'] as const
 const hasLinuxArm64 = linuxFormats.some((format) => find(`linux-arm64-${format}`))
-const groups: { os: string; name: string; note: string; extra: string | null; linkGroups: LinkGroup[] }[] = [
-  { os: 'macos', name: t.macos.name, note: t.macos.note, extra: t.macos.which, linkGroups: [{ links: [
+const groups: { os: string; name: string; note: string; extra: string | null; command?: Command; linkGroups: LinkGroup[] }[] = [
+  { os: 'macos', name: t.macos.name, note: t.macos.note, extra: t.macos.which, command: {
+    label: t.macos.homebrew,
+    value: 'brew install --cask mailx',
+    copy: t.macos.copy,
+    copied: t.macos.copied,
+  }, linkGroups: [{ links: [
     { id: 'arm', label: t.macos.arm, download: find('macos-arm64') },
     { id: 'intel', label: t.macos.intel, download: find('macos-x64') },
   ] }] },
@@ -59,6 +65,23 @@ const groups: { os: string; name: string; note: string; extra: string | null; li
               </div>
             ))}
             {group.extra && <p class="muted extra">{group.extra}</p>}
+            {group.command && (
+              <div class="command">
+                <p class="muted command-label">{group.command.label}</p>
+                <div class="command-box">
+                  <code>{group.command.value}</code>
+                  <button
+                    type="button"
+                    class="copy"
+                    data-copy={group.command.value}
+                    data-copy-label={group.command.copy}
+                    data-copied-label={group.command.copied}
+                  >
+                    {group.command.copy}
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         ))}
       </div>
@@ -109,6 +132,20 @@ const groups: { os: string; name: string; note: string; extra: string | null; li
         .catch(() => primary('arm')) ?? primary('arm')
     }
   }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('button[data-copy]')) {
+    let resetTimer: number | undefined
+    button.addEventListener('click', () => {
+      const value = button.dataset.copy
+      if (!value || !navigator.clipboard?.writeText) return
+      navigator.clipboard.writeText(value).then(() => {
+        button.textContent = button.dataset.copiedLabel ?? ''
+        window.clearTimeout(resetTimer)
+        resetTimer = window.setTimeout(() => {
+          button.textContent = button.dataset.copyLabel ?? ''
+        }, 1800)
+      }).catch(() => {})
+    })
+  }
 </script>
 
 <style>
@@ -126,6 +163,33 @@ const groups: { os: string; name: string; note: string; extra: string | null; li
   .links .button { justify-content: space-between; }
   .size { font-weight: 400; font-size: 0.85rem; opacity: 0.7; }
   .extra { font-size: 0.85rem; margin: 1rem 0 0; }
+  .command { margin-top: 1.15rem; text-align: left; }
+  .command-label { margin: 0 0 0.45rem; font-size: 0.85rem; }
+  .command-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.45rem 0.5rem 0.45rem 0.85rem;
+    border-radius: 12px;
+    background: var(--mx-glass-strong);
+    box-shadow: inset 0 1px 0 var(--mx-glass-edge), 0 0 0 1px var(--mx-glass-ring);
+  }
+  .command-box code { background: none; padding: 0; font-size: 0.88rem; }
+  .copy {
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 9px;
+    padding: 0.35rem 0.7rem;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--mx-muted);
+    background: var(--mx-ring);
+    cursor: pointer;
+  }
+  .copy:hover { color: var(--mx-text); background: var(--mx-island); }
+  .featured .command-label { text-align: center; }
   .more { margin: 2.5rem 0 0; font-size: 0.95rem; text-align: center; }
   .fallback { display: grid; gap: 1rem; justify-items: start; }
 

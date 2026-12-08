@@ -111,6 +111,14 @@ Windows ARM64 与 Linux 安装包以各版本的发布文件为准。从提供 A
 
 macOS 安装包已使用 Developer ID 签名并公证，下载后可以直接打开。Windows 与 Linux 安装包尚未做代码签名，系统可能拦截首次启动，各版本发布说明里的安装说明介绍了打开方法。macOS、Windows 和 AppImage 版本可以在应用内自动更新。这些构建尚未在每个平台上逐一验证。
 
+### Homebrew（macOS）
+
+在 Apple 芯片或 Intel Mac 上通过 [Homebrew](https://brew.sh/) 安装已公证的 macOS 应用：
+
+```sh
+brew install --cask mailx
+```
+
 添加账号、发信、连接 MCP 与升级注意事项见[使用入门](docs/guides/zh-CN/README.md)。
 
 ### 从源码构建
