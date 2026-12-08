@@ -671,9 +671,7 @@
   "categoryResetAuto": "恢复自动判断",
   "inboxViewModeMenu": "切换收件箱视图模式",
   "focusedInboxTitle": "聚焦收件箱",
-  "focusedInboxMenuHint": "将通知与订阅折叠为汇总行，重要来信留在主列表",
-  "classicInboxTitle": "经典列表（全部平铺）",
-  "classicInboxMenuHint": "按时间顺序平铺显示收件箱中的全部邮件",
+  "classicInboxTitle": "简洁列表",
   "addressCardCategoryLabel": "更改发件人分类",
   "addressCardShowInMainList": "在主列表中显示",
   "addressCardMainListHint": "不再折叠进通知或订阅分组，直接展示在收件箱主列表",
@@ -681,6 +679,6 @@
   "addressCardMainListNotifyHint": "当前仅通知主列表新邮件，折叠分类的来信不会弹窗",
   "jumpCategoryNotifications": "收件箱 · 通知",
   "jumpCategoryNewsletters": "收件箱 · 订阅",
-  "switchToClassicInboxCommand": "切换到经典收件箱列表",
+  "switchToClassicInboxCommand": "切换到简洁列表",
   "switchToFocusedInboxCommand": "开启聚焦收件箱"
 }

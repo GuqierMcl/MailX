@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import type { EmailPage, EmailSummary, Folder } from '@/generated/accounts'
+import type { AccountSyncState, EmailPage, EmailSummary, Folder, MailStateChanged } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
@@ -146,5 +146,80 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
     // Second Escape returns from Notifications -> Inbox.
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '全部收件箱' })).toBeInTheDocument())
+  })
+
+  it('auto-refreshes an open Notifications category sub-view when new mail arrives via sync or POP3 state change', async () => {
+    const user = userEvent.setup()
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ sequence: 1, folders: [exampleFolderSyncState(inbox.id, { dataRevision: 1 })] })])
+
+    let emitSync: (state: AccountSyncState) => void = () => undefined
+    let emitMailState: (change: MailStateChanged) => void = () => undefined
+    client.onSyncState.mockImplementation((listener) => {
+      emitSync = listener
+      return () => undefined
+    })
+    client.onMailStateChanged.mockImplementation((listener) => {
+      emitMailState = listener
+      return () => undefined
+    })
+
+    const initialNotif = makeEmail('n1', {
+      subject: '旧通知',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+    })
+    const imapNewNotif = makeEmail('n2', {
+      subject: 'IMAP 新通知',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+    })
+    const pop3NewNotif = makeEmail('n3', {
+      subject: 'POP3 新通知',
+      from: { name: 'Sina', address: 'service@sina.com' },
+      category: 'notifications',
+    })
+    let notificationsRows = [initialNotif]
+
+    const notifGroup = makeEmail('n1', {
+      subject: '旧通知',
+      from: { name: 'GitHub', address: 'notifications@github.com' },
+      category: 'notifications',
+      categoryGroup: { category: 'notifications', total: 1, unread: 1, senders: ['GitHub'] },
+    })
+
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.category === 'notifications') return makePage(notificationsRows)
+      return makePage([notifGroup])
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await user.click(within(list).getByText('通知'))
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '通知' })).toBeInTheDocument())
+    expect(await screen.findByText('旧通知')).toBeInTheDocument()
+
+    // 1. IMAP/EWS sync round bumps inbox dataRevision while Notifications sub-view is open.
+    notificationsRows = [imapNewNotif, initialNotif]
+    act(() => {
+      emitSync(exampleSyncState({ sequence: 2, folders: [exampleFolderSyncState(inbox.id, { dataRevision: 2 })] }))
+    })
+    expect(await screen.findByText('IMAP 新通知')).toBeInTheDocument()
+
+    // 2. POP3 sync round emits MailStateChanged while Notifications sub-view is open.
+    notificationsRows = [pop3NewNotif, imapNewNotif, initialNotif]
+    act(() => {
+      emitMailState({
+        accountIds: [account.id],
+        emailIds: [pop3NewNotif.id],
+        source: 'user',
+        kind: 'flags',
+        changedCount: 1,
+        undoToken: null,
+      })
+    })
+    expect(await screen.findByText('POP3 新通知')).toBeInTheDocument()
   })
 })

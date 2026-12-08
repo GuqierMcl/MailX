@@ -294,7 +294,7 @@ function PaletteBody({
     ...(accounts.length > 0 && settings.data ? [{
       id: 'cmd:focused-inbox',
       title: focusedInboxEnabled ? t('mail:switchToClassicInboxCommand') : t('mail:switchToFocusedInboxCommand'),
-      keywords: 'focused inbox classic category 聚焦 收件箱 经典 列表 分类',
+      keywords: 'focused inbox simple classic category 聚焦 收件箱 简洁 经典 列表 分类',
       icon: InboxIcon,
       run: () => updateMailSettings.mutate({ focusedInbox: !focusedInboxEnabled }),
     }] : []),

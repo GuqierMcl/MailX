@@ -370,8 +370,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [queryClient])
   useEffect(() => () => clearTimeout(treeReloadTimer.current), [])
 
+  const listedRevisions = useRef(new Map<string, string>())
   useEffect(() => client.onAccountRemoved((report) => {
     removedAccounts.current.add(report.accountId)
+    listedRevisions.current.clear()
     clearTimeout(treeReloadTimer.current)
     const nextSync = { ...syncSnapshots.current }
     delete nextSync[report.accountId]
@@ -582,14 +584,16 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // Only data in this view's folders refreshes it; a refetch reloads every
   // page already shown, so scrolling position and "load more" progress survive.
-  const listedRevision = useRef({ key: listKey, revision: scopeRevision })
+  // Tracking the last seen revision per viewKey also catches sync updates that
+  // landed while this view (e.g. a category sub-view or base Inbox) was inactive.
   useEffect(() => {
-    const listed = listedRevision.current
-    listedRevision.current = { key: listKey, revision: scopeRevision }
-    if (listed.key === listKey && listed.revision !== scopeRevision) {
+    if (!mailView || treeLoading) return
+    const previous = listedRevisions.current.get(viewKey)
+    listedRevisions.current.set(viewKey, scopeRevision)
+    if (previous !== undefined && previous !== scopeRevision) {
       void queryClient.invalidateQueries({ queryKey: listKey, exact: true })
     }
-  }, [queryClient, listKey, scopeRevision])
+  }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
 
   const pages = list.data?.pages
   const emails = useMemo(

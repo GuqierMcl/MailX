@@ -720,9 +720,7 @@
   "categoryResetAuto": "Reset to automatic",
   "inboxViewModeMenu": "Switch inbox view mode",
   "focusedInboxTitle": "Focused Inbox",
-  "focusedInboxMenuHint": "Fold Notifications and Newsletters into summary rows while keeping important mail in the main list",
-  "classicInboxTitle": "Classic list (all messages)",
-  "classicInboxMenuHint": "Show every inbox message flat in chronological order",
+  "classicInboxTitle": "Simple list",
   "addressCardCategoryLabel": "Change sender category",
   "addressCardShowInMainList": "Show in main list",
   "addressCardMainListHint": "Keep this sender in the main Inbox list instead of folding into Notifications or Newsletters",
@@ -730,6 +728,6 @@
   "addressCardMainListNotifyHint": "Notifications are limited to the main list; folded messages stay silent",
   "jumpCategoryNotifications": "Inbox · Notifications",
   "jumpCategoryNewsletters": "Inbox · Newsletters",
-  "switchToClassicInboxCommand": "Switch to Classic Inbox list",
+  "switchToClassicInboxCommand": "Switch to Simple list",
   "switchToFocusedInboxCommand": "Turn on Focused Inbox"
 }

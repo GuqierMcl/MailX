@@ -8,21 +8,26 @@ import {
   Archive02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  CheckmarkSquare02Icon,
   InboxIcon,
   MailOpen01Icon,
+  MoreHorizontalIcon,
   News01Icon,
   Notification03Icon,
   Search01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -205,12 +210,38 @@ type EmailListProps = Pick<
 /** A request to bring a row into view; `seq` repeats a request for the same row. */
 export type RevealRequest = { id: string; seq: number }
 
+const HEADER_FOLD_CATEGORY_ACTIONS_WIDTH = 440
+const HEADER_FOLD_SELECT_WIDTH = 340
+
 export function EmailList(props: EmailListProps) {
   useTranslation()
   const { title, account, accountName, contact, categoryHeading, focusedInboxControl, filter, onFilterChange, selection, selectionActions, sentView = false, blockedView = false, emails } = props
+  const headerRef = useRef<HTMLDivElement>(null)
+  const [headerWidth, setHeaderWidth] = useState(0)
+
+  useEffect(() => {
+    const node = headerRef.current
+    if (!node) return
+    const update = () => setHeaderWidth(node.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth
+      setHeaderWidth(Math.floor(width))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
   const selecting = Boolean(selection?.active && selectionActions)
   const showPriorityFilter = !sentView && !blockedView && !categoryHeading
   const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
+  const canEnterSelection = Boolean(selection && selectionActions)
+  // `headerWidth === 0` (jsdom / before layout): keep all buttons inline.
+  const foldCategoryActions = hasCategoryActions && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
+  const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH
+  const hasHeaderOverflow = foldCategoryActions || foldSelect
+  const markAllReadDisabled = Boolean(categoryHeading && categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0)
   useSelectionKeys(selecting ? selection : undefined, selectionActions)
   return (
     <Tabs
@@ -218,7 +249,7 @@ export function EmailList(props: EmailListProps) {
       onValueChange={(value) => onFilterChange(value as ListFilter)}
       className="flex h-full min-h-0 flex-col gap-0"
     >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+      <div ref={headerRef} className="flex h-12 shrink-0 items-center gap-2 px-3">
         {selecting && selection && selectionActions ? (
           <>
             <h1 className="sr-only">{title}</h1>
@@ -243,26 +274,20 @@ export function EmailList(props: EmailListProps) {
                         <span className="min-w-0 truncate" title={title}>{title}</span>
                         <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-60">
+                      <DropdownMenuContent align="start" className="w-40">
                         <DropdownMenuItem
                           onClick={() => focusedInboxControl.onChange(true)}
-                          className="flex items-start justify-between gap-2 py-2"
+                          className="justify-between"
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium text-foreground">{t('mail:focusedInboxTitle')}</div>
-                            <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{t('mail:focusedInboxMenuHint')}</div>
-                          </div>
-                          {focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="mt-0.5 size-4 shrink-0 text-primary" />}
+                          <span>{t('mail:focusedInboxTitle')}</span>
+                          {focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           onClick={() => focusedInboxControl.onChange(false)}
-                          className="flex items-start justify-between gap-2 py-2"
+                          className="justify-between"
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium text-foreground">{t('mail:classicInboxTitle')}</div>
-                            <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{t('mail:classicInboxMenuHint')}</div>
-                          </div>
-                          {!focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="mt-0.5 size-4 shrink-0 text-primary" />}
+                          <span>{t('mail:classicInboxTitle')}</span>
+                          {!focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
@@ -278,7 +303,7 @@ export function EmailList(props: EmailListProps) {
               </div>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1">
-              {hasCategoryActions && categoryHeading && (
+              {!foldCategoryActions && hasCategoryActions && categoryHeading && (
                 <>
                   {categoryHeading.onMarkAllRead && (
                     <Button
@@ -286,11 +311,11 @@ export function EmailList(props: EmailListProps) {
                       variant="ghost"
                       size="sm"
                       className="px-2 text-xs"
-                      disabled={categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0}
+                      disabled={markAllReadDisabled}
                       onClick={categoryHeading.onMarkAllRead}
                     >
                       <HugeiconsIcon icon={MailOpen01Icon} className="size-3.5" aria-hidden />
-                      <span className="hidden sm:inline">{t('mail:markAllReadShort')}</span>
+                      <span>{t('mail:markAllReadShort')}</span>
                     </Button>
                   )}
                   {categoryHeading.onArchiveAll && (
@@ -303,13 +328,60 @@ export function EmailList(props: EmailListProps) {
                       onClick={categoryHeading.onArchiveAll}
                     >
                       <HugeiconsIcon icon={Archive02Icon} className="size-3.5" aria-hidden />
-                      <span className="hidden sm:inline">{t('mail:archiveAllShort')}</span>
+                      <span>{t('mail:archiveAllShort')}</span>
                     </Button>
                   )}
                 </>
               )}
-              {selection && selectionActions && (
+              {!foldSelect && selection && selectionActions && (
                 <Button variant="ghost" size="sm" onClick={selection.enter}>{t('mail:select')}</Button>
+              )}
+              {hasHeaderOverflow && (
+                <DropdownMenu>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={(
+                        <DropdownMenuTrigger
+                          render={<Button type="button" variant="ghost" size="icon" aria-label={t('mail:moreActions')} />}
+                        />
+                      )}
+                    >
+                      <HugeiconsIcon icon={MoreHorizontalIcon} />
+                    </TooltipTrigger>
+                    <TooltipContent>{t('mail:moreActions')}</TooltipContent>
+                  </Tooltip>
+                  <DropdownMenuContent align="end" className="w-44">
+                    {foldCategoryActions && categoryHeading && (
+                      <>
+                        {categoryHeading.onMarkAllRead && (
+                          <DropdownMenuItem
+                            disabled={markAllReadDisabled}
+                            onClick={categoryHeading.onMarkAllRead}
+                          >
+                            <HugeiconsIcon icon={MailOpen01Icon} />
+                            <span>{t('mail:markAllReadShort')}</span>
+                          </DropdownMenuItem>
+                        )}
+                        {categoryHeading.onArchiveAll && (
+                          <DropdownMenuItem
+                            disabled={emails.length === 0}
+                            onClick={categoryHeading.onArchiveAll}
+                          >
+                            <HugeiconsIcon icon={Archive02Icon} />
+                            <span>{t('mail:archiveAllShort')}</span>
+                          </DropdownMenuItem>
+                        )}
+                      </>
+                    )}
+                    {foldCategoryActions && foldSelect && <DropdownMenuSeparator />}
+                    {foldSelect && selection && selectionActions && (
+                      <DropdownMenuItem onClick={selection.enter}>
+                        <HugeiconsIcon icon={CheckmarkSquare02Icon} />
+                        <span>{t('mail:select')}</span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
               <TabsList>
                 <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
@@ -341,16 +413,13 @@ function CategoryTitle({
   const icon = heading.category === 'notifications' ? Notification03Icon : News01Icon
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
-      <Button
-        variant="ghost"
-        size="sm"
-        className="-ml-1 max-w-28 shrink-0 px-2"
-        aria-label={t('mail:backTo', { title: heading.backTitle })}
+      <IconButton
+        className="-ml-1.5 shrink-0"
+        label={t('mail:backTo', { title: heading.backTitle })}
         onClick={heading.onBack}
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
-        <span className="truncate">{heading.backTitle}</span>
-      </Button>
+      </IconButton>
       <HugeiconsIcon
         icon={icon}
         aria-hidden
@@ -375,22 +444,19 @@ function CategoryTitle({
 function ContactTitle({ contact }: { contact: ContactHeading }) {
   const name = contact.name?.trim() || null
   return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="-ml-1 max-w-28 shrink-0 px-2"
-        aria-label={t('mail:backTo', { title: contact.backTitle })}
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <IconButton
+        className="-ml-1.5 shrink-0"
+        label={t('mail:backTo', { title: contact.backTitle })}
         onClick={contact.onBack}
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
-        <span className="truncate">{contact.backTitle}</span>
-      </Button>
+      </IconButton>
       <div className="flex min-w-0 flex-col leading-tight">
         <h1 className="truncate text-base font-semibold" title={name ?? contact.address}>{name ?? contact.address}</h1>
         {name && <p className="truncate text-xs text-muted-foreground" title={contact.address}>{contact.address}</p>}
       </div>
-    </>
+    </div>
   )
 }
 

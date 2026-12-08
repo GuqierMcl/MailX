@@ -31,7 +31,7 @@ Swipe across a message with two fingers in any mailbox folder, in Starred or in 
 
 MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything.
 
-- **Switch modes anytime**: in the unified Inbox or an account's Inbox, click the header title (**Inbox ▾**) to switch between **Focused Inbox** (default) and **Classic list (all messages)**. You can also toggle it in **Settings → Mail → Enhancements** or via `Cmd/Ctrl + K`.
+- **Switch modes anytime**: in the unified Inbox or an account's Inbox, click the header title (**Inbox ▾**) to switch between **Focused Inbox** (default) and **Simple list**. You can also toggle it in **Settings → Mail → Enhancements** or via `Cmd/Ctrl + K`.
 - **Important mail stays in the main list**: in Focused Inbox, **Notifications** and **Newsletters** fold into at most two summary rows ordered by their newest arrival, while the following messages always remain directly in the main list without being double-counted:
   - **Personal** messages;
   - Messages from senders marked **Show in main list** or **Priority sender**;

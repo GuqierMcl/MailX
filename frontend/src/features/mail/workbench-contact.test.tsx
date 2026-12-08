@@ -65,7 +65,7 @@ describe('the contact view', () => {
     expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining('主题 a1'), expect.stringContaining('主题 a2')])
     expect(screen.getByRole('heading', { level: 1, name: 'Alice' })).toBeInTheDocument()
     expect(screen.getByText('alice@example.com')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toHaveTextContent('全部收件箱')
+    expect(screen.getByRole('button', { name: '返回全部收件箱' })).toHaveTextContent('')
     expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
     const query = client.listEmails.mock.calls.at(-1)![0]
