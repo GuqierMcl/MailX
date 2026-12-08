@@ -839,9 +839,7 @@ pub async fn dispatch(
         }
         "emails_fetch_body" => {
             let args: EmailIdArgs = parse_args(payload)?;
-            let detail = runtime.core.fetch_body(args.email_id.clone()).await?;
-            runtime.request_neighbor_prefetch(args.email_id);
-            to_json(detail)
+            to_json(runtime.core.fetch_body(args.email_id).await?)
         }
         "emails_request_previews" => {
             let args: RequestPreviewsArgs = parse_args(payload)?;
@@ -861,12 +859,18 @@ pub async fn dispatch(
             let translation = args
                 .translation
                 .map(|target| (target, settings.translation.include_quotes));
-            to_json(
-                runtime
-                    .body_store
-                    .prepare_email(&runtime.core, args.email_id, allow, explicit, translation)
-                    .await?,
-            )
+            let prepared = runtime
+                .body_store
+                .prepare_email(
+                    &runtime.core,
+                    args.email_id.clone(),
+                    allow,
+                    explicit,
+                    translation,
+                )
+                .await?;
+            runtime.request_neighbor_prefetch(args.email_id);
+            to_json(prepared)
         }
         "emails_release_body" => {
             let args: BodyTokenArgs = parse_args(payload)?;

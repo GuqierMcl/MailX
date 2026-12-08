@@ -760,7 +760,7 @@ fn register(
         };
         if !backend.capabilities().supports_on_demand_body
             || (size > PREFETCH_MAX_BYTES as u64
-                && (backend != MailBackend::ImapSmtp || !identity.has_attachment))
+                && (backend != MailBackend::ImapSmtp || !identity.has_attachment || warm_only))
         {
             return Ok(None);
         }
