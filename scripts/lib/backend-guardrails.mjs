@@ -18,11 +18,48 @@ const CANONICAL_BACKEND_PERSISTENCE_PATHS = new Set(["core/src/storage/mod.rs"])
 
 const WORKSPACE_RUST_SRC_DIRS = [
   "core/src",
+  "host-rpc/src",
   "desktop/src",
+  "server/src",
   "mcp-server/src",
   "mcp-bridge/src",
   "mobile-ffi/src",
 ];
+
+export const HOST_RPC_LIB_PATH = "host-rpc/src/lib.rs";
+export const FRONTEND_CORE_RPC_CLIENT_PATH = "frontend/src/lib/core-rpc-client.ts";
+
+export const SHARED_RPC_DISPATCH_HOST_PATHS = new Set([
+  "server/src/api/rpc.rs",
+  "mobile-ffi/src/commands.rs",
+]);
+
+const FORBIDDEN_DESKTOP_ONLY_HOST_PREFIXES = ["server/src/", "mobile-ffi/src/"];
+
+/**
+ * Desktop-only shell/OS RPC commands that must never be stubbed or handled as
+ * RPC match arms in `server/src/` or `mobile-ffi/src/`.
+ */
+export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
+  "autostart_get",
+  "autostart_set",
+  "window_get_chrome",
+  "window_perform",
+  "window_set_theme",
+  "updater_get_state",
+  "updater_check",
+  "updater_download",
+  "updater_restart",
+  "mcp_agents",
+  "mcp_agent_setup",
+  "mcp_agent_remove",
+  "mcp_diagnose",
+  "notifications_test",
+  "notifications_preview_sound",
+  "settings_pick_download_directory",
+  "settings_clear_download_directory",
+  "diagnostics_report_ui_failure",
+]);
 
 /**
  * Modules allowed to compare raw `uid_validity` values (protocol, storage, and
@@ -376,21 +413,312 @@ export function collectWorkspaceRustFiles(repoRoot) {
 
 export const collectCoreRustFiles = collectWorkspaceRustFiles;
 
+export function parseSharedRpcCommands(source) {
+  const { codeWithStrings } = lexRustSource(source);
+  const blockMatch = codeWithStrings.match(
+    /\bpub\s+const\s+SHARED_RPC_COMMANDS\s*:\s*&\[\s*&str\s*\]\s*=\s*&\[([\s\S]*?)\];/,
+  );
+  const commands = new Map();
+  if (!blockMatch) return commands;
+
+  const listStart = blockMatch.index + blockMatch[0].indexOf(blockMatch[1]);
+  for (const match of blockMatch[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) {
+    const command = match[1];
+    if (!commands.has(command)) {
+      commands.set(command, listStart + match.index);
+    }
+  }
+  return commands;
+}
+
+function findRustRpcMatchArmLiterals(codeWithStrings) {
+  const results = [];
+  const seen = new Set();
+  const add = (command, offset) => {
+    const key = `${command}:${offset}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({ command, offset });
+  };
+
+  for (const match of codeWithStrings.matchAll(
+    /"([a-z][a-z0-9_]*)"(?=\s*(?:=>|\||\bif\b))/g,
+  )) {
+    add(match[1], match.index);
+  }
+  for (const match of codeWithStrings.matchAll(/\|\s*"([a-z][a-z0-9_]*)"/g)) {
+    const quoteOffset = match.index + match[0].indexOf('"');
+    add(match[1], quoteOffset);
+  }
+  for (const match of codeWithStrings.matchAll(
+    /\bmatches!\s*\([^;)]*,\s*"([a-z][a-z0-9_]*)"\s*\)/g,
+  )) {
+    const quoteOffset = match.index + match[0].indexOf('"');
+    add(match[1], quoteOffset);
+  }
+  for (const match of codeWithStrings.matchAll(
+    /\b[A-Za-z0-9_]*(?:command|cmd)[A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\))?\s*(?:==|!=)\s*"([a-z][a-z0-9_]*)"/g,
+  )) {
+    const quoteOffset = match.index + match[0].indexOf('"');
+    add(match[1], quoteOffset);
+  }
+  for (const match of codeWithStrings.matchAll(
+    /"([a-z][a-z0-9_]*)"\s*(?:==|!=)\s*(?:&?\s*[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*&?\s*[A-Za-z0-9_]*(?:command|cmd)[A-Za-z0-9_]*\b/g,
+  )) {
+    add(match[1], match.index);
+  }
+
+  results.sort((a, b) => a.offset - b.offset);
+  return results;
+}
+
+function stripTsCommentsPreserveOffsets(source) {
+  const chars = source.split("");
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (ch === "/" && next === "/") {
+      let end = i + 2;
+      while (end < source.length && source[end] !== "\n") end += 1;
+      blankCodeUnits(chars, i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      let end = i + 2;
+      while (end < source.length && !(source[end] === "*" && source[end + 1] === "/")) {
+        end += 1;
+      }
+      if (end < source.length) end += 2;
+      blankCodeUnits(chars, i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+  return chars.join("");
+}
+
+export function parseCoreRpcClientCommands(source) {
+  const stripped = stripTsCommentsPreserveOffsets(source);
+  const calls = [];
+
+  for (const match of stripped.matchAll(/(?<![A-Za-z0-9_$])call\b/g)) {
+    let cursor = match.index + match[0].length;
+    while (cursor < stripped.length && /\s/.test(stripped[cursor])) cursor += 1;
+
+    if (stripped[cursor] === "<") {
+      let depth = 1;
+      cursor += 1;
+      while (cursor < stripped.length && depth > 0) {
+        const ch = stripped[cursor];
+        if (ch === "'" || ch === '"') {
+          const quote = ch;
+          cursor += 1;
+          while (cursor < stripped.length) {
+            if (stripped[cursor] === "\\") {
+              cursor += 2;
+              continue;
+            }
+            if (stripped[cursor] === quote) {
+              cursor += 1;
+              break;
+            }
+            cursor += 1;
+          }
+          continue;
+        }
+        if (ch === "=" && stripped[cursor + 1] === ">") {
+          cursor += 2;
+          continue;
+        }
+        if (ch === "<") depth += 1;
+        else if (ch === ">") depth -= 1;
+        cursor += 1;
+      }
+      if (depth !== 0) continue;
+      while (cursor < stripped.length && /\s/.test(stripped[cursor])) cursor += 1;
+    }
+
+    if (stripped[cursor] !== "(") continue;
+    cursor += 1;
+    while (cursor < stripped.length && /\s/.test(stripped[cursor])) cursor += 1;
+
+    const quote = stripped[cursor];
+    if (quote !== "'" && quote !== '"') continue;
+    const cmdStart = cursor + 1;
+    const cmdEnd = stripped.indexOf(quote, cmdStart);
+    if (cmdEnd === -1) continue;
+    const command = stripped.slice(cmdStart, cmdEnd);
+    if (/^[a-z][a-z0-9_]*$/.test(command)) {
+      calls.push({ command, offset: cursor });
+    }
+  }
+
+  return calls;
+}
+
+export function checkHostRpcGuardrails({
+  hostRpcLibSource = null,
+  hostFiles = [],
+  coreRpcClientSource = null,
+} = {}) {
+  const violations = [];
+  const sharedCommands =
+    hostRpcLibSource !== null ? parseSharedRpcCommands(hostRpcLibSource) : null;
+
+  if (hostRpcLibSource !== null && sharedCommands.size === 0) {
+    violations.push({
+      rule: "host-rpc-manifest-missing",
+      path: HOST_RPC_LIB_PATH,
+      line: 1,
+      text: "Failed to parse SHARED_RPC_COMMANDS from host-rpc/src/lib.rs",
+    });
+  }
+
+  for (const file of hostFiles) {
+    const filePath = normalizePath(file.path);
+    if (isTestFile(filePath)) continue;
+
+    const isSharedDispatchHost = SHARED_RPC_DISPATCH_HOST_PATHS.has(filePath);
+    const isNonDesktopHost = FORBIDDEN_DESKTOP_ONLY_HOST_PREFIXES.some((prefix) =>
+      filePath.startsWith(prefix),
+    );
+    if (!isSharedDispatchHost && !isNonDesktopHost) continue;
+
+    const locator = buildLineLocator(file.content);
+    const { codeWithStrings } = lexRustSource(file.content);
+    const armLiterals = findRustRpcMatchArmLiterals(codeWithStrings);
+    const recorded = new Set();
+
+    const record = (rule, offset) => {
+      const line = locator.lineNumberAt(offset);
+      const key = `${rule}:${line}`;
+      if (recorded.has(key)) return;
+      recorded.add(key);
+      violations.push({
+        rule,
+        path: filePath,
+        line,
+        text: locator.lineText(line),
+      });
+    };
+
+    for (const { command, offset } of armLiterals) {
+      if (isSharedDispatchHost && sharedCommands?.has(command)) {
+        record("host-duplicate-shared-rpc", offset);
+      }
+      if (isNonDesktopHost && FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS.has(command)) {
+        record("host-forbidden-desktop-rpc", offset);
+      }
+    }
+  }
+
+  const frontendCommandSet = new Set();
+  if (coreRpcClientSource !== null) {
+    if (sharedCommands === null) {
+      violations.push({
+        rule: "host-rpc-manifest-missing",
+        path: HOST_RPC_LIB_PATH,
+        line: 1,
+        text: "host-rpc/src/lib.rs is required to verify core-rpc-client.ts command parity",
+      });
+    } else if (sharedCommands.size > 0) {
+      const frontendLocator = buildLineLocator(coreRpcClientSource);
+      const frontendCalls = parseCoreRpcClientCommands(coreRpcClientSource);
+      const recordedUnknown = new Set();
+
+      for (const { command, offset } of frontendCalls) {
+        frontendCommandSet.add(command);
+        if (!sharedCommands.has(command)) {
+          const line = frontendLocator.lineNumberAt(offset);
+          const key = `${command}:${line}`;
+          if (!recordedUnknown.has(key)) {
+            recordedUnknown.add(key);
+            violations.push({
+              rule: "frontend-core-rpc-unknown",
+              path: FRONTEND_CORE_RPC_CLIENT_PATH,
+              line,
+              text: frontendLocator.lineText(line),
+            });
+          }
+        }
+      }
+
+      const hostLocator = buildLineLocator(hostRpcLibSource);
+      for (const [command, offset] of sharedCommands) {
+        if (!frontendCommandSet.has(command)) {
+          const line = hostLocator.lineNumberAt(offset);
+          violations.push({
+            rule: "frontend-core-rpc-missing",
+            path: HOST_RPC_LIB_PATH,
+            line,
+            text: `Missing in ${FRONTEND_CORE_RPC_CLIENT_PATH}: "${command}"`,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    sharedCommandCount: sharedCommands?.size ?? 0,
+    frontendCommandCount: frontendCommandSet.size,
+  };
+}
+
 export function checkBackendGuardrails(
   files,
   {
     mailBackendAllowlist = TEMPORARY_MAIL_BACKEND_ALLOWLIST,
     checkStaleAllowlist = true,
+    coreRpcClientSource = null,
+    hostRpcLibSource = null,
   } = {},
 ) {
   const violations = [];
   const matchedAllowlist = new Set();
+  const rustFiles = [];
+  let resolvedHostRpcLibSource = hostRpcLibSource;
+  let resolvedCoreRpcClientSource = coreRpcClientSource;
 
   for (const file of files) {
     const filePath = normalizePath(file.path);
+    if (filePath === FRONTEND_CORE_RPC_CLIENT_PATH) {
+      if (resolvedCoreRpcClientSource === null) {
+        resolvedCoreRpcClientSource = file.content;
+      }
+      continue;
+    }
+    if (filePath === HOST_RPC_LIB_PATH && resolvedHostRpcLibSource === null) {
+      resolvedHostRpcLibSource = file.content;
+    }
     if (isTestFile(filePath) || filePath.startsWith("core/src/storage/migrations/")) {
       continue;
     }
+    rustFiles.push(file);
 
     const locator = buildLineLocator(file.content);
     const { codeOnly, codeWithStrings, strings } = lexRustSource(file.content);
@@ -478,6 +806,13 @@ export function checkBackendGuardrails(
     violations.push(...fileViolations);
   }
 
+  const hostRpcResult = checkHostRpcGuardrails({
+    hostRpcLibSource: resolvedHostRpcLibSource,
+    hostFiles: rustFiles,
+    coreRpcClientSource: resolvedCoreRpcClientSource,
+  });
+  violations.push(...hostRpcResult.violations);
+
   const staleAllowlist = [];
   if (checkStaleAllowlist) {
     for (const allowed of mailBackendAllowlist) {
@@ -492,5 +827,7 @@ export function checkBackendGuardrails(
     ok: violations.length === 0 && staleAllowlist.length === 0,
     violations,
     staleAllowlist,
+    sharedCommandCount: hostRpcResult.sharedCommandCount,
+    frontendCommandCount: hostRpcResult.frontendCommandCount,
   };
 }

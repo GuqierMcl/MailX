@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 pub mod action_detect;
 pub mod action_items;
+pub mod body_source;
 pub mod calendar;
 pub(crate) mod compatibility;
 pub mod filename;
@@ -13,6 +14,11 @@ pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
 pub mod verification_code;
+
+pub use body_source::{
+    BODY_TOKEN_LIFETIME, BodySource, DARK_BODY_CSS, body_dark_css, prune_body_tokens,
+    render_body_css,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

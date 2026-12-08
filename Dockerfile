@@ -16,6 +16,7 @@ WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY core ./core
+COPY host-rpc ./host-rpc
 COPY desktop ./desktop
 COPY mcp-server ./mcp-server
 COPY mcp-bridge ./mcp-bridge

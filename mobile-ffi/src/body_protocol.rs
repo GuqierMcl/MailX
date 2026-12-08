@@ -12,22 +12,21 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::ptr;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use mailx_core::mail::render::{self, ResourceBinding};
+use mailx_core::mail::{BODY_TOKEN_LIFETIME, BodySource, body_dark_css, prune_body_tokens};
 use mailx_core::settings::RemoteImagePolicy;
-use mailx_core::{AppError, BodyBinding, ErrorCode, MailxCore, SettingsStore};
+use mailx_core::{AppError, ErrorCode, MailxCore, SettingsStore};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use url::Url;
 use uuid::Uuid;
 
 pub(crate) const DEFAULT_BODY_ORIGIN: &str = "mailx-body://localhost";
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DOCUMENTS: usize = 64;
 
 const RESOURCE_CSP: &str = "default-src 'none'; form-action 'none'; base-uri 'none'";
-const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
 
 #[repr(C)]
 pub struct MailxBodyResponse {
@@ -194,8 +193,7 @@ impl OriginMode {
 
 #[derive(Clone)]
 struct MobileBodyDocument {
-    email_id: String,
-    binding: BodyBinding,
+    binding: BodySource,
     origin_mode: OriginMode,
     load_remote_images: bool,
     dark_mode: bool,
@@ -378,7 +376,7 @@ a {
   text-decoration: underline;
 }
 "#;
-    let dark_css = if dark_mode { DARK_CSS } else { "" };
+    let dark_css = body_dark_css(dark_mode);
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"><style>{base_css}\n{mobile_css}\n{dark_css}</style></head><body>{body_html}</body></html>"
     )
@@ -419,32 +417,21 @@ impl MobileBodyProtocol {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
-        docs.retain(|_, doc| {
-            if now < doc.expires_at {
-                true
-            } else {
-                doc.binding.release_remote_images();
-                false
-            }
-        });
-        if docs.len() >= MAX_DOCUMENTS
-            && let Some(oldest_key) = docs
-                .iter()
-                .min_by_key(|(_, doc)| doc.expires_at)
-                .map(|(k, _)| k.clone())
-            && let Some(evicted) = docs.remove(&oldest_key)
-        {
-            evicted.binding.release_remote_images();
-        }
+        prune_body_tokens(
+            &mut docs,
+            MAX_DOCUMENTS,
+            now,
+            |doc| doc.expires_at,
+            |doc| doc.binding.release_remote_images(),
+        );
         docs.insert(
             token.clone(),
             MobileBodyDocument {
-                email_id: email_id.clone(),
-                binding: body_links.binding,
+                binding: BodySource::from(body_links.binding),
                 origin_mode,
                 load_remote_images: allow_remote,
                 dark_mode,
-                expires_at: now + TOKEN_LIFETIME,
+                expires_at: now + BODY_TOKEN_LIFETIME,
             },
         );
         Ok(PreparedMobileBody {
@@ -462,6 +449,17 @@ impl MobileBodyProtocol {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(doc) = docs.remove(token) {
+            doc.binding.release_remote_images();
+        }
+    }
+
+    pub(crate) fn revoke_remote_images(&self) {
+        let mut docs = self
+            .documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for doc in docs.values_mut() {
+            doc.load_remote_images = false;
             doc.binding.release_remote_images();
         }
     }
@@ -508,7 +506,7 @@ impl MobileBodyProtocol {
             }
             return None;
         }
-        if doc.email_id != id {
+        if doc.binding.email_id() != id {
             return None;
         }
         match (&doc.origin_mode, http_prefix_url) {
@@ -545,14 +543,12 @@ impl MobileBodyProtocol {
                 }
                 return Err(AppError::new(ErrorCode::NotFound));
             }
-            if doc.email_id != email_id {
+            if doc.binding.email_id() != email_id {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
             doc.clone()
         };
-        let url = core
-            .body_link(email_id.to_owned(), index, Some(doc.binding))
-            .await?;
+        let url = doc.binding.link(core, index).await?;
         if !render::is_allowed_link(&url) {
             return Err(AppError::new(ErrorCode::Forbidden));
         }
@@ -577,7 +573,7 @@ impl MobileBodyProtocol {
                 let Some(doc) = self.lookup(&id, &token, http_prefix_url.as_deref()) else {
                     return MailxBodyResponse::not_found();
                 };
-                let Ok(body_doc) = core.body_document_bound(doc.binding.clone()).await else {
+                let Ok(body_html) = doc.binding.document(core).await else {
                     return MailxBodyResponse::not_found();
                 };
                 let snapshot = settings.get().ok();
@@ -608,14 +604,14 @@ impl MobileBodyProtocol {
                 };
                 let bound = match origin_mode.scoped_prefix(&token) {
                     Some(prefix) => {
-                        render::bind_resources_with_prefix(&body_doc.html, &prefix, resolve)
+                        render::bind_resources_with_prefix(&body_html, &prefix, resolve)
                     }
-                    None => render::bind_resources(&body_doc.html, resolve),
+                    None => render::bind_resources(&body_html, resolve),
                 };
                 let base_css = snapshot
                     .as_ref()
                     .map(|snap| mailx_core::mail_body_css(&snap.settings.appearance))
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| mailx_core::mail_body_css(&Default::default()));
                 let full_html = wrap_mobile_document(&bound, &base_css, doc.dark_mode);
                 let csp = doc.origin_mode.document_csp();
                 MailxBodyResponse::from_parts(
@@ -634,7 +630,7 @@ impl MobileBodyProtocol {
                 let Some(doc) = self.lookup(&id, &token, http_prefix_url.as_deref()) else {
                     return MailxBodyResponse::not_found();
                 };
-                match core.body_part(doc.binding, cid).await {
+                match doc.binding.part(core, cid).await {
                     Ok(image) => MailxBodyResponse::from_parts(
                         200,
                         &image.mime_type,
@@ -653,7 +649,7 @@ impl MobileBodyProtocol {
                 let Some(doc) = self.lookup(&id, &token, http_prefix_url.as_deref()) else {
                     return MailxBodyResponse::not_found();
                 };
-                match core.body_part_at(doc.binding, index).await {
+                match doc.binding.part_index(core, index).await {
                     Ok(image) => MailxBodyResponse::from_parts(
                         200,
                         &image.mime_type,
@@ -679,7 +675,10 @@ impl MobileBodyProtocol {
                 if policy == RemoteImagePolicy::Never || !doc.load_remote_images {
                     return MailxBodyResponse::not_found();
                 }
-                match core.body_remote_image(doc.binding, index).await {
+                let Ok(email_binding) = doc.binding.email() else {
+                    return MailxBodyResponse::not_found();
+                };
+                match core.body_remote_image(email_binding, index).await {
                     Ok(image) => MailxBodyResponse::from_parts(
                         200,
                         &image.mime_type,

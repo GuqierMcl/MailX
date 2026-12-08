@@ -6,14 +6,17 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+#[cfg(test)]
+use mailx_core::mail::DARK_BODY_CSS as DARK_CSS;
 use mailx_core::{
-    AppError, BodyBinding, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore,
+    AppError, AppearanceSettings, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore,
     mail::{
-        action_detect,
+        BODY_TOKEN_LIFETIME, BodySource, action_detect, prune_body_tokens,
         render::{self, ResourceBinding},
+        render_body_css,
     },
     translate,
 };
@@ -24,10 +27,6 @@ use tauri::{
 };
 use uuid::Uuid;
 
-mod source;
-use source::BodySource;
-
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DOCUMENTS: usize = 128;
 pub(crate) const LINK_EVENT: &str = "mailx://link-request";
 pub(crate) const ACTION_ITEM_EVENT: &str = "mailx://action-item-request";
@@ -75,8 +74,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
                     ) && let Some(state) = app.try_state::<crate::state::DesktopState>()
                         && let Ok(snapshot) = state.settings(|store| store.get()).await
                     {
-                        protocol
-                            .set_base_css(mailx_core::mail_body_css(&snapshot.settings.appearance));
+                        protocol.set_appearance(snapshot.settings.appearance);
                         protocol.set_locale(snapshot.effective_locale);
                         protocol
                             .set_detect_action_items(snapshot.settings.mail.detect_action_items);
@@ -202,7 +200,7 @@ struct Confirmation {
 
 pub(crate) struct BodyProtocol {
     numbered_links: bool,
-    base_css: Mutex<String>,
+    appearance: Mutex<AppearanceSettings>,
     /// Language of host-generated text in reader documents (quote fold label).
     locale: Mutex<mailx_core::SupportedLocale>,
     detect_action_items: Mutex<bool>,
@@ -281,8 +279,6 @@ impl ProtocolEvent {
     }
 }
 
-/// Inverts the whole page, then inverts images back so photos keep their colors.
-/// The canvas color is the inverse of the app's near-black background.
 fn not_found(origin: &str) -> Response<Vec<u8>> {
     response(
         StatusCode::NOT_FOUND,
@@ -293,8 +289,6 @@ fn not_found(origin: &str) -> Response<Vec<u8>> {
         None,
     )
 }
-
-const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
 
 /// Progressive-enhancement CSS for auto-sized conversation cards. Keeps vertical
 /// scrolling enabled in the document stylesheet by default until the host script
@@ -536,7 +530,7 @@ impl BodyProtocol {
     fn new(numbered_links: bool) -> Self {
         Self {
             numbered_links,
-            base_css: Mutex::new(mailx_core::mail_body_css(&Default::default())),
+            appearance: Mutex::new(AppearanceSettings::default()),
             locale: Mutex::new(Default::default()),
             detect_action_items: Mutex::new(true),
             documents: Mutex::new(HashMap::new()),
@@ -550,30 +544,21 @@ impl BodyProtocol {
     ) -> Result<String, AppError> {
         let binding = binding.into();
         let mut documents = self.documents.lock().map_err(|_| missing())?;
-        documents.retain(|_, document| {
-            if Instant::now() < document.expires_at {
-                true
-            } else {
-                document.binding.release_remote_images();
-                false
-            }
-        });
-        if documents.len() >= MAX_DOCUMENTS
-            && let Some(oldest) = documents
-                .iter()
-                .min_by_key(|(_, document)| document.expires_at)
-                .map(|(token, _)| token.clone())
-            && let Some(document) = documents.remove(&oldest)
-        {
-            document.binding.release_remote_images();
-        }
+        let now = Instant::now();
+        prune_body_tokens(
+            &mut documents,
+            MAX_DOCUMENTS,
+            now,
+            |document| document.expires_at,
+            |document| document.binding.release_remote_images(),
+        );
         let token = Uuid::new_v4().to_string();
         documents.insert(
             token.clone(),
             Document {
                 token: token.clone(),
                 binding,
-                expires_at: Instant::now() + TOKEN_LIFETIME,
+                expires_at: now + BODY_TOKEN_LIFETIME,
                 remote_images: false,
                 explicit_images: false,
                 translation,
@@ -663,9 +648,9 @@ impl BodyProtocol {
         })
     }
 
-    fn set_base_css(&self, css: String) {
-        if let Ok(mut current) = self.base_css.lock() {
-            *current = css;
+    fn set_appearance(&self, appearance: AppearanceSettings) {
+        if let Ok(mut current) = self.appearance.lock() {
+            *current = appearance;
         }
     }
 
@@ -798,7 +783,7 @@ impl BodyProtocol {
                 Document {
                     token: next.clone(),
                     binding: binding.into(),
-                    expires_at: Instant::now() + TOKEN_LIFETIME,
+                    expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
                     translation: current.translation.clone(),
@@ -1034,10 +1019,12 @@ impl BodyProtocol {
                     (false, true) => Some(autosize_script_hash().to_owned()),
                     (false, false) => None,
                 };
+                let theme_css = {
+                    let appearance = self.appearance.lock().map_err(|_| missing())?;
+                    render_body_css(&appearance, dark)
+                };
                 let html = format!(
-                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
-                    base_css = self.base_css.lock().map_err(|_| missing())?,
-                    dark_css = if dark { DARK_CSS } else { "" },
+                    "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{theme_css}{autosize_css}</style>{link_menu_script}{autosize_script}</head><body><div class=\"mailx-page\">{html}</div></body></html>",
                 );
                 let scope =
                     format!("{origin}/part/{id}/ {origin}/partindex/{id}/ {origin}/remote/{id}/");

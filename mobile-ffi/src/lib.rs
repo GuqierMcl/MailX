@@ -17,8 +17,10 @@ use std::slice;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mailx_core::secrets::SecretStore;
+use mailx_core::tools::Tools;
 use mailx_core::{
-    ApiResult, AppError, CoreEvent, ErrorCode, EventSink, Events, MailxCore, SettingsStore,
+    AiService, ApiResult, AppError, Assistant, CoreEvent, ErrorCode, EventSink, Events, MailxCore,
+    SettingsStore, SupportedLocale,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -49,9 +51,43 @@ impl EventSink for FfiEventSink {
     }
 }
 
+fn build_mobile_tools(core: MailxCore, settings: Arc<SettingsStore>) -> Tools {
+    let settings_for_default = Arc::clone(&settings);
+    let settings_for_undo = Arc::clone(&settings);
+    let settings_for_locale = Arc::clone(&settings);
+    let settings_for_html = settings;
+    Tools::new(core, move || {
+        settings_for_default
+            .get()
+            .map(|s| s.settings.compose.default_account_id)
+            .unwrap_or_default()
+    })
+    .with_undo_send_seconds(move || {
+        settings_for_undo
+            .get()
+            .map(|s| s.settings.compose.undo_send_seconds)
+            .map_err(Into::into)
+    })
+    .with_locale(move || {
+        settings_for_locale
+            .get()
+            .map(|s| s.effective_locale)
+            .unwrap_or(SupportedLocale::ZhCn)
+    })
+    .with_read_mail_html(move || {
+        settings_for_html
+            .get()
+            .is_ok_and(|s| s.settings.assistant.read_html)
+    })
+    .without_local_filesystem()
+}
+
 struct MobileHost {
     data_dir: PathBuf,
     settings: Arc<SettingsStore>,
+    ai: Arc<AiService>,
+    assistant: Arc<Mutex<Option<Assistant>>>,
+    events: Events,
     body_protocol: Arc<MobileBodyProtocol>,
     // Declared before `runtime` so `MailxCore`'s `Closing::drop` runs while the
     // Tokio runtime is still alive to abort and await background workers.
@@ -70,9 +106,34 @@ impl Drop for MobileHost {
 pub(crate) struct HostHandles {
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<SettingsStore>,
+    pub(crate) ai: Arc<AiService>,
+    pub(crate) assistant: Arc<Mutex<Option<Assistant>>>,
+    pub(crate) events: Events,
     pub(crate) body_protocol: Arc<MobileBodyProtocol>,
     pub(crate) core: MailxCore,
     pub(crate) runtime: Handle,
+}
+
+impl HostHandles {
+    pub(crate) fn assistant(&self) -> Result<Assistant, AppError> {
+        let mut slot = self
+            .assistant
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        if let Some(existing) = slot.as_ref() {
+            return Ok(existing.clone());
+        }
+        let created = Assistant::new(
+            self.core.clone(),
+            Arc::clone(&self.ai),
+            Arc::clone(&self.settings),
+            build_mobile_tools(self.core.clone(), Arc::clone(&self.settings)),
+            self.events.clone(),
+        )
+        .without_local_files();
+        *slot = Some(created.clone());
+        Ok(created)
+    }
 }
 
 impl MobileHost {
@@ -80,6 +141,9 @@ impl MobileHost {
         HostHandles {
             data_dir: self.data_dir.clone(),
             settings: self.settings.clone(),
+            ai: self.ai.clone(),
+            assistant: self.assistant.clone(),
+            events: self.events.clone(),
             body_protocol: self.body_protocol.clone(),
             core: self.core.clone(),
             runtime: self.runtime.handle().clone(),
@@ -225,18 +289,31 @@ fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         .build()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
     let secret_store: Arc<dyn SecretStore> = Arc::new(PlatformSecretStore);
+    let ai = Arc::new(AiService::new(
+        Arc::clone(&settings),
+        Arc::clone(&secret_store),
+        &canonical_dir,
+    ));
     let events: Events = Arc::new(FfiEventSink);
     let core = MailxCore::open(
         &canonical_dir,
         secret_store,
         runtime.handle().clone(),
-        events,
+        events.clone(),
     )?;
+    if let Ok(snap) = settings.get() {
+        core.set_mark_read_on_archive_or_delete(snap.settings.mail.mark_read_on_archive_or_delete);
+        let _ = core.set_sync_window(snap.settings.mail.sync_window);
+        let _ = core.set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
+    }
 
     let status = build_host_status(&canonical_dir, &settings, &core)?;
     let host = MobileHost {
         data_dir: canonical_dir,
         settings,
+        ai,
+        assistant: Arc::new(Mutex::new(None)),
+        events,
         body_protocol: Arc::new(MobileBodyProtocol::default()),
         core,
         runtime,
@@ -257,12 +334,12 @@ fn invoke_inner(command: &str, payload_json: Option<&str>) -> Result<serde_json:
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("{}");
-    let _validate: serde_json::Value =
+    let payload: serde_json::Value =
         serde_json::from_str(payload_str).map_err(|_| AppError::validation("payload"))?;
 
     // Release the global host mutex immediately so concurrent body/network work cannot deadlock.
     let host = clone_handles()?;
-    commands::dispatch(host, command, payload_str)
+    commands::dispatch(host, command, payload)
 }
 
 #[unsafe(no_mangle)]
@@ -544,32 +621,34 @@ mod tests {
 
     fn sample_imap_account_payload(port: u16) -> serde_json::Value {
         json!({
-            "requestId": Uuid::new_v4().to_string(),
-            "config": {
-                "displayName": "Test Mailbox",
-                "emailAddress": "alice@example.com",
-                "providerId": null,
-                "imap": {
-                    "host": "127.0.0.1",
-                    "port": port,
-                    "tls": "implicit",
-                    "username": "alice@example.com"
-                },
-                "smtp": {
-                    "host": "127.0.0.1",
-                    "port": port,
-                    "tls": "implicit",
-                    "username": "alice@example.com"
-                },
-                "authentication": {
-                    "kind": "password",
-                    "mode": "shared",
-                    "password": {
-                        "action": "replace",
-                        "value": "ephemeral-unit-test-secret"
-                    }
-                },
-                "route": { "kind": "direct" }
+            "request": {
+                "requestId": Uuid::new_v4().to_string(),
+                "config": {
+                    "displayName": "Test Mailbox",
+                    "emailAddress": "alice@example.com",
+                    "providerId": null,
+                    "imap": {
+                        "host": "127.0.0.1",
+                        "port": port,
+                        "tls": "implicit",
+                        "username": "alice@example.com"
+                    },
+                    "smtp": {
+                        "host": "127.0.0.1",
+                        "port": port,
+                        "tls": "implicit",
+                        "username": "alice@example.com"
+                    },
+                    "authentication": {
+                        "kind": "password",
+                        "mode": "shared",
+                        "password": {
+                            "action": "replace",
+                            "value": "ephemeral-unit-test-secret"
+                        }
+                    },
+                    "route": { "kind": "direct" }
+                }
             }
         })
     }
@@ -653,13 +732,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(call_init(dir.path())["ok"], true);
 
-        // Settings get + patch round-trip.
+        // Settings get + update round-trip (canonical Desktop wire contract).
         let snap = call_invoke("settings_get", None);
         assert_eq!(snap["ok"], true);
         let patched = call_invoke(
-            "settings_patch",
+            "settings_update",
             Some(json!({
-                "security": { "remoteImages": "never" }
+                "request": {
+                    "security": { "remoteImages": "never" }
+                }
             })),
         );
         assert_eq!(patched["ok"], true);
@@ -667,6 +748,11 @@ mod tests {
             patched["data"]["settings"]["security"]["remoteImages"],
             "never"
         );
+
+        // Shared AI and draft commands work directly via mailx-host-rpc.
+        assert_eq!(call_invoke("ai_state", None)["ok"], true);
+        assert_eq!(call_invoke("drafts_list", None)["ok"], true);
+        assert_eq!(call_invoke("outbox_list", None)["ok"], true);
 
         // Unknown command and bad payload fail with validation errors.
         let bad_cmd = call_invoke("nonexistent_command", None);
@@ -700,10 +786,12 @@ mod tests {
         let updated = call_invoke(
             "accounts_update_profile",
             Some(json!({
-                "accountId": account_id,
-                "profile": {
-                    "displayName": "Renamed Mobile Box",
-                    "color": "#2563eb"
+                "request": {
+                    "accountId": account_id,
+                    "profile": {
+                        "displayName": "Renamed Mobile Box",
+                        "color": "#2563eb"
+                    }
                 }
             })),
         );
@@ -714,9 +802,11 @@ mod tests {
         let removed = call_invoke(
             "accounts_remove",
             Some(json!({
-                "accountId": account_id,
-                "expectedRevision": new_rev,
-                "confirmAuthoritativeDestroy": false
+                "request": {
+                    "accountId": account_id,
+                    "expectedRevision": new_rev,
+                    "confirmAuthoritativeDestroy": false
+                }
             })),
         );
         assert_eq!(removed["ok"], true, "remove failed: {removed}");
@@ -815,7 +905,7 @@ mod tests {
 
         // Verify route parsing rejects query params on HTTP(S) prefix URLs and invalid prefixes.
         let bad_prefix = call_invoke(
-            "email_prepare_body",
+            "emails_prepare_body",
             Some(json!({
                 "emailId": "nonexistent",
                 "originPrefix": "javascript:alert(1)"
@@ -845,12 +935,15 @@ mod tests {
             .import_local_messages(&local_folder.id, &[eml_path])
             .unwrap();
         assert_eq!(import_report.imported, 1);
-        let page = call_invoke("emails_list", Some(json!({ "folderId": local_folder.id })));
-        assert_eq!(page["ok"], true);
+        let page = call_invoke(
+            "emails_list",
+            Some(json!({ "query": { "folderId": local_folder.id } })),
+        );
+        assert_eq!(page["ok"], true, "emails_list failed: {page}");
         let email_id = page["data"]["items"][0]["id"].as_str().unwrap().to_owned();
 
         // 1) Custom scheme mode (iOS WKURLSchemeHandler)
-        let prepared_ios = call_invoke("email_prepare_body", Some(json!({ "emailId": email_id })));
+        let prepared_ios = call_invoke("emails_prepare_body", Some(json!({ "emailId": email_id })));
         assert_eq!(
             prepared_ios["ok"], true,
             "prepare iOS failed: {prepared_ios}"
@@ -883,7 +976,7 @@ mod tests {
 
         // Link resolution verifies against core DB binding.
         let link = call_invoke(
-            "email_resolve_link",
+            "emails_resolve_link",
             Some(json!({
                 "emailId": email_id,
                 "token": ios_token,
@@ -895,7 +988,7 @@ mod tests {
 
         // Release invalidates token immediately.
         assert_eq!(
-            call_invoke("email_release_body", Some(json!({ "token": ios_token })))["ok"],
+            call_invoke("emails_release_body", Some(json!({ "token": ios_token })))["ok"],
             true
         );
         let after_release = unsafe { mailx_body_fetch(c_ios_url.as_ptr()) };
@@ -905,7 +998,7 @@ mod tests {
         // 2) Android HTTP(S) virtual origin prefix mode (WebViewAssetLoader)
         let android_prefix = "https://appassets.androidplatform.net/mailx-body";
         let prepared_android = call_invoke(
-            "email_prepare_body",
+            "emails_prepare_body",
             Some(json!({
                 "emailId": email_id,
                 "originPrefix": android_prefix,

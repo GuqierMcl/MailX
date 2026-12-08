@@ -1,16 +1,10 @@
 use mailx_core::{
-    Account, AccountBackfillTask, AccountConnectionVerification, AccountRemoval, AccountSyncState,
-    ApiResult, AppError, BackfillControlAction, CancelConnectionVerification,
-    CancelDraftVerification, ConversationPage, CreateAccountRequest, DiscoverEwsSettings,
-    DraftConnectionVerification, EmailDetail, EmailListQuery, EmailPage, ErrorCode,
-    EwsSettingsDiscovery, Folder, LocalFolderDeletion, LocalFolderSave, LocalImportReport,
-    MailOverview, MailOverviewQuery, RemoveAccountRequest, SettingsPatch, SettingsSnapshot,
-    SystemFont, UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection,
-    VerifyDraftConnection,
+    Account, ApiResult, AppError, ErrorCode, LocalImportReport, SettingsSnapshot, SystemFont,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
 
+use crate::rpc_bridge::desktop_rpc_commands;
 use crate::state::{DesktopState, StartupStatus};
 use crate::window_access::{self, WindowKind};
 use crate::window_chrome::{self, WindowAction, WindowChrome, WindowTheme};
@@ -20,21 +14,9 @@ use crate::window_chrome::{self, WindowAction, WindowChrome, WindowTheme};
 pub(crate) struct EmptyArgs {}
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GetArgs {
-    account_id: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WriteArgs<T> {
     request: T,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmailListArgs {
-    query: EmailListQuery,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +48,94 @@ struct LinkRequestArgs {
     index: usize,
     document_token: String,
 }
+
+desktop_rpc_commands!(
+    // accounts
+    accounts_list,
+    accounts_get,
+    accounts_create,
+    accounts_remove,
+    accounts_update_connection,
+    accounts_update_profile,
+    accounts_verify_connection,
+    accounts_cancel_verification,
+    accounts_verify_draft_connection,
+    accounts_cancel_draft_verification,
+    accounts_discover_ews_settings,
+    // folders
+    folders_list,
+    folders_create_local,
+    folders_rename_local,
+    folders_delete_local,
+    local_import_undo,
+    // emails, avatars & cache
+    emails_list,
+    emails_save_to_local,
+    emails_overview,
+    emails_get,
+    emails_get_conversation,
+    emails_fetch_body,
+    emails_request_previews,
+    emails_set_flag,
+    emails_delete,
+    emails_undo_delete,
+    emails_move,
+    emails_undo_move,
+    emails_archive,
+    emails_unarchive,
+    emails_undo_archive,
+    emails_snooze,
+    emails_unsnooze,
+    emails_undo_snooze,
+    emails_acknowledge_snooze,
+    emails_set_flags,
+    emails_mark_scope_read,
+    emails_select,
+    avatars_get,
+    image_cache_clear,
+    // sync
+    sync_states,
+    sync_refresh,
+    sync_backfill_tasks,
+    sync_load_older_folder,
+    sync_control_backfill,
+    // contacts
+    contacts_list_aggregations,
+    contacts_set_aggregation,
+    contacts_list_sender_rules,
+    contacts_set_sender_rule,
+    contacts_suggest,
+    // settings
+    settings_get,
+    settings_update,
+    // translation
+    translation_status,
+    translation_translate,
+    translation_cancel,
+    translation_clear,
+    translation_clear_all,
+    translation_cache_stats,
+    translation_keys,
+    translation_set_key,
+    translation_remove_key,
+    translation_proxy_password,
+    translation_set_proxy_password,
+    translation_remove_proxy_password,
+    translation_test,
+    // ai
+    ai_state,
+    ai_save_connection,
+    ai_remove_connection,
+    ai_set_default_model,
+    ai_set_translation_model,
+    ai_set_route,
+    ai_set_proxy_password,
+    ai_remove_proxy_password,
+    ai_catalog,
+    ai_list_models,
+    ai_test,
+    ai_provider_icon,
+);
 
 pub(crate) fn parse<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, AppError> {
     match body {
@@ -112,102 +182,6 @@ pub(crate) async fn app_retry_startup(
         authorize(&window, "app_retry_startup").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(match args {
         Ok(_) => Ok(state.retry_startup()),
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_list(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<Account>>, ()> {
-    let args = authorize(&window, "accounts_list").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.run(|core| core.accounts_list()).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Account>, ()> {
-    let args = authorize(&window, "accounts_get").and_then(|_| parse::<GetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.get_account(&args.account_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_create(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Account>, ()> {
-    let args = authorize(&window, "accounts_create")
-        .and_then(|_| parse::<WriteArgs<CreateAccountRequest>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.create_account(args.request))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Removes this account's local data after the revision and sending checks.
-#[tauri::command]
-pub(crate) async fn accounts_remove(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<AccountRemoval>, ()> {
-    let args = authorize(&window, "accounts_remove")
-        .and_then(|_| parse::<WriteArgs<RemoveAccountRequest>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            let result = state
-                .run(move |core| core.remove_account(args.request))
-                .await;
-            if let Ok(removed) = &result {
-                protocol.revoke_account(&removed.account_id);
-            }
-            result
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Replaces the connection; the account's sync restarts immediately.
-#[tauri::command]
-pub(crate) async fn accounts_update_connection(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Account>, ()> {
-    let args = authorize(&window, "accounts_update_connection")
-        .and_then(|_| parse::<WriteArgs<UpdateConnectionRequest>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            let result = state
-                .run(move |core| core.update_account_connection(args.request))
-                .await;
-            if let Ok(account) = &result {
-                protocol.revoke_account(&account.id);
-            }
-            result
-        }
         Err(error) => Err(error),
     }))
 }
@@ -362,87 +336,6 @@ pub(crate) async fn accounts_oauth_cancel(
     })))
 }
 
-/// Authentication-only checks for the selected saved connection.
-#[tauri::command]
-pub(crate) async fn accounts_verify_connection(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<AccountConnectionVerification>, ()> {
-    let args = authorize(&window, "accounts_verify_connection")
-        .and_then(|_| parse::<WriteArgs<VerifyAccountConnection>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => Box::pin(core.verify_account_connection(args.request)).await,
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_cancel_verification(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "accounts_cancel_verification")
-        .and_then(|_| parse::<WriteArgs<CancelConnectionVerification>>(request.body()));
-    Ok(respond(args.and_then(|args| {
-        state
-            .core()?
-            .cancel_account_connection_verification(args.request)
-    })))
-}
-
-/// Authentication-only checks for the unsaved add-account form.
-#[tauri::command]
-pub(crate) async fn accounts_verify_draft_connection(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<DraftConnectionVerification>, ()> {
-    let args = authorize(&window, "accounts_verify_draft_connection")
-        .and_then(|_| parse::<WriteArgs<VerifyDraftConnection>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => Box::pin(core.verify_draft_connection(args.request)).await,
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_cancel_draft_verification(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "accounts_cancel_draft_verification")
-        .and_then(|_| parse::<WriteArgs<CancelDraftVerification>>(request.body()));
-    Ok(respond(args.and_then(|args| {
-        state.core()?.cancel_draft_verification(args.request)
-    })))
-}
-
-#[tauri::command]
-pub(crate) async fn accounts_discover_ews_settings(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<EwsSettingsDiscovery>, ()> {
-    let args = authorize(&window, "accounts_discover_ews_settings")
-        .and_then(|_| parse::<WriteArgs<DiscoverEwsSettings>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => Box::pin(core.discover_ews_settings(args.request)).await,
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderHelpArgs {
@@ -481,150 +374,6 @@ pub(crate) async fn accounts_open_provider_help(
             .open_url(provider_help_url(&args.provider_id)?, None::<&str>)
             .map_err(|_| AppError::new(ErrorCode::Internal))
     })))
-}
-
-/// Renames or recolors an account without touching its connection or sync.
-#[tauri::command]
-pub(crate) async fn accounts_update_profile(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Account>, ()> {
-    let args = authorize(&window, "accounts_update_profile")
-        .and_then(|_| parse::<WriteArgs<UpdateProfileRequest>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.update_account_profile(args.request))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn folders_list(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<Folder>>, ()> {
-    let args = authorize(&window, "folders_list").and_then(|_| parse::<GetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.mail_folders(&args.account_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CreateLocalFolderArgs {
-    name: String,
-    #[serde(default)]
-    parent_id: Option<String>,
-}
-
-#[tauri::command]
-pub(crate) async fn folders_create_local(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Folder>, ()> {
-    let args = authorize(&window, "folders_create_local")
-        .and_then(|_| parse::<CreateLocalFolderArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.create_local_folder(&args.name, args.parent_id.as_deref()))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RenameLocalFolderArgs {
-    folder_id: String,
-    name: String,
-}
-
-#[tauri::command]
-pub(crate) async fn folders_rename_local(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Folder>, ()> {
-    let args = authorize(&window, "folders_rename_local")
-        .and_then(|_| parse::<RenameLocalFolderArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.rename_local_folder(&args.folder_id, &args.name))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FolderIdArgs {
-    folder_id: String,
-}
-
-#[tauri::command]
-pub(crate) async fn folders_delete_local(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<LocalFolderDeletion>, ()> {
-    let args = authorize(&window, "folders_delete_local")
-        .and_then(|_| parse::<FolderIdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.delete_local_folder(&args.folder_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SaveToLocalArgs {
-    email_ids: Vec<String>,
-    target_folder_id: String,
-    #[serde(default)]
-    delete_original: bool,
-}
-
-#[tauri::command]
-pub(crate) async fn emails_save_to_local(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<LocalFolderSave>, ()> {
-    let args = authorize(&window, "emails_save_to_local")
-        .and_then(|_| parse::<SaveToLocalArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => {
-                core.save_emails_to_local(
-                    &args.email_ids,
-                    &args.target_folder_id,
-                    args.delete_original,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
 }
 
 #[derive(Deserialize)]
@@ -675,30 +424,6 @@ pub(crate) async fn local_import(
     }
     .await;
     Ok(respond(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BatchIdArgs {
-    batch_id: String,
-}
-
-#[tauri::command]
-pub(crate) async fn local_import_undo(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<u32>, ()> {
-    let args =
-        authorize(&window, "local_import_undo").and_then(|_| parse::<BatchIdArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.undo_local_import(&args.batch_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
 }
 
 fn save_dialog_name(name: &str) -> String {
@@ -799,111 +524,6 @@ pub(crate) async fn local_export_folder(
     }
     .await;
     Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn emails_list(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<EmailPage>, ()> {
-    let args =
-        authorize(&window, "emails_list").and_then(|_| parse::<EmailListArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.list_emails(&args.query)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmailOverviewArgs {
-    query: MailOverviewQuery,
-}
-
-/// The Now page's local mail statistics.
-#[tauri::command]
-pub(crate) async fn emails_overview(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<MailOverview>, ()> {
-    let args = authorize(&window, "emails_overview")
-        .and_then(|_| parse::<EmailOverviewArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.mail_overview(&args.query)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn emails_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<EmailDetail>, ()> {
-    let args = authorize(&window, "emails_get").and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.get_email(&args.email_id)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn emails_get_conversation(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<ConversationPage>, ()> {
-    let args = authorize(&window, "emails_get_conversation")
-        .and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.mail_conversation(&args.email_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn emails_fetch_body(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<EmailDetail>, ()> {
-    let args =
-        authorize(&window, "emails_fetch_body").and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => match state.core() {
-            Ok(core) => core.fetch_body(args.email_id).await,
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RequestPreviewsArgs {
-    email_ids: Vec<String>,
-}
-
-#[tauri::command]
-pub(crate) async fn emails_request_previews(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "emails_request_previews")
-        .and_then(|_| parse::<RequestPreviewsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state
-            .core()
-            .map(|core| core.request_previews(args.email_ids)),
-        Err(error) => Err(error),
-    }))
 }
 
 #[derive(serde::Deserialize)]
@@ -1491,734 +1111,6 @@ pub(crate) async fn attachments_reveal(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetFlagArgs {
-    email_id: String,
-    flag: FlagName,
-    wanted: bool,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
-enum FlagName {
-    Read,
-    Starred,
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum FlagOutcome {
-    Unchanged,
-    /// Saved; the server is updated in the background.
-    Queued,
-    /// Saved on this device only: the server cannot keep a starred flag here.
-    LocalOnly,
-}
-
-/// Changes read / starred locally at once; the write to the server is queued.
-#[tauri::command]
-pub(crate) async fn emails_set_flag(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<FlagOutcome>, ()> {
-    use mailx_core::{FlagChange, MessageFlag};
-    let args =
-        authorize(&window, "emails_set_flag").and_then(|_| parse::<SetFlagArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    let flag = match args.flag {
-                        FlagName::Read => MessageFlag::Read,
-                        FlagName::Starred => MessageFlag::Starred,
-                    };
-                    Ok(
-                        match core.set_message_flag(&args.email_id, flag, args.wanted)? {
-                            FlagChange::Unchanged => FlagOutcome::Unchanged,
-                            FlagChange::Queued => FlagOutcome::Queued,
-                            FlagChange::LocalOnly => FlagOutcome::LocalOnly,
-                        },
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DeleteEmailsArgs {
-    email_ids: Vec<String>,
-    /// The user confirmed deleting for good; see `MailxCore::delete_emails`.
-    confirmed_permanent: bool,
-    /// Skip emails that cannot be deleted instead of refusing the batch.
-    #[serde(default)]
-    partial: bool,
-}
-
-/// Hides the emails at once and deletes them on the server after the undo
-/// window.
-#[tauri::command]
-pub(crate) async fn emails_delete(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::EmailDeletion>, ()> {
-    let args =
-        authorize(&window, "emails_delete").and_then(|_| parse::<DeleteEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state
-            .run(move |core| {
-                core.delete_emails_partial(&args.email_ids, args.confirmed_permanent, args.partial)
-            })
-            .await
-            .inspect(|_| crate::badge::refresh(window.app_handle())),
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MoveEmailsArgs {
-    email_ids: Vec<String>,
-    target_folder_id: String,
-    /// Skip emails that cannot be moved instead of refusing the batch.
-    #[serde(default)]
-    partial: bool,
-}
-
-/// Shows the emails in the target folder at once and moves them on the
-/// server after the undo window.
-#[tauri::command]
-pub(crate) async fn emails_move(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::EmailMove>, ()> {
-    let args =
-        authorize(&window, "emails_move").and_then(|_| parse::<MoveEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state
-            .run(move |core| {
-                core.move_emails(&args.email_ids, &args.target_folder_id, args.partial)
-            })
-            .await
-            .inspect(|_| crate::badge::refresh(window.app_handle())),
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoMoveArgs {
-    batch_id: String,
-}
-
-/// Takes back a move that has not reached the server yet.
-#[tauri::command]
-pub(crate) async fn emails_undo_move(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args =
-        authorize(&window, "emails_undo_move").and_then(|_| parse::<UndoMoveArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state
-            .run(move |core| core.undo_move(&args.batch_id))
-            .await
-            .inspect(|_| crate::badge::refresh(window.app_handle())),
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoDeleteArgs {
-    batch_id: String,
-}
-
-/// Takes back a deletion that has not reached the server yet.
-#[tauri::command]
-pub(crate) async fn emails_undo_delete(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "emails_undo_delete")
-        .and_then(|_| parse::<UndoDeleteArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state
-            .run(move |core| core.undo_delete(&args.batch_id))
-            .await
-            .inspect(|_| crate::badge::refresh(window.app_handle())),
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ArchiveEmailsArgs {
-    email_ids: Vec<String>,
-    /// Skip emails that are not visible inbox mail instead of refusing the batch.
-    #[serde(default)]
-    partial: bool,
-}
-
-/// Archives inbox emails on this device only; the server is not touched.
-#[tauri::command]
-pub(crate) async fn emails_archive(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::ArchiveOutcome>, ()> {
-    let args = authorize(&window, "emails_archive")
-        .and_then(|_| parse::<ArchiveEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    core.change_email_archive_partial(
-                        &args.email_ids,
-                        true,
-                        args.partial,
-                        mailx_core::MailChangeSource::User,
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Moves locally archived emails back to the inbox.
-#[tauri::command]
-pub(crate) async fn emails_unarchive(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::ArchiveOutcome>, ()> {
-    let args = authorize(&window, "emails_unarchive")
-        .and_then(|_| parse::<ArchiveEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    core.change_email_archive_partial(
-                        &args.email_ids,
-                        false,
-                        args.partial,
-                        mailx_core::MailChangeSource::User,
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetFlagsArgs {
-    email_ids: Vec<String>,
-    flag: FlagName,
-    wanted: bool,
-}
-
-/// Changes read / starred on several emails; each reports its own result.
-#[tauri::command]
-pub(crate) async fn emails_set_flags(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::FlagBatchOutcome>, ()> {
-    let args =
-        authorize(&window, "emails_set_flags").and_then(|_| parse::<SetFlagsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    let flag = match args.flag {
-                        FlagName::Read => mailx_core::MessageFlag::Read,
-                        FlagName::Starred => mailx_core::MessageFlag::Starred,
-                    };
-                    core.set_emails_flag(&args.email_ids, flag, args.wanted)
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MarkScopeReadArgs {
-    scope: mailx_core::MarkReadScope,
-}
-
-/// Marks every unread message in a folder subtree, account, archived view, or
-/// unified role read in one transaction and queues server write-back.
-#[tauri::command]
-pub(crate) async fn emails_mark_scope_read(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::MarkScopeReadOutcome>, ()> {
-    let args = authorize(&window, "emails_mark_scope_read")
-        .and_then(|_| parse::<MarkScopeReadArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.mark_scope_read(args.scope))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// The senders aggregated into one list row.
-#[tauri::command]
-pub(crate) async fn contacts_list_aggregations(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<mailx_core::ContactAggregation>>, ()> {
-    let args = authorize(&window, "contacts_list_aggregations")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.run(|core| core.list_contact_aggregations()).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SuggestContactsArgs {
-    query: String,
-    #[serde(default)]
-    limit: Option<u32>,
-}
-
-/// Recipient suggestions for a composer address field, from mail already on
-/// this device. Main and composer windows; not an MCP tool.
-#[tauri::command]
-pub(crate) async fn contacts_suggest(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<mailx_core::ContactSuggestion>>, ()> {
-    let args = authorize(&window, "contacts_suggest")
-        .and_then(|_| parse::<SuggestContactsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.mail_contacts(&args.query, args.limit))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetContactAggregationArgs {
-    address: String,
-    aggregated: bool,
-}
-
-/// Starts or stops aggregating one sender address.
-#[tauri::command]
-pub(crate) async fn contacts_set_aggregation(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "contacts_set_aggregation")
-        .and_then(|_| parse::<SetContactAggregationArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.set_contact_aggregation(&args.address, args.aggregated))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetSenderRuleArgs {
-    address: String,
-    is_priority: bool,
-    is_blocked: bool,
-}
-
-/// Configured priority/blocked sender rules alongside own addresses.
-#[tauri::command]
-pub(crate) async fn contacts_list_sender_rules(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::SenderRulesSnapshot>, ()> {
-    let args = authorize(&window, "contacts_list_sender_rules")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.run(|core| core.list_sender_rules()).await,
-        Err(error) => Err(error),
-    }))
-}
-
-/// Sets or clears priority/block flags for an exact sender address.
-#[tauri::command]
-pub(crate) async fn contacts_set_sender_rule(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::SenderRuleState>, ()> {
-    let args = authorize(&window, "contacts_set_sender_rule")
-        .and_then(|_| parse::<SetSenderRuleArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            let blocked_target = args.is_blocked.then(|| args.address.clone());
-            let next_state = mailx_core::SenderRuleState {
-                is_priority: args.is_priority,
-                is_blocked: args.is_blocked,
-            };
-            let result = state
-                .run(move |core| core.set_sender_rule(&args.address, next_state))
-                .await;
-            if let Some(address) = blocked_target.filter(|_| result.is_ok()) {
-                crate::notifications::revoke_sender_codes(&app, &address);
-                if let Some(protocol) =
-                    app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>()
-                {
-                    protocol.revoke_remote_images();
-                }
-            }
-            result
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SelectEmailsArgs {
-    query: EmailListQuery,
-}
-
-/// The first 500 emails of a list query, for "select all".
-#[tauri::command]
-pub(crate) async fn emails_select(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::EmailSelection>, ()> {
-    let args =
-        authorize(&window, "emails_select").and_then(|_| parse::<SelectEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => state.run(move |core| core.select_emails(&args.query)).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoArchiveArgs {
-    undo_token: String,
-}
-
-/// Restores only the changes in a host-issued archive receipt.
-#[tauri::command]
-pub(crate) async fn emails_undo_archive(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "emails_undo_archive")
-        .and_then(|_| parse::<UndoArchiveArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.undo_archive(&args.undo_token))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SnoozeEmailsArgs {
-    email_ids: Vec<String>,
-    snoozed_until: String,
-    #[serde(default)]
-    partial: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UnsnoozeEmailsArgs {
-    email_ids: Vec<String>,
-    #[serde(default)]
-    partial: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoSnoozeArgs {
-    undo_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AcknowledgeSnoozeArgs {
-    email_ids: Vec<String>,
-}
-
-/// Snoozes inbox emails locally until `snoozedUntil`; the server is not touched.
-#[tauri::command]
-pub(crate) async fn emails_snooze(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::SnoozeOutcome>, ()> {
-    let args =
-        authorize(&window, "emails_snooze").and_then(|_| parse::<SnoozeEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    core.change_email_snooze_partial(
-                        &args.email_ids,
-                        Some(&args.snoozed_until),
-                        args.partial,
-                        mailx_core::MailChangeSource::User,
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Cancels snooze and returns emails to the inbox.
-#[tauri::command]
-pub(crate) async fn emails_unsnooze(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::SnoozeOutcome>, ()> {
-    let args = authorize(&window, "emails_unsnooze")
-        .and_then(|_| parse::<UnsnoozeEmailsArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| {
-                    core.change_email_snooze_partial(
-                        &args.email_ids,
-                        None,
-                        args.partial,
-                        mailx_core::MailChangeSource::User,
-                    )
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Restores only the changes in a host-issued snooze receipt.
-#[tauri::command]
-pub(crate) async fn emails_undo_snooze(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "emails_undo_snooze")
-        .and_then(|_| parse::<UndoSnoozeArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.undo_email_snooze(&args.undo_token))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-/// Dismisses the pending-reminder marker on awakened inbox messages.
-#[tauri::command]
-pub(crate) async fn emails_acknowledge_snooze(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "emails_acknowledge_snooze")
-        .and_then(|_| parse::<AcknowledgeSnoozeArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.acknowledge_email_snooze(&args.email_ids))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn sync_refresh(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "sync_refresh").and_then(|_| parse::<GetArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.accounts_refresh_sync(&args.account_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn image_cache_clear(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args =
-        authorize(&window, "image_cache_clear").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => {
-            state
-                .run(|core| {
-                    core.clear_image_cache();
-                    Ok(())
-                })
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AvatarArgs {
-    account_id: String,
-    address: String,
-}
-
-/// No lookup, and so nothing sent to a third party, unless the user opted in.
-#[tauri::command]
-pub(crate) async fn avatars_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<mailx_core::AvatarImage>>, ()> {
-    let args = authorize(&window, "avatars_get").and_then(|_| parse::<AvatarArgs>(request.body()));
-    let result = async {
-        let args = args?;
-        if !state
-            .settings(|store| store.get())
-            .await?
-            .settings
-            .security
-            .sender_avatars
-        {
-            return Ok(None);
-        }
-        state
-            .core()?
-            .sender_avatar(args.account_id, args.address)
-            .await
-    }
-    .await;
-    Ok(respond(result))
-}
-
-#[tauri::command]
-pub(crate) async fn sync_states(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<AccountSyncState>>, ()> {
-    let args = authorize(&window, "sync_states").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.run(|core| Ok(core.sync_states())).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FolderLoadOlderArgs {
-    folder_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BackfillControlArgs {
-    account_id: String,
-    action: BackfillControlAction,
-}
-
-#[tauri::command]
-pub(crate) async fn sync_backfill_tasks(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<AccountBackfillTask>>, ()> {
-    let args =
-        authorize(&window, "sync_backfill_tasks").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.run(|core| core.backfill_tasks()).await,
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn sync_load_older_folder(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<AccountBackfillTask>>, ()> {
-    let args = authorize(&window, "sync_load_older_folder")
-        .and_then(|_| parse::<FolderLoadOlderArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.load_older_folder(&args.folder_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn sync_control_backfill(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<AccountBackfillTask>>, ()> {
-    let args = authorize(&window, "sync_control_backfill")
-        .and_then(|_| parse::<BackfillControlArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.control_backfill(&args.account_id, args.action))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowPerformArgs {
     action: WindowAction,
@@ -2228,19 +1120,6 @@ struct WindowPerformArgs {
 #[serde(deny_unknown_fields)]
 struct WindowSetThemeArgs {
     theme: WindowTheme,
-}
-
-#[tauri::command]
-pub(crate) async fn settings_get(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<SettingsSnapshot>, ()> {
-    let args = authorize(&window, "settings_get").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(_) => state.settings(|store| store.get()).await,
-        Err(error) => Err(error),
-    }))
 }
 
 /// Lists the font families installed on this machine for the appearance
@@ -2257,56 +1136,6 @@ pub(crate) async fn settings_list_system_fonts(
         Err(error) => Err(error),
     };
     Ok(respond(fonts))
-}
-
-#[tauri::command]
-pub(crate) async fn settings_update(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<SettingsSnapshot>, ()> {
-    let args = authorize(&window, "settings_update")
-        .and_then(|_| parse::<WriteArgs<SettingsPatch>>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            let changes_security = args.request.security.is_some();
-            let changes_mail = args.request.mail.is_some();
-            let result = state.settings(move |store| store.patch(args.request)).await;
-            if changes_security
-                && result.as_ref().is_ok_and(|s| {
-                    s.settings.security.remote_images != mailx_core::RemoteImagePolicy::Automatic
-                })
-            {
-                protocol.revoke_remote_images();
-            }
-            if let Ok(snapshot) = &result {
-                if changes_mail {
-                    let window = snapshot.settings.mail.sync_window;
-                    let mark_read_on_archive_or_delete =
-                        snapshot.settings.mail.mark_read_on_archive_or_delete;
-                    let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
-                    let revision = snapshot.revision;
-                    let prefetch_app = app.clone();
-                    let _ = state
-                        .run(move |core| {
-                            core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
-                            if core.set_inbox_prefetch(prefetch, revision)? && prefetch {
-                                crate::inbox_prefetch::start_synced_accounts(&prefetch_app, core);
-                            }
-                            core.set_sync_window(window).map(|_| ())
-                        })
-                        .await;
-                }
-                emit_settings_changed(&app, snapshot);
-                crate::lifecycle::settings_changed(&app, snapshot);
-                crate::updater::settings_changed(&app, snapshot);
-            }
-            result
-        }
-        Err(error) => Err(error),
-    }))
 }
 
 /// Opens the native folder picker and stores the selected default download
@@ -2460,6 +1289,14 @@ pub(crate) fn window_set_theme(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mailx_core::{CancelDraftVerification, VerifyAccountConnection, VerifyDraftConnection};
+    use mailx_host_rpc::{
+        AccountIdArgs as GetArgs,
+        emails::{
+            ArchiveEmailsArgs, DeleteEmailsArgs, EmailListArgs, FlagName, SelectEmailsArgs,
+            SetFlagsArgs,
+        },
+    };
     use serde_json::json;
 
     #[test]
@@ -2838,544 +1675,18 @@ pub(crate) async fn notifications_preview_sound(
     ))
 }
 
-// ------------------------------------------------------------ translation
-
-/// The saved settings, never anything the webview sends, plus the UI language
-/// as its wire code.
-async fn translation_inputs(
-    state: &DesktopState,
-) -> Result<(mailx_core::settings::TranslationSettings, String), AppError> {
-    let snapshot = state.settings(|store| store.get()).await?;
-    let language = serde_json::to_value(snapshot.effective_locale)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
-    Ok((snapshot.settings.translation, language))
-}
-
-/// The model translation would use, resolved only when the saved service is
-/// `ai`, so the other services never depend on the AI service building.
-async fn translation_ai_target(
-    state: &DesktopState,
-    settings: &mailx_core::settings::TranslationSettings,
-) -> Result<Option<mailx_core::AiModelTarget>, AppError> {
-    if settings.provider != Some(mailx_core::settings::TranslationProviderId::Ai) {
-        return Ok(None);
-    }
-    match state.ai()?.translation_target().await {
-        Ok(target) => Ok(Some(target)),
-        Err(error) if error.code == ErrorCode::AiNotConfigured => {
-            Err(AppError::new(ErrorCode::TranslationNotConfigured))
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// Which connection `ai` translation would use, from the settings alone.
-async fn translation_ai_binding(
-    state: &DesktopState,
-    settings: &mailx_core::settings::TranslationSettings,
-) -> Result<Option<mailx_core::settings::AiConsent>, AppError> {
-    if settings.provider != Some(mailx_core::settings::TranslationProviderId::Ai) {
-        return Ok(None);
-    }
-    state.ai()?.translation_binding().await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TranslateArgs {
-    email_id: String,
-    #[serde(default)]
-    target_language: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetTranslationKeyArgs {
-    provider: mailx_core::settings::TranslationProviderId,
-    key: mailx_core::secrets::SecretValue,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetTranslationProxyPasswordArgs {
-    password: mailx_core::secrets::SecretValue,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RemoveTranslationKeyArgs {
-    provider: mailx_core::settings::TranslationProviderId,
-}
-
-#[tauri::command]
-pub(crate) async fn translation_status(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationStatus>, ()> {
-    let args = authorize(&window, "translation_status")
-        .and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            let (settings, language) = translation_inputs(&state).await?;
-            let ai = translation_ai_binding(&state, &settings).await?;
-            state
-                .core()?
-                .translation_status(args.email_id, settings, language, ai)
-                .await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_translate(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationStatus>, ()> {
-    let args = authorize(&window, "translation_translate")
-        .and_then(|_| parse::<TranslateArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            let (settings, language) = translation_inputs(&state).await?;
-            let ai = translation_ai_target(&state, &settings).await?;
-            state
-                .core()?
-                .translate_email(args.email_id, settings, language, args.target_language, ai)
-                .await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_cancel(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "translation_cancel")
-        .and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(args.and_then(|args| {
-        if !window_access::valid_email_id(&args.email_id) {
-            return Err(AppError::validation("emailId"));
-        }
-        state.core()?.cancel_translation(&args.email_id);
-        Ok(())
-    })))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_clear(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args =
-        authorize(&window, "translation_clear").and_then(|_| parse::<EmailGetArgs>(request.body()));
-    Ok(respond(
-        async { state.core()?.clear_translation(args?.email_id).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_clear_all(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "translation_clear_all")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.core()?.clear_translations().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_cache_stats(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationCacheStats>, ()> {
-    let args = authorize(&window, "translation_cache_stats")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.core()?.translation_cache_stats().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_keys(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<mailx_core::TranslationKeyState>>, ()> {
-    let args =
-        authorize(&window, "translation_keys").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.core()?.translation_keys().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_set_key(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<mailx_core::TranslationKeyState>>, ()> {
-    let args = authorize(&window, "translation_set_key")
-        .and_then(|_| parse::<SetTranslationKeyArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            let core = state.core()?;
-            core.set_translation_key(args.provider, args.key).await?;
-            core.translation_keys().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_remove_key(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<mailx_core::TranslationKeyState>>, ()> {
-    let args = authorize(&window, "translation_remove_key")
-        .and_then(|_| parse::<RemoveTranslationKeyArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            let core = state.core()?;
-            core.remove_translation_key(args.provider).await?;
-            core.translation_keys().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_proxy_password(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationProxyPasswordState>, ()> {
-    let args = authorize(&window, "translation_proxy_password")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.core()?.translation_proxy_password().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_set_proxy_password(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationProxyPasswordState>, ()> {
-    let args = authorize(&window, "translation_set_proxy_password")
-        .and_then(|_| parse::<SetTranslationProxyPasswordArgs>(request.body()));
-    Ok(respond(
-        async {
-            state
-                .core()?
-                .set_translation_proxy_password(args?.password)
-                .await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_remove_proxy_password(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationProxyPasswordState>, ()> {
-    let args = authorize(&window, "translation_remove_proxy_password")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.core()?.remove_translation_proxy_password().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn translation_test(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::TranslationTest>, ()> {
-    let args =
-        authorize(&window, "translation_test").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        Box::pin(async {
-            args?;
-            let (settings, _) = translation_inputs(&state).await?;
-            let ai = translation_ai_target(&state, &settings).await?;
-            state.core()?.test_translation(settings, ai).await
-        })
-        .await,
-    ))
-}
-
-// --------------------------------------------------------------------- ai
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AiIdArgs {
-    id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AiDefaultModelArgs {
-    model: Option<mailx_core::AiModelRef>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AiRouteArgs {
-    route: mailx_core::settings::ServiceRoute,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AiPasswordArgs {
-    password: mailx_core::secrets::SecretValue,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AiCatalogArgs {
-    refresh: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AiListModelsArgs {
-    connection_id: String,
-    source: mailx_core::AiModelSource,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AiTestArgs {
-    connection_id: String,
-    model_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AiProviderArgs {
-    provider_id: String,
-}
-
-#[tauri::command]
-pub(crate) async fn ai_state(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args = authorize(&window, "ai_state").and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.ai()?.state().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_save_connection(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::SavedAiConnection>, ()> {
-    let args = authorize(&window, "ai_save_connection")
-        .and_then(|_| parse::<WriteArgs<mailx_core::SaveAiConnection>>(request.body()));
-    Ok(respond(
-        async { state.ai()?.save_connection(args?.request).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_remove_connection(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args =
-        authorize(&window, "ai_remove_connection").and_then(|_| parse::<AiIdArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.remove_connection(&args?.id).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_set_default_model(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args = authorize(&window, "ai_set_default_model")
-        .and_then(|_| parse::<AiDefaultModelArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.set_default_model(args?.model).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_set_translation_model(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args = authorize(&window, "ai_set_translation_model")
-        .and_then(|_| parse::<AiDefaultModelArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.set_translation_model(args?.model).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_set_route(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args =
-        authorize(&window, "ai_set_route").and_then(|_| parse::<AiRouteArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.set_route(args?.route).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_set_proxy_password(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args = authorize(&window, "ai_set_proxy_password")
-        .and_then(|_| parse::<AiPasswordArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.set_proxy_password(args?.password).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_remove_proxy_password(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiState>, ()> {
-    let args = authorize(&window, "ai_remove_proxy_password")
-        .and_then(|_| parse::<EmptyArgs>(request.body()));
-    Ok(respond(
-        async {
-            args?;
-            state.ai()?.remove_proxy_password().await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_catalog(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiCatalog>, ()> {
-    let args =
-        authorize(&window, "ai_catalog").and_then(|_| parse::<AiCatalogArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.catalog(args?.refresh).await }.await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_list_models(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<Vec<mailx_core::AiModel>>>, ()> {
-    let args = authorize(&window, "ai_list_models")
-        .and_then(|_| parse::<AiListModelsArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            state
-                .ai()?
-                .list_models(&args.connection_id, args.source)
-                .await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_test(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<mailx_core::AiTestResult>, ()> {
-    let args = authorize(&window, "ai_test").and_then(|_| parse::<AiTestArgs>(request.body()));
-    Ok(respond(
-        Box::pin(async {
-            let args = args?;
-            state.ai()?.test(&args.connection_id, &args.model_id).await
-        })
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn ai_provider_icon(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<mailx_core::AiProviderIcon>>, ()> {
-    let args = authorize(&window, "ai_provider_icon")
-        .and_then(|_| parse::<AiProviderArgs>(request.body()));
-    Ok(respond(
-        async { state.ai()?.provider_icon(&args?.provider_id).await }.await,
-    ))
-}
-
 #[cfg(test)]
 mod future_size_tests {
     use super::*;
     use std::future::Future;
 
     fn command_future_size<F: Future>(
-        _: fn(WebviewWindow, State<'static, DesktopState>, tauri::ipc::Request<'static>) -> F,
+        _: fn(
+            WebviewWindow,
+            State<'static, DesktopState>,
+            State<'static, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+            tauri::ipc::Request<'static>,
+        ) -> F,
     ) -> usize {
         std::mem::size_of::<F>()
     }

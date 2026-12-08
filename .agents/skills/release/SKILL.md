@@ -26,7 +26,7 @@ gh run list -R GuqierMcl/MailX --branch main --workflow ci.yml --limit 3
 bun run release:collect
 ```
 
-（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。连续发多个预发布版时，脚本默认只收集上一个预发布 tag 以来的增量提交，应把新条目合并/追加到现有 `[Unreleased]` 中；如需从上一个正式版整体重整，显式传 `--from vX.Y.Z`。）
+（若只需本地离线查看，可加 `--no-gh`；如需结构化输出，可加 `--json`。在自托管 `server` 与移动端（`mobile-ffi` / `mobile`）尚未正式发布前，脚本会自动将只改动未发布宿主及其专属架构文档的提交标记为 `[unreleased-host-only]` / JSON `unreleasedHostOnly: true`。连续发多个预发布版时，脚本默认只收集上一个预发布 tag 以来的增量提交，应把新条目合并/追加到现有 `[Unreleased]` 中；如需从上一个正式版整体重整，显式传 `--from vX.Y.Z`。）
 
 ### 3. 确定版本号方案
 
@@ -42,7 +42,7 @@ bun run release:collect
 按以下规则将收集结果整理成用户可读的中英双语条目，写入 `CHANGELOG.md` 的 `## [Unreleased]` 下：
 
 1. **严格只写用户可见变化**：
-   - 必须跳过：CI / 工作流、测试、重构、代码格式化、开发脚本、Agent Skill / 协作文档、内部文档、以及不带来用户行为变化的依赖升级；
+   - 必须跳过：CI / 工作流、测试、重构、代码格式化、开发脚本、Agent Skill / 协作文档、内部文档、不带来用户行为变化的依赖升级，以及在 `server` 与 `mobile` 尚未正式发布前所有带 `[unreleased-host-only]`（`unreleasedHostOnly: true`）标记的提交（**严禁**将未发布宿主的内部提交写入面向桌面用户的 `CHANGELOG.md`）；
    - 从“用户在使用 MailX 时能感知到什么变化”出发来写，不暴露内部模块名、函数名或实现细节。
 2. **同类合并**：同一功能拆成多个 PR 时，优先合并为 1 条精炼条目，末尾附上所有相关 PR 的完整链接，例如 `([#253](https://github.com/GuqierMcl/MailX/pull/253), [#272](https://github.com/GuqierMcl/MailX/pull/272))`。
 3. **固定分类与顺序**（空分类省略）：

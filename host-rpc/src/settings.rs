@@ -1,0 +1,66 @@
+//! Settings retrieval and patch commands with synchronized core/host side effects.
+
+use mailx_core::{AppError, RemoteImagePolicy, SettingsPatch, SettingsSnapshot};
+use serde_json::Value;
+
+use crate::{EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
+
+/// Applies a [`SettingsPatch`] through `ctx`, propagating mail settings
+/// (`mark_read_on_archive_or_delete`, `prefetch_inbox_bodies`, `sync_window`),
+/// revoking remote-image grants when restricted, and notifying the host.
+pub async fn apply_settings_patch<C: HostRpcContext>(
+    ctx: &C,
+    patch: SettingsPatch,
+) -> Result<SettingsSnapshot, AppError> {
+    let changes_security = patch.security.is_some();
+    let changes_mail = patch.mail.is_some();
+    let snapshot = ctx.run_settings(move |store| store.patch(patch)).await?;
+    if changes_security && snapshot.settings.security.remote_images != RemoteImagePolicy::Automatic
+    {
+        ctx.on_remote_images_revoked();
+    }
+    let mut prefetch_started = false;
+    if changes_mail {
+        let window = snapshot.settings.mail.sync_window;
+        let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
+        let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
+        let revision = snapshot.revision;
+        if let Ok(started) = ctx
+            .run_core(move |core| {
+                core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
+                let changed = core.set_inbox_prefetch(prefetch, revision)?;
+                let _ = core.set_sync_window(window);
+                Ok(changed && prefetch)
+            })
+            .await
+        {
+            prefetch_started = started;
+        }
+    }
+    ctx.on_settings_updated(&snapshot, prefetch_started);
+    Ok(snapshot)
+}
+
+pub(crate) async fn dispatch<C: HostRpcContext>(
+    ctx: &C,
+    command: &str,
+    payload: Value,
+) -> Option<Result<Value, AppError>> {
+    match command {
+        "settings_get" => Some(
+            async {
+                let _: EmptyArgs = parse_args(payload)?;
+                to_json(ctx.run_settings(|store| store.get()).await?)
+            }
+            .await,
+        ),
+        "settings_update" => Some(
+            async {
+                let args: WriteArgs<SettingsPatch> = parse_args(payload)?;
+                to_json(apply_settings_patch(ctx, args.request).await?)
+            }
+            .await,
+        ),
+        _ => None,
+    }
+}

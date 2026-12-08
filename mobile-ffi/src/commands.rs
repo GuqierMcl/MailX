@@ -1,71 +1,74 @@
-//! Command dispatcher bridging mobile JSON-RPC invocations onto `MailxCore`.
+//! Command dispatcher bridging mobile JSON-RPC invocations onto `mailx-host-rpc`
+//! and mobile-specific host services (`MobileBodyProtocol`, host status, activity,
+//! and clipboard-returning verification-code copy).
+
+use std::future::Future;
+use std::sync::Arc;
 
 use mailx_core::{
-    Activity, AppError, CancelConnectionVerification, CancelDraftVerification,
-    CreateAccountRequest, EmailListQuery, ErrorCode, MailChangeSource, MarkReadScope, MessageFlag,
-    RemoveAccountRequest, SettingsPatch, UpdateConnectionRequest, UpdateProfileRequest,
-    VerificationCodeCopyOutcome, VerifyAccountConnection, VerifyDraftConnection,
+    Activity, AiService, AppError, Assistant, ErrorCode, MailxCore, SettingsStore,
+    VerificationCodeCopyOutcome,
 };
+use mailx_host_rpc::{BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, parse_args, to_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{HostHandles, build_host_status};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AccountIdArgs {
-    account_id: String,
+struct MobileRpcContext {
+    host: HostHandles,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmailIdArgs {
-    email_id: String,
-}
+impl HostRpcContext for MobileRpcContext {
+    fn core(&self) -> Result<MailxCore, AppError> {
+        Ok(self.host.core.clone())
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmailIdsArgs {
-    email_ids: Vec<String>,
-}
+    fn run_core<T, F>(&self, op: F) -> impl Future<Output = Result<T, AppError>> + Send
+    where
+        T: Send + 'static,
+        F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static,
+    {
+        let core = self.host.core.clone();
+        async move {
+            tokio::task::spawn_blocking(move || op(&core))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ArchiveEmailsArgs {
-    email_ids: Vec<String>,
-    #[serde(default)]
-    partial: bool,
-}
+    fn run_settings<T, F>(&self, op: F) -> impl Future<Output = Result<T, AppError>> + Send
+    where
+        T: Send + 'static,
+        F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static,
+    {
+        let settings = Arc::clone(&self.host.settings);
+        async move {
+            tokio::task::spawn_blocking(move || op(&settings))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+        }
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoArchiveArgs {
-    undo_token: String,
-}
+    fn ai(&self) -> Result<Arc<AiService>, AppError> {
+        Ok(Arc::clone(&self.host.ai))
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct MoveEmailsArgs {
-    email_ids: Vec<String>,
-    target_folder_id: String,
-    #[serde(default)]
-    partial: bool,
-}
+    fn assistant(&self) -> Result<Assistant, AppError> {
+        self.host.assistant()
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DeleteEmailsArgs {
-    email_ids: Vec<String>,
-    #[serde(default)]
-    confirmed_permanent: bool,
-    #[serde(default)]
-    partial: bool,
-}
+    fn on_account_revoked(&self, account_id: &str) {
+        self.host.body_protocol.revoke_account(account_id);
+    }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UndoBatchArgs {
-    batch_id: String,
+    fn on_remote_images_revoked(&self) {
+        self.host.body_protocol.revoke_remote_images();
+    }
+
+    fn on_sender_blocked(&self, _address: &str) {
+        self.host.body_protocol.revoke_remote_images();
+    }
 }
 
 #[derive(Deserialize)]
@@ -96,32 +99,8 @@ struct ResolveLinkArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetFlagArgs {
-    email_id: String,
-    flag: String,
-    value: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetEmailsFlagArgs {
-    email_ids: Vec<String>,
-    flag: String,
-    value: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetActivityArgs {
     activity: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VerificationCodeStatusArgs {
-    email_id: String,
-    #[serde(default = "default_true")]
-    allow_fetch: bool,
 }
 
 #[derive(Deserialize)]
@@ -130,7 +109,7 @@ struct VerificationCodeCopyArgs {
     email_id: String,
     recognition_id: String,
     #[serde(default)]
-    trash_after_copy: bool,
+    trash_after_copy: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -140,40 +119,34 @@ struct MobileVerificationCodeCopy {
     outcome: VerificationCodeCopyOutcome,
 }
 
-fn default_true() -> bool {
-    true
-}
-
-fn parse_payload<T: serde::de::DeserializeOwned>(payload_str: &str) -> Result<T, AppError> {
-    serde_json::from_str(payload_str).map_err(|_| AppError::validation("payload"))
-}
-
-fn parse_flag(flag: &str) -> Result<MessageFlag, AppError> {
-    match flag {
-        "read" => Ok(MessageFlag::Read),
-        "starred" => Ok(MessageFlag::Starred),
-        _ => Err(AppError::validation("flag")),
-    }
-}
-
-fn to_json<T: Serialize>(value: T) -> Result<Value, AppError> {
-    serde_json::to_value(value).map_err(|_| AppError::new(ErrorCode::Internal))
-}
-
 pub(crate) fn dispatch(
     host: HostHandles,
     command: &str,
-    payload_str: &str,
+    payload: Value,
 ) -> Result<Value, AppError> {
+    if mailx_host_rpc::is_shared_command(command) {
+        let runtime = host.runtime.clone();
+        let ctx = MobileRpcContext { host };
+        return runtime.block_on(mailx_host_rpc::dispatch(
+            &ctx,
+            RpcScope::Main,
+            command,
+            payload,
+        ));
+    }
+
     match command {
         // Host & lifecycle
-        "host_status" => to_json(build_host_status(
-            &host.data_dir,
-            &host.settings,
-            &host.core,
-        )?),
+        "host_status" => {
+            let _: EmptyArgs = parse_args(payload)?;
+            to_json(build_host_status(
+                &host.data_dir,
+                &host.settings,
+                &host.core,
+            )?)
+        }
         "app_set_activity" => {
-            let args: SetActivityArgs = parse_payload(payload_str)?;
+            let args: SetActivityArgs = parse_args(payload)?;
             let activity = match args.activity.as_str() {
                 "foreground" | "active" => Activity::Active,
                 "background" => Activity::Background,
@@ -183,94 +156,9 @@ pub(crate) fn dispatch(
             Ok(json!({ "ok": true }))
         }
 
-        // Accounts & connection verification
-        "accounts_list" => to_json(host.core.accounts_list()?),
-        "accounts_get" => {
-            let args: AccountIdArgs = parse_payload(payload_str)?;
-            to_json(host.core.get_account(&args.account_id)?)
-        }
-        "accounts_create" => {
-            let req: CreateAccountRequest = parse_payload(payload_str)?;
-            to_json(host.core.create_account(req)?)
-        }
-        "accounts_update_profile" => {
-            let req: UpdateProfileRequest = parse_payload(payload_str)?;
-            to_json(host.core.update_account_profile(req)?)
-        }
-        "accounts_update_connection" => {
-            let req: UpdateConnectionRequest = parse_payload(payload_str)?;
-            let account = host.core.update_account_connection(req)?;
-            host.body_protocol.revoke_account(&account.id);
-            to_json(account)
-        }
-        "accounts_remove" => {
-            let req: RemoveAccountRequest = parse_payload(payload_str)?;
-            let removed = host.core.remove_account(req)?;
-            host.body_protocol.revoke_account(&removed.account_id);
-            to_json(removed)
-        }
-        "accounts_verify_draft" => {
-            let req: VerifyDraftConnection = parse_payload(payload_str)?;
-            let report = host
-                .runtime
-                .block_on(host.core.verify_draft_connection(req))?;
-            to_json(report)
-        }
-        "accounts_cancel_draft_verification" => {
-            let req: CancelDraftVerification = parse_payload(payload_str)?;
-            host.core.cancel_draft_verification(req)?;
-            Ok(json!({ "ok": true }))
-        }
-        "accounts_verify_saved" => {
-            let req: VerifyAccountConnection = parse_payload(payload_str)?;
-            let report = host
-                .runtime
-                .block_on(host.core.verify_account_connection(req))?;
-            to_json(report)
-        }
-        "accounts_cancel_saved_verification" => {
-            let req: CancelConnectionVerification = parse_payload(payload_str)?;
-            host.core.cancel_account_connection_verification(req)?;
-            Ok(json!({ "ok": true }))
-        }
-
-        // Sync
-        "accounts_refresh_sync" => {
-            let args: AccountIdArgs = parse_payload(payload_str)?;
-            host.core.accounts_refresh_sync(&args.account_id)?;
-            Ok(json!({ "ok": true }))
-        }
-        "sync_states" => to_json(host.core.sync_states()),
-
-        // Folders, list/search, reading & isolated body protocol
-        "folders_list" => {
-            let args: AccountIdArgs = parse_payload(payload_str)?;
-            to_json(host.core.mail_folders(&args.account_id)?)
-        }
-        "emails_list" => {
-            let query: EmailListQuery = parse_payload(payload_str)?;
-            to_json(host.core.list_emails(&query)?)
-        }
-        "email_get" => {
-            let args: EmailIdArgs = parse_payload(payload_str)?;
-            to_json(host.core.get_email(&args.email_id)?)
-        }
-        "mail_conversation" => {
-            let args: EmailIdArgs = parse_payload(payload_str)?;
-            to_json(host.core.mail_conversation(&args.email_id)?)
-        }
-        "email_fetch_body" => {
-            let args: EmailIdArgs = parse_payload(payload_str)?;
-            let detail = host.runtime.block_on(host.core.fetch_body(args.email_id))?;
-            to_json(detail)
-        }
-        "email_request_previews" => {
-            let args: EmailIdsArgs = parse_payload(payload_str)?;
-            host.core.request_previews(args.email_ids);
-            Ok(json!({ "ok": true }))
-        }
-        "email_prepare_body" => {
-            let args: PrepareBodyArgs = parse_payload(payload_str)?;
+        // Isolated mobile body protocol
+        "emails_prepare_body" => {
+            let args: PrepareBodyArgs = parse_args(payload)?;
             let prepared = host.runtime.block_on(host.body_protocol.prepare(
                 &host.core,
                 &host.settings,
@@ -281,13 +169,13 @@ pub(crate) fn dispatch(
             ))?;
             to_json(prepared)
         }
-        "email_release_body" => {
-            let args: TokenArgs = parse_payload(payload_str)?;
+        "emails_release_body" => {
+            let args: TokenArgs = parse_args(payload)?;
             host.body_protocol.release(&args.token);
             Ok(json!({ "ok": true }))
         }
-        "email_resolve_link" => {
-            let args: ResolveLinkArgs = parse_payload(payload_str)?;
+        "emails_resolve_link" => {
+            let args: ResolveLinkArgs = parse_args(payload)?;
             let url = host.runtime.block_on(host.body_protocol.resolve_link(
                 &host.core,
                 &args.email_id,
@@ -297,101 +185,21 @@ pub(crate) fn dispatch(
             Ok(json!({ "url": url }))
         }
 
-        // Triage & organize
-        "email_set_flag" => {
-            let args: SetFlagArgs = parse_payload(payload_str)?;
-            let flag = parse_flag(&args.flag)?;
-            let outcome = host
-                .core
-                .set_message_flag(&args.email_id, flag, args.value)?;
-            let status = match outcome {
-                mailx_core::FlagChange::Unchanged => "unchanged",
-                mailx_core::FlagChange::Queued => "queued",
-                mailx_core::FlagChange::LocalOnly => "localOnly",
+        // Verification code copy (returns `{ code, outcome }` for native clipboard write)
+        "emails_copy_verification_code" => {
+            let args: VerificationCodeCopyArgs = parse_args(payload)?;
+            let trash_after = match args.trash_after_copy {
+                Some(flag) => flag,
+                None => host
+                    .settings
+                    .get()
+                    .is_ok_and(|snap| snap.settings.mail.trash_verification_mail_after_copy),
             };
-            Ok(json!({ "status": status }))
-        }
-        "emails_set_flag" => {
-            let args: SetEmailsFlagArgs = parse_payload(payload_str)?;
-            let flag = parse_flag(&args.flag)?;
-            to_json(
-                host.core
-                    .set_emails_flag(&args.email_ids, flag, args.value)?,
-            )
-        }
-        "mail_mark_scope_read" => {
-            let scope: MarkReadScope = parse_payload(payload_str)?;
-            to_json(host.core.mark_scope_read(scope)?)
-        }
-        "email_archive" => {
-            let args: ArchiveEmailsArgs = parse_payload(payload_str)?;
-            to_json(host.core.change_email_archive_partial(
-                &args.email_ids,
-                true,
-                args.partial,
-                MailChangeSource::User,
-            )?)
-        }
-        "email_unarchive" => {
-            let args: ArchiveEmailsArgs = parse_payload(payload_str)?;
-            to_json(host.core.change_email_archive_partial(
-                &args.email_ids,
-                false,
-                args.partial,
-                MailChangeSource::User,
-            )?)
-        }
-        "email_undo_archive" => {
-            let args: UndoArchiveArgs = parse_payload(payload_str)?;
-            host.core.undo_archive(&args.undo_token)?;
-            Ok(json!({ "ok": true }))
-        }
-        "email_move" => {
-            let args: MoveEmailsArgs = parse_payload(payload_str)?;
-            to_json(
-                host.core
-                    .move_emails(&args.email_ids, &args.target_folder_id, args.partial)?,
-            )
-        }
-        "email_undo_move" => {
-            let args: UndoBatchArgs = parse_payload(payload_str)?;
-            host.core.undo_move(&args.batch_id)?;
-            Ok(json!({ "ok": true }))
-        }
-        "email_delete" => {
-            let args: DeleteEmailsArgs = parse_payload(payload_str)?;
-            to_json(host.core.delete_emails_partial(
-                &args.email_ids,
-                args.confirmed_permanent,
-                args.partial,
-            )?)
-        }
-        "email_undo_delete" => {
-            let args: UndoBatchArgs = parse_payload(payload_str)?;
-            host.core.undo_delete(&args.batch_id)?;
-            Ok(json!({ "ok": true }))
-        }
-
-        // Verification codes (OTP)
-        "verification_code_status" => {
-            let args: VerificationCodeStatusArgs = parse_payload(payload_str)?;
-            let status = host.runtime.block_on(
-                host.core
-                    .verification_code_status(args.email_id, args.allow_fetch),
-            )?;
-            to_json(status)
-        }
-        "verification_code_cached_status" => {
-            let args: EmailIdArgs = parse_payload(payload_str)?;
-            to_json(host.core.cached_verification_code_status(&args.email_id)?)
-        }
-        "verification_code_copy" => {
-            let args: VerificationCodeCopyArgs = parse_payload(payload_str)?;
             let mut copied = String::new();
             let outcome = host.core.copy_verification_code(
                 &args.email_id,
                 &args.recognition_id,
-                args.trash_after_copy,
+                trash_after,
                 |code| {
                     copied = code.to_owned();
                     Ok(())
@@ -402,19 +210,10 @@ pub(crate) fn dispatch(
                 outcome,
             })
         }
-
-        // Settings
-        "settings_get" => to_json(host.settings.get()?),
-        "settings_patch" => {
-            let patch: SettingsPatch = parse_payload(payload_str)?;
-            let snapshot = host.settings.patch(patch)?;
-            let _ = host
-                .core
-                .set_sync_window(snapshot.settings.mail.sync_window);
-            host.core.set_mark_read_on_archive_or_delete(
-                snapshot.settings.mail.mark_read_on_archive_or_delete,
-            );
-            to_json(snapshot)
+        "emails_undo_verification_code_delete" => {
+            let args: BatchIdArgs = parse_args(payload)?;
+            host.core.undo_delete(&args.batch_id)?;
+            Ok(Value::Null)
         }
 
         _ => Err(AppError::validation("command")),

@@ -10,16 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use mailx_core::InlineImage;
-use mailx_core::{
-    AddAttachmentRequest, ApiResult, AppError, AttachmentPolicy, Draft, ErrorCode, MailxCore,
-    RemoveAttachmentRequest,
-};
+use mailx_core::{AddAttachmentRequest, ApiResult, AppError, Draft, ErrorCode, MailxCore};
 use serde::{Deserialize, Serialize};
 use tauri::http::HeaderMap;
 use tauri::ipc::{InvokeBody, Response};
 use tauri::{AppHandle, DragDropEvent, Emitter, EventTarget, Manager, State, WebviewWindow};
 
 use crate::commands::{authorize, parse, respond};
+use crate::rpc_bridge::desktop_rpc_commands;
 use crate::state::DesktopState;
 
 /// Tells a window about an OS file drag over it: entering, moving, dropping,
@@ -242,12 +240,6 @@ struct AddFilesRequest {
     expected_revision: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PolicyArgs {
-    account_id: String,
-}
-
 /// Opens the native multi-select picker and attaches what the user chose.
 /// `None` means the picker was cancelled.
 #[tauri::command]
@@ -360,44 +352,7 @@ pub(crate) async fn attachments_add_dropped(
     Ok(respond(result))
 }
 
-#[tauri::command]
-pub(crate) async fn attachments_remove(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Draft>, ()> {
-    let args = authorize(&window, "attachments_remove").and_then(|kind| {
-        let args = parse::<RequestArgs<RemoveAttachmentRequest>>(request.body())?;
-        crate::window_access::check_draft(kind, "attachments_remove", &args.request.draft_id)?;
-        Ok(args)
-    });
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.remove_attachment(args.request))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
-
-#[tauri::command]
-pub(crate) async fn attachments_policy(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<AttachmentPolicy>, ()> {
-    let args =
-        authorize(&window, "attachments_policy").and_then(|_| parse::<PolicyArgs>(request.body()));
-    Ok(respond(match args {
-        Ok(args) => {
-            state
-                .run(move |core| core.attachment_policy(&args.account_id))
-                .await
-        }
-        Err(error) => Err(error),
-    }))
-}
+desktop_rpc_commands!(attachments_remove, attachments_policy);
 
 // ------------------------------------------------------------ inline images
 

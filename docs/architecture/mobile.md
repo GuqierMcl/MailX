@@ -1,27 +1,27 @@
 # 移动端宿主（iOS 与 Android）
 
-状态：**Accepted（架构设计已确认，主仓尚无移动端代码实现）**。本文定义 MailX 移动端（iOS / Android）的宿主边界、跨语言通信通道、邮件正文隔离、平台凭据与 TLS 策略，以及移动操作系统下的生命周期管理。
+状态：**`mobile-ffi/` 已入仓（未发布 / 测试中的 Tier 2 底座）；移动端界面（`mobile/`）排在桌面端迭代之后、暂缓建设**。本文定义 MailX 移动端（iOS / Android）的宿主边界、跨语言通信通道、邮件正文隔离、平台凭据与 TLS 策略，以及移动操作系统下的生命周期管理。
 
 ## 1. 目标与总体分层
 
-移动端与桌面端、Web 宿主共用同一个宿主无关的 Rust 核心 `core/`（`MailxCore`），全仓维持 **Rust + TypeScript** 双语言栈，不在前端重写邮件协议、存储、搜索、净化或 AI 运行时逻辑。
+移动端与桌面端、Web 宿主共用同一个宿主无关的 Rust 核心 `core/`（`MailxCore`）以及共享领域 RPC 层 `host-rpc/`（`mailx-host-rpc`），全仓维持 **Rust + TypeScript** 双语言栈，不在前端重写邮件协议、存储、搜索、净化或 AI 运行时逻辑。
 
-规划中的 Monorepo 目标结构在现有工作区旁新增两块职责单一的工程目录：
+Monorepo 中的移动端工程边界分为两块职责单一的目录：
 
-- `mobile-ffi/`：极薄的 Rust C-ABI 桥接 crate（产出 iOS `.a` 静态库与 Android `.so` 动态库），链接 `mailx-core`，只负责宿主初始化、命令 JSON 分发、事件回调转发与正文二进制协议读取，不包含独立业务规则。
-- `mobile/`：基于 Expo（React Native 新架构 + TypeScript）的移动端工作台，内含本地原生模块 `modules/mailx-core-bridge`（iOS 使用 Swift，Android 使用 Kotlin）。
+- `mobile-ffi/`（已入仓，未发布 / 测试中）：极薄的 Rust C-ABI 桥接 crate（产出 iOS `.a` 静态库与 Android `.so` 动态库），依赖 `mailx-host-rpc` 与 `mailx-core`。所有宿主无关的领域命令直接委托给 `mailx-host-rpc`，沿用与桌面端一致的规范命令名与 JSON 参数契约；`mobile-ffi/` 只承载移动端宿主初始化、事件回调转发、`MobileBodyProtocol` 正文二进制协议读取、宿主状态 / 活跃度切换、验证码复制与平台 `SecretStore` 回调，不复制共享 `Args` 结构，也不为桌面专属系统命令添加伪桩。
+- `mobile/`（暂缓建设，排在桌面端迭代之后）：规划基于 Expo（React Native 新架构 + TypeScript）的移动端工作台，内含本地原生模块 `modules/mailx-core-bridge`（iOS 使用 Swift，Android 使用 Kotlin）。
 - 共享资产复用：跨边界数据结构统一消费 `mailx-core` 经 `ts-rs` 导出的权威 TypeScript DTO（由 `scripts/generate-types.mjs` 生成与校验），界面文本与错误文案直接复用根目录 `locales/{zh-CN,en}/` 并纳入 `scripts/check-i18n.mjs` 门禁。
 
 ```text
-Mobile UI（Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Query + i18next）
-    └── Mobile MailxClient（统一异步命令与 CoreEvent 订阅，仅面向本机核心）
+Mobile UI（规划中；Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Query + i18next）
+    └── Mobile MailxClient（沿用桌面规范命令名与 CoreEvent 订阅，仅面向本机核心）
          └── 本地 Expo Module（iOS Swift / Android Kotlin，无手写 C++ JSI 绑定层）
               ├── 控制与事件：C-ABI JSON 命令 + 异步事件回调
               ├── 凭据回调：iOS Keychain / Android Keystore ──→ SecretStore
-              └── 正文隔离：原生受限 WebView 拦截 mailx-body:// ─→ mailx_body_fetch
+              └── 正文隔离：原生受限 WebView 拦截正文源 ─→ mailx_body_fetch（复用 core::mail::BodySource）
                    │
                    ▼
-             mobile-ffi ──→ mailx-core（SQLite + BlobStore + 账号级路由 + 邮件协议 + 内置 AI）
+             mobile-ffi ──→ mailx-host-rpc ──→ mailx-core（SQLite + BlobStore + 账号级路由 + 邮件协议 + 内置 AI）
 ```
 
 ### 与自托管 Server 的演进关系（账号级混排方向）
@@ -37,7 +37,7 @@ Mobile UI（Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Quer
 1. **控制与元数据通道（JSON over C-ABI）**
    - 仅导出极少量 C 函数（初始化、命令调用、字符串释放等），所有异常在 FFI 边界通过 `catch_unwind` 拦截并转为结构化错误，禁止 Rust panic 跨越 C-ABI 进入 Swift / JNI。
    - 初始化接口对同一规范化数据目录保持幂等重入，避免开发期前端热重载或原生视图重建触发 `mailx.lock` 的 `AlreadyOpen` 冲突；切换不同数据目录时先释放旧实例以有序排空后台任务并解除文件锁。
-   - 业务命令统一返回与桌面端同构的 `ApiResult<T>` JSON 信封，仅承载轻量元数据（账号、文件夹、邮件摘要分页、设置快照、整理指令、草稿元数据与 AI 运行控制）。`mobile-ffi` 在进入耗时存储或异步网络操作前，仅持短锁克隆 `MailxCore` 与运行时句柄并立即释放全局互斥锁，防止并发请求与正文资源读取互相阻塞。
+   - 业务命令统一经 `mailx-host-rpc` 分发，直接沿用桌面端规范 wire 契约（同一命令名、JSON `Args` 形状与 `ApiResult<T>` JSON 信封），不再为移动端维护改名命令或重复的 `Args` 结构体，也禁止为桌面专属 OS 命令添加伪无操作桩（由 `bun run guardrails:check` 强制校验）。具体而言，`mobile-ffi` 经 `mailx-host-rpc` 统一采用桌面端的复数与包裹式规范命令名及参数形状（例如 `emails_archive`、带 `{ "request": ... }` 的 `settings_update` 等），不再保留早期独立的 `settings_patch` 或单数 `email_*` 变体。信封仅承载轻量元数据（账号、文件夹、邮件摘要分页、设置快照、整理指令、草稿元数据与 AI 运行控制）。`mobile-ffi` 在进入耗时存储或异步网络操作前，仅持短锁克隆 `MailxCore` 与运行时句柄并立即释放全局互斥锁，防止并发请求与正文资源读取互相阻塞。
 
 2. **单向事件流通道（C Callback → Native EventEmitter）**
    - `mobile-ffi` 实现 `mailx_core::EventSink`，将 `CoreEvent`（同步状态推进、列表预览到达、标记与删除写回结果、新邮件到达、发件箱状态变更、内置助手流式输出）序列化后经无捕获 C 函数指针回调至 Swift / Kotlin，再通过 Expo Module 事件发射器推送至 TypeScript。
@@ -51,7 +51,7 @@ Mobile UI（Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Quer
 
 邮件 HTML 属于完全不可信输入，移动端采用独立原生 WebView 容器配合核心短期令牌协议实现与桌面端等价的隔离边界：
 
-- **短期能力令牌与受控协议源**：阅读页请求准备正文时，由 `mobile-ffi` 校验已缓存正文与净化器版本（`SANITIZER_VERSION`），签发带容量上限与过期时间的随机令牌（`BodyBinding`），并在淘汰或关闭阅读页时主动调用 `release_remote_images()` 取消在途请求与内存缓存。
+- **短期能力令牌与受控协议源**：阅读页请求准备正文时，`mobile-ffi` 复用 `core/src/mail/body_source.rs` 中的共享 `BodySource`、`BODY_TOKEN_LIFETIME`、`prune_body_tokens` 与 `body_dark_css` / `mail_body_css`：校验已缓存正文与净化器版本（`SANITIZER_VERSION`），签发带容量上限与过期时间的随机令牌（`BodyBinding`），并在淘汰或关闭阅读页时主动调用 `release_remote_images()` 取消在途请求与内存缓存。
   - iOS 使用 `WKWebView` + `WKURLSchemeHandler` 拦截 `mailx-body://localhost/...`；
   - Android 使用 `WebView` + `WebViewAssetLoader`（或受控 `shouldInterceptRequest`）服务与核心资源绑定规则匹配的隔离源。
 - **零脚本执行与响应头加固**：正文 WebView 显式关闭内容 JavaScript（iOS `allowsContentJavaScript = false`，Android `javaScriptEnabled = false`），使用非持久化站点数据存储（不落盘 Cookie 与 Web Storage），不挂载任何原生 JS Bridge。文档响应附带严格 CSP（`default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: <受控正文源>; font-src data:; form-action 'none'; base-uri 'none'`）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Cache-Control: no-store`。
@@ -119,7 +119,7 @@ Mobile UI（Expo Router 原生导航栈 + FlashList + Reanimated + TanStack Quer
 
 ### 分阶段实施顺序
 
-1. **阶段一（Rust 移动端底座与门禁）**：在主仓落地 `mobile-ffi/`、Android `native-tls`（`vendored`）条件配置与系统 CA 注入接口、跨端 `ts-rs` 类型共享机制，并在 CI 中建立 `mobile-ffi` 单测、Clippy 及 iOS / Android 目标交叉编译检查。
-2. **阶段二（双端阅读与整理 MVP）**：初始化 `mobile/` 与 iOS（Swift）/ Android（Kotlin）双端原生桥接模块，交付系统凭据库接入、账号添加与连接验证、统一收件箱与文件夹浏览、本地全文搜索、滑动标记/归档/删除与撤销、隔离 WebView 正文阅读（含宽版自动缩放与浅深主题）、附件预览分享、验证码快捷复制及中英双语界面。
+1. **阶段一（Rust 移动端底座与门禁，已入仓、未发布）**：主仓已落地 `mobile-ffi/`（复用 `mailx-host-rpc` 与 `core::mail::BodySource`）、Android `native-tls`（`vendored`）条件配置与系统 CA 注入接口、跨端 `ts-rs` 类型共享机制，以及 CI 中的 `mobile-ffi` 单测、Clippy、多宿主门禁和 macOS iOS 目标交叉编译检查。
+2. **阶段二（双端阅读与整理 MVP，暂缓、排在桌面端之后）**：待桌面端主线里程碑稳定后再初始化 `mobile/` 与 iOS（Swift）/ Android（Kotlin）双端原生桥接模块，交付系统凭据库接入、账号添加与连接验证、统一收件箱与文件夹浏览、本地全文搜索、滑动标记/归档/删除与撤销、隔离 WebView 正文阅读（含宽版自动缩放与浅深主题）、附件预览分享、验证码快捷复制及中英双语界面。
 3. **阶段三（写信、内置 AI 与后台体验）**：补齐新邮件/回复/转发与写信附件、OAuth 浏览器登录、「此刻」页面与内置 AI 流式对话及邮件摘要/翻译入口、系统后台周期拉取与本地新邮件通知。
 4. **阶段四（服务端账号级混排）**：在 `core` 内实现对接自托管 `server/` 的账号后端与推送唤醒衔接，支持本地直连账号与自托管服务端账号在同一移动端工作台内混排协同。

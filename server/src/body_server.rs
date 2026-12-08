@@ -14,7 +14,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
@@ -22,107 +22,20 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::response::Response;
 use axum::routing::get;
 use http::{StatusCode, header};
-use mailx_core::mail::action_detect;
-use mailx_core::mail::render::{self, InlineImage, ResourceBinding};
+use mailx_core::mail::render::{self, ResourceBinding};
+use mailx_core::mail::{
+    BODY_TOKEN_LIFETIME, BodySource, action_detect, body_dark_css, prune_body_tokens,
+};
 use mailx_core::{
-    AppError, BodyBinding, DetectedActionItem, DraftBodyBinding, ErrorCode, LOCAL_SENT_PREFIX,
-    MailxCore, RemoteImagePolicy, RemoteImageStatus, SupportedLocale, translate,
+    AppError, DetectedActionItem, ErrorCode, LOCAL_SENT_PREFIX, MailxCore, RemoteImagePolicy,
+    RemoteImageStatus, SupportedLocale, translate,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::tenant_manager::TenantManager;
 
-const TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_DOCUMENTS_PER_USER: usize = 128;
-const DARK_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
-
-#[derive(Clone)]
-enum BodySource {
-    Email(BodyBinding),
-    Draft(DraftBodyBinding),
-}
-
-impl From<BodyBinding> for BodySource {
-    fn from(binding: BodyBinding) -> Self {
-        Self::Email(binding)
-    }
-}
-
-impl BodySource {
-    fn email_id(&self) -> &str {
-        match self {
-            Self::Email(b) => b.email_id(),
-            Self::Draft(b) => b.draft_id(),
-        }
-    }
-
-    fn account_id(&self) -> &str {
-        match self {
-            Self::Email(b) => b.account_id(),
-            Self::Draft(b) => b.account_id(),
-        }
-    }
-
-    fn release_remote_images(&self) {
-        if let Self::Email(b) = self {
-            b.release_remote_images();
-        }
-    }
-
-    fn email(&self) -> Result<BodyBinding, AppError> {
-        match self {
-            Self::Email(b) => Ok(b.clone()),
-            Self::Draft(_) => Err(missing()),
-        }
-    }
-
-    async fn document(&self, core: &MailxCore) -> Result<String, AppError> {
-        match self {
-            Self::Email(b) => Ok(core.body_document_bound(b.clone()).await?.html),
-            Self::Draft(b) => core.draft_body_document(b.clone()).await,
-        }
-    }
-
-    async fn links(&self, core: &MailxCore) -> Result<Vec<String>, AppError> {
-        match self {
-            Self::Email(b) => Ok(core
-                .body_links(b.email_id().to_owned(), Some(b.clone()))
-                .await?
-                .links),
-            Self::Draft(b) => core.draft_body_links(b.clone()).await,
-        }
-    }
-
-    async fn link(&self, core: &MailxCore, index: usize) -> Result<String, AppError> {
-        match self {
-            Self::Email(b) => {
-                core.body_link(b.email_id().to_owned(), index, Some(b.clone()))
-                    .await
-            }
-            Self::Draft(_) => self
-                .links(core)
-                .await?
-                .get(index)
-                .cloned()
-                .ok_or_else(missing),
-        }
-    }
-
-    async fn part(&self, core: &MailxCore, cid: String) -> Result<InlineImage, AppError> {
-        match self {
-            Self::Email(b) => core.body_part(b.clone(), cid).await,
-            Self::Draft(b) => core.draft_body_part(b.clone(), cid).await,
-        }
-    }
-
-    async fn part_index(&self, core: &MailxCore, index: usize) -> Result<InlineImage, AppError> {
-        match self {
-            Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
-            Self::Draft(_) => Err(missing()),
-        }
-    }
-}
 
 #[derive(Clone)]
 struct DocumentGrant {
@@ -231,23 +144,14 @@ impl BodyTokenStore {
         translation: Option<(String, bool)>,
     ) -> Result<String, AppError> {
         let mut docs = self.documents.lock().map_err(|_| missing())?;
-        docs.retain(|_, doc| {
-            if Instant::now() < doc.expires_at {
-                true
-            } else {
-                doc.binding.release_remote_images();
-                false
-            }
-        });
-        if docs.len() >= MAX_DOCUMENTS_PER_USER
-            && let Some(oldest) = docs
-                .iter()
-                .min_by_key(|(_, d)| d.expires_at)
-                .map(|(k, _)| k.clone())
-            && let Some(removed) = docs.remove(&oldest)
-        {
-            removed.binding.release_remote_images();
-        }
+        let now = Instant::now();
+        prune_body_tokens(
+            &mut docs,
+            MAX_DOCUMENTS_PER_USER,
+            now,
+            |doc| doc.expires_at,
+            |doc| doc.binding.release_remote_images(),
+        );
         let token = Uuid::new_v4().hyphenated().to_string();
         docs.insert(
             token.clone(),
@@ -255,7 +159,7 @@ impl BodyTokenStore {
                 user_id: self.user_id.clone(),
                 token: token.clone(),
                 binding,
-                expires_at: Instant::now() + TOKEN_LIFETIME,
+                expires_at: now + BODY_TOKEN_LIFETIME,
                 remote_images,
                 explicit_images,
                 translation,
@@ -469,7 +373,7 @@ impl BodyTokenStore {
                     user_id: self.user_id.clone(),
                     token: next.clone(),
                     binding: BodySource::Email(binding),
-                    expires_at: Instant::now() + TOKEN_LIFETIME,
+                    expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
                     translation: current.translation.clone(),
@@ -702,7 +606,7 @@ impl BodyTokenStore {
             .translation
             .as_ref()
             .map_or_else(String::new, |(target, _)| format!(" lang=\"{target}\""));
-        let dark_css = if dark { DARK_CSS } else { "" };
+        let dark_css = body_dark_css(dark);
         let full_doc = format!(
             "<!doctype html><html{lang}><head><meta charset=\"utf-8\"><style>{base_css}{dark_css}</style></head><body><div class=\"mailx-page\">{html}</div></body></html>"
         );

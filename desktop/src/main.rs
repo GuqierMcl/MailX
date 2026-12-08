@@ -23,6 +23,7 @@ mod mcp;
 mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
+mod rpc_bridge;
 mod secret_split;
 mod secret_store;
 mod secret_vault;

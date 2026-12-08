@@ -2725,7 +2725,26 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return structuredClone(settings)
     },
   }
-  return client
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      if (Reflect.has(target, prop)) {
+        return Reflect.get(target, prop, receiver)
+      }
+      if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON') {
+        return undefined
+      }
+      if (/^on[A-Z]/.test(prop)) {
+        return () => () => undefined
+      }
+      return async () => {
+        throw new MailxClientError({
+          code: 'unsupported',
+          message: `Mock client does not implement ${prop}`,
+          field: null,
+        })
+      }
+    },
+  })
 }
 
 /** Preview-only release notes, shaped like a real `latest.json` section. */
