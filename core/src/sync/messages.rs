@@ -348,6 +348,7 @@ pub(super) async fn sync_folder(
             Err(error) => return Err(error.into()),
         }
     };
+    let status_has_own_unseen = examined_unseen.is_none();
     let pulls_unseen = pulls_historical_unseen(role);
     let mut unseen = match examined_unseen {
         Some(uids) => Some(uids),
@@ -373,22 +374,43 @@ pub(super) async fn sync_folder(
     // Exclude stale matches before applying the historical unread limit. An
     // oversized UNSEEN result is useful as candidates after a UID recheck,
     // but it cannot establish counts or the state of cached unread messages.
-    let unseen_is_reliable = match (&mut unseen, mailbox.exists) {
+    let unseen_is_reliable = match (&unseen, mailbox.exists) {
         (Some(uids), Some(exists)) if uids.len() > exists as usize => {
             let mut present = Vec::new();
+            let mut rejected = false;
             for batch in uids.chunks(FLAGS_BATCH_SIZE) {
-                present.extend(session.search_uids(batch, mailbox.uid_validity).await?);
+                match session.search_uids(batch, mailbox.uid_validity).await {
+                    Ok(found) => present.extend(found),
+                    // Servers that refuse UID SEARCH UID degrade the same way
+                    // as refusing UNSEEN search: keep syncing the ordinary window.
+                    Err(ImapError::Rejected) => {
+                        rejected = true;
+                        break;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
-            *uids = present;
+            unseen = (!rejected).then_some(present);
             false
         }
         _ => true,
     };
-    let effective_unseen = unseen
-        .as_ref()
-        .filter(|_| unseen_is_reliable)
-        .and_then(|uids| u32::try_from(uids.len()).ok())
-        .unwrap_or(status.unseen);
+    let effective_unseen = if unseen_is_reliable {
+        unseen
+            .as_ref()
+            .and_then(|uids| u32::try_from(uids.len()).ok())
+            .unwrap_or(status.unseen)
+    } else if status_has_own_unseen {
+        status.unseen
+    } else {
+        // The STATUS fallback derived `status.unseen` from the oversized UNSEEN
+        // search itself; use the filtered candidate count and never exceed EXISTS.
+        unseen
+            .as_ref()
+            .and_then(|uids| u32::try_from(uids.len()).ok())
+            .unwrap_or(status.unseen)
+            .min(mailbox.exists.unwrap_or(status.messages))
+    };
     let (id, source_id, folder) = (
         account_id.to_owned(),
         source.to_owned(),
@@ -939,6 +961,21 @@ mod tests {
         );
         assert_eq!(narrowed.refresh_flags, [9_012, 9_011]);
         assert_eq!(narrowed.fetch, [10_000]);
+
+        // When UNSEEN is unreliable (e.g. an oversized search reduced to live
+        // UIDs), a cached unread row still present in the candidate list must
+        // still refresh flags because its unread state is unverified.
+        let unreliable = plan_messages(
+            &cursor(),
+            &settled,
+            &[10_000],
+            &[],
+            Some(&[9_010, 9_012]),
+            true,
+            false,
+        );
+        assert_eq!(unreliable.refresh_flags, [9_012, 9_011, 9_010]);
+        assert_eq!(unreliable.fetch, [10_000]);
 
         // Non-unread roles do not refresh cached out-of-window unread rows either.
         let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false, true);
