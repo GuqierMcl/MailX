@@ -372,6 +372,8 @@ pub enum ToolUndo {
     /// Flags before the call, for the existing flag command. A field is
     /// `None` when the call did not change it.
     Flags { restore: Vec<FlagRestore> },
+    /// Inverse local tag operations for each email changed by `mail_tags`.
+    Tags { restore: Vec<TagRestore> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -380,6 +382,14 @@ pub struct FlagRestore {
     pub email_id: String,
     pub is_read: Option<bool>,
     pub is_starred: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRestore {
+    pub email_id: String,
+    pub add_tag_ids: Vec<String>,
+    pub remove_tag_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -500,6 +510,10 @@ pub enum OrganizeChange {
     Flags {
         is_read: Option<bool>,
         is_starred: Option<bool>,
+    },
+    Tags {
+        add: Vec<String>,
+        remove: Vec<String>,
     },
     Refresh,
 }

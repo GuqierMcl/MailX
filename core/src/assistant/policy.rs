@@ -43,6 +43,7 @@ const READ_TOOLS: &[&str] = &[
     "mail_search",
     "mail_read",
     "mail_folders",
+    "tags_list",
     "mail_conversation",
     "mail_contacts",
     "draft_list",
@@ -52,7 +53,12 @@ const READ_TOOLS: &[&str] = &[
     "outbox_read",
     "mail_help",
 ];
-const ORGANIZE_TOOLS: &[&str] = &["mail_flags", "mail_archive", "accounts_refresh_sync"];
+const ORGANIZE_TOOLS: &[&str] = &[
+    "mail_flags",
+    "mail_archive",
+    "mail_tags",
+    "accounts_refresh_sync",
+];
 const NEW_DRAFT_TOOLS: &[&str] = &["draft_create", "draft_reply"];
 const DRAFT_CHANGE_TOOLS: &[&str] = &["draft_update", "draft_delete", "draft_attachments"];
 const SEND_TOOLS: &[&str] = &["outbox_send", "outbox_cancel"];

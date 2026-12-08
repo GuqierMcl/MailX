@@ -416,6 +416,10 @@ snoozeAwakenedAt?: string,
  */
 snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
 /**
+ * Local user tags attached to this message, ordered by tag `sort_order`.
+ */
+tagIds?: Array<string>,
+/**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
  * subject or people.
@@ -486,6 +490,18 @@ export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: 
  */
 focusedOnly?: boolean, };
 
+export type MailTag = { id: string, name: string, color: string, sortOrder: number, unreadCount: number, totalCount: number, createdAt: string, updatedAt: string, };
+
+export type CreateMailTagRequest = { name: string, color: string, };
+
+export type UpdateMailTagRequest = { id: string, name?: string, color?: string, };
+
+export type ReorderMailTagsRequest = { tagIds: Array<string>, };
+
+export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
+
+export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
+
 export type ContactSuggestion = {
 /**
  * The newest non-empty display name seen with the address, trimmed.
@@ -533,7 +549,7 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, tagId?: string | null, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
@@ -762,7 +778,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -1171,7 +1187,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule" | "tags";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1276,7 +1292,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -2158,9 +2174,11 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
+
+export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
 
@@ -2168,7 +2186,7 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 

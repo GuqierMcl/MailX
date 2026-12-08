@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import type { Folder, FolderRole } from '@/generated/accounts'
+import type { Folder, FolderRole, MailTag } from '@/generated/accounts'
 
 /**
  * What the island shows: the Now page (now-page.md), one account folder, a role across all accounts, starred
@@ -16,6 +16,7 @@ export type Mailbox =
   | { kind: 'snoozed'; accountId: string | null }
   | { kind: 'archived'; accountId: string | null }
   | { kind: 'blocked' }
+  | { kind: 'tag'; tagId: string }
   | { kind: 'drafts' }
   | { kind: 'outbox' }
 
@@ -50,7 +51,7 @@ export function folderLabel(folder: Folder) {
   return ROLE_LABELS[folder.role] ?? folder.name
 }
 
-export function mailboxTitle(mailbox: Mailbox) {
+export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[]) {
   switch (mailbox.kind) {
     case 'now': return t('mail:nowView')
     case 'unified': return UNIFIED_TITLES[mailbox.role]
@@ -59,6 +60,7 @@ export function mailboxTitle(mailbox: Mailbox) {
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
     case 'archived': return mailbox.accountId ? t('mail:archivedFolder') : t('mail:allArchived')
     case 'blocked': return t('mail:blockedView')
+    case 'tag': return tags?.find((tag) => tag.id === mailbox.tagId)?.name ?? t('mail:tagsGroup')
     case 'drafts': return t('mail:drafts')
     case 'outbox': return t('mail:outbox')
   }
@@ -66,7 +68,7 @@ export function mailboxTitle(mailbox: Mailbox) {
 
 /** Whether the island shows mail (list and reader) rather than a local view or the Now page. */
 export const isMailView = (mailbox: Mailbox) =>
-  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked'
+  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked' || mailbox.kind === 'tag'
 
 /** Total actively snoozed inbox messages across all selectable inboxes (or one account). */
 export function totalSnoozedCount(folders: Folder[], accountId: string | null = null): number {

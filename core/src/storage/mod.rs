@@ -48,6 +48,7 @@ pub(crate) mod sequenced;
 pub(crate) mod signatures;
 pub(crate) mod snoozes;
 pub(crate) mod summaries;
+pub(crate) mod tags;
 pub(crate) mod templates;
 pub(crate) mod translations;
 

@@ -1134,6 +1134,7 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
             deselectAll: vi.fn(),
             drop: vi.fn(),
             keep: vi.fn(),
+            updateTags: vi.fn(),
           }}
           selectionActions={{
             onSelectAll: vi.fn(),

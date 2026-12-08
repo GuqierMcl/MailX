@@ -20,7 +20,7 @@ use super::{
     summary::{self, SUMMARY_OUTPUT_CAP},
     types::{
         ChatContext, ConfirmAction, ConfirmOutcome, ConfirmationRequest, FinishedReason,
-        FlagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
+        FlagRestore, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
     },
     view,
 };
@@ -823,6 +823,9 @@ fn summarize(
         "mail_folders" => ToolActivitySummary::Found {
             count: count(output.get("folders")),
         },
+        "tags_list" => ToolActivitySummary::Found {
+            count: count(output.get("tags")),
+        },
         "draft_list" => ToolActivitySummary::Found {
             count: count(output.get("drafts")),
         },
@@ -880,6 +883,25 @@ fn summarize(
                 .clone()
                 .map(|token| ToolUndo::Archive { token }),
         },
+        "mail_tags" => {
+            let restore: Vec<TagRestore> = trusted
+                .tag_restores
+                .iter()
+                .map(|entry| TagRestore {
+                    email_id: entry.email_id.clone(),
+                    add_tag_ids: entry.add_tag_ids.clone(),
+                    remove_tag_ids: entry.remove_tag_ids.clone(),
+                })
+                .collect();
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids: strings(input.get("emailIds")),
+                undo: (!restore.is_empty()).then_some(ToolUndo::Tags { restore }),
+            }
+        }
         "draft_create" | "draft_reply" => ToolActivitySummary::Draft {
             draft_id: text(output, "draftId", 64),
             subject: text(output, "subject", 200),
@@ -1230,6 +1252,7 @@ mod tests {
                         is_starred: false,
                     },
                 ],
+                tag_restores: Vec::new(),
             },
         );
         assert_eq!(

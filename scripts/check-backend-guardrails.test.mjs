@@ -24,8 +24,8 @@ describe("backend guardrails", () => {
     expect(result.violations).toEqual([]);
     expect(result.staleAllowlist).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.sharedCommandCount).toBe(141);
-    expect(result.frontendCommandCount).toBe(141);
+    expect(result.sharedCommandCount).toBe(147);
+    expect(result.frontendCommandCount).toBe(147);
     expect(TEMPORARY_MAIL_BACKEND_ALLOWLIST.size).toBe(0);
     expect(files.some((file) => file.path.startsWith("desktop/src/"))).toBe(true);
     expect(files.some((file) => file.path.startsWith("mcp-server/src/"))).toBe(true);

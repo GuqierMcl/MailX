@@ -653,6 +653,14 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **列表与计数。** `EmailListQuery.snooze`：`exclude` 隐藏活跃延后邮件，`only` 仅列活跃延后邮件并按 `snoozedUntil` 升序排列，`include` 两者都列；缺省除全文搜索外为 `exclude`，搜索缺省为 `include`。`Folder.unreadCount` 扣除活跃延后的未读邮件（同步更新 OS 应用图标未读角标），`Folder.snoozedCount` / `snoozedUnreadCount` 仅在大于 0 时返回。
 - **到期唤醒与不跳位。** 后台 `SnoozeManager` 在启动时及每个到期点唤醒 `snoozed_until <= now` 的记录：清空 `snoozed_until`、记录 `awakened_at` 并保留 `reminder_dismissed = 0`，发送 `MailStateChanged(kind: "snoozeAwakened")` 与 `CoreEvent::SnoozeDue`（桌面端转发为 `mailx://snooze-due` 并按通知设置合并派发系统通知）。收件箱按 `MAX(received_at, awakened_at)` 排序，使到期邮件浮到“今天”顶部但保留原始 `receivedAt`；打开或标记邮件调用 `acknowledgeSnooze` 消除 `snoozePending` 提示而不清除 `awakened_at`，确保邮件不会跳回旧日期位置。
 
+### 本地邮件标签（仅本机）
+
+`listMailTags()` 对应 `tags_list`，`createMailTag(request)` 对应 `tags_create`，`updateMailTag(request)` 对应 `tags_update`，`deleteMailTag(id)` 对应 `tags_delete`，`reorderMailTags(tagIds)` 对应 `tags_reorder`，`setEmailTags(request, partial?)` 对应 `emails_set_tags`（由 `host-rpc` 统一分发，主窗口、`server` 与 `mobile-ffi` 共用）。标签**仅保存在本机，不改动邮件服务器**。
+
+- **模型与校验。** `MailTag { id, name, color, sortOrder, unreadCount, totalCount, createdAt, updatedAt }`；名称去首尾空白后 1–64 字符、不含控制字符且跨标签按 Unicode 小写唯一（重名返回 `conflict`）；颜色为 `#rrggbb` 十六进制（复用账号 8 色板）。删除标签只移除标签及绑定记录，绝不删除邮件。
+- **跨账号绑定与列表查询。** `emails_set_tags` 接受去重后 1–500 个邮件 ID（支持普通同步邮件、本地文件夹邮件与 `local-sent:` 本机已发送副本）、`addTagIds` 与 `removeTagIds`，返回 `SetEmailTagsOutcome { processedCount, changedCount, skippedIds }` 并广播 `MailStateChanged(kind: "tags")`。`EmailSummary.tagIds` 与 `SelectedEmail.tagIds` 按标签 `sortOrder` 排列。`EmailListQuery.tagId` 按标签筛选跨账号可见邮件（标签视图包含收件箱、已归档、延后、普通文件夹、已发送及本机已发送副本，排除垃圾邮件、废纸篓与已屏蔽发件人；`listMailTags` 的 `unreadCount` / `totalCount` 与该视图口径一致）。
+- **按标签全部标为已读。** `MarkReadScope` 新增 `{ kind: 'tag', tagId }`，在单一事务中将匹配标签视图口径的未读非本机副本邮件标为已读并排队写回服务器。
+
 ### 批量处理（主窗口）
 
 邮件列表的多选操作复用上面的删除与归档命令，另加批量标记与“全选”查询。均只开放给主窗口；共享工具层（MCP）的整批校验语义不变。
@@ -1306,7 +1314,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 ### MCP 整理工具的本地状态事件（2026-11-03）
 
-`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened。
+`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened / tags。
 
 UI、MCP / AI 的归档或取消归档都使用精确撤销回执；Agent 变更经事件显示提示，UI 自己的调用使用返回回执避免重复提示。可选 undoToken 经主窗口 `emails_undo_archive` 命令（`{ undoToken }`，返回空）调用核心 `undo_archive`，只恢复该批次真实改变的归档键。已有状态不反转；后续对同一键的操作、账号来源改变、回执过期或重复使用使撤销失败。内存回执最多 100 条，有效 10 分钟，重启失效；token 不出现在 MCP 结果中。正常归档数据仍持久化。
 

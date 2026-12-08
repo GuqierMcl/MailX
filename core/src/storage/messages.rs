@@ -1075,6 +1075,7 @@ impl Storage {
             None
         };
         self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         if let Some(terms) = &terms {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
             let mut snippets = self.search_snippets(terms, &ids)?;
@@ -1162,6 +1163,7 @@ impl Storage {
             None
         };
         self.attach_snoozes(&mut items)?;
+        self.attach_tags(&mut items)?;
         if let Some(terms) = &terms {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
             let mut snippets = self.search_snippets(terms, &ids)?;
@@ -1262,6 +1264,7 @@ impl Storage {
                 .collect::<Result<Vec<_>, _>>()?;
             let truncated = items.len() > limit as usize;
             items.truncate(limit as usize);
+            self.attach_selected_tags(&mut items)?;
             return Ok(EmailSelection { items, truncated });
         }
         let has_grouping = !self.aggregated_senders(query)?.is_empty();
@@ -1388,6 +1391,7 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let truncated = items.len() > limit as usize;
         items.truncate(limit as usize);
+        self.attach_selected_tags(&mut items)?;
         Ok(EmailSelection { items, truncated })
     }
 
@@ -1507,6 +1511,7 @@ impl Storage {
         }
         let Some(conversation_id) = conversation_id else {
             self.attach_snoozes(std::slice::from_mut(&mut own))?;
+            self.attach_tags(std::slice::from_mut(&mut own))?;
             return Ok(ConversationPage {
                 messages: vec![own],
                 possibly_incomplete: false,
@@ -1554,6 +1559,7 @@ impl Storage {
         }
         let mut messages = collapse_copies(rows, email_id);
         self.attach_snoozes(&mut messages)?;
+        self.attach_tags(&mut messages)?;
         // A backend that never backfills has no remote history to miss:
         // cursorless folders there are complete by definition.
         let possibly_incomplete = if !self
@@ -1653,6 +1659,7 @@ impl Storage {
             messages.push(item);
         }
         self.attach_snoozes(&mut messages)?;
+        self.attach_tags(&mut messages)?;
         let possibly_incomplete = if !self
             .account_capabilities(&own.account_id)?
             .supports_backfill
@@ -1695,6 +1702,7 @@ impl Storage {
             self.emit_local_body_unavailable(&item.id);
         }
         self.attach_snoozes(std::slice::from_mut(&mut item))?;
+        self.attach_tags(std::slice::from_mut(&mut item))?;
         Ok(item)
     }
 
@@ -1725,6 +1733,7 @@ impl Storage {
             self.emit_local_body_unavailable(&summary.id);
         }
         self.attach_snoozes(std::slice::from_mut(&mut summary))?;
+        self.attach_tags(std::slice::from_mut(&mut summary))?;
         let retention = BodyRetention::from_db_str(&retention_raw)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         let mut body_failure: Option<BodyFailureCode> = body_failure
@@ -1834,6 +1843,7 @@ impl Storage {
             )
             .optional()?
             .ok_or_else(not_found)??;
+        self.attach_tags(std::slice::from_mut(&mut summary))?;
         let identity = super::bodies::read_identity(&self.db, &id)?.ok_or_else(not_found)?;
         let (_, rendered) = self.local_rendered(&identity)?;
         let raw = self
@@ -2113,6 +2123,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             category: MailCategory::from_db_str(&row.get::<_, String>(23)?)
                 .ok_or(rusqlite::Error::InvalidQuery)?,
             category_group: None,
+            tag_ids: Vec::new(),
             match_snippet: None,
             sender_group: None,
         },
@@ -2130,6 +2141,7 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         archived: row.get(6)?,
         local_only: row.get(7)?,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
+        tag_ids: Vec::new(),
     })
 }
 
@@ -2235,6 +2247,7 @@ const MAX_PER_FOLDER_PARAMS: usize = 16_000;
 fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
     query.text.is_none()
         && query.from_address.is_none()
+        && query.tag_id.is_none()
         && folders <= MAX_PER_FOLDER_ARMS
         && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
 }
@@ -2358,6 +2371,16 @@ fn content_filters(
                 code_cutoff.to_owned(),
             );
         }
+    }
+    if let Some(tag_id) = &query.tag_id {
+        filter.add(
+            "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = m.account_id AND mt.mailbox_source_id = m.mailbox_source_id AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AND mt.tag_id = ?)",
+            tag_id.clone(),
+        );
+        local.add(
+            "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = o.account_id AND mt.mailbox_source_id = a.mailbox_source_id AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END AND mt.tag_id = ?)",
+            tag_id.clone(),
+        );
     }
     let terms = match &query.text {
         Some(text) => super::search_index::parse_query(text)?,

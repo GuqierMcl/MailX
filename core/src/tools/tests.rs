@@ -178,6 +178,8 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "templates_list",
             "mail_flags",
             "mail_archive",
+            "tags_list",
+            "mail_tags",
             "accounts_refresh_sync",
             "outbox_send",
             "outbox_read",
@@ -264,6 +266,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "draft_read",
             "signatures_list",
             "templates_list",
+            "tags_list",
             "show_in_app",
             "mail_conversation",
             "mail_contacts",
@@ -3113,4 +3116,120 @@ async fn search_filters_by_priority_and_hides_blocked_senders() {
         let read_vip = f.read(&ctx, 0, json!({})).unwrap();
         assert_eq!(read_vip["isPriority"], true);
     }
+}
+
+#[tokio::test]
+async fn tags_list_mail_tags_search_read_and_account_scope() {
+    let f = fx();
+    let other_account = f.add_account();
+    let scoped = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([f.account.clone()].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+    let out_of_scope = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([other_account].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+
+    // Initially empty tags list.
+    let initial = f.call(&scoped, "tags_list", json!({})).unwrap();
+    assert_eq!(initial["tags"].as_array().unwrap().len(), 0);
+
+    // Without createMissing, unknown tag name fails with NotFound.
+    let missing_err = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "addTags": ["财务"] }),
+        )
+        .unwrap_err();
+    assert_eq!(missing_err.code, ToolErrorCode::NotFound);
+
+    // Out-of-scope email is rejected with NotFound.
+    let scope_err = f
+        .call(
+            &out_of_scope,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "addTags": ["财务"], "createMissing": true }),
+        )
+        .unwrap_err();
+    assert_eq!(scope_err.code, ToolErrorCode::NotFound);
+
+    // createMissing creates the tag, applies it, and returns restore entries for undo.
+    let (res, trusted) = f.tools.call_traced(
+        &scoped,
+        "mail_tags",
+        json!({ "emailIds": [f.emails[0]], "addTags": ["财务"], "createMissing": true }),
+    );
+    let value = res.unwrap();
+    assert_eq!(value["changedCount"], 1);
+    assert_eq!(value["createdTags"].as_array().unwrap().len(), 1);
+    assert_eq!(trusted.tag_restores.len(), 1);
+    assert_eq!(trusted.tag_restores[0].email_id, f.emails[0]);
+    assert_eq!(trusted.tag_restores[0].remove_tag_ids.len(), 1);
+    let created_id = value["createdTags"][0]["id"].as_str().unwrap().to_owned();
+
+    // mail_search filters by tag name or UUID and includes tags on hits and mail_read.
+    for tag_filter in ["财务", created_id.as_str()] {
+        let found = f
+            .call(&scoped, "mail_search", json!({ "tag": tag_filter }))
+            .unwrap();
+        let hits = found["emails"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], f.emails[0]);
+        assert_eq!(hits[0]["tags"][0]["name"], "财务");
+    }
+
+    let read = f.read(&scoped, 0, json!({})).unwrap();
+    assert_eq!(read["tags"][0]["id"], created_id);
+    assert_eq!(read["tags"][0]["name"], "财务");
+
+    // Rejected call with createMissing must NOT leave orphan tags behind.
+    let conflict_err = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({
+                "emailIds": [f.emails[0]],
+                "addTags": ["OrphanCandidate"],
+                "removeTags": ["OrphanCandidate"],
+                "createMissing": true
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(conflict_err.code, ToolErrorCode::InvalidInput);
+    assert!(
+        f.core
+            .list_mail_tags()
+            .unwrap()
+            .iter()
+            .all(|t| t.name != "OrphanCandidate")
+    );
+
+    // Out-of-scope tags_list must NOT expose message counts from unpermitted accounts.
+    let scoped_list = f.call(&scoped, "tags_list", json!({})).unwrap();
+    assert_eq!(scoped_list["tags"][0]["totalCount"], 1);
+    let out_list = f.call(&out_of_scope, "tags_list", json!({})).unwrap();
+    assert_eq!(out_list["tags"][0]["totalCount"], 0);
+    assert_eq!(out_list["tags"][0]["unreadCount"], 0);
+
+    // Removing tag works by name.
+    let removed = f
+        .call(
+            &scoped,
+            "mail_tags",
+            json!({ "emailIds": [f.emails[0]], "removeTags": ["财务"] }),
+        )
+        .unwrap();
+    assert_eq!(removed["changedCount"], 1);
+    let after = f
+        .call(&scoped, "mail_search", json!({ "tag": "财务" }))
+        .unwrap();
+    assert_eq!(after["emails"].as_array().unwrap().len(), 0);
 }

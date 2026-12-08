@@ -2,7 +2,7 @@
 
 use mailx_core::{
     AppError, ArchiveInboxCategoryRequest, EmailListQuery, FlagChange, MailChangeSource,
-    MailOverviewQuery, MarkReadScope, MessageFlag,
+    MailOverviewQuery, MarkReadScope, MessageFlag, SetEmailTagsRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -83,6 +83,18 @@ pub struct SetFlagsArgs {
     pub email_ids: Vec<String>,
     pub flag: FlagName,
     pub wanted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetEmailTagsArgs {
+    pub email_ids: Vec<String>,
+    #[serde(default)]
+    pub add_tag_ids: Vec<String>,
+    #[serde(default)]
+    pub remove_tag_ids: Vec<String>,
+    #[serde(default)]
+    pub partial: bool,
 }
 
 #[derive(Deserialize)]
@@ -359,6 +371,26 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 to_json(
                     ctx.run_core(move |core| {
                         core.archive_inbox_category(args, MailChangeSource::User)
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_set_tags" => Some(
+            async {
+                let args: SetEmailTagsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.set_email_tags(
+                            &SetEmailTagsRequest {
+                                email_ids: args.email_ids,
+                                add_tag_ids: args.add_tag_ids,
+                                remove_tag_ids: args.remove_tag_ids,
+                            },
+                            args.partial,
+                            MailChangeSource::User,
+                        )
                     })
                     .await?,
                 )

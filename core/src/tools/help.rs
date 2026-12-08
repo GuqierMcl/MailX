@@ -50,7 +50,7 @@ const NOTES: &[(&str, &str)] = &[
         "Searches locally synced headers and indexed bodies; nothing is downloaded and nothing is marked read. \
          Trash and junk are excluded unless folderRole or folderId names them. Results carry a cursor for the next \
          page and a coverage block: an empty page does not prove the server has no such mail. Use archive:only for \
-         locally archived mail. star/read filters are target states, not toggles.",
+         locally archived mail and tag (id or case-insensitive name) for locally tagged mail. star/read filters are target states, not toggles.",
     ),
     (
         "mail_read",
@@ -83,6 +83,16 @@ const NOTES: &[(&str, &str)] = &[
         "Sets target values for read and starred, at least one of them. Each field reports queued, unchanged, \
          localOnly (the server cannot keep that star) or failed with a code; partial success is possible. \
          Repeating the same values is safe.",
+    ),
+    (
+        "tags_list",
+        "Lists all local mail tags on this device with id, name, color, unreadCount and totalCount. Local tags \
+         span all accounts and folders without touching any mail server.",
+    ),
+    (
+        "mail_tags",
+        "Adds and/or removes local tags on 1 to 50 visible messages. Accepts tag ids or case-insensitive names; \
+         pass createMissing:true to create missing tags in addTags. Local only and atomic across the batch.",
     ),
     (
         "mail_trash",

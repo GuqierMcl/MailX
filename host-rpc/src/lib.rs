@@ -20,6 +20,7 @@ pub mod outbox;
 pub mod settings;
 pub mod signatures;
 pub mod sync;
+pub mod tags;
 pub mod templates;
 pub mod translation;
 
@@ -253,10 +254,17 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
     "emails_set_flags",
+    "emails_set_tags",
     "emails_mark_scope_read",
     "emails_select",
     "avatars_get",
     "image_cache_clear",
+    // tags (5)
+    "tags_list",
+    "tags_create",
+    "tags_update",
+    "tags_delete",
+    "tags_reorder",
     // sync (5)
     "sync_states",
     "sync_refresh",
@@ -376,6 +384,7 @@ enum RpcDomain {
     Accounts,
     Folders,
     Emails,
+    Tags,
     Sync,
     Contacts,
     Translation,
@@ -433,10 +442,15 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
         | "emails_set_flags"
+        | "emails_set_tags"
         | "emails_mark_scope_read"
         | "emails_select"
         | "avatars_get"
         | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
+            Some(RpcDomain::Tags)
+        }
 
         "sync_states"
         | "sync_refresh"
@@ -566,6 +580,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
         RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,
         RpcDomain::Translation => translation::dispatch(ctx, command, payload).await,

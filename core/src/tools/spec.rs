@@ -316,6 +316,11 @@ impl ToolCall<'_> {
         self.trusted.borrow_mut().previous_flags.push(flags);
     }
 
+    /// Keeps inverse tag edits for the host UI's undo.
+    pub(super) fn keep_tag_restores(&self, restores: Vec<super::trusted::PreviousEmailTags>) {
+        self.trusted.borrow_mut().tag_restores = restores;
+    }
+
     /// Records an account or email id for the call log.
     pub fn note_resource(&self, id: &str) {
         let mut resources = self.resources.borrow_mut();

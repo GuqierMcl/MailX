@@ -107,6 +107,8 @@ async fn bridge_relays_mcp_between_stdio_and_the_server() {
         "mailx_mail_contacts",
         "mailx_mail_save_attachment",
         "mailx_mail_move",
+        "mailx_tags_list",
+        "mailx_mail_tags",
     ] {
         assert!(tools.iter().any(|tool| tool["name"] == name));
     }

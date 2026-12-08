@@ -19,7 +19,7 @@ import {
   UserSearch01Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
-import type { EmailSummary, MailCategory } from '@/generated/accounts'
+import type { EmailSummary, MailCategory, MailTag } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 
 export type RespondKind = 'reply' | 'replyAll' | 'forward'
@@ -82,6 +82,12 @@ export type EmailMenuCallbacks = {
   onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
   viewingContact?: string | null
+  /** Local tags catalog for right-click tagging submenu. */
+  tags?: MailTag[]
+  /** Attaches or removes one local tag on the message. */
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => void
+  /** Opens the full searchable tag picker dialog for this message. */
+  onOpenTagPicker?: (email: EmailSummary) => void
 }
 
 /** The move and save actions of a message, shared by the menu and the reader toolbars; see `useMoveEmail`. */

@@ -4103,3 +4103,51 @@ async fn an_edit_is_saved_over_the_old_message_and_reads_back_without_it() {
         .collect();
     assert_eq!(texts, ["first", "a1", "second, reworded", "a2, again"]);
 }
+
+#[tokio::test]
+async fn mail_tags_confirms_and_reports_tag_undo() {
+    let fx = Fx::new().await;
+    fx.configure(|a| a.organize = AssistantMode::Ask);
+    let args = json!({
+        "emailIds": [fx.emails[0]],
+        "addTags": ["待回复"],
+        "createMissing": true
+    });
+    fx.model(vec![calls(&[("c1", "mail_tags", args)]), say("Tagged.")]);
+    let started = fx.chat("tag this as to reply").await;
+    let asked = pending(&fx.assistant, &started.run_id).await;
+    assert_eq!(asked.request.action, ConfirmAction::Organize);
+    assert_eq!(asked.request.tool, "mail_tags");
+    assert_eq!(
+        asked.request.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::Tags {
+                add: vec!["待回复".into()],
+                remove: vec![],
+            },
+            count: 1,
+            subjects: vec![fx.subject(0)],
+        }
+    );
+
+    fx.assistant
+        .respond(&started.run_id, &asked.request_id, true)
+        .unwrap();
+    let snapshot = fx.finished(&started.run_id).await;
+    assert_eq!(snapshot.state, RunState::Completed);
+    assert_eq!(snapshot.tools[0].status, ToolStatus::Done);
+    match &snapshot.tools[0].summary {
+        ToolActivitySummary::Changed {
+            count,
+            undo: Some(ToolUndo::Tags { restore }),
+            ..
+        } => {
+            assert_eq!(*count, 1);
+            assert_eq!(restore.len(), 1);
+            assert_eq!(restore[0].email_id, fx.emails[0]);
+            assert_eq!(restore[0].remove_tag_ids.len(), 1);
+            assert!(restore[0].add_tag_ids.is_empty());
+        }
+        other => panic!("expected Changed summary with ToolUndo::Tags, got {other:?}"),
+    }
+}

@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, identityKeys, mailKeys } from '@/lib/query-client'
+import { composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -58,6 +58,9 @@ import { DeleteForGoodDialog } from './delete-for-good-dialog'
 import { canArchive, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
 import { canSnoozeEmail, useSnoozeEmail } from './use-snooze-email'
 import { SnoozePickerDialog } from './snooze-picker'
+import { TagPickerDialog } from './tag-picker'
+import type { TagTarget } from './tag-utils'
+import { useMailTags } from './use-mail-tags'
 import { useListSelection } from './use-list-selection'
 import { selectionAvailability, useSelectionActions } from './use-selection-actions'
 import { SelectionSummary } from './selection-summary'
@@ -294,7 +297,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setRestoreScroll(0)
     if (oneAtATime) setOpened(null)
     const nextIsSent = (next.kind === 'unified' && next.role === 'sent') || (next.kind === 'folder' && next.folder.role === 'sent')
-    if (next.kind === 'blocked' || nextIsSent) {
+    if (next.kind === 'blocked' || next.kind === 'tag' || nextIsSent) {
       setFilter((current) => current === 'priority' ? 'all' : current)
     }
     setMailbox(next)
@@ -335,6 +338,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const refetchSentLists = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }, [queryClient])
   useComposeEvents(client, selectOutboxItem, {
     onChange: refetchSentLists,
@@ -359,6 +363,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     clearTimeout(treeReloadTimer.current)
     treeReloadTimer.current = setTimeout(() => {
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all })
       // The Now page's counts change with the same rounds.
       void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
       // A synced server message can settle a pending or failed copy even if its writer is idle.
@@ -390,6 +395,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     setDraftChoice((id) => id && report.draftIds.includes(id) ? null : id)
     clearRemovedAccount(queryClient, report)
+    void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }), [client, queryClient])
 
   const accountIdentity = JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort())
@@ -428,18 +434,20 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
 
   const senderRules = useSenderRules(client)
+  const mailTags = useMailTags(client)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || totalSnoozedCount(folders, mailbox.accountId) === 0
   )
   const blockedGone = mailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0
+  const tagGone = mailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(mailbox.tagId)
   // Persist the fallback during render so React re-renders before painting and
-  // a vanished Snoozed/Outbox/Blocked view cannot stay latent in `mailbox` state.
-  if (outboxGone || snoozedGone || blockedGone) {
+  // a vanished Snoozed/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
+  if (outboxGone || snoozedGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = outboxGone || snoozedGone || blockedGone
+  const activeMailbox: Mailbox = outboxGone || snoozedGone || blockedGone || tagGone
     ? { kind: 'unified', role: 'inbox' }
     : mailbox.kind === 'folder' && !treeLoading
       ? currentFolder ? { kind: 'folder', folder: currentFolder } : { kind: 'unified', role: 'inbox' }
@@ -452,6 +460,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const snoozedView = activeMailbox.kind === 'snoozed'
   const starredView = activeMailbox.kind === 'starred'
   const blockedView = activeMailbox.kind === 'blocked'
+  const tagView = activeMailbox.kind === 'tag'
+  const activeTagId = activeMailbox.kind === 'tag' ? activeMailbox.tagId : null
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : (archivedView || snoozedView) ? 'inbox' : null
   const selectedAccountId = activeMailbox.kind === 'folder' ? activeMailbox.folder.accountId : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') ? activeMailbox.accountId : null
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
@@ -476,7 +486,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? activeMailbox.folder.role === 'trash' ? 'trash' as const : 'other' as const
     : undefined
   const contactView = mailView ? contact : null
-  const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView
+  const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !tagView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const inboxView = baseInboxView && !contactView
   const activeCategoryView = baseInboxView ? categoryView : null
@@ -492,7 +502,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
-      : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+      : (starredView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
@@ -501,7 +511,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
   ]).sort())
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
-  const listPriorityFilter = filter === 'priority' && !blockedView && !sentView && !showingCategoryList
+  const listPriorityFilter = filter === 'priority' && !blockedView && !sentView && !tagView && !showingCategoryList
   const focusedInboxActive = inboxView && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
   const listQuery = useMemo(() => contactView ? emailQuery({
     fromAddress: contactView.address,
@@ -527,6 +537,17 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
+  }) : tagView ? emailQuery({
+    tagId: activeTagId,
+    archive: 'include',
+    snooze: 'include',
+    excludeFolderRoles: STARRED_EXCLUDED_ROLES,
+    unread: filter === 'unread' ? true : null,
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
+    groupSenders: false,
+    limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
     folderRole,
@@ -545,7 +566,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, blockedView, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
+  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -579,7 +600,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       previousQuery?.queryKey[2] === sourceIdentity &&
       (previousQuery.queryKey[3] as EmailListQuery).fromAddress === listQuery.fromAddress &&
       (previousQuery.queryKey[3] as EmailListQuery).category === listQuery.category &&
-      (previousQuery.queryKey[3] as EmailListQuery).focusedInbox === listQuery.focusedInbox ? previous : undefined,
+      (previousQuery.queryKey[3] as EmailListQuery).focusedInbox === listQuery.focusedInbox &&
+      (previousQuery.queryKey[3] as EmailListQuery).tagId === listQuery.tagId ? previous : undefined,
   })
 
   // Only data in this view's folders refreshes it; a refetch reloads every
@@ -908,6 +930,41 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
   }, [hideOpened, snoozeAction, snoozedView])
+  const [tagPickerIds, setTagPickerIds] = useState<string[] | null>(null)
+  const toggleTagForIds = useCallback(async (emailIds: string[], tagId: string, attach: boolean, partial = false) => {
+    if (emailIds.length === 0) return
+    await mailTags.setEmailTags({
+      emailIds,
+      addTagIds: attach ? [tagId] : [],
+      removeTagIds: attach ? [] : [tagId],
+    }, partial)
+    selection.updateTags(emailIds, tagId, attach)
+    if (tagView && !attach && tagId === activeTagId) {
+      selection.drop(emailIds)
+    }
+  }, [activeTagId, mailTags, selection, tagView])
+  const createAndApplyTagForIds = useCallback(async (emailIds: string[], name: string, color: string, partial = false) => {
+    if (emailIds.length === 0) return
+    const created = await mailTags.createTag({ name, color })
+    await mailTags.setEmailTags({
+      emailIds,
+      addTagIds: [created.id],
+      removeTagIds: [],
+    }, partial)
+    selection.updateTags(emailIds, created.id, true)
+  }, [mailTags, selection])
+  const tagPickerTargets = useMemo<TagTarget[]>(() => {
+    if (!tagPickerIds || tagPickerIds.length === 0) return []
+    const byId = new Map<string, readonly string[] | undefined>()
+    for (const item of selection.items) byId.set(item.id, item.tagIds)
+    for (const item of emails) byId.set(item.id, item.tagIds)
+    if (rawThreadPage) {
+      for (const item of rawThreadPage.messages) byId.set(item.id, item.tagIds)
+    }
+    if (body.email?.summary) byId.set(body.email.summary.id, body.email.summary.tagIds)
+    return tagPickerIds.map((id) => ({ id, tagIds: byId.get(id) ?? [] }))
+  }, [body.email, emails, rawThreadPage, selection.items, tagPickerIds])
+
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !contactView,
     snoozedView: snoozedView && !contactView,
@@ -929,6 +986,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     unsnoozeMany,
     weekStartsOn,
     flagMany: setFlags,
+    tags: mailTags.tags,
+    tagBusy: mailTags.busy,
+    tagMany: (items, tagId, attach) => toggleTagForIds(items.map((item) => item.id), tagId, attach, items.length > 1),
+    createAndTagMany: (items, name, color) => createAndApplyTagForIds(items.map((item) => item.id), name, color, items.length > 1),
   })
   const pendingNotificationRef = useRef<{ accountId: string; emailId?: string | null; outboxId?: string | null } | null>(null)
   const [notificationListenerReady, setNotificationListenerReady] = useState(false)
@@ -976,6 +1037,7 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   useEffect(() => client.onSnoozeDue((due) => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.all })
+    void queryClient.invalidateQueries({ queryKey: tagKeys.all })
     if (due.count === 1 && due.items[0]) {
       const item = due.items[0]
       const sender = item.from.name?.trim() || item.from.address
@@ -1034,7 +1096,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [composeNew])
 
   const contactRules = useContactAggregation(client)
-  const baseTitle = mailboxTitle(activeMailbox)
+  const baseTitle = mailboxTitle(activeMailbox, mailTags.tags)
   const categoryLabel = useCallback(
     (category: 'notifications' | 'newsletters') =>
       t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
@@ -1392,6 +1454,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       }
       else if (id === 'delete' && state.deletable > 0) selectionActions.onDelete()
       else if (id === 'move' && selectionActions.onMove && selectionActions.canMovePicked) selectionActions.onMove()
+      else if (id === 'tag') setTagPickerIds(selection.items.map((item) => item.id))
       else if (id === 'star' && state.changeable > 0) selectionActions.onFlag('starred', state.anyUnstarred)
       else if (id === 'read' && state.changeable > 0) selectionActions.onFlag('read', state.anyUnread)
       else return false
@@ -1455,6 +1518,9 @@ export function Workbench({ client }: { client: MailxClient }) {
         advance()
         moveEmail.choose([summary])
         return true
+      case 'tag':
+        setTagPickerIds([summary.id])
+        return true
       case 'star':
       case 'read': {
         if (summary.localOnly) return false
@@ -1470,7 +1536,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }
   useMailShortcuts(singleKeys, runShortcut)
-  const menuBlocked = Boolean(settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog ||
+  const menuBlocked = Boolean(settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || tagPickerIds ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
   const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
@@ -1648,15 +1714,15 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
+  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || activeMailbox.kind === 'tag' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && accounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchScope = !mailView ? mailboxTitle({ kind: 'unified', role: 'inbox' }) : contactView
     ? contactView.name ?? contactView.address
     : activeMailbox.kind === 'folder'
     ? `${accounts.find((account) => account.id === activeMailbox.folder.accountId)?.displayName ?? ''} · ${folderLabel(activeMailbox.folder)}`
     : (activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && activeMailbox.accountId
-      ? `${accounts.find((account) => account.id === activeMailbox.accountId)?.displayName ?? ''} · ${mailboxTitle(activeMailbox)}`
-      : mailboxTitle(activeMailbox)
+      ? `${accounts.find((account) => account.id === activeMailbox.accountId)?.displayName ?? ''} · ${mailboxTitle(activeMailbox, mailTags.tags)}`
+      : mailboxTitle(activeMailbox, mailTags.tags)
   const firstPageError = list.isError && !list.isFetchNextPageError ? errorText(list.error) : null
 
   const selectMailbox = showMailbox
@@ -1739,6 +1805,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     client,
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: markScopeRead.requestMarkScopeRead,
+    tags: mailTags.tags,
+    onCreateTag: mailTags.createTag,
+    onUpdateTag: mailTags.updateTag,
+    onDeleteTag: mailTags.deleteTag,
   }
 
   return (
@@ -1798,12 +1868,14 @@ export function Workbench({ client }: { client: MailxClient }) {
             ...(listQuery.snooze ? { snooze: listQuery.snooze } : {}),
             ...(listQuery.blocked ? { blocked: listQuery.blocked } : {}),
             ...(listQuery.priority !== undefined ? { priority: listQuery.priority } : {}),
+            ...(listQuery.tagId ? { tagId: listQuery.tagId } : {}),
             starred: listQuery.starred,
             excludeFolderRoles: listQuery.excludeFolderRoles,
             fromAddress: listQuery.fromAddress,
             unread: listQuery.unread,
           } : { folderRole: 'inbox', unread: filter === 'unread' ? true : null }}
           showBlocked={senderRules.blockedCount > 0 || blockedView}
+          tags={mailTags.tags}
           sourceIdentity={sourceIdentity}
           accounts={displayAccounts}
           folders={folders}
@@ -2019,6 +2091,11 @@ export function Workbench({ client }: { client: MailxClient }) {
               sentView={sentView}
               blockedView={blockedView && !contactView}
               snoozedView={snoozedView && !contactView}
+              activeTag={activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
+              tags={mailTags.tags}
+              tagsById={mailTags.tagsById}
+              onToggleTag={(email, tagId, attach) => { void toggleTagForIds([email.id], tagId, attach) }}
+              onOpenTagPicker={(email) => setTagPickerIds([email.id])}
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || list.isPending}
@@ -2214,6 +2291,12 @@ export function Workbench({ client }: { client: MailxClient }) {
               onOpenAiSettings={() => setSettings({ section: 'ai' })}
               addressActions={addressActions}
               onMailto={handleMailto}
+              tags={mailTags.tags}
+              tagsById={mailTags.tagsById}
+              tagBusy={mailTags.busy}
+              onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
+              onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
+              onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
             />
             )}</ReaderAddons>
             </FailureBoundary>
@@ -2261,6 +2344,12 @@ export function Workbench({ client }: { client: MailxClient }) {
               weekStartsOn={weekStartsOn}
               addressActions={addressActions}
               onMailto={(url) => handleMailto(url, opened?.accountId)}
+              tags={mailTags.tags}
+              tagsById={mailTags.tagsById}
+              tagBusy={mailTags.busy}
+              onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
+              onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
+              onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
             />
             )}</ReaderAddons>
             </FailureBoundary>
@@ -2322,6 +2411,15 @@ export function Workbench({ client }: { client: MailxClient }) {
         busy={markScopeRead.busy}
         onCancel={markScopeRead.cancel}
         onConfirm={markScopeRead.confirm}
+      />
+      <TagPickerDialog
+        open={tagPickerIds !== null}
+        onOpenChange={(open) => { if (!open) setTagPickerIds(null) }}
+        tags={mailTags.tags}
+        targets={tagPickerTargets}
+        busy={mailTags.busy}
+        onToggleTag={(tagId, attach) => toggleTagForIds(tagPickerIds ?? [], tagId, attach, (tagPickerIds?.length ?? 0) > 1)}
+        onCreateAndApply={(name, color) => createAndApplyTagForIds(tagPickerIds ?? [], name, color, (tagPickerIds?.length ?? 0) > 1)}
       />
       </AssistantChatProvider>
     </>

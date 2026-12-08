@@ -30,6 +30,9 @@ type ContactCallbacks =
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
   | 'viewingContact'
+  | 'tags'
+  | 'onToggleTag'
+  | 'onOpenTagPicker'
 
 function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
   return {

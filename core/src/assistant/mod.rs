@@ -62,8 +62,8 @@ pub use types::{
     DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore, MAX_COMPOSE_INSTRUCTION_CHARS,
     MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS, MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion,
     OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning,
-    RunSnapshot, RunState, StartRun, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
-    TurnState,
+    RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus,
+    ToolUndo, TurnState,
 };
 
 /// The built-in assistant. Cheap to clone; clones share their runs.

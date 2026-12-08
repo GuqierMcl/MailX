@@ -25,6 +25,7 @@ import type {
   EmailSummary,
   Folder,
   MailAddress,
+  MailTag,
   AttachmentDisplay,
   ThreadOrder,
   WeekStartsOn,
@@ -54,6 +55,7 @@ import { ActionItemsBar, ActionItemsPromptBanner } from './action-items/action-i
 import { useEmailActionItems, type EmailActionItemsState } from './action-items/use-email-action-items'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
+import { ReaderTagChips } from './tag-badge'
 import type { BodyDownloadQueue } from './body-download-queue'
 import {
   MAX_EXPANDED_CARDS,
@@ -183,6 +185,12 @@ export type ConversationViewProps = {
   onOpenAiSettings?: () => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId: string) => void
+  tags?: MailTag[]
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
+  onSelectTag?: (tagId: string) => void
 }
 
 export function ConversationView({
@@ -225,6 +233,12 @@ export function ConversationView({
   onOpenAiSettings,
   addressActions,
   onMailto,
+  tags,
+  tagsById,
+  tagBusy,
+  onToggleTag,
+  onCreateAndApplyTag,
+  onSelectTag,
 }: ConversationViewProps) {
   useTranslation()
   useCloseOnEscape(!hidden, onClose)
@@ -578,6 +592,10 @@ export function ConversationView({
         onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
         weekStartsOn={weekStartsOn}
         moving={moving}
+        tags={tags}
+        tagBusy={tagBusy}
+        onToggleTag={onToggleTag}
+        onCreateAndApplyTag={onCreateAndApplyTag}
         translation={translation}
         aiSummary={aiSummary}
         actionItems={actionItems}
@@ -710,6 +728,10 @@ export function ConversationView({
                   onOpenAiSettings={onOpenAiSettings}
                   addressActions={addressActions}
                   onMailto={onMailto}
+                  tagsById={tagsById}
+                  tagBusy={tagBusy}
+                  onToggleTag={onToggleTag}
+                  onSelectTag={onSelectTag}
                   onActivate={() => onActivate(message)}
                   onCollapse={() => collapseCard(message)}
                   onFlag={onFlag}
@@ -849,6 +871,10 @@ function ExpandedCard({
   registerElement,
   addressActions,
   onMailto,
+  tagsById,
+  tagBusy,
+  onToggleTag,
+  onSelectTag,
 }: {
   message: EmailSummary
   mine: boolean
@@ -882,6 +908,10 @@ function ExpandedCard({
   registerElement: (el: HTMLElement | null) => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId: string) => void
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onSelectTag?: (tagId: string) => void
 }) {
   useTranslation()
   const report = reportFailureTo(client)
@@ -1163,6 +1193,19 @@ function ExpandedCard({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+      </div>
+
+      {/* Card tag chips (0 height when untagged) */}
+      <div className="px-4 pb-1 pl-[52px] empty:hidden">
+        <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+          <ReaderTagChips
+            tagIds={summary.tagIds}
+            tagsById={tagsById}
+            busy={tagBusy}
+            onSelectTag={onSelectTag}
+            onRemoveTag={onToggleTag ? (tagId) => { void onToggleTag(summary, tagId, false) } : undefined}
+          />
+        </FailureBoundary>
       </div>
 
       {/* Expandable full sender + recipient details (To / Cc / Reply-To) */}

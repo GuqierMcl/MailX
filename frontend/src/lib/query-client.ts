@@ -97,6 +97,12 @@ export const contactKeys = {
   senderRules: () => [...contactKeys.all, 'sender-rules'] as const,
 }
 
+/** Local user mail tags and their visible counts; refreshed on tag edits and mail state changes. */
+export const tagKeys = {
+  all: ['tags'] as const,
+  list: () => [...tagKeys.all, 'list'] as const,
+}
+
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */
 export const translationKeys = {
   all: ['translation'] as const,

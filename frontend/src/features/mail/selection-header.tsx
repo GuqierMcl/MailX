@@ -16,8 +16,9 @@ import {
   MoreHorizontalIcon,
   StarIcon,
   StarOffIcon,
+  Tag01Icon,
 } from '@hugeicons/core-free-icons'
-import type { SelectedEmail, WeekStartsOn } from '@/generated/accounts'
+import type { MailTag, SelectedEmail, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -36,6 +37,7 @@ import { t } from '@/i18n'
 import { formatScheduledTime } from './format'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+import { TagPickerDialog, TagPickerPopover } from './tag-picker'
 import type { ListSelection } from './use-list-selection'
 import { selectionAvailability } from './use-selection-actions'
 
@@ -67,6 +69,11 @@ export type SelectionActions = {
   onSaveToLocal?: () => void
   /** Whether at least one picked message can be copied to a local folder. */
   canSavePicked: boolean
+  /** Local mail tags catalog for batch tagging picked messages. */
+  tags?: MailTag[]
+  tagBusy?: boolean
+  onBatchToggleTag?: (tagId: string, attach: boolean) => Promise<void>
+  onBatchCreateAndApplyTag?: (name: string, color: string) => Promise<void>
   /** An action is running; the buttons wait for it. */
   busy: boolean
 }
@@ -85,6 +92,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const barRef = useRef<HTMLDivElement>(null)
   const [barWidth, setBarWidth] = useState(0)
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
+  const [tagDialogOpen, setTagDialogOpen] = useState(false)
   const [menuOpenedAt, setMenuOpenedAt] = useState(() => new Date())
 
   useEffect(() => {
@@ -107,12 +115,13 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const archiveLabel = archiving ? t('mail:archive') : t('mail:unarchive')
   const unsnoozing = actions.snoozeMode === 'unsnooze'
   const hasSnooze = Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const hasTags = Boolean(actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag)
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
 
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
   const foldFlags = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal) || hasSnooze)) || foldFlags
+  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal) || hasSnooze || hasTags)) || foldFlags
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
@@ -184,6 +193,16 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             <HugeiconsIcon icon={FolderExportIcon} />
           </IconButton>
         )}
+        {!foldSecondary && hasTags && actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag && (
+          <TagPickerPopover
+            disabled={none}
+            tags={actions.tags}
+            targets={selection.items}
+            busy={actions.busy || actions.tagBusy}
+            onToggleTag={actions.onBatchToggleTag}
+            onCreateAndApply={actions.onBatchCreateAndApplyTag}
+          />
+        )}
         {!foldSecondary && actions.onSaveToLocal && (
           <IconButton
             label={t('mail:saveToLocal')}
@@ -235,11 +254,17 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       <span>{anyUnstarred ? t('mail:star') : t('mail:unstar')}</span>
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
-                  {(actions.onMove || actions.onSaveToLocal || hasSnooze) && <DropdownMenuSeparator />}
+                  {(actions.onMove || actions.onSaveToLocal || hasSnooze || hasTags) && <DropdownMenuSeparator />}
                 </>
               )}
               {foldSecondary && (
                 <DropdownMenuGroup>
+                  {hasTags && (
+                    <DropdownMenuItem disabled={none} onClick={() => setTagDialogOpen(true)}>
+                      <HugeiconsIcon icon={Tag01Icon} />
+                      <span>{t('mail:tagsAction')}</span>
+                    </DropdownMenuItem>
+                  )}
                   {actions.onMove && (
                     <DropdownMenuItem disabled={none || !actions.canMovePicked} onClick={actions.onMove}>
                       <HugeiconsIcon icon={FolderExportIcon} />
@@ -304,6 +329,17 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
           count={count}
           onOpenChange={setCustomSnoozeOpen}
           onPick={(date) => actions.onSnooze?.(date)}
+        />
+      )}
+      {hasTags && actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag && (
+        <TagPickerDialog
+          open={tagDialogOpen}
+          onOpenChange={setTagDialogOpen}
+          tags={actions.tags}
+          targets={selection.items}
+          busy={actions.busy || actions.tagBusy}
+          onToggleTag={actions.onBatchToggleTag}
+          onCreateAndApply={actions.onBatchCreateAndApplyTag}
         />
       )}
     </div>
