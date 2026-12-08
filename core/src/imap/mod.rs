@@ -217,6 +217,7 @@ async fn step<T, E: Into<ImapError>>(
 pub(crate) struct Session {
     inner: async_imap::Session<BoxedStream>,
     body_guard: Option<body::ReceiveGuard>,
+    body_tag: u32,
     /// The response code that ended the last checked command.
     completion: Option<ResponseCodeKind>,
     /// The `COPYUID` code of the last checked command, tagged or untagged.
@@ -779,6 +780,7 @@ async fn authenticate(
     let mut session = Session {
         inner,
         body_guard: None,
+        body_tag: 0,
         completion: None,
         copy_uid: None,
         capabilities: Vec::new(),
@@ -1062,6 +1064,9 @@ impl Session {
     }
 
     pub(crate) async fn examine(&mut self, name: &str) -> Result<MailboxInfo, ImapError> {
+        if let Some(guard) = &self.body_guard {
+            guard.reset_budget();
+        }
         let command = format!("EXAMINE {}", quoted_mailbox(name)?);
         let mut result = MailboxInfo {
             uid_validity: 0,
