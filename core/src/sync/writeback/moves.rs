@@ -189,7 +189,10 @@ pub(crate) async fn push_moves(
         let still_there: HashSet<u32> = if retried_uids.is_empty() {
             HashSet::new()
         } else {
-            match session.search_uids(&retried_uids).await {
+            match session
+                .search_uids(&retried_uids, mailbox.uid_validity)
+                .await
+            {
                 Ok(uids) => uids.into_iter().collect(),
                 Err(error) if error.session_usable() => {
                     refuse(queue, &group, &mut report);

@@ -653,11 +653,18 @@ async fn rejected_partial_fetch_is_not_committed_and_retries_cleanly() {
 }
 
 #[tokio::test]
-async fn vanished_uid_between_search_and_fetch_keeps_coverage_incomplete() {
+async fn missing_header_for_a_live_uid_keeps_coverage_incomplete() {
     let fixture = fixture();
     let mut first = commands(21, &[2, 3]);
     add_headers(&mut first, &[(3, "Survivor")]);
-    assert!(run(&fixture, first, false).await.is_err());
+    first.push((
+        "UID SEARCH UID 2".into(),
+        "* SEARCH 2\r\n{tag} OK searched\r\n".into(),
+    ));
+    assert!(matches!(
+        run(&fixture, first, false).await,
+        Err(SyncError::Imap(crate::imap::ImapError::Mailbox(_)))
+    ));
     let page = fixture
         .service
         .lock()
@@ -682,6 +689,125 @@ async fn vanished_uid_between_search_and_fetch_keeps_coverage_incomplete() {
             .coverage
             .headers_complete
     );
+}
+
+#[tokio::test]
+async fn stale_unread_search_uids_do_not_block_later_header_batches() {
+    let fixture = fixture();
+    let stale = (201..=400)
+        .map(|uid| uid.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS INBOX (MESSAGES 202 UNSEEN 201 UIDNEXT 401 UIDVALIDITY 21)\r\n{tag} OK\r\n"
+            .into();
+    script[3].1 =
+        "* 202 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 401] next\r\n{tag} OK\r\n"
+            .into();
+    script.extend([
+        (
+            "UID SEARCH UNSEEN".into(),
+            format!("* SEARCH 50 {stale}\r\n{{tag}} OK searched\r\n"),
+        ),
+        (
+            "UID FETCH 201:400 (UID FLAGS INTERNALDATE".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 201:400".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID FETCH 2,50 (UID FLAGS INTERNALDATE".into(),
+            header(2, "Recent") + &header(50, "Older unread") + "{tag} OK fetched\r\n",
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.coverage.headers_complete);
+}
+
+#[tokio::test]
+async fn impossible_unread_search_is_filtered_before_the_limit_and_cached_flags_are_rechecked() {
+    let fixture = fixture();
+    let old_time = chrono::Utc::now() - chrono::Duration::days(90);
+    let mut seed = commands(21, &[300]);
+    seed.push(fetched(&[header_with(300, "Vanished", "", old_time)]));
+    run(&fixture, seed, true).await.unwrap();
+
+    let stale = (201..=1002)
+        .map(|uid| uid.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = commands(21, &[2]);
+    script[2].1 =
+        "* STATUS INBOX (MESSAGES 2 UNSEEN 1 UIDNEXT 1003 UIDVALIDITY 21)\r\n{tag} OK\r\n".into();
+    script[3].1 =
+        "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] current\r\n* OK [UIDNEXT 1003] next\r\n{tag} OK\r\n"
+            .into();
+    script.extend([
+        (
+            "UID SEARCH UNSEEN".into(),
+            format!("* SEARCH 50 {stale}\r\n{{tag}} OK searched\r\n"),
+        ),
+        (
+            "UID SEARCH UID 50,201:699".into(),
+            "* SEARCH 50\r\n{tag} OK searched\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 700:1002".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID FETCH 2,50 (UID FLAGS INTERNALDATE".into(),
+            header_with(2, "Recent", "\\Seen", chrono::Utc::now())
+                + &header_with(50, "Older unread", "", old_time)
+                + "{tag} OK fetched\r\n",
+        ),
+        (
+            "UID FETCH 300 (UID FLAGS)".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+        (
+            "UID SEARCH UID 300".into(),
+            "{tag} OK no matching UIDs\r\n".into(),
+        ),
+    ]);
+    run(&fixture, script, true).await.unwrap();
+    let service = fixture.service.lock().unwrap();
+    let page = service.list_emails(&EmailListQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.items.iter().any(|item| item.subject == "Older unread"));
+    assert!(page.items.iter().all(|item| item.subject != "Vanished"));
+    assert!(page.coverage.headers_complete);
+    assert_eq!(
+        service.mail_folders(&fixture.account_id).unwrap()[0].unread_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn generation_change_during_header_recheck_keeps_coverage_incomplete() {
+    for response in [
+        "{tag} OK [UIDVALIDITY 22] new generation\r\n",
+        "* OK [UIDVALIDITY 22] new generation\r\n* SEARCH\r\n{tag} OK searched\r\n",
+    ] {
+        let fixture = fixture();
+        let mut script = commands(21, &[2, 3]);
+        add_headers(&mut script, &[(3, "Survivor")]);
+        script.push(("UID SEARCH UID 2".into(), response.into()));
+        assert!(matches!(
+            run(&fixture, script, false).await,
+            Err(SyncError::Imap(crate::imap::ImapError::Mailbox(ref message)))
+                if message == "UIDVALIDITY changed during UID search"
+        ));
+        let service = fixture.service.lock().unwrap();
+        let page = service.list_emails(&EmailListQuery::default()).unwrap();
+        assert!(!page.coverage.headers_complete);
+    }
 }
 
 #[tokio::test]

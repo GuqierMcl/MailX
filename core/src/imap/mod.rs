@@ -1242,10 +1242,24 @@ impl Session {
             .await
     }
 
-    pub(crate) async fn search_uids(&mut self, requested: &[u32]) -> Result<Vec<u32>, ImapError> {
+    pub(crate) async fn search_uids(
+        &mut self,
+        requested: &[u32],
+        uid_validity: u32,
+    ) -> Result<Vec<u32>, ImapError> {
         let query = format!("UID SEARCH UID {}", nonempty_uid_set(requested)?);
-        self.search(&query, None, Some(requested), ImapSearchKind::Uids)
-            .await
+        let mut mailbox = MailboxInfo {
+            uid_validity,
+            uid_next: None,
+            exists: None,
+        };
+        self.search(
+            &query,
+            Some(&mut mailbox),
+            Some(requested),
+            ImapSearchKind::Uids,
+        )
+        .await
     }
 
     async fn search(
@@ -1326,6 +1340,12 @@ impl Session {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Protocol(
                 "inconclusive APPEND identity search".into(),
+            ));
+        }
+        if kind == ImapSearchKind::Uids && uid_validity_changed {
+            emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
+            return Err(ImapError::Mailbox(
+                "UIDVALIDITY changed during UID search".into(),
             ));
         }
         if batches.is_empty() && !confirmed_empty && uid_validity_changed {
@@ -2553,7 +2573,13 @@ mod tests {
         );
         assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
         assert!(session.search_unseen(nonempty).await.unwrap().is_empty());
-        assert!(session.search_uids(&[7]).await.unwrap().is_empty());
+        assert!(
+            session
+                .search_uids(&[7], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         server.await.unwrap();
     }
 
@@ -2665,8 +2691,20 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(session.search_uids(&[19]).await.unwrap().is_empty());
-        assert_eq!(session.search_uids(&[19, 20]).await.unwrap(), [20]);
+        assert!(
+            session
+                .search_uids(&[19], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            session
+                .search_uids(&[19, 20], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap(),
+            [20]
+        );
         assert_eq!(session.fetch_flags(&[19, 20]).await.unwrap().len(), 1);
         assert_eq!(session.retry_flags(&[19]).await.unwrap().len(), 1);
         assert!(session.retry_flags(&[19]).await.is_err());
