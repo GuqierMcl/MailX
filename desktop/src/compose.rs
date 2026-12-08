@@ -23,14 +23,6 @@ use crate::state::DesktopState;
 use crate::window_access::{self, WindowKind, composer_label, parse_draft_id};
 use crate::window_chrome::{self, MAIN_WINDOW};
 
-/// Pushed to the main window and the affected composer on every queue change.
-pub(crate) const OUTBOX_EVENT: &str = "mailx://outbox";
-/// Pushed to the main window and the affected composer when the queue locks,
-/// releases or deletes a draft.
-pub(crate) const DRAFTS_EVENT: &str = "mailx://drafts";
-/// Every account picker must forget a removed account, including composers
-/// whose current draft belongs to a different account.
-pub(crate) const ACCOUNT_REMOVED_EVENT: &str = "mailx://account-removed";
 /// Pushed to every composer for an explicit application quit: save, then acknowledge
 /// the generation with `composer_close`, or cancel with `composer_cancel_close`.
 const APP_CLOSING_EVENT: &str = "mailx://app-closing";
@@ -211,29 +203,25 @@ fn emit_to_labels<S: Serialize + Clone>(
     }
 }
 
-pub(crate) fn emit_outbox(app: &AppHandle, change: &OutboxChanged) {
-    emit_to_labels(app, OUTBOX_EVENT, change.draft_id.as_deref(), change);
+pub(crate) fn emit_outbox(app: &AppHandle, event: &str, change: &OutboxChanged) {
+    emit_to_labels(app, event, change.draft_id.as_deref(), change);
 }
 
-pub(crate) fn emit_draft(app: &AppHandle, change: &DraftChanged) {
-    emit_to_labels(app, DRAFTS_EVENT, Some(&change.draft_id), change);
+pub(crate) fn emit_draft(app: &AppHandle, event: &str, change: &DraftChanged) {
+    emit_to_labels(app, event, Some(&change.draft_id), change);
 }
 
 fn account_event_target(label: &str, url: &tauri::Url) -> bool {
     WindowKind::parse(label).is_some() && window_access::url_allowed(url)
 }
 
-pub(crate) fn emit_account_removed(app: &AppHandle, removed: &AccountRemoval) {
+pub(crate) fn emit_account_removed(app: &AppHandle, event: &str, removed: &AccountRemoval) {
     for (label, window) in app.webview_windows() {
         if window
             .url()
             .is_ok_and(|url| account_event_target(&label, &url))
         {
-            let _ = app.emit_to(
-                EventTarget::webview_window(label),
-                ACCOUNT_REMOVED_EVENT,
-                removed.clone(),
-            );
+            let _ = app.emit_to(EventTarget::webview_window(label), event, removed.clone());
         }
     }
 }

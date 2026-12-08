@@ -5,11 +5,6 @@
 
 use crate::rpc_bridge::desktop_rpc_commands;
 
-/// Pushed to the main window for every assistant event.
-pub(crate) const EVENT: &str = "mailx://assistant";
-/// Pushed to the main window when saved conversations changed.
-pub(crate) const CONVERSATIONS_EVENT: &str = "mailx://assistant-conversations";
-
 desktop_rpc_commands!(
     assistant_start,
     assistant_cancel,

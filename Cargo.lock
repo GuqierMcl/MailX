@@ -3583,6 +3583,7 @@ dependencies = [
  "hyper-util",
  "mailx-core",
  "mailx-host-rpc",
+ "mailx-mcp-server",
  "percent-encoding",
  "ring",
  "rmcp",

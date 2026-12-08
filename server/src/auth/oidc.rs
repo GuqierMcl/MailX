@@ -27,8 +27,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 use url::Url;
 
-use crate::auth::{AuthStore, random_url_token};
+use crate::auth::random_url_token;
 use crate::config::OidcConfig;
+use crate::state::AppState;
 
 const DISCOVERY_TTL: Duration = Duration::from_secs(600);
 const JWKS_TTL: Duration = Duration::from_secs(300);
@@ -495,7 +496,7 @@ impl OidcAuthProvider {
 
     pub async fn begin_login_bound(
         &self,
-        auth_store: &AuthStore,
+        app_state: &AppState,
         return_to: Option<&str>,
         browser_token: Option<&str>,
     ) -> Result<String, String> {
@@ -506,8 +507,20 @@ impl OidcAuthProvider {
         let code_challenge = pkce_s256_challenge(&code_verifier);
         let safe_return = sanitize_return_to(return_to);
 
-        auth_store
-            .save_oidc_tx_bound(&state, &nonce, &code_verifier, &safe_return, browser_token)
+        let bound_state = state.clone();
+        let bound_nonce = nonce.clone();
+        let bound_token = browser_token.map(str::to_owned);
+        app_state
+            .run_auth(move |auth| {
+                auth.save_oidc_tx_bound(
+                    &bound_state,
+                    &bound_nonce,
+                    &code_verifier,
+                    &safe_return,
+                    bound_token.as_deref(),
+                )
+            })
+            .await
             .map_err(|e| e.message())?;
 
         let mut auth_url = Url::parse(&discovery.authorization_endpoint)
@@ -528,13 +541,18 @@ impl OidcAuthProvider {
 
     pub async fn complete_callback_bound(
         &self,
-        auth_store: &AuthStore,
+        app_state: &AppState,
         code: &str,
         state: &str,
         browser_token: Option<&str>,
     ) -> Result<VerifiedOidcIdentity, String> {
-        let tx = auth_store
-            .consume_oidc_tx_bound(state, browser_token)
+        let callback_state = state.to_owned();
+        let callback_token = browser_token.map(str::to_owned);
+        let tx = app_state
+            .run_auth(move |auth| {
+                auth.consume_oidc_tx_bound(&callback_state, callback_token.as_deref())
+            })
+            .await
             .map_err(|e| e.message())?
             .ok_or_else(|| "invalid or expired OIDC state".to_owned())?;
 

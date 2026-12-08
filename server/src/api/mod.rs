@@ -21,8 +21,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use mailx_core::{
     ActionItemExportInput, ActionItemKind, ActionItemStatus, AddAttachmentRequest, ApiResult,
     AppError, CreateAccountRequest, CreateDraftRequest, EmailListQuery, ErrorCode,
-    MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, SettingsPatch, StartupStatus,
-    UpdateDraftRequest,
+    MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, StartupStatus, UpdateDraftRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -252,6 +251,49 @@ pub(crate) fn api_ok<T: Serialize>(data: T) -> Response {
     resp
 }
 
+/// Runs one command of the RPC table for a route that is not RPC-shaped.
+///
+/// Some operations are reachable both through `POST /api/v1/rpc/{command}` and
+/// through a REST-shaped route (`GET /api/v1/drafts`, `PATCH /api/v1/settings`,
+/// binary and streaming routes aside). The workflow behind a command — which
+/// defaults it reads, which caches it revokes, which events it emits — must
+/// exist once, so these routes only decode their inputs and hand the command to
+/// the same dispatcher. What differs is the HTTP status mapping: REST routes
+/// answer `404` for a missing record instead of the RPC convention of reporting
+/// every business failure in the envelope.
+async fn rpc_response(
+    state: &Arc<AppState>,
+    runtime: &Arc<UserRuntime>,
+    command: &str,
+    payload: Value,
+) -> Response {
+    match rpc::dispatch(state, runtime, command, payload).await {
+        Ok(data) => api_ok(data),
+        Err(err) => {
+            let status = match err.code {
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            api_err(status, err)
+        }
+    }
+}
+
+async fn authenticated_rpc(
+    state: &Arc<AppState>,
+    method: &Method,
+    headers: &HeaderMap,
+    command: &str,
+    payload: Value,
+) -> Response {
+    let (_session, runtime) = match require_authenticated_runtime(state, method, headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    rpc_response(state, &runtime, command, payload).await
+}
+
 pub(crate) fn api_err(status: StatusCode, error: AppError) -> Response {
     let wrapped =
         ApiResult::<Value>::from_result(Err(error), Uuid::new_v4().hyphenated().to_string());
@@ -325,8 +367,8 @@ pub(crate) async fn require_authenticated_runtime(
         return Err(auth_err_response(AuthError::Unauthenticated));
     };
     let session = state
-        .auth
-        .validate_session(&raw_cookie)
+        .run_auth(move |auth| auth.validate_session(&raw_cookie))
+        .await
         .map_err(auth_err_response)?
         .ok_or_else(|| auth_err_response(AuthError::Unauthenticated))?;
 
@@ -346,7 +388,7 @@ pub(crate) async fn require_authenticated_runtime(
     Ok((session, runtime))
 }
 
-pub(crate) fn require_authenticated_session_only(
+pub(crate) async fn require_authenticated_session_only(
     state: &AppState,
     method: &Method,
     headers: &HeaderMap,
@@ -355,8 +397,8 @@ pub(crate) fn require_authenticated_session_only(
         return Err(Box::new(auth_err_response(AuthError::Unauthenticated)));
     };
     let session = state
-        .auth
-        .validate_session(&raw_cookie)
+        .run_auth(move |auth| auth.validate_session(&raw_cookie))
+        .await
         .map_err(|e| Box::new(auth_err_response(e)))?
         .ok_or_else(|| Box::new(auth_err_response(AuthError::Unauthenticated)))?;
 
@@ -371,13 +413,13 @@ pub(crate) fn require_authenticated_session_only(
     Ok(session)
 }
 
-fn build_session_dto(
+async fn build_session_dto(
     state: &AppState,
     session: Option<&ValidatedSession>,
 ) -> Result<AuthSessionResponse, AuthError> {
     let local_enabled = state.config.auth_mode.allows_local();
     let oidc_enabled = state.oidc.is_some();
-    let setup_required = local_enabled && !state.auth.has_local_admin()?;
+    let setup_required = local_enabled && !state.run_auth(|auth| auth.has_local_admin()).await?;
     Ok(AuthSessionResponse {
         authenticated: session.is_some(),
         auth_mode: state.config.auth_mode.as_str().to_owned(),
@@ -419,7 +461,10 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
-    match state.auth.ready_check() {
+    match state
+        .run_auth(|auth| auth.ready_check().map_err(AuthError::Internal))
+        .await
+    {
         Ok(()) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "no-store")],
@@ -441,25 +486,30 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 
 async fn auth_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let validated = match extract_cookie(&headers, SESSION_COOKIE_NAME) {
-        Some(cookie) => match state.auth.validate_session(&cookie) {
+        Some(cookie) => match state
+            .run_auth(move |auth| auth.validate_session(&cookie))
+            .await
+        {
             Ok(s) => s,
             Err(e) => return auth_err_response(e),
         },
         None => None,
     };
-    match build_session_dto(&state, validated.as_ref()) {
+    match build_session_dto(&state, validated.as_ref()).await {
         Ok(dto) => api_ok(dto),
         Err(e) => auth_err_response(e),
     }
 }
 
 async fn auth_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
     if let Some(raw_cookie) = extract_cookie(&headers, SESSION_COOKIE_NAME) {
-        let _ = state.auth.revoke_session_cookie(&raw_cookie);
+        let _ = state
+            .run_auth(move |auth| auth.revoke_session_cookie(&raw_cookie))
+            .await;
     }
     // Revoke any prepared body tokens only if the tenant runtime is currently loaded in memory.
     if let Some(rt) = state.tenants.get_if_open(&session.user.id) {
@@ -513,11 +563,7 @@ async fn auth_oidc_login(
         }
     };
     match oidc
-        .begin_login_bound(
-            &state.auth,
-            query.return_to.as_deref(),
-            Some(&browser_token),
-        )
+        .begin_login_bound(&state, query.return_to.as_deref(), Some(&browser_token))
         .await
     {
         Ok(redirect_url) => {
@@ -568,10 +614,10 @@ async fn auth_oidc_callback(
 
     // Consume state even on upstream error so pending transaction cannot be replayed.
     if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
-        if let Some(st) = query.state.as_deref() {
+        if let Some(st) = query.state {
             let _ = state
-                .auth
-                .consume_oidc_tx_bound(st, browser_token.as_deref());
+                .run_auth(move |auth| auth.consume_oidc_tx_bound(&st, browser_token.as_deref()))
+                .await;
         }
         let encoded_query = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
@@ -588,7 +634,7 @@ async fn auth_oidc_callback(
     let raw_code = query.code.as_deref().unwrap_or("");
     let raw_state = query.state.as_deref().unwrap_or("");
     let verified = match oidc
-        .complete_callback_bound(&state.auth, raw_code, raw_state, browser_token.as_deref())
+        .complete_callback_bound(&state, raw_code, raw_state, browser_token.as_deref())
         .await
     {
         Ok(v) => v,
@@ -600,14 +646,20 @@ async fn auth_oidc_callback(
         }
     };
 
+    let return_to = verified.return_to;
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
-    let created = match state.auth.login_or_provision_oidc(
-        &verified.subject,
-        &verified.email,
-        &verified.display_name,
-        &verified.role,
-        prev_cookie.as_deref(),
-    ) {
+    let created = match state
+        .run_auth(move |auth| {
+            auth.login_or_provision_oidc(
+                &verified.subject,
+                &verified.email,
+                &verified.display_name,
+                &verified.role,
+                prev_cookie.as_deref(),
+            )
+        })
+        .await
+    {
         Ok(s) => s,
         Err(AuthError::AccountDisabled) => {
             return attach_clear_oidc_tx_cookie(
@@ -633,10 +685,8 @@ async fn auth_oidc_callback(
 
     let cookie_header =
         build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
-    let mut resp = attach_clear_oidc_tx_cookie(
-        redirect_found(&verified.return_to),
-        state.config.cookie_secure,
-    );
+    let mut resp =
+        attach_clear_oidc_tx_cookie(redirect_found(&return_to), state.config.cookie_secure);
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
         resp.headers_mut().append(header::SET_COOKIE, hv);
     }
@@ -656,13 +706,18 @@ async fn auth_local_setup(
     {
         return auth_err_response(e);
     }
-    let (created, totp_secret, otpauth_uri, recovery_codes) = match state.auth.setup_local_admin(
-        &req.setup_token,
-        &req.email,
-        &req.display_name,
-        &req.password,
-        "MailX",
-    ) {
+    let (created, totp_secret, otpauth_uri, recovery_codes) = match state
+        .run_auth(move |auth| {
+            auth.setup_local_admin(
+                &req.setup_token,
+                &req.email,
+                &req.display_name,
+                &req.password,
+                "MailX",
+            )
+        })
+        .await
+    {
         Ok(res) => res,
         Err(e) => return auth_err_response(e),
     };
@@ -675,7 +730,7 @@ async fn auth_local_setup(
         csrf_token: created.csrf_token.clone(),
         user: created.user.clone(),
     };
-    let session_dto = match build_session_dto(&state, Some(&validated)) {
+    let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
@@ -741,13 +796,18 @@ async fn auth_local_login(
     let client_ip = extract_client_ip(&headers, Some(peer), &state.config);
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
 
-    let created = match state.auth.login_local(
-        &req.email,
-        &req.password,
-        req.totp_code.as_deref(),
-        &client_ip,
-        prev_cookie.as_deref(),
-    ) {
+    let created = match state
+        .run_auth(move |auth| {
+            auth.login_local(
+                &req.email,
+                &req.password,
+                req.totp_code.as_deref(),
+                &client_ip,
+                prev_cookie.as_deref(),
+            )
+        })
+        .await
+    {
         Ok(s) => s,
         Err(e) => return auth_err_response(e),
     };
@@ -760,7 +820,7 @@ async fn auth_local_login(
         csrf_token: created.csrf_token.clone(),
         user: created.user.clone(),
     };
-    let session_dto = match build_session_dto(&state, Some(&validated)) {
+    let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
@@ -775,11 +835,15 @@ async fn auth_local_login(
 }
 
 async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::GET, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.remaining_recovery_code_count(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.remaining_recovery_code_count(&user_id))
+        .await
+    {
         Ok(remaining) => api_ok(json!({
             "totpEnabled": session.user.totp_enabled,
             "remainingRecoveryCodes": remaining,
@@ -789,7 +853,7 @@ async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap
 }
 
 async fn auth_totp_regenerate(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
@@ -799,18 +863,26 @@ async fn auth_totp_regenerate(State(state): State<Arc<AppState>>, headers: Heade
             AppError::new(ErrorCode::Unsupported),
         );
     }
-    match state.auth.regenerate_totp_recovery_codes(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.regenerate_totp_recovery_codes(&user_id))
+        .await
+    {
         Ok(codes) => api_ok(json!({ "recoveryCodes": codes })),
         Err(e) => auth_err_response(e),
     }
 }
 
 async fn auth_list_mcp_tokens(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::GET, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.list_mcp_tokens(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.list_mcp_tokens(&user_id))
+        .await
+    {
         Ok(tokens) => api_ok(json!({
             "endpoint": format!("{}/mcp", state.config.public_origin),
             "enabled": state.config.remote_mcp_enabled,
@@ -825,13 +897,14 @@ async fn auth_create_mcp_token(
     headers: HeaderMap,
     Json(req): Json<CreateMcpTokenRequest>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
+    let user_id = session.user.id;
     match state
-        .auth
-        .create_mcp_token(&session.user.id, &req.name, req.ttl_days)
+        .run_auth(move |auth| auth.create_mcp_token(&user_id, &req.name, req.ttl_days))
+        .await
     {
         Ok(created) => api_ok(created),
         Err(e) => auth_err_response(e),
@@ -843,11 +916,16 @@ async fn auth_revoke_mcp_token(
     headers: HeaderMap,
     AxumPath(token_id): AxumPath<String>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers).await
+    {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.revoke_mcp_token(&session.user.id, &token_id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.revoke_mcp_token(&user_id, &token_id))
+        .await
+    {
         Ok(revoked) => api_ok(json!({ "revoked": revoked })),
         Err(e) => auth_err_response(e),
     }
@@ -940,43 +1018,27 @@ async fn startup_retry(State(state): State<Arc<AppState>>, headers: HeaderMap) -
 }
 
 async fn settings_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_settings(|s| s.get()).await {
-        Ok(snap) => api_ok(snap),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(&state, &Method::GET, &headers, "settings_get", json!({})).await
 }
 
 async fn settings_patch(
     State(state): State<Arc<AppState>>,
     method: Method,
     headers: HeaderMap,
-    Json(patch_req): Json<SettingsPatch>,
+    Json(patch): Json<Value>,
 ) -> Response {
-    let (_session, runtime) = match require_authenticated_runtime(&state, &method, &headers).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    match rpc::apply_settings_patch(&runtime, patch_req).await {
-        Ok(snap) => api_ok(snap),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &method,
+        &headers,
+        "settings_update",
+        json!({ "request": patch }),
+    )
+    .await
 }
 
 async fn accounts_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_blocking(|core| core.accounts_list()).await {
-        Ok(list) => api_ok(list),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(&state, &Method::GET, &headers, "accounts_list", json!({})).await
 }
 
 async fn accounts_create(
@@ -989,6 +1051,8 @@ async fn accounts_create(
             Ok(p) => p,
             Err(r) => return r,
         };
+    // Not routed through the command table: the request carries credential
+    // material, so it is deliberately not serializable.
     match runtime
         .run_blocking(move |core| core.create_account(req))
         .await
@@ -1018,19 +1082,14 @@ async fn drafts_list(
     headers: HeaderMap,
     Query(query): Query<DraftsListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    let acc = query.account_id;
-    match runtime
-        .run_blocking(move |core| core.draft_list(acc.as_deref()))
-        .await
-    {
-        Ok(list) => api_ok(list),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "drafts_list",
+        json!({ "accountId": query.account_id }),
+    )
+    .await
 }
 
 async fn drafts_create(
@@ -1038,23 +1097,14 @@ async fn drafts_create(
     headers: HeaderMap,
     Json(req): Json<CreateDraftRequest>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    let default_account = runtime
-        .run_settings(|s| s.get())
-        .await
-        .map(|snap| snap.settings.compose.default_account_id)
-        .unwrap_or_default();
-    match runtime
-        .run_blocking(move |core| core.draft_create(req, &default_account))
-        .await
-    {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::POST,
+        &headers,
+        "drafts_create",
+        json!({ "request": req }),
+    )
+    .await
 }
 
 async fn drafts_get(
@@ -1062,22 +1112,14 @@ async fn drafts_get(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_blocking(move |core| core.get_draft(&id)).await {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(
-            if err.code == ErrorCode::NotFound {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            err,
-        ),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "drafts_get",
+        json!({ "id": id }),
+    )
+    .await
 }
 
 async fn drafts_patch(
@@ -1086,19 +1128,15 @@ async fn drafts_patch(
     AxumPath(id): AxumPath<String>,
     Json(mut req): Json<UpdateDraftRequest>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::PATCH, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
     req.id = id;
-    match runtime
-        .run_blocking(move |core| core.draft_update(req))
-        .await
-    {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::PATCH,
+        &headers,
+        "drafts_update",
+        json!({ "request": req }),
+    )
+    .await
 }
 
 async fn drafts_delete(
@@ -1106,18 +1144,14 @@ async fn drafts_delete(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::DELETE, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.draft_delete(&id))
-        .await
-    {
-        Ok(()) => api_ok(Value::Null),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::DELETE,
+        &headers,
+        "drafts_delete",
+        json!({ "id": id }),
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1274,18 +1308,14 @@ async fn emails_list(
     headers: HeaderMap,
     Query(query): Query<EmailListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.list_emails(&query))
-        .await
-    {
-        Ok(page) => api_ok(page),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "emails_list",
+        json!({ "query": query }),
+    )
+    .await
 }
 
 async fn emails_query(
@@ -1293,18 +1323,14 @@ async fn emails_query(
     headers: HeaderMap,
     Json(query): Json<EmailListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.list_emails(&query))
-        .await
-    {
-        Ok(page) => api_ok(page),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::POST,
+        &headers,
+        "emails_list",
+        json!({ "query": query }),
+    )
+    .await
 }
 
 async fn emails_get(
@@ -1312,25 +1338,14 @@ async fn emails_get(
     headers: HeaderMap,
     AxumPath(email_id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.get_email(&email_id))
-        .await
-    {
-        Ok(detail) => api_ok(detail),
-        Err(err) => api_err(
-            if err.code == ErrorCode::NotFound {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            err,
-        ),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "emails_get",
+        json!({ "emailId": email_id }),
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]

@@ -1,0 +1,543 @@
+//! HTTP boundary tests: real routers, real `AppState`, temporary data directories.
+//!
+//! These cover what module-internal tests cannot — that the router actually
+//! refuses anonymous requests, that writes require a session-bound CSRF token
+//! and a matching Origin, that one tenant's settings never leak into another's,
+//! and that the body origin and Remote MCP mount are only reachable when they
+//! are supposed to be.
+//!
+//! Deliberately not covered here yet: a body document token issued for tenant A
+//! being refused by tenant B. Preparing a document needs a cached message, so
+//! that one stays in `BodyTokenStore`'s unit tests until the fixture grows.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::response::Response;
+use http::Request;
+use http::StatusCode;
+use http::header;
+use http_body_util::BodyExt;
+use mailx_server::config::ServerConfig;
+use mailx_server::state::AppState;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const PUBLIC_ORIGIN: &str = "http://127.0.0.1:8080";
+const BODY_ORIGIN: &str = "http://127.0.0.1:8081";
+
+struct Harness {
+    state: Arc<AppState>,
+    app: Router,
+    /// Kept alive so the tenant and auth databases outlive the test body.
+    _data: TempDir,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let data = tempfile::tempdir().expect("temp data dir");
+        let data_dir = data.path().to_string_lossy().into_owned();
+        let config = ServerConfig::from_lookup(|key| {
+            let value = match key {
+                "MAILX_DATA_DIR" => data_dir.clone(),
+                "MAILX_MASTER_KEY" => "ab".repeat(32),
+                "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
+                "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+                _ => return None,
+            };
+            Some(value)
+        })
+        .expect("test configuration is valid");
+        let state = AppState::new(config).expect("app state opens");
+        let app = mailx_server::api::router(Arc::clone(&state));
+        Self {
+            state,
+            app,
+            _data: data,
+        }
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response {
+        self.app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("router answers")
+    }
+
+    async fn setup_token(&self) -> String {
+        std::fs::read_to_string(self.state.setup_token_path())
+            .expect("local setup token was written on first open")
+            .trim()
+            .to_owned()
+    }
+}
+
+#[derive(Clone)]
+struct Session {
+    cookie: String,
+    csrf: String,
+    user_id: String,
+}
+
+impl Session {
+    fn cookie_header(&self) -> String {
+        format!("mailx_web_session={}", self.cookie)
+    }
+}
+
+async fn body_json(response: Response) -> Value {
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collects")
+        .to_bytes();
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }))
+}
+
+fn cookie_from(response: &Response) -> String {
+    let raw = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("session cookie is set")
+        .to_str()
+        .expect("cookie is ascii");
+    let (pair, _) = raw.split_once(';').unwrap_or((raw, ""));
+    let (name, value) = pair.split_once('=').expect("cookie has a name and value");
+    assert_eq!(name, "mailx_web_session");
+    value.to_owned()
+}
+
+fn get(path: &str, session: Option<&Session>) -> Request<Body> {
+    let mut builder = Request::builder().method("GET").uri(path);
+    if let Some(session) = session {
+        builder = builder.header(header::COOKIE, session.cookie_header());
+    }
+    builder.body(Body::empty()).expect("request builds")
+}
+
+fn write(
+    method: &str,
+    path: &str,
+    session: &Session,
+    csrf: Option<&str>,
+    payload: Value,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::COOKIE, session.cookie_header())
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = csrf {
+        builder = builder.header("x-csrf-token", token);
+    }
+    builder
+        .body(Body::from(payload.to_string()))
+        .expect("request builds")
+}
+
+async fn setup_admin(harness: &Harness) -> Session {
+    let token = harness.setup_token().await;
+    let response = harness
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/local/setup")
+                .header(header::ORIGIN, PUBLIC_ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "setupToken": token,
+                        "email": "admin@example.com",
+                        "displayName": "Admin",
+                        "password": "correct horse battery",
+                    })
+                    .to_string(),
+                ))
+                .expect("request builds"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = cookie_from(&response);
+    let payload = body_json(response).await;
+    let csrf = payload["data"]["session"]["csrfToken"]
+        .as_str()
+        .expect("setup returns the session CSRF token")
+        .to_owned();
+    let user_id = payload["data"]["session"]["user"]["id"]
+        .as_str()
+        .expect("setup returns the new user")
+        .to_owned();
+    Session {
+        cookie,
+        csrf,
+        user_id,
+    }
+}
+
+fn error_code(payload: &Value) -> &str {
+    payload["error"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected an error envelope, got {payload}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probes_answer_without_a_session() {
+    let harness = Harness::new();
+
+    let health = harness.send(get("/api/v1/healthz", None)).await;
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let ready = harness.send(get("/api/v1/readyz", None)).await;
+    assert_eq!(ready.status(), StatusCode::OK);
+    assert_eq!(body_json(ready).await["status"], "ready");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn business_routes_refuse_anonymous_reads() {
+    let harness = Harness::new();
+
+    for path in ["/api/v1/settings", "/api/v1/accounts", "/api/v1/drafts"] {
+        let response = harness.send(get(path, None)).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(
+            error_code(&body_json(response).await),
+            "unauthenticated",
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_need_the_session_bound_csrf_token() {
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+
+    let without = harness
+        .send(write(
+            "PATCH",
+            "/api/v1/settings",
+            &session,
+            None,
+            json!({}),
+        ))
+        .await;
+    assert_eq!(without.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(&body_json(without).await), "csrf_invalid");
+
+    let wrong = harness
+        .send(write(
+            "PATCH",
+            "/api/v1/settings",
+            &session,
+            Some("not-the-token"),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(&body_json(wrong).await), "csrf_invalid");
+
+    let accepted = harness
+        .send(write(
+            "PATCH",
+            "/api/v1/settings",
+            &session,
+            Some(&session.csrf),
+            json!({ "general": { "language": "en" } }),
+        ))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(body_json(accepted).await["data"]["effectiveLocale"], "en");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_patch_rejects_unknown_fields() {
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "PATCH",
+            "/api/v1/settings",
+            &session,
+            Some(&session.csrf),
+            json!({ "unknownField": true }),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body_json(response).await), "validation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writes_from_a_foreign_origin_are_rejected() {
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/settings")
+                .header(header::COOKIE, session.cookie_header())
+                .header(header::ORIGIN, "https://attacker.example")
+                .header("x-csrf-token", &session.csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .expect("request builds"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(error_code(&body_json(response).await), "csrf_invalid");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_and_runtimes_are_isolated_between_tenants() {
+    let harness = Harness::new();
+    let admin = setup_admin(&harness).await;
+
+    let changed = harness
+        .send(write(
+            "PATCH",
+            "/api/v1/settings",
+            &admin,
+            Some(&admin.csrf),
+            json!({ "general": { "language": "en" } }),
+        ))
+        .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+
+    // A second identity reaches the same instance through a different account.
+    let (other_id, issued) = harness
+        .state
+        .run_auth(|auth| {
+            let user_id = auth.resolve_or_provision_oidc_user(
+                "sub-other",
+                "other@example.com",
+                "Other",
+                "user",
+                false,
+            )?;
+            let session = auth.issue_session(&user_id, "oidc")?;
+            Ok((user_id, session))
+        })
+        .await
+        .expect("second tenant and session are provisioned");
+    assert_ne!(other_id, admin.user_id);
+    let other = Session {
+        cookie: issued.cookie_value,
+        csrf: issued.csrf_token,
+        user_id: other_id.clone(),
+    };
+
+    let mine = harness.send(get("/api/v1/settings", Some(&admin))).await;
+    assert_eq!(body_json(mine).await["data"]["effectiveLocale"], "en");
+
+    let theirs = harness.send(get("/api/v1/settings", Some(&other))).await;
+    assert_eq!(theirs.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(theirs).await["data"]["effectiveLocale"],
+        "zh-CN",
+        "the second tenant must not inherit the first tenant's settings"
+    );
+
+    // Each tenant gets its own runtime and therefore its own directory.
+    let admin_rt = harness
+        .state
+        .tenants
+        .get_or_open(&admin.user_id)
+        .await
+        .unwrap();
+    let other_rt = harness.state.tenants.get_or_open(&other_id).await.unwrap();
+    assert_ne!(admin_rt.user_dir, other_rt.user_dir);
+    assert!(admin_rt.user_dir.join("mailx.sqlite3").is_file());
+    assert!(other_rt.user_dir.join("mailx.sqlite3").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_rpc_commands_report_unsupported() {
+    let harness = Harness::new();
+    let session = setup_admin(&harness).await;
+
+    let response = harness
+        .send(write(
+            "POST",
+            "/api/v1/rpc/definitely_not_a_command",
+            &session,
+            Some(&session.csrf),
+            json!({}),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = body_json(response).await;
+    assert_eq!(payload["ok"], false);
+    assert_eq!(error_code(&payload), "unsupported");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_mcp_stays_unmounted_while_disabled() {
+    let harness = Harness::new();
+
+    let mcp = harness
+        .send(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .expect("request builds"),
+        )
+        .await;
+    assert_eq!(mcp.status(), StatusCode::NOT_FOUND);
+
+    let metadata = harness
+        .send(get("/.well-known/oauth-protected-resource/mcp", None))
+        .await;
+    assert_eq!(metadata.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn body_origin_keeps_its_isolation_headers_for_unknown_tokens() {
+    let harness = Harness::new();
+    let body_app = mailx_server::body_server::router(Arc::clone(&harness.state.tenants));
+
+    let health = body_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("body router answers");
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let unknown = body_app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/body/{}/{}", Uuid::new_v4(), "0".repeat(64)))
+                .body(Body::empty())
+                .expect("request builds"),
+        )
+        .await
+        .expect("body router answers");
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff"),
+        "even a miss is served by the hardened body origin"
+    );
+    assert_eq!(
+        unknown
+            .headers()
+            .get(header::REFERRER_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    let csp = unknown
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .expect("CSP is always set");
+    assert!(
+        csp.contains(&format!("frame-ancestors {PUBLIC_ORIGIN}")),
+        "{csp}"
+    );
+    assert!(csp.contains("sandbox"), "{csp}");
+    assert!(csp.contains("script-src 'none'"), "{csp}");
+}
+
+/// The auth store keeps one SQLite connection behind a mutex and spends real
+/// time in Argon2id; calling it straight from a handler would block an async
+/// worker and queue every other auth request behind the connection lock. All
+/// handlers must go through `AppState::run_auth` (which uses `spawn_blocking`),
+/// so this fails if a new call site reaches the store directly.
+///
+/// Matching ignores whitespace and line breaks on purpose: rustfmt writes
+/// `state` / `.auth` / `.method(..)` on separate lines, and a per-line
+/// substring check would stay green while every real call slipped through.
+#[test]
+fn handlers_do_not_call_the_auth_store_directly() {
+    fn code_before_tests(source: &str) -> &str {
+        // Test modules are last in every file here; a `#[cfg(test)]` helper
+        // elsewhere stays scanned, which errs on the side of catching more.
+        match source.rfind("\n#[cfg(test)]") {
+            Some(index) => &source[..index],
+            None => source,
+        }
+    }
+
+    fn visit(dir: &std::path::Path, offenders: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("source directory is readable") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                visit(&path, offenders);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if name == "state.rs" {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("source file is readable");
+            let code = code_before_tests(&source);
+            let compact: String = code
+                .lines()
+                .map(|line| line.split("//").next().unwrap_or(""))
+                .collect::<String>()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if reaches_store(&compact) {
+                offenders.push(path.display().to_string());
+            }
+        }
+    }
+
+    /// Whether the compacted code references the private `auth` store field.
+    /// Any `state.auth` or `self.auth` outside `state.rs` (including `&state.auth`
+    /// or `Arc::clone(&state.auth)`) is rejected unless followed by an identifier
+    /// character (such as `auth_dir`).
+    fn reaches_store(code: &str) -> bool {
+        for owner in ["state.auth", "self.auth"] {
+            let mut from = 0;
+            while let Some(index) = code[from..].find(owner) {
+                let at = from + index + owner.len();
+                let continues_ident = code[at..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !continues_ident {
+                    return true;
+                }
+                from = at;
+            }
+        }
+        false
+    }
+
+    let mut offenders = Vec::new();
+    visit(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut offenders,
+    );
+    assert!(
+        offenders.is_empty(),
+        "auth store calls must go through AppState::run_auth:\n{}",
+        offenders.join("\n")
+    );
+}

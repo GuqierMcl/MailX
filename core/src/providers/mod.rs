@@ -4,10 +4,32 @@ mod microsoft;
 pub(crate) mod oauth;
 mod qq;
 
+use crate::error::AppError;
 use crate::mail::compatibility::{ProviderCompatibility, StandardCompatibility};
 
 static STANDARD: StandardCompatibility = StandardCompatibility;
 static QQ: qq::QqCompatibility = qq::QqCompatibility;
+
+/// Where a provider documents third-party / app-password sign-in, when the
+/// project keeps a known page. Shared by every host so the same button opens
+/// the same page in the desktop and the web workbench.
+pub fn help_url(provider_id: &str) -> Result<&'static str, AppError> {
+    match provider_id {
+        "qq" => Ok("https://help.mail.qq.com/detail/0/1087"),
+        "139" => Ok("https://help.mail.10086.cn/statichtml/22/Content/1234606.html"),
+        "icloud" => Ok("https://support.apple.com/en-us/102654"),
+        "gmail" => Ok("https://support.google.com/accounts/answer/185833"),
+        "sina" => Ok("https://help.sina.com.cn/comquestiondetail/view/1566/"),
+        "feishu" => Ok("https://www.feishu.cn/hc/zh-CN/articles/902478147400"),
+        "lark" => Ok(
+            "https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client",
+        ),
+        "netease163" | "netease126" | "neteaseYeah" => Ok(
+            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
+        ),
+        _ => Err(AppError::validation("providerId")),
+    }
+}
 
 /// Manual accounts use the same adaptation as presets when they connect to the
 /// same endpoint. Unknown endpoints retain standard RFC header interpretation.

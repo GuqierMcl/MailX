@@ -95,6 +95,8 @@ bun run desktop:dev:isolated
 bun run check
 cargo check -p mailx-core --locked
 cargo test -p mailx-core --locked
+bun run server:check
+bun run server:test
 bun run frontend:test
 bun run types:generate
 bun run types:check

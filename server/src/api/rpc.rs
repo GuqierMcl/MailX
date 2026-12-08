@@ -12,8 +12,8 @@ use std::time::Duration;
 use mailx_core::{
     ActionItemExportInput, ActionItemStatus, AiService, AppError, Assistant, BeginOAuthAccount,
     BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore,
-    OAuthSessionRequest, RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, SignaturesState, StartupStatus, TemplatesState,
+    OAuthSessionRequest, RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot,
+    SettingsStore, SignaturesState, StartupStatus, TemplatesState,
 };
 use mailx_host_rpc::{
     BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, WriteArgs, parse_args, to_json,
@@ -108,14 +108,6 @@ impl HostRpcContext for ServerRpcContext<'_> {
             self.runtime.emit_sse("mailx://templates-changed", val);
         }
     }
-}
-
-pub async fn apply_settings_patch(
-    runtime: &Arc<UserRuntime>,
-    patch: SettingsPatch,
-) -> Result<SettingsSnapshot, AppError> {
-    let ctx = ServerRpcContext { runtime };
-    mailx_host_rpc::settings::apply_settings_patch(&ctx, patch).await
 }
 
 #[derive(Deserialize)]
@@ -216,24 +208,6 @@ fn emit_mcp_settings_and_status(
     status
 }
 
-fn provider_help_url(provider_id: &str) -> Result<&'static str, AppError> {
-    match provider_id {
-        "qq" => Ok("https://help.mail.qq.com/detail/0/1087"),
-        "139" => Ok("https://help.mail.10086.cn/statichtml/22/Content/1234606.html"),
-        "icloud" => Ok("https://support.apple.com/en-us/102654"),
-        "gmail" => Ok("https://support.google.com/accounts/answer/185833"),
-        "sina" => Ok("https://help.sina.com.cn/comquestiondetail/view/1566/"),
-        "feishu" => Ok("https://www.feishu.cn/hc/zh-CN/articles/902478147400"),
-        "lark" => Ok(
-            "https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client",
-        ),
-        "netease163" | "netease126" | "neteaseYeah" => Ok(
-            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
-        ),
-        _ => Err(AppError::validation("providerId")),
-    }
-}
-
 pub async fn dispatch(
     state: &Arc<AppState>,
     runtime: &Arc<UserRuntime>,
@@ -255,7 +229,7 @@ pub async fn dispatch(
         // --- Provider Help & Device OAuth ---
         "accounts_open_provider_help" => {
             let args: ProviderIdArgs = parse_args(payload)?;
-            let url = provider_help_url(&args.provider_id)?;
+            let url = mailx_core::provider_help_url(&args.provider_id)?;
             to_json(json!({ "url": url }))
         }
         "accounts_oauth_begin" => {
