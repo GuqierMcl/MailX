@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffectEvent, useLayoutEffect } from 'react'
 
 /** True for places where Esc already means something: text fields, menus, dialogs. Shared with the list selection. */
 export function escapeBelongsToSomethingElse(event: KeyboardEvent) {
@@ -17,13 +17,14 @@ export function escapeBelongsToSomethingElse(event: KeyboardEvent) {
  * dismissed first and the message stays open.
  */
 export function useCloseOnEscape(enabled: boolean, onClose: () => void) {
-  useEffect(() => {
+  const handleClose = useEffectEvent(onClose)
+  useLayoutEffect(() => {
     if (!enabled) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
-      onClose()
+      handleClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [enabled, onClose])
+  }, [enabled])
 }

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
@@ -488,7 +488,8 @@ function useSelectionKeys(
   const active = Boolean(selection?.active)
   const exit = selection?.exit
   const selectAll = actions?.onSelectAll
-  useEffect(() => {
+  const enabled = Boolean(exit && selectAll)
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!exit || !selectAll) return
     const inEditableOrAssistant = (el: Element | null) =>
       Boolean(el?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="assistant-island"]'))
@@ -496,39 +497,41 @@ function useSelectionKeys(
       const el = node instanceof Element ? node : node?.parentElement ?? null
       return Boolean(el?.closest('[data-slot="workbench-reader"]'))
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return
-      if (containerRef.current?.closest('[inert]')) return
-      if (event.key === 'Escape') {
-        if (!active || escapeBelongsToSomethingElse(event)) return
-        event.preventDefault()
-        exit()
-        return
-      }
-      if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
-        return
-      }
-      const target = event.target instanceof Element ? event.target : null
-      const focused = document.activeElement
-      if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
-      if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
-        return
-      }
-      const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
-      if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
-        return
-      }
-      if (!active) {
-        const domSelection = window.getSelection()
-        const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
-        if (inReader(target) || inReader(focused) || hasReaderSelection) return
-      }
+    if (event.defaultPrevented || event.isComposing) return
+    if (containerRef.current?.closest('[inert]')) return
+    if (event.key === 'Escape') {
+      if (!active || escapeBelongsToSomethingElse(event)) return
       event.preventDefault()
-      if (active || hasSelectableEmails) selectAll()
+      exit()
+      return
     }
+    if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+      return
+    }
+    const target = event.target instanceof Element ? event.target : null
+    const focused = document.activeElement
+    if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
+    if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
+      return
+    }
+    const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
+    if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
+      return
+    }
+    if (!active) {
+      const domSelection = window.getSelection()
+      const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
+      if (inReader(target) || inReader(focused) || hasReaderSelection) return
+    }
+    event.preventDefault()
+    if (active || hasSelectableEmails) selectAll()
+  })
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [containerRef, active, exit, selectAll, hasSelectableEmails])
+  }, [enabled])
 }
 
 function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
@@ -908,17 +911,20 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
 
   // Report the scroll offset so the caller can come back to it later.
-  useEffect(() => {
+  const reportScrollOffset = useEffectEvent((offset: number) => {
+    onScrollOffset?.(offset)
+  })
+  useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
     const onScroll = () => {
-      onScrollOffset?.(viewport.scrollTop)
+      reportScrollOffset(viewport.scrollTop)
       const hovered = hoveredRowRef.current
       if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
     return () => viewport.removeEventListener('scroll', onScroll)
-  }, [onScrollOffset])
+  }, [])
 
   // Row heights follow density, preview setting and root font size (rem), so a change
   // to any of them drops the cached sizes.

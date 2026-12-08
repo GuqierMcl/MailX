@@ -33,14 +33,19 @@ async function setup({ bodyHtml = '<p></p>', kind = 'new' as DraftKind, usable =
   let send: (event: unknown) => void = () => undefined
   client.onAssistantEvent.mockImplementation((listener) => { send = listener as never; return () => undefined })
   const started: ComposeTask[] = []
-  client.composeAssistStart.mockImplementation(async (_draftId, task) => { started.push(task); return snapshot() })
+  let pendingStart: Promise<RunSnapshot> | null = null
+  client.composeAssistStart.mockImplementation((_draftId, task) => {
+    started.push(task)
+    pendingStart = Promise.resolve(snapshot())
+    return pendingStart
+  })
   const handle: { current: MailBodyEditorHandle | null } = { current: null }
   const view = render(<MailBodyEditor client={client} draft={draft(bodyHtml, kind)} handleRef={handle} />)
   /** Like the host: the run is under way before its events arrive. */
   const emit = async (...kinds: { runId: string; seq: number; kind: unknown }[]) => {
     await waitFor(() => expect(client.composeAssistStart).toHaveBeenCalled())
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await pendingStart
       for (const kind of kinds) send(kind)
     })
   }
