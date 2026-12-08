@@ -40,13 +40,100 @@ fn is_reserved_device(stem: &str) -> bool {
     })
 }
 
-fn guessed_extension(mime_type: &str) -> Option<&'static str> {
-    let essence = mime_type
+/// Passive document, media, archive and mail-data extensions that may safely
+/// have MIME header-folding whitespace collapsed inside them (e.g. `.pd f` ->
+/// `.pdf`). Never include executable, script, installer or active-browser
+/// extensions (`.exe`, `.msi`, `.bat`, `.ps1`, `.js`, `.html`, `.svg`, etc.).
+const SAFE_PASSIVE_EXTENSIONS: &[&str] = &[
+    "pdf", "ofd", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "wps", "et", "dps", "odt", "ods",
+    "odp", "pages", "numbers", "key", "rtf", "txt", "csv", "tsv", "md", "json", "xml", "yaml",
+    "yml", "ics", "vcf", "eml", "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "ico",
+    "mp3", "wav", "m4a", "flac", "ogg", "mp4", "mov", "avi", "mkv", "webm", "zip", "rar", "7z",
+    "gz", "tgz", "bz2", "xz", "tar", "epub",
+];
+
+fn mime_essence(mime_type: &str) -> String {
+    mime_type
         .split(';')
         .next()
         .unwrap_or("")
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn extension_matches_mime(ext_lower: &str, mime_type: &str) -> bool {
+    let essence = mime_essence(mime_type);
+    match essence.as_str() {
+        "application/pdf" => ext_lower == "pdf",
+        "application/ofd" => ext_lower == "ofd",
+        "application/msword" => ext_lower == "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            ext_lower == "docx"
+        }
+        "application/vnd.ms-excel" => ext_lower == "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => ext_lower == "xlsx",
+        "application/vnd.ms-powerpoint" => ext_lower == "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => {
+            ext_lower == "pptx"
+        }
+        "application/zip" | "application/x-zip-compressed" => ext_lower == "zip",
+        "application/x-rar-compressed" | "application/vnd.rar" => ext_lower == "rar",
+        "application/x-7z-compressed" => ext_lower == "7z",
+        "application/gzip" | "application/x-gzip" => matches!(ext_lower, "gz" | "tgz"),
+        "image/jpeg" => matches!(ext_lower, "jpg" | "jpeg"),
+        "image/png" => ext_lower == "png",
+        "image/gif" => ext_lower == "gif",
+        "image/webp" => ext_lower == "webp",
+        "text/plain" => matches!(ext_lower, "txt" | "csv" | "md"),
+        "text/csv" => ext_lower == "csv",
+        "text/calendar" => ext_lower == "ics",
+        "message/rfc822" => ext_lower == "eml",
+        "application/json" => ext_lower == "json",
+        "application/xml" | "text/xml" => ext_lower == "xml",
+        _ => false,
+    }
+}
+
+/// Repairs ASCII horizontal whitespace (`' '` / `'\t'`) inserted inside a safe
+/// passive file extension by non-compliant MIME header line folding (such as
+/// `filename="报告.pd\r\n f"` or an RFC 2047 word followed by folded ASCII `f`).
+pub fn repair_folded_extension(name: &str, mime_type: &str) -> String {
+    let trimmed = name.trim_end_matches([' ', '\t']);
+    let Some(dot) = trimmed.rfind('.') else {
+        return name.to_owned();
+    };
+    if dot == 0 {
+        return name.to_owned();
+    }
+    let raw_ext = &trimmed[dot + 1..];
+    if raw_ext.is_empty()
+        || raw_ext.len() > MAX_EXTENSION_BYTES
+        || !raw_ext.contains([' ', '\t'])
+        || !raw_ext
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_alphanumeric())
+    {
+        return name.to_owned();
+    }
+    let collapsed: String = raw_ext
+        .chars()
+        .filter(|&ch| ch != ' ' && ch != '\t')
+        .collect();
+    if !(2..=8).contains(&collapsed.len()) {
+        return name.to_owned();
+    }
+    let lower = collapsed.to_ascii_lowercase();
+    if !SAFE_PASSIVE_EXTENSIONS.contains(&lower.as_str()) {
+        return name.to_owned();
+    }
+    if raw_ext.starts_with([' ', '\t']) && !extension_matches_mime(&lower, mime_type) {
+        return name.to_owned();
+    }
+    format!("{}.{collapsed}", &trimmed[..dot])
+}
+
+fn guessed_extension(mime_type: &str) -> Option<&'static str> {
+    let essence = mime_essence(mime_type);
     Some(match essence.as_str() {
         "application/pdf" => "pdf",
         "application/zip" => "zip",
@@ -79,7 +166,8 @@ fn truncate(value: &str, max_bytes: usize) -> &str {
 pub fn safe_file_name(name: Option<&str>, mime_type: &str) -> String {
     // Only the last component counts, whatever separator the sender used.
     let last = name.unwrap_or("").rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = last
+    let repaired = repair_folded_extension(last, mime_type);
+    let cleaned: String = repaired
         .chars()
         .map(|ch| if is_unsafe(ch) { '_' } else { ch })
         .collect();
@@ -280,6 +368,48 @@ mod tests {
             assert_ne!(result, ".");
             assert_ne!(result, "..");
             assert!(result.len() <= MAX_NAME_BYTES);
+        }
+    }
+
+    #[test]
+    fn folded_passive_extensions_are_repaired_without_escalating_active_types() {
+        assert_eq!(
+            repair_folded_extension("某某报告.pd f", "application/pdf"),
+            "某某报告.pdf"
+        );
+        assert_eq!(
+            repair_folded_extension("某某报告.PD F", "application/octet-stream"),
+            "某某报告.PDF"
+        );
+        assert_eq!(
+            repair_folded_extension("某某报告.\tpdf", "application/pdf"),
+            "某某报告.pdf"
+        );
+        assert_eq!(
+            repair_folded_extension("合同 2026.doc x", "application/octet-stream"),
+            "合同 2026.docx"
+        );
+        assert_eq!(
+            repair_folded_extension("电子发票.of d", "application/octet-stream"),
+            "电子发票.ofd"
+        );
+        assert_eq!(
+            safe_file_name(Some("报告 2026 年度.pd f"), "application/pdf"),
+            "报告 2026 年度.pdf"
+        );
+
+        // Non-extension dotted text and active/executable extensions stay untouched.
+        for (input, mime) in [
+            ("Dr. John", "application/octet-stream"),
+            ("v1.2 final", "application/octet-stream"),
+            ("报告. pdf", "application/octet-stream"),
+            ("invoice.ex e", "application/octet-stream"),
+            ("page.ht ml", "text/html"),
+            ("icon.sv g", "image/svg+xml"),
+            ("installer.ms i", "application/octet-stream"),
+            (".pd f", "application/pdf"),
+        ] {
+            assert_eq!(repair_folded_extension(input, mime), input, "{input:?}");
         }
     }
 }

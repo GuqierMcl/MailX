@@ -64,6 +64,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `U` | Mark read or unread |
 | `#` / `Delete` | Delete message |
 | `R` / `A` / `F` | Reply / Reply all / Forward |
+| `Cmd/Ctrl + A` | Select all messages in the list |
 | `Cmd/Ctrl + B` | Collapse or expand the sidebar |
 | `Cmd/Ctrl + J` | Open or close the AI assistant (or AI writing menu while composing) |
 | `Cmd/Ctrl + ,` | Open Settings |

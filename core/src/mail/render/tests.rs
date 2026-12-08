@@ -1183,3 +1183,32 @@ fn prepare_autosize_html_strips_viewport_feedback_css_and_keeps_width_rules() {
     );
     assert!(autosized_breakout.contains("hi"), "{autosized_breakout}");
 }
+
+#[test]
+fn header_folded_pdf_attachment_extensions_are_repaired() {
+    let raw = email(
+        "multipart/mixed; boundary=m",
+        concat!(
+            "--m\r\nContent-Type: text/plain\r\n\r\nhi\r\n",
+            "--m\r\nContent-Type: application/pdf\r\n",
+            "Content-Disposition: attachment; filename=\"report.pd\r\n f\"\r\n\r\nPDF1\r\n",
+            "--m\r\nContent-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment; filename=\"=?UTF-8?B?5bm05bqm5oql5ZGKLnBk?=\r\n f\"\r\n\r\nPDF2\r\n",
+            "--m--\r\n",
+        ),
+    );
+    let rendered = render(&raw, "owner").unwrap();
+    let names: Vec<_> = rendered
+        .parts
+        .iter()
+        .filter_map(|part| part.filename.as_deref())
+        .collect();
+    assert_eq!(names, vec!["report.pdf", "年度报告.pdf"]);
+
+    let forwarded = attachment_contents(&raw).unwrap();
+    let forwarded_names: Vec<_> = forwarded
+        .iter()
+        .filter_map(|file| file.file_name.as_deref())
+        .collect();
+    assert_eq!(forwarded_names, vec!["report.pdf", "年度报告.pdf"]);
+}

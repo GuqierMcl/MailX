@@ -1478,11 +1478,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     : Boolean(actionSummary && !actionSummary.localOnly))
   const markRead = selecting ? selectionState.anyUnread : !actionSummary?.isRead
   const addStar = selecting ? selectionState.anyUnstarred : !actionSummary?.isStarred
+  const selectableListVisible = mailView && !listHidden && (selecting || emails.some((email) => !email.senderGroup && !email.categoryGroup))
   useAppMenuCommands({
     accounts: { run: () => setAccountsTarget({}), enabled: !menuBlocked },
     compose: { run: () => composeNew(), enabled: !menuBlocked && accounts.length > 0 },
     search: { run: () => setPaletteOpen(true), enabled: !menuBlocked && accounts.length > 0 },
-    selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && pickedMessagesVisible && !selectionActions.busy },
+    selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && selectableListVisible && !selectionActions.busy },
     toggleReader: {
       run: () => setReaderCollapsed(!readerCollapsed),
       enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && !singlePane,

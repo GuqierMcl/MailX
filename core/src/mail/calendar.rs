@@ -37,9 +37,11 @@ fn extract(raw: &[u8]) -> Vec<DetectedActionItem> {
                     .subtype()
                     .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
         });
-        let is_ics_filename = part
-            .attachment_name()
-            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".ics"));
+        let is_ics_filename = part.attachment_name().is_some_and(|name| {
+            crate::mail::filename::repair_folded_extension(name, "text/calendar")
+                .to_ascii_lowercase()
+                .ends_with(".ics")
+        });
         if !is_calendar_mime && !is_ics_filename {
             continue;
         }
