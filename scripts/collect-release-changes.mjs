@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { classifyAreas, extractPrNumber, extractPrSummary, formatCollectedMarkdown } from "./lib/release-collect.mjs";
+import {
+  classifyAreas,
+  extractPrNumber,
+  extractPrSummary,
+  formatCollectedMarkdown,
+  isUnreleasedHostOnly,
+} from "./lib/release-collect.mjs";
 import { repoRoot, repositoryUrl } from "./lib/version.mjs";
 
 // bun run release:collect [--from <ref>] [--to <ref>] [--json] [--no-gh]
@@ -70,6 +76,7 @@ const items = commits.map((commit) => {
     prUrl: pr?.url ?? (prNumber ? `${urlBase}/pull/${prNumber}` : null),
     labels: pr?.labels ?? [],
     areas: classifyAreas(files),
+    unreleasedHostOnly: isUnreleasedHostOnly(files),
     summary: pr ? extractPrSummary(pr.body) : null,
   };
 });
