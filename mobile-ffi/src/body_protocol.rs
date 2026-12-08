@@ -466,6 +466,17 @@ impl MobileBodyProtocol {
         }
     }
 
+    pub(crate) fn revoke_remote_images(&self) {
+        let mut docs = self
+            .documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for doc in docs.values_mut() {
+            doc.load_remote_images = false;
+            doc.binding.release_remote_images();
+        }
+    }
+
     pub(crate) fn revoke_account(&self, account_id: &str) {
         let mut docs = self
             .documents

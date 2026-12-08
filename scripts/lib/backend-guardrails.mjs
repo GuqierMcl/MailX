@@ -18,7 +18,9 @@ const CANONICAL_BACKEND_PERSISTENCE_PATHS = new Set(["core/src/storage/mod.rs"])
 
 const WORKSPACE_RUST_SRC_DIRS = [
   "core/src",
+  "host-rpc/src",
   "desktop/src",
+  "server/src",
   "mcp-server/src",
   "mcp-bridge/src",
   "mobile-ffi/src",
