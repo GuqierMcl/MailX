@@ -549,6 +549,27 @@ fn saving_to_a_local_folder_copies_the_whole_message_without_touching_the_origin
             [],
         )
         .unwrap();
+    storage
+        .db
+        .execute(
+            "UPDATE message_bodies SET is_partial = 1 WHERE message_id = 'msg-src'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        storage
+            .copy_messages_to_local(&["msg-src".to_owned()], &target.id)
+            .unwrap_err()
+            .code,
+        ErrorCode::BodyNotCached
+    );
+    storage
+        .db
+        .execute(
+            "UPDATE message_bodies SET is_partial = 0 WHERE message_id = 'msg-src'",
+            [],
+        )
+        .unwrap();
     assert_eq!(
         storage
             .copy_messages_to_local(&[copied[0].clone()], &target.id)

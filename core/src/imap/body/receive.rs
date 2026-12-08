@@ -45,8 +45,12 @@ impl ReceiveGuard {
         }
     }
 
+    pub(in crate::imap) fn is_clean(&self) -> bool {
+        self.state.load(Ordering::Acquire) == 0
+    }
+
     pub(in crate::imap) fn reset_budget(&self) {
-        if self.state.load(Ordering::Acquire) == 0 {
+        if self.is_clean() {
             self.budget_epoch.fetch_add(1, Ordering::AcqRel);
         }
     }

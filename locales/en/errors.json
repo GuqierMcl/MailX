@@ -8,6 +8,7 @@
   "forbidden": "This caller is not allowed to perform this action.",
   "alreadySending": "Sending has started and can no longer be undone.",
   "bodyNotCached": "The message body has not been downloaded. Open the message first.",
+  "bodyFetchFailed": "Could not download the full message body. Check your connection and try again.",
   "unsupported": "This action is not supported in this version.",
   "storageUnavailable": "Cannot access local data. Check available space and permissions.",
   "storageIncompatible": "Local data was updated by a newer or incompatible version of MailX. Your data has been preserved — if you recently updated, make sure you launched the latest MailX rather than an old shortcut.",

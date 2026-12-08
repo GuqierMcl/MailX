@@ -367,18 +367,22 @@ impl Storage {
             let mut copied: Vec<String> = Vec::with_capacity(ids.len());
             let mut copied_unread = 0u32;
             for id in ids {
-                let source: Option<(String, String)> = tx
+                let source: Option<(String, String, bool)> = tx
                     .query_row(
-                        "SELECT m.account_id, m.body_state
+                        "SELECT m.account_id, m.body_state,
+                            EXISTS (
+                                SELECT 1 FROM message_bodies b
+                                WHERE b.message_id = m.id AND b.is_partial = 0
+                            )
                      FROM messages m
                      WHERE m.id = ?1 AND m.remote_state = 'present'
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
                         [id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
                     .optional()?;
-                let Some((source_account, body_state)) = source else {
+                let Some((source_account, body_state, has_complete_body)) = source else {
                     return Err(AppError::new(ErrorCode::NotFound));
                 };
                 // Already in this container: copying would make a second copy of
@@ -386,7 +390,7 @@ impl Storage {
                 if source_account == account_id {
                     return Err(AppError::new(ErrorCode::Unsupported));
                 }
-                if body_state != "ready" {
+                if body_state != "ready" || !has_complete_body {
                     return Err(AppError::new(ErrorCode::BodyNotCached));
                 }
                 let new_id = Uuid::new_v4().to_string();
@@ -418,14 +422,17 @@ impl Storage {
                     id,
                 ],
             )?;
-                tx.execute(
+                let body_rows = tx.execute(
                 "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
-                    sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
-                 SELECT ?1, raw_sha256, raw_size, plain_text, sanitized_html, sanitizer_version,
-                    links, remote_images_blocked, truncated, fetched_at
-                 FROM message_bodies WHERE message_id = ?2",
+                    sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+                 SELECT ?1, b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html, b.sanitizer_version,
+                    b.links, b.remote_images_blocked, b.truncated, b.fetched_at, 0
+                 FROM message_bodies b WHERE b.message_id = ?2 AND b.is_partial = 0",
                 params![new_id, id],
             )?;
+                if body_rows != 1 {
+                    return Err(AppError::new(ErrorCode::BodyNotCached));
+                }
                 tx.execute(
                 "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
                  SELECT ?1, part_index, content_id, filename, mime_type, size, is_inline

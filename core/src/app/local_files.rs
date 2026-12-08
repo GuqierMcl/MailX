@@ -199,6 +199,14 @@ impl MailxCore {
 
     /// The exact stored MIME of one message, for saving as `.eml`.
     pub fn export_local_message(&self, email_id: &str) -> Result<(String, Vec<u8>), AppError> {
+        let should_upgrade = {
+            let service = self.read_accounts()?;
+            let identity = service.body_identity(email_id)?;
+            service.body_is_partial(&identity)? && service.body_can_fetch_remote(&identity)?
+        };
+        if should_upgrade {
+            self.ensure_full_body_blocking(email_id)?;
+        }
         let service = self.accounts()?;
         // Resolve the visible summary first so unknown or cross-tenant IDs
         // fail consistently with `NotFound` rather than `BodyNotCached`.

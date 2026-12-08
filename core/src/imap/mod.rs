@@ -4,6 +4,7 @@ mod append;
 mod esearch;
 pub(crate) use append::SentCopySearch;
 mod body;
+pub(crate) use body::{ContentFetchError, FetchedBody};
 mod idle;
 #[cfg(test)]
 mod peer;
@@ -218,6 +219,7 @@ pub(crate) struct Session {
     inner: async_imap::Session<BoxedStream>,
     body_guard: Option<body::ReceiveGuard>,
     body_tag: u32,
+    body_poisoned: bool,
     /// The response code that ended the last checked command.
     completion: Option<ResponseCodeKind>,
     /// The `COPYUID` code of the last checked command, tagged or untagged.
@@ -781,6 +783,7 @@ async fn authenticate(
         inner,
         body_guard: None,
         body_tag: 0,
+        body_poisoned: false,
         completion: None,
         copy_uid: None,
         capabilities: Vec::new(),

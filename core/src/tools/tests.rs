@@ -1128,6 +1128,10 @@ async fn app_errors_map_to_stable_safe_codes() {
     assert_eq!(map(ErrorCode::NotFound), ToolErrorCode::NotFound);
     assert_eq!(map(ErrorCode::Validation), ToolErrorCode::InvalidInput);
     assert_eq!(map(ErrorCode::BodyNotCached), ToolErrorCode::BodyNotCached);
+    assert_eq!(
+        map(ErrorCode::BodyFetchFailed),
+        ToolErrorCode::DownloadFailed
+    );
     assert_eq!(map(ErrorCode::Forbidden), ToolErrorCode::NotPermitted);
     assert_eq!(
         map(ErrorCode::StorageUnavailable),

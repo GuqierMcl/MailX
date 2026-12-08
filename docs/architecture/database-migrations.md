@@ -276,6 +276,10 @@ frontend/src/features/startup/
 
 旧版已保存的 Microsoft OAuth IMAP/SMTP 账号（`microsoft-personal-v1` / `microsoft-work-v1`）保持原样继续工作；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 局部正文缓存
+
+`0070_partial_message_bodies.sql` 为 `message_bodies` 增加 `is_partial INTEGER NOT NULL DEFAULT 0 CHECK (is_partial IN (0, 1))`。已有正文保留为完整缓存，按需下载的局部正文标记为 `1`。读取大附件、解密签名校验或导出原文等操作需要完整缓存时，会按[正文同步规则](mail-sync.md#已实现按需正文)补齐原文。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

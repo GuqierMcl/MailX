@@ -1799,3 +1799,286 @@ async fn a_closed_idle_session_reconnects_without_spending_fresh_retries() {
         .collect();
     assert_eq!(body_events, [(1, false), (2, false)]);
 }
+
+#[tokio::test]
+async fn failed_full_upgrade_keeps_the_ready_partial_body_available() {
+    let mut fixture = fixture(&[None]);
+    {
+        let mut service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let blob = service.body_blobs().put(RAW).unwrap();
+        let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, true)
+                .unwrap()
+        );
+    }
+
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let upgrade = tokio::spawn(async move { manager.fetch_full(id).await });
+    for _ in 0..MAX_BODY_FETCH_ATTEMPTS {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "synthetic offline".into(),
+                ))))
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        finished(upgrade).await.unwrap_err().code,
+        ErrorCode::BodyFetchFailed
+    );
+    assert_eq!(state(&fixture, 0), BodyState::Ready);
+    let cached = {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        service.body_cache(&identity).unwrap().unwrap()
+    };
+    assert!(cached.is_partial);
+}
+
+#[tokio::test]
+async fn successful_full_upgrade_replaces_the_stub_with_attachment_bytes() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nsynthetic body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\nX-MailX-Deferred-Attachment: 4\r\n\r\n\r\n--upgrade--\r\n";
+    const COMPLETE: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nsynthetic body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\n\r\nZGF0YQ==\r\n--upgrade--\r\n";
+
+    let mut fixture = fixture(&[None]);
+    {
+        let mut service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let blob = service.body_blobs().put(PARTIAL).unwrap();
+        let rendered =
+            crate::mail::render::render_stored(PARTIAL, &identity.message_id, true).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, true)
+                .unwrap()
+        );
+    }
+
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let upgrade = tokio::spawn(async move { manager.fetch_full(id).await });
+    let request = connection(&mut fixture).await;
+    let (session, release, server) = session(1, 7, COMPLETE).await;
+    assert!(request.send(Ok(session)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(upgrade).await.unwrap());
+    server.await.unwrap();
+
+    let (identity, cached, blobs) = {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let cached = service.body_cache(&identity).unwrap().unwrap();
+        (identity, cached, service.body_blobs())
+    };
+    assert!(!cached.is_partial);
+    let raw = blobs.read(&cached.raw).unwrap();
+    assert_eq!(raw, COMPLETE);
+    let part = cached
+        .rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("note.bin"))
+        .unwrap();
+    let content = crate::mail::render::attachment_content(&raw, part.part_index).unwrap();
+    assert_eq!(content.bytes, b"data");
+    assert!(
+        !fixture
+            .service
+            .lock()
+            .unwrap()
+            .body_is_partial(&identity)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn explicit_refetch_on_large_partial_message_fetches_full_mime_and_preserves_on_error() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nsynthetic body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\nX-MailX-Deferred-Attachment: 4\r\n\r\n\r\n--upgrade--\r\n";
+    const COMPLETE: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nrefetched full body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\n\r\nZGF0YQ==\r\n--upgrade--\r\n";
+
+    // Size 300 KiB exceeds the 256 KiB BODYSTRUCTURE threshold, so any non-full
+    // fetch would query BODYSTRUCTURE first and fail against `session(...)`.
+    let mut fixture = fixture(&[Some(300 * 1024)]);
+    {
+        let mut service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let blob = service.body_blobs().put(PARTIAL).unwrap();
+        let rendered =
+            crate::mail::render::render_stored(PARTIAL, &identity.message_id, true).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, true)
+                .unwrap()
+        );
+    }
+
+    // 1. Offline explicit refetch preserves the readable partial cache in SQLite
+    //    while returning the transient failure code on the DTO (#546 contract).
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let failed_reload = tokio::spawn(async move { manager.refetch(id).await });
+    for _ in 0..MAX_BODY_FETCH_ATTEMPTS {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "synthetic offline".into(),
+                ))))
+                .is_ok()
+        );
+    }
+    let preserved_dto = finished(failed_reload).await.unwrap();
+    assert_eq!(preserved_dto.summary.body_state, BodyState::Ready);
+    assert_eq!(preserved_dto.body_failure, Some(BodyFailureCode::Network));
+    {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        assert!(service.body_is_partial(&identity).unwrap());
+    }
+
+    // 2. Online explicit refetch forces a full `BODY.PEEK[]` download without
+    //    `BODYSTRUCTURE` and clears `is_partial`.
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let reload = tokio::spawn(async move { manager.refetch(id).await });
+    let request = connection(&mut fixture).await;
+    let (ready, release, server) = session(1, 7, COMPLETE).await;
+    assert!(request.send(Ok(ready)).is_ok());
+    release.send(()).unwrap();
+    let detail = finished(reload).await.unwrap();
+    server.await.unwrap();
+
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(detail.body_failure, None);
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("refetched full body")
+    );
+    let service = fixture.service.lock().unwrap();
+    let identity = service.body_identity(&fixture.messages[0]).unwrap();
+    assert!(!service.body_is_partial(&identity).unwrap());
+}
+
+#[tokio::test]
+async fn poisoned_partial_fetch_discards_session_and_falls_back_on_a_fresh_connection() {
+    const COMPLETE: &[u8] = b"From: sender@example.test\r\nSubject: fallback\r\nMessage-ID: <fresh@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nfresh full fallback body\r\n";
+
+    let mut fixture = fixture(&[Some(300 * 1024)]);
+    let read_task = fetch(&fixture, 0);
+
+    // First connection fails mid-stream during section fetch (leaving unread bytes on socket).
+    let first_request = connection(&mut fixture).await;
+    let (client, server) = tokio::io::duplex(32 * 1024);
+    let poisoned_peer = tokio::spawn(async move {
+        let mut server = BufReader::new(server);
+        server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        for (verb, reply) in [
+            ("LOGIN", "{tag} OK\r\n"),
+            ("CAPABILITY", "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n"),
+            (
+                "EXAMINE",
+                "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-ONLY]\r\n",
+            ),
+        ] {
+            let line = read_command(&mut server).await.unwrap();
+            assert!(line.contains(verb), "expected {verb}, got {line}");
+            let tag = line.split_ascii_whitespace().next().unwrap();
+            server
+                .get_mut()
+                .write_all(reply.replace("{tag}", tag).as_bytes())
+                .await
+                .unwrap();
+        }
+        let line = read_command(&mut server).await.unwrap();
+        assert!(
+            line.contains("BODYSTRUCTURE"),
+            "expected BODYSTRUCTURE, got {line}"
+        );
+        let tag = line.split_ascii_whitespace().next().unwrap();
+        // Malformed literal declaration `{abc}\r\n` trips ReceiveGuard mid-response before tagged OK!
+        server
+            .get_mut()
+            .write_all(
+                format!("* 1 FETCH (UID 1 BODYSTRUCTURE {{abc}}\r\njunk\r\n{tag} OK\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let first_session = imap::test_body_session(
+        Box::new(client),
+        &ImapLogin {
+            host: "imap.example.test".into(),
+            port: 993,
+            tls: crate::accounts::types::TlsMode::Implicit,
+            username: "fixture".into(),
+            credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+                "synthetic-password".into(),
+            )),
+            trusted_certificate: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(first_request.send(Ok(first_session)).is_ok());
+
+    // BodyManager immediately discards the poisoned session and requests a fresh connection
+    // with `force_full = true` (`UID FETCH 1 (UID BODY.PEEK[])`, no second BODYSTRUCTURE).
+    let second_request = connection(&mut fixture).await;
+    let (second_session, release, second_peer) = session(1, 7, COMPLETE).await;
+    assert!(second_request.send(Ok(second_session)).is_ok());
+    release.send(()).unwrap();
+
+    let detail = finished(read_task).await.unwrap();
+    poisoned_peer.await.unwrap();
+    second_peer.await.unwrap();
+
+    assert_eq!(detail.summary.body_state, BodyState::Ready);
+    assert_eq!(
+        detail.body.as_ref().and_then(|body| body.text.as_deref()),
+        Some("fresh full fallback body\r\n")
+    );
+    // Only the clean second session may reside in `idle_sessions`.
+    let idle_is_clean = fixture
+        .manager
+        .shared
+        .flights
+        .lock()
+        .unwrap()
+        .idle_sessions
+        .get(&fixture.account.id)
+        .is_some_and(|idle| idle.session.is_body_reusable());
+    assert!(idle_is_clean);
+}
+
+#[tokio::test]
+async fn failed_uncached_full_fetch_returns_body_fetch_failed() {
+    let mut fixture = fixture(&[None]);
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let full = tokio::spawn(async move { manager.fetch_full(id).await });
+    for _ in 0..MAX_BODY_FETCH_ATTEMPTS {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "synthetic offline".into(),
+                ))))
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        finished(full).await.unwrap_err().code,
+        ErrorCode::BodyFetchFailed
+    );
+    assert_eq!(state(&fixture, 0), BodyState::Failed);
+}

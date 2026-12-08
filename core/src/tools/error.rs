@@ -137,6 +137,7 @@ impl From<AppError> for ToolError {
             }
             ErrorCode::NotFound => Self::new(ToolErrorCode::NotFound),
             ErrorCode::BodyNotCached => Self::new(ToolErrorCode::BodyNotCached),
+            ErrorCode::BodyFetchFailed => Self::new(ToolErrorCode::DownloadFailed),
             ErrorCode::Forbidden => Self::new(ToolErrorCode::NotPermitted),
             ErrorCode::StorageUnavailable
             | ErrorCode::StorageIncompatible

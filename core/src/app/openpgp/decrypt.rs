@@ -134,8 +134,16 @@ impl MailxCore {
     /// Reads the stored raw message and decrypts it. Key parsing, unlocking and
     /// decryption run without the account service lock.
     pub(super) fn openpgp_open(&self, email_id: &str) -> Result<Opened, AppError> {
+        let should_upgrade = {
+            let service = self.read_accounts()?;
+            let identity = service.body_identity(email_id)?;
+            service.body_is_partial(&identity)? && service.body_can_fetch_remote(&identity)?
+        };
+        if should_upgrade {
+            self.ensure_full_body_blocking(email_id)?;
+        }
         let (identity, raw, blobs, sender) = {
-            let service = self.accounts()?;
+            let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let (raw, _) = service
                 .body_stamp(&identity)?
