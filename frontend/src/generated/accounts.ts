@@ -845,8 +845,6 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
-export type FontSize = "small" | "default" | "large";
-
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
@@ -865,7 +863,15 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
+mailFont: string, mailTheme: MailTheme,
+/**
+ * Root interface font size in CSS pixels, `14..=20`.
+ */
+interfaceFontSize: number,
+/**
+ * Base message body font size in CSS pixels, `12..=20`.
+ */
+mailFontSize: number, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */

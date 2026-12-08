@@ -611,7 +611,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {email.snoozePending && !isGroup && (
                   <span
                     data-slot="snooze-awakened-badge"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
                   >
                     <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
                     <span>{t('mail:snoozeAwakenedBadge')}</span>

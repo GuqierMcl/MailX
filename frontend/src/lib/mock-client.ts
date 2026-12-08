@@ -56,7 +56,17 @@ import type {
   AccountTemplateMode,
   DraftKind,
 } from '@/generated/accounts'
-import { cachedAppearance, parseFontFamilies } from '@/lib/appearance'
+import {
+  DEFAULT_APPEARANCE,
+  INTERFACE_FONT_SIZE_MAX,
+  INTERFACE_FONT_SIZE_MIN,
+  MAIL_FONT_SIZE_MAX,
+  MAIL_FONT_SIZE_MIN,
+  cachedAppearance,
+  clampInterfaceFontSize,
+  clampMailFontSize,
+  parseFontFamilies,
+} from '@/lib/appearance'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { createMockAssistant } from '@/lib/mock-assistant'
 import { createMockConversations } from '@/lib/mock-conversations'
@@ -192,6 +202,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
         settings = { ...value, settings: { ...value.settings, mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
+          appearance: {
+            ...DEFAULT_APPEARANCE,
+            ...value.settings.appearance,
+            interfaceFontSize: clampInterfaceFontSize(value.settings.appearance.interfaceFontSize),
+            mailFontSize: clampMailFontSize(value.settings.appearance.mailFontSize),
+          },
           now: { ...DEFAULT_NOW, ...value.settings.now },
           layout: { ...DEFAULT_LAYOUT, ...value.settings.layout,
           readingMode: value.settings.layout.readingMode === 'single' ? 'single' : 'split',
@@ -2801,6 +2817,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         next = { ...next, notifications: { ...next.notifications, scope, priorityOnly: scope === 'priorityOnly' } }
       }
       const appearance = next.appearance ?? settings.settings.appearance
+      if (!Number.isInteger(appearance.interfaceFontSize) || appearance.interfaceFontSize < INTERFACE_FONT_SIZE_MIN || appearance.interfaceFontSize > INTERFACE_FONT_SIZE_MAX) {
+        throw new MailxClientError({ code: 'validation', field: 'appearance.interfaceFontSize', message: '配置参数无效。' })
+      }
+      if (!Number.isInteger(appearance.mailFontSize) || appearance.mailFontSize < MAIL_FONT_SIZE_MIN || appearance.mailFontSize > MAIL_FONT_SIZE_MAX) {
+        throw new MailxClientError({ code: 'validation', field: 'appearance.mailFontSize', message: '配置参数无效。' })
+      }
       const interfaceFont = parseFontFamilies(appearance.interfaceFont).join(', ')
       const mailFont = parseFontFamilies(appearance.mailFont).join(', ')
       const general = next.general

@@ -47,6 +47,14 @@ pub const ASSISTANT_WIDTH_MIN: u32 = 320;
 pub const ASSISTANT_WIDTH_MAX: u32 = 560;
 const ASSISTANT_WIDTH_DEFAULT: u32 = 380;
 
+pub const INTERFACE_FONT_SIZE_MIN: u32 = 14;
+pub const INTERFACE_FONT_SIZE_MAX: u32 = 20;
+pub const INTERFACE_FONT_SIZE_DEFAULT: u32 = 16;
+
+pub const MAIL_FONT_SIZE_MIN: u32 = 12;
+pub const MAIL_FONT_SIZE_MAX: u32 = 20;
+pub const MAIL_FONT_SIZE_DEFAULT: u32 = 14;
+
 const MAX_FONT_FAMILIES: usize = 16;
 const MAX_FONT_FAMILY_CHARS: usize = 64;
 
@@ -57,15 +65,6 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum FontSize {
-    Small,
-    #[default]
-    Default,
-    Large,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -173,7 +172,10 @@ pub struct AppearanceSettings {
     /// `""` or comma-separated font families for message bodies, tried in order.
     pub mail_font: String,
     pub mail_theme: MailTheme,
-    pub font_size: FontSize,
+    /// Root interface font size in CSS pixels, `14..=20`.
+    pub interface_font_size: u32,
+    /// Base message body font size in CSS pixels, `12..=20`.
+    pub mail_font_size: u32,
     pub attachment_display: AttachmentDisplay,
     pub list_density: ListDensity,
     /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
@@ -196,7 +198,8 @@ impl Default for AppearanceSettings {
             interface_font: String::new(),
             mail_font: String::new(),
             mail_theme: MailTheme::default(),
-            font_size: FontSize::default(),
+            interface_font_size: INTERFACE_FONT_SIZE_DEFAULT,
+            mail_font_size: MAIL_FONT_SIZE_DEFAULT,
             attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
             list_dividers: false,
@@ -1344,6 +1347,14 @@ impl AppSettings {
             return Err(AppError::validation("mail.syncWindow"));
         }
         let appearance = self.appearance;
+        if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
+            .contains(&appearance.interface_font_size)
+        {
+            return Err(AppError::validation("appearance.interfaceFontSize"));
+        }
+        if !(MAIL_FONT_SIZE_MIN..=MAIL_FONT_SIZE_MAX).contains(&appearance.mail_font_size) {
+            return Err(AppError::validation("appearance.mailFontSize"));
+        }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
         }
@@ -1508,6 +1519,12 @@ impl AppSettings {
                     .unwrap_or(defaults.interface_font),
                 mail_font: normalize_font_families(&appearance.mail_font)
                     .unwrap_or(defaults.mail_font),
+                interface_font_size: appearance
+                    .interface_font_size
+                    .clamp(INTERFACE_FONT_SIZE_MIN, INTERFACE_FONT_SIZE_MAX),
+                mail_font_size: appearance
+                    .mail_font_size
+                    .clamp(MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX),
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),
                     order => order,
@@ -1616,16 +1633,14 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         css.join(", ")
     };
     font.insert_str(0, "font-family:");
-    let size = match appearance.font_size {
-        FontSize::Small => "13px",
-        FontSize::Default => "14px",
-        FontSize::Large => "16px",
-    };
+    let size = appearance
+        .mail_font_size
+        .clamp(MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX);
     let accent = normalize_accent_color(&appearance.accent_color)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size};line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}"
     )
 }
 
@@ -1973,6 +1988,34 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             .get_mut("appearance")
             .and_then(serde_json::Value::as_object_mut)
         {
+            // Earlier settings stored a single `fontSize` preset (`small` / `default` / `large`).
+            // Migrate it to the exact pixel sizes those presets rendered before separating UI and mail sizes.
+            let legacy_font_size = appearance.remove("fontSize");
+            if let Some((legacy_ui, legacy_mail)) = legacy_font_size
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(|preset| match preset {
+                    "small" => Some((15_u64, 13_u64)),
+                    "default" => Some((16, 14)),
+                    "large" => Some((17, 16)),
+                    _ => None,
+                })
+            {
+                if !appearance.contains_key("interfaceFontSize") {
+                    appearance.insert("interfaceFontSize".into(), legacy_ui.into());
+                }
+                if !appearance.contains_key("mailFontSize") {
+                    appearance.insert("mailFontSize".into(), legacy_mail.into());
+                }
+            }
+            for key in ["interfaceFontSize", "mailFontSize"] {
+                if appearance
+                    .get(key)
+                    .is_some_and(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).is_none())
+                {
+                    appearance.remove(key);
+                }
+            }
             if appearance
                 .get("attachmentDisplay")
                 .is_some_and(|v| serde_json::from_value::<AttachmentDisplay>(v.clone()).is_err())
