@@ -9,7 +9,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mailx_core::tools::{Audience, Grant};
 use mailx_core::{
     ActionItemExportInput, ActionItemStatus, AiService, AppError, Assistant, BeginOAuthAccount,
     BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore,
@@ -563,24 +562,6 @@ pub async fn dispatch(
                     "command": endpoint,
                     "discovery": "Authorization: Bearer <mcp_token>"
                 }
-            }))
-        }
-        "mcp_diagnose" => {
-            let enabled = state.config.remote_mcp_enabled && runtime.mcp_enabled();
-            if !enabled {
-                return to_json(json!({ "ok": false, "code": "disabled" }));
-            }
-            let grant = Grant::remote_mcp_for(runtime.mcp_allow_trash());
-            let tool_count = runtime
-                .tools
-                .list(Audience::Mcp)
-                .into_iter()
-                .filter(|d| d.required_actions.iter().all(|a| grant.allows(*a)))
-                .count();
-            to_json(json!({
-                "ok": true,
-                "code": "ready",
-                "toolCount": tool_count,
             }))
         }
         _ => Err(AppError::new(ErrorCode::Unsupported)),
