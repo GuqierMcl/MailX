@@ -39,7 +39,7 @@ jobs:
   #   - rust:           false only for pure `frontend/` (non-generated) changes;
   #   - desktop_matrix: true when desktop or shared Rust/build files changed;
   #   - mobile_ios:     true when mobile or shared core/host-rpc/platform files changed;
-  #   - server_docker:  true when server/Docker or shared files changed (and on pushes to main).
+  #   - server_docker:  true when server/Docker or shared files changed (skipped on pushes onto a green main when server_docker=false).
   # `website` is separate: the website is checked whenever something it is built
   # from changed. A push to main is `release` or `site` only on top of a commit
   # whose CI result already passed: the application is then identical to a fully
@@ -86,7 +86,7 @@ jobs:
           rust=true
           desktop_matrix=true
           mobile_ios=true
-          server_docker=false
+          server_docker=true
           finish() {
             # Build the dynamic Rust matrix. ubuntu-24.04 always runs when rust=true
             # so the matrix is never empty; macos-26 runs for desktop or iOS checks;
@@ -140,7 +140,7 @@ jobs:
               if grep -qx 'rust=false' <<< "$scope"; then rust=false; fi
               if grep -qx 'desktop_matrix=false' <<< "$scope"; then desktop_matrix=false; fi
               if grep -qx 'mobile_ios=false' <<< "$scope"; then mobile_ios=false; fi
-              if grep -qx 'server_docker=true' <<< "$scope"; then server_docker=true; fi
+              if grep -qx 'server_docker=false' <<< "$scope"; then server_docker=false; fi
             fi
             if grep -qx 'scope=docs' <<< "$scope"; then
               kind=docs
@@ -156,10 +156,6 @@ jobs:
               fi
             fi
             finish
-          fi
-          # Pushes to main validate the Docker image as well whenever kind=code.
-          if [ "$EVENT" = "push" ]; then
-            server_docker=true
           fi
           # A push to main may skip only when the previous tip of main already has
           # a passing CI result and everything pushed since is a version bump of it
@@ -177,6 +173,9 @@ jobs:
                 | if length > 0 and all(. == "success") then "success" else (join(" ") | if . == "" then "none" else . end) end') || ci=""
             echo "CI result on the previous main $BEFORE: ${ci:-none}"
             if [ "$ci" = "success" ]; then
+              if grep -qx 'server_docker=false' <<< "$scope"; then
+                server_docker=false
+              fi
               if grep -qx 'site-only=true' <<< "$scope"; then
                 kind=site
               elif is_release "$BEFORE" "$GITHUB_SHA"; then

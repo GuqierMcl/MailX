@@ -49,7 +49,7 @@ const MOBILE_HOST = /^(mobile-ffi\/|mobile\/)/;
 
 /** Files that can affect the server Docker image build (`Dockerfile`). */
 const SERVER_DOCKER =
-  /^(server\/|core\/|host-rpc\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|bun\.lock$|\.github\/workflows\/ci\.yml$)/;
+  /^(server\/|core\/|host-rpc\/|locales\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|bun\.lock$|\.github\/workflows\/ci\.yml$)/;
 
 /** Code paths that never affect `mobile-ffi` iOS compilation (excluding `PLATFORM` files). */
 const NON_MOBILE_IOS_CODE =

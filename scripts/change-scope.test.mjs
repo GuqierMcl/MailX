@@ -71,7 +71,7 @@ describe("hostScopes", () => {
     [
       "locales",
       ["locales/en/notifications.json"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
+      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: true },
     ],
     [
       "desktop-only",
