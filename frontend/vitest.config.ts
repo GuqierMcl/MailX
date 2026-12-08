@@ -12,7 +12,8 @@ export default mergeConfig(viteConfig, defineConfig({
     testTimeout: 15_000,
     // Vitest blanks CSS by default, ?raw included; dnd-kit.test.tsx and
     // signature-dialog.test.tsx read these (the editor one only as ?raw, so the
-    // components that import it stay unstyled in jsdom).
-    css: { include: [/styles\/dnd-kit\.css/, /composer\/mail-body-editor\.css\?raw$/] },
+    // components that import it stay unstyled in jsdom). index-css.test.ts reads
+    // the root stylesheet as ?raw to guard the 1x text-weight rule.
+    css: { include: [/styles\/dnd-kit\.css/, /composer\/mail-body-editor\.css\?raw$/, /index\.css\?raw$/] },
   },
 }))
