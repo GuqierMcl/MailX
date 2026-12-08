@@ -494,3 +494,33 @@ describe('http client attachment downloads', () => {
     }
   })
 })
+
+describe('http client local folders', () => {
+  it('sends folder management through the shared RPC dispatcher instead of rejecting', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true, data: null, requestId: 'r1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await client.createLocalFolder('Receipts')
+      await client.renameLocalFolder('f1', 'Invoices')
+      await client.deleteLocalFolder('f1')
+      await client.saveEmailsToLocal(['e1'], 'f1', false)
+      await client.undoLocalImport('b1')
+
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/v1/rpc/folders_create_local',
+        '/api/v1/rpc/folders_rename_local',
+        '/api/v1/rpc/folders_delete_local',
+        '/api/v1/rpc/emails_save_to_local',
+        '/api/v1/rpc/local_import_undo',
+      ])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
