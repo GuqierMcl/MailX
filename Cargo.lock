@@ -3405,7 +3405,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-core"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-desktop"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3508,7 +3508,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-host-rpc"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "mailx-core",
  "serde",
@@ -3519,7 +3519,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-bridge"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "mailx-core",
  "mailx-mcp-server",
@@ -3531,7 +3531,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-server"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "getrandom 0.3.4",
  "mailx-core",
@@ -3547,7 +3547,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mobile-ffi"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "mailx-core",
  "mailx-host-rpc",
@@ -3563,7 +3563,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-server"
-version = "0.7.1"
+version = "0.8.0-rc.1"
 dependencies = [
  "argon2",
  "axum",

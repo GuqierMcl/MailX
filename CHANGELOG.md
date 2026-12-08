@@ -13,6 +13,23 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+### 🚀 Feature
+
+- Focused Inbox classifies incoming mail locally into Personal, Notifications and Newsletters, folding Notifications and Newsletters into summary rows with batch mark-read and archive actions, custom sender category rules, unread and notification scope controls, and a one-click switch back to Simple list. / 新增本地智能邮件分类与「聚焦收件箱」：在离线状态下自动识别个人、通知与订阅邮件，将通知与订阅折叠为支持一键已读和归档的汇总行，支持自定义发件人分类、未读角标与通知范围控制，并可随时切回「简洁列表」。 ([#416](https://github.com/GuqierMcl/MailX/pull/416))
+- Add POP3 mailbox support (with optional SMTP sending or receive-only mode), configurable server-copy retention policies (keep on server, delete after download, or delete after N days, plus optional server deletion when deleted locally), a one-time option to mark existing server history as read after the first sync, and restoring POP3 mail from local Trash back to Inbox. / 新增 POP3 邮箱支持（可选配 SMTP 发信或设为只收信模式），提供「服务器副本」保留策略（保留在服务器、下载后删除或按天删除，以及本机删除时同步删除服务器副本）、首次完整同步后「把历史邮件标记为已读」一次性选项，并支持将 POP3 邮件从本机「已删除」移回收件箱。 ([#371](https://github.com/GuqierMcl/MailX/pull/371), [#383](https://github.com/GuqierMcl/MailX/pull/383), [#384](https://github.com/GuqierMcl/MailX/pull/384), [#400](https://github.com/GuqierMcl/MailX/pull/400))
+- Move messages directly between local folders (including Local folders and POP3 local Sent and Trash folders) via "Move to…" without waiting on a server round trip. / 「移动到…」现支持在本机文件夹（包括「本地文件夹」以及 POP3 邮箱的本地「已发送」「已删除」）之间即时移动邮件，无需等待服务器往返。 ([#385](https://github.com/GuqierMcl/MailX/pull/385))
+- Mark important contacts as Priority senders (highlighted across message lists and Now, with a Priority filter and priority-only notifications) or locally Block senders to isolate their mail under Blocked outside inbox lists, search, unread counts and alerts without altering server mail. / 新增「优先发件人」（在邮件列表与「此刻」突出显示，提供「优先」筛选与仅优先发件人通知）和本机「屏蔽发件人」（将对方来信隔离在「已屏蔽」视图中，排除出收件箱、搜索、未读数与通知，不改动服务器邮件）。 ([#398](https://github.com/GuqierMcl/MailX/pull/398))
+- Click any sender or recipient address in the message header to open a contact card (with quick compose, copy address, related-mail search, inbox grouping, auto-summary and per-sender notification muting), and open `mailto:` links inside message bodies directly in the MailX composer. / 点击阅读区信头的任意收发件人地址即可打开联系人卡片（支持快捷写信、复制地址、搜索往来邮件、邮件聚合、自动摘要与按发件人静音通知），点击正文中的 `mailto:` 链接可直接在 MailX 内打开写信。 ([#386](https://github.com/GuqierMcl/MailX/pull/386))
+- Add an optional "Download recent inbox messages in advance" switch under Settings → Mail → Enhancements to prefetch recent small messages and attachments in the background after syncing IMAP and Exchange inboxes. / 在「设置 → 邮件 → 增强」中新增可选的「提前下载近期收件箱邮件」开关，在 IMAP 与 Exchange 收件箱同步后后台预下载近期小型邮件及附件，点开即可立即阅读。 ([#403](https://github.com/GuqierMcl/MailX/pull/403))
+
+### ✨ Optimization
+
+- Display in-app update release notes in the current interface language with detailed download progress and a command-palette shortcut, and highlight the title-bar update icon in sky blue while available or downloading and emerald green when ready to restart. / 应用内更新说明现按当前界面语言单语展示，补充详细下载进度与命令面板快捷入口，并将标题栏更新图标按状态区分显示为天蓝色（有可用更新或下载中）与翠绿色（已就绪待重启）。 ([#380](https://github.com/GuqierMcl/MailX/pull/380), [#381](https://github.com/GuqierMcl/MailX/pull/381))
+
+### 🩹 Fixed
+
+- Fix thin or blurry interface text and centered dialogs on 1x macOS and 1x–1.25x Windows displays, and improve Chinese fallback font rendering on low-DPI Windows screens. / 修复 1x macOS 与 1x–1.25x Windows 非高分屏上界面文字偏细发虚及居中弹窗模糊的问题，并改善低分屏 Windows 上的中文字体显示效果。 ([#428](https://github.com/GuqierMcl/MailX/pull/428))
+
 ## [0.7.1] - 2026-12-06
 
 ### 🚀 Feature
