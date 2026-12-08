@@ -11,7 +11,7 @@ Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
 - **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable), toggle **Show dividers**, set **Message preview lines**, and choose whether multi-account views identify each mailbox by name, a leading color bar, or a small account icon.
-- **Fonts**: interface and message text use the system defaults. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
+- **Fonts and sizes**: interface text (interface font size `14`–`20 px` and interface font) and message text (message font size `12`–`20 px` and message font) are configured separately, use sensible defaults out of the box, and can each be reset in one click. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
 - **Local tags**: under **Settings → Mail → Tags**, create tags, edit their names and colors, delete tags (without deleting mail), and reorder them for the sidebar by dragging or using the arrow buttons.
 
@@ -66,6 +66,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `U` | Mark read or unread |
 | `#` / `Delete` | Delete message |
 | `R` / `A` / `F` | Reply / Reply all / Forward |
+| `Cmd/Ctrl + A` | Select all messages in the list |
 | `Cmd/Ctrl + B` | Collapse or expand the sidebar |
 | `Cmd/Ctrl + J` | Open or close the AI assistant (or AI writing menu while composing) |
 | `Cmd/Ctrl + ,` | Open Settings |

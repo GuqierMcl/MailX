@@ -253,7 +253,8 @@ export function EmailList(props: EmailListProps) {
   const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH
   const hasHeaderOverflow = foldCategoryActions || foldSelect
   const markAllReadDisabled = Boolean(categoryHeading && categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0)
-  useSelectionKeys(selecting ? selection : undefined, selectionActions)
+  const hasSelectableEmails = emails.some((email) => !email.senderGroup && !email.categoryGroup)
+  useSelectionKeys(headerRef, selection, selectionActions, hasSelectableEmails)
   return (
     <Tabs
       value={filter}
@@ -477,25 +478,57 @@ function ContactTitle({ contact }: { contact: ContactHeading }) {
   )
 }
 
-/** Esc leaves selection mode; Cmd/Ctrl+A selects everything in scope, outside text fields. */
-function useSelectionKeys(selection: ListSelection | undefined, actions: SelectionActions | undefined) {
+/** Esc leaves selection mode; Cmd/Ctrl+A selects everything in scope, outside text fields and the reader. */
+function useSelectionKeys(
+  containerRef: React.RefObject<HTMLElement | null>,
+  selection: ListSelection | undefined,
+  actions: SelectionActions | undefined,
+  hasSelectableEmails: boolean,
+) {
+  const active = Boolean(selection?.active)
   const exit = selection?.exit
   const selectAll = actions?.onSelectAll
   useEffect(() => {
     if (!exit || !selectAll) return
+    const inEditableOrAssistant = (el: Element | null) =>
+      Boolean(el?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="assistant-island"]'))
+    const inReader = (node: Node | null) => {
+      const el = node instanceof Element ? node : node?.parentElement ?? null
+      return Boolean(el?.closest('[data-slot="workbench-reader"]'))
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (escapeBelongsToSomethingElse(event)) return
+      if (event.defaultPrevented || event.isComposing) return
+      if (containerRef.current?.closest('[inert]')) return
       if (event.key === 'Escape') {
+        if (!active || escapeBelongsToSomethingElse(event)) return
         event.preventDefault()
         exit()
-      } else if (event.key.toLowerCase() === 'a' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        selectAll()
+        return
       }
+      if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+        return
+      }
+      const target = event.target instanceof Element ? event.target : null
+      const focused = document.activeElement
+      if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
+      if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
+        return
+      }
+      const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
+      if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
+        return
+      }
+      if (!active) {
+        const domSelection = window.getSelection()
+        const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
+        if (inReader(target) || inReader(focused) || hasReaderSelection) return
+      }
+      event.preventDefault()
+      if (active || hasSelectableEmails) selectAll()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [exit, selectAll])
+  }, [containerRef, active, exit, selectAll, hasSelectableEmails])
 }
 
 function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
@@ -982,7 +1015,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       )}
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
-        open={menu?.open ?? false}
+        open={!menuDisabled && (menu?.open ?? false)}
         onOpenChange={(open) => setMenu((current) => current && {
           ...current,
           open,

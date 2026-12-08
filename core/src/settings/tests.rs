@@ -178,7 +178,8 @@ fn update_persists_readable_json_that_reloads() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let mut settings = appearance("#3B82F6", "Inter, 'PingFang SC'");
     settings.appearance.theme = ThemeMode::Dark;
-    settings.appearance.font_size = FontSize::Large;
+    settings.appearance.interface_font_size = 18;
+    settings.appearance.mail_font_size = 16;
 
     let snapshot = store.update(settings).unwrap();
     assert!(snapshot.stored);
@@ -325,7 +326,8 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.theme, ThemeMode::Light);
     assert_eq!(appearance.accent_color, "");
     assert_eq!(appearance.interface_font, "Noto Sans SC, serif");
-    assert_eq!(appearance.font_size, FontSize::Default);
+    assert_eq!(appearance.interface_font_size, INTERFACE_FONT_SIZE_DEFAULT);
+    assert_eq!(appearance.mail_font_size, MAIL_FONT_SIZE_DEFAULT);
     // Settings saved before the option existed get the one-line default.
     assert_eq!(appearance.list_density, ListDensity::Default);
     assert!(!appearance.list_dividers);
@@ -561,7 +563,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "interfaceFont": "",
                     "mailFont": "",
                     "mailTheme": "follow",
-                    "fontSize": "default",
+                    "interfaceFontSize": 16,
+                    "mailFontSize": 14,
                     "attachmentDisplay": "full",
                     "listDensity": "default",
                     "listDividers": false,
@@ -658,7 +661,8 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     store
         .patch(SettingsPatch {
             appearance: Some(AppearanceSettings {
-                font_size: FontSize::Large,
+                interface_font_size: 18,
+                mail_font_size: 16,
                 ..Default::default()
             }),
             ..Default::default()
@@ -672,7 +676,93 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         restored.settings.security.remote_images,
         RemoteImagePolicy::Automatic
     );
-    assert_eq!(restored.settings.appearance.font_size, FontSize::Large);
+    assert_eq!(restored.settings.appearance.interface_font_size, 18);
+    assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn font_sizes_are_bounded_independently_and_migrate_legacy_presets() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    for (ui, mail, field) in [
+        (13, 14, "appearance.interfaceFontSize"),
+        (21, 14, "appearance.interfaceFontSize"),
+        (16, 11, "appearance.mailFontSize"),
+        (16, 21, "appearance.mailFontSize"),
+    ] {
+        let err = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    interface_font_size: ui,
+                    mail_font_size: mail,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some(field));
+    }
+
+    // Legacy `fontSize` presets map to their exact historical pixel sizes.
+    for (preset, expected_ui, expected_mail) in
+        [("small", 15, 13), ("default", 16, 14), ("large", 17, 16)]
+    {
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            format!(
+                r#"{{"version": 1, "settings": {{"appearance": {{"fontSize": "{preset}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let snap = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snap.recovered);
+        assert_eq!(snap.settings.appearance.interface_font_size, expected_ui);
+        assert_eq!(snap.settings.appearance.mail_font_size, expected_mail);
+    }
+
+    // Hand-edited out-of-range integers clamp into bounds; wrong types fall back to defaults without `.bak`.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version": 1, "settings": {"appearance": {"interfaceFontSize": 99, "mailFontSize": 6}}}"#,
+    )
+    .unwrap();
+    let clamped = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!clamped.recovered);
+    assert_eq!(
+        clamped.settings.appearance.interface_font_size,
+        INTERFACE_FONT_SIZE_MAX
+    );
+    assert_eq!(
+        clamped.settings.appearance.mail_font_size,
+        MAIL_FONT_SIZE_MIN
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version": 1, "settings": {"appearance": {"interfaceFontSize": "huge", "mailFontSize": -2}}}"#,
+    )
+    .unwrap();
+    let recovered_fields = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!recovered_fields.recovered);
+    assert_eq!(
+        recovered_fields.settings.appearance.interface_font_size,
+        INTERFACE_FONT_SIZE_DEFAULT
+    );
+    assert_eq!(
+        recovered_fields.settings.appearance.mail_font_size,
+        MAIL_FONT_SIZE_DEFAULT
+    );
 }
 
 #[test]
@@ -687,7 +777,7 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),
-        font_size: FontSize::Large,
+        mail_font_size: 16,
         ..AppearanceSettings::default()
     });
     assert!(

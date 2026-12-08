@@ -140,8 +140,21 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   const selectAll = useCallback(async (load: () => Promise<EmailSelection>) => {
     const selection = await load()
     setState((s) => {
-      if (s.scope !== currentScope || s.session !== session || !s.active) return s
+      if (s.scope !== currentScope || s.session !== session) return s
       const { next, truncated } = add(EMPTY, selection.items)
+      if (!s.active) {
+        if (next.size === 0) return s
+        return {
+          ...s,
+          active: true,
+          enteredExplicitly: false,
+          session: s.session + 1,
+          anchor: null,
+          picked: next,
+          all: true,
+          truncated: selection.truncated || truncated,
+        }
+      }
       return { ...s, picked: next, all: true, truncated: selection.truncated || truncated }
     })
   }, [currentScope, session])

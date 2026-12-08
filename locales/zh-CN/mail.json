@@ -443,7 +443,7 @@
   "shortcutDelete": "删除",
   "shortcutStar": "加星标或取消星标",
   "shortcutRead": "标为已读或未读",
-  "shortcutSelectAll": "全选（选择邮件时）",
+  "shortcutSelectAll": "全选列表邮件",
   "shortcutCompose": "写邮件",
   "verificationCodeBar": "验证码",
   "verificationCodeLabel": "验证码",

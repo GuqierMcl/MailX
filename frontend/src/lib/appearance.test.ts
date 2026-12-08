@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_APPEARANCE,
+  INTERFACE_FONT_SIZE_MAX,
+  INTERFACE_FONT_SIZE_MIN,
   accentForeground,
   applyAppearance,
   cacheAppearance,
   cachedAppearance,
+  clampInterfaceFontSize,
+  clampMailFontSize,
   defaultInterfaceFonts,
   fontFamilyCss,
   parseFontFamilies,
@@ -53,15 +57,24 @@ describe('font families', () => {
 })
 
 describe('applyAppearance', () => {
-  it('applies the theme, accent, font and size, and resets them', () => {
-    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#facc15', interfaceFont: 'Georgia', fontSize: 'large' })
+  it('applies the theme, accent, font and clamped interface size, and resets them', () => {
+    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#facc15', interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 16 })
     expect(root()).toHaveClass('dark')
     expect(root().style.getPropertyValue('--primary')).toBe('#facc15')
     expect(root().style.getPropertyValue('--mail-selection-accent')).toBe('#facc15')
     expect(root().style.getPropertyValue('--primary-foreground')).toBe('#171717')
     expect(root().style.getPropertyValue('--app-font-sans')).toBe(fontFamilyCss('Georgia'))
     expect(root().style.getPropertyValue('--app-font-sans')).toMatch(/^"Georgia", "Inter Variable", .*system-ui, sans-serif$/)
-    expect(root().style.fontSize).toBe('17px')
+    expect(root().style.fontSize).toBe('18px')
+
+    // Out-of-range runtime values never push the root outside the safe layout bounds.
+    applyAppearance({ ...DEFAULT_APPEARANCE, interfaceFontSize: 99 })
+    expect(root().style.fontSize).toBe(`${INTERFACE_FONT_SIZE_MAX}px`)
+    applyAppearance({ ...DEFAULT_APPEARANCE, interfaceFontSize: 8 })
+    expect(root().style.fontSize).toBe(`${INTERFACE_FONT_SIZE_MIN}px`)
+    expect(clampInterfaceFontSize(Number.NaN)).toBe(16)
+    expect(clampMailFontSize(6)).toBe(12)
+    expect(clampMailFontSize(30)).toBe(20)
 
     applyAppearance(DEFAULT_APPEARANCE)
     expect(root()).not.toHaveClass('dark')
@@ -94,12 +107,17 @@ describe('applyAppearance', () => {
 })
 
 describe('first-paint cache', () => {
-  it('round-trips and tolerates corrupt or partial data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
+  it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","fontSize":3,"listDividers":"yes"}')
+    localStorage.setItem('mailx.appearance', '{"fontSize":"large"}')
+    expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 17, mailFontSize: 16 })
+    localStorage.setItem('mailx.appearance', '{"fontSize":"small"}')
+    expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 15, mailFontSize: 13 })
+
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","interfaceFontSize":99,"mailFontSize":3,"listDividers":"yes"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)

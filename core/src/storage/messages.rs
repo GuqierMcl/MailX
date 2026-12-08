@@ -1800,10 +1800,17 @@ impl Storage {
                         let size: i64 = row.get(3)?;
                         let size = u64::try_from(size)
                             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, size))?;
+                        let mime_type: String = row.get(2)?;
+                        let filename = row
+                            .get::<_, Option<String>>(1)?
+                            .map(|name| {
+                                crate::mail::filename::repair_folded_extension(&name, &mime_type)
+                            })
+                            .unwrap_or_default();
                         Ok(AttachmentSummary {
                             id: format!("{id}:{index}"),
-                            filename: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                            mime_type: row.get(2)?,
+                            filename,
+                            mime_type,
                             size,
                             is_inline: row.get(4)?,
                         })
@@ -1878,7 +1885,13 @@ impl Storage {
             .iter()
             .map(|part| AttachmentSummary {
                 id: format!("{id}:{}", part.part_index),
-                filename: part.filename.clone().unwrap_or_default(),
+                filename: part
+                    .filename
+                    .as_deref()
+                    .map(|name| {
+                        crate::mail::filename::repair_folded_extension(name, &part.mime_type)
+                    })
+                    .unwrap_or_default(),
                 mime_type: part.mime_type.clone(),
                 size: part.size,
                 is_inline: part.is_inline,

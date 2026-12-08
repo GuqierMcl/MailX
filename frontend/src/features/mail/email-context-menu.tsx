@@ -59,7 +59,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     const catIcon = category === 'notifications' ? Notification03Icon : News01Icon
     const openLabel = category === 'notifications' ? t('mail:openCategoryNotifications') : t('mail:openCategoryNewsletters')
     return (
-      <ContextMenuContent aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-44">
+      <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-44">
         {callbacks.onOpenCategory && (
           <ContextMenuItem onClick={() => callbacks.onOpenCategory?.(category)}>
             <HugeiconsIcon icon={catIcon} />
@@ -124,7 +124,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
         <HugeiconsIcon icon={Folder01Icon} />
         {t('mail:categorizeAs')}
       </ContextMenuSubTrigger>
-      <ContextMenuSubContent className="w-44">
+      <ContextMenuSubContent data-email-context-menu="" className="w-44">
         {categoryOptions.map((opt) => (
           <ContextMenuItem
             key={opt.value}
@@ -157,7 +157,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
         <HugeiconsIcon icon={Clock01Icon} />
         {email.snoozedUntil ? t('mail:snoozeChange') : t('mail:snooze')}
       </ContextMenuSubTrigger>
-      <ContextMenuSubContent className="w-56">
+      <ContextMenuSubContent data-email-context-menu="" className="w-56">
         {presets.map((preset) => (
           <ContextMenuItem
             key={preset.id}
@@ -228,7 +228,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
   )
 
   return (
-    <ContextMenuContent aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-40">
+    <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-40">
       {groups.map((group, index) => (
         <Fragment key={group[0].kind}>
           {index > 0 && <ContextMenuSeparator />}

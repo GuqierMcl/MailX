@@ -204,7 +204,7 @@ function NavMenu({ items, section, onSelect }: { items: { id: SettingsSection; n
       <SidebarMenu className="flex-row gap-0.5 md:flex-col">
         {items.map((item) => (
           <SidebarMenuItem key={item.id} className="shrink-0">
-            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)} className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[13px]">
+            <SidebarMenuButton isActive={item.id === section} onClick={() => onSelect(item.id)} className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]">
               <HugeiconsIcon icon={item.icon} />
               <span>{item.name}</span>
             </SidebarMenuButton>
