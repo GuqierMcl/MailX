@@ -19,6 +19,7 @@ COPY core ./core
 COPY desktop ./desktop
 COPY mcp-server ./mcp-server
 COPY mcp-bridge ./mcp-bridge
+COPY mobile-ffi ./mobile-ffi
 COPY server ./server
 COPY locales ./locales
 RUN cargo build --release -p mailx-server --locked

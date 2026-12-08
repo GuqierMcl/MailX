@@ -35,6 +35,11 @@ jobs:
   # all on Linux and only compiles (clippy) elsewhere, unless it touches platform
   # code (see `PLATFORM` in scripts/lib/change-scope.mjs), when it runs
   # everything everywhere.
+  # Orthogonal code scopes narrow multi-host jobs on pull requests:
+  #   - rust:           false only for pure `frontend/` (non-generated) changes;
+  #   - desktop_matrix: true when desktop or shared Rust/build files changed;
+  #   - mobile_ios:     true when mobile or shared core/host-rpc/platform files changed;
+  #   - server_docker:  true when server/Docker or shared files changed (skipped on pushes onto a green main when server_docker=false).
   # `website` is separate: the website is checked whenever something it is built
   # from changed. A push to main is `release` or `site` only on top of a commit
   # whose CI result already passed: the application is then identical to a fully
@@ -50,6 +55,11 @@ jobs:
       kind: ${{ steps.filter.outputs.kind }}
       website: ${{ steps.filter.outputs.website }}
       platform: ${{ steps.filter.outputs.platform }}
+      rust: ${{ steps.filter.outputs.rust }}
+      desktop_matrix: ${{ steps.filter.outputs.desktop_matrix }}
+      mobile_ios: ${{ steps.filter.outputs.mobile_ios }}
+      server_docker: ${{ steps.filter.outputs.server_docker }}
+      rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
       code: ${{ steps.filter.outputs.kind == 'code' }}
     steps:
       - uses: actions/checkout@v7
@@ -73,9 +83,34 @@ jobs:
           kind=code
           website=true
           platform=true
+          rust=true
+          desktop_matrix=true
+          mobile_ios=true
+          server_docker=true
           finish() {
-            echo "kind=$kind  website=$website  platform=$platform"
-            { echo "kind=$kind"; echo "website=$website"; echo "platform=$platform"; } >> "$GITHUB_OUTPUT"
+            # Build the dynamic Rust matrix. ubuntu-24.04 always runs when rust=true
+            # so the matrix is never empty; macos-26 runs for desktop or iOS checks;
+            # Windows runners run only when desktop_matrix=true.
+            local matrix_entries='{"os":"ubuntu-24.04","pr":"all"}'
+            if [ "$desktop_matrix" = "true" ] || [ "$mobile_ios" = "true" ]; then
+              matrix_entries+=',{"os":"macos-26","pr":"none"}'
+            fi
+            if [ "$desktop_matrix" = "true" ]; then
+              matrix_entries+=',{"os":"windows-2025","pr":"none"},{"os":"windows-11-arm","pr":"none"}'
+            fi
+            local rust_matrix="{\"include\":[${matrix_entries}]}"
+            echo "kind=$kind  website=$website  platform=$platform  rust=$rust  desktop_matrix=$desktop_matrix  mobile_ios=$mobile_ios  server_docker=$server_docker"
+            echo "rust_matrix=$rust_matrix"
+            {
+              echo "kind=$kind"
+              echo "website=$website"
+              echo "platform=$platform"
+              echo "rust=$rust"
+              echo "desktop_matrix=$desktop_matrix"
+              echo "mobile_ios=$mobile_ios"
+              echo "server_docker=$server_docker"
+              echo "rust_matrix=$rust_matrix"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           }
           base_scripts="$RUNNER_TEMP/base/scripts"
@@ -98,10 +133,14 @@ jobs:
           fi
           if [ "$EVENT" = "pull_request" ]; then
             git worktree add --detach "$RUNNER_TEMP/base" "$BASE" || finish
-            # Only a classifier that answers `platform=false` narrows the Rust
-            # checks; an older one without the line, or an error, keeps them all.
-            if read_scope "$BASE...$HEAD" && grep -qx 'platform=false' <<< "$scope"; then
-              platform=false
+            # Only a classifier that explicitly prints the narrowed flags narrows
+            # the checks; an older base without them, or an error, keeps defaults.
+            if read_scope "$BASE...$HEAD"; then
+              if grep -qx 'platform=false' <<< "$scope"; then platform=false; fi
+              if grep -qx 'rust=false' <<< "$scope"; then rust=false; fi
+              if grep -qx 'desktop_matrix=false' <<< "$scope"; then desktop_matrix=false; fi
+              if grep -qx 'mobile_ios=false' <<< "$scope"; then mobile_ios=false; fi
+              if grep -qx 'server_docker=false' <<< "$scope"; then server_docker=false; fi
             fi
             if grep -qx 'scope=docs' <<< "$scope"; then
               kind=docs
@@ -134,6 +173,9 @@ jobs:
                 | if length > 0 and all(. == "success") then "success" else (join(" ") | if . == "" then "none" else . end) end') || ci=""
             echo "CI result on the previous main $BEFORE: ${ci:-none}"
             if [ "$ci" = "success" ]; then
+              if grep -qx 'server_docker=false' <<< "$scope"; then
+                server_docker=false
+              fi
               if grep -qx 'site-only=true' <<< "$scope"; then
                 kind=site
               elif is_release "$BEFORE" "$GITHUB_SHA"; then
@@ -210,19 +252,14 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        # The macOS runner matches the release build's, so tests use the same SDK.
-        # windows-11-arm is a Windows 11 client on ARM64, ahead of ARM64 installers.
-        # `pr` is what a pull request that touches no platform code runs there:
-        # `all` tests, or `none` (clippy only).
-        include:
-          - { os: ubuntu-24.04, pr: all }
-          - { os: macos-26, pr: none }
-          - { os: windows-2025, pr: none }
-          - { os: windows-11-arm, pr: none }
+      # Dynamic matrix computed in `changes`: ubuntu-24.04 always runs when rust=true;
+      # macos-26 runs for desktop_matrix or mobile_ios; windows-2025 and windows-11-arm
+      # run only for desktop_matrix. `pr` is what a non-platform PR runs: `all` tests
+      # or `none` (clippy / iOS target check only).
+      matrix: ${{ fromJson(needs.changes.outputs.rust_matrix) }}
     runs-on: ${{ matrix.os }}
     # A cold Rust cache (new build settings) took 43 minutes on Windows x64;
     # a warm one a fraction of that.
@@ -233,9 +270,17 @@ jobs:
         shell: bash
         env:
           PLATFORM: ${{ needs.changes.outputs.platform }}
+          DESKTOP_MATRIX: ${{ needs.changes.outputs.desktop_matrix }}
+          RUNNER_OS: ${{ runner.os }}
           PR: ${{ matrix.pr }}
         run: |
-          if [ "$PLATFORM" = "false" ]; then tests=$PR; else tests=all; fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$DESKTOP_MATRIX" != "true" ]; then
+            tests=none
+          elif [ "$PLATFORM" = "false" ]; then
+            tests=$PR
+          else
+            tests=all
+          fi
           echo "tests=$tests"
           echo "tests=$tests" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
@@ -268,6 +313,7 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: oven-sh/setup-bun@v2
+        if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
         with:
           bun-version-file: package.json
           # Windows runners put the workspace on C: or D:. The cache stores Bun's
@@ -281,7 +327,7 @@ jobs:
       - run: bun run build
         if: steps.plan.outputs.tests != 'none'
       - name: Placeholder frontend
-        if: steps.plan.outputs.tests == 'none'
+        if: steps.plan.outputs.tests == 'none' && (runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true')
         shell: bash
         run: mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
       - name: Formatting
@@ -291,8 +337,9 @@ jobs:
         if: runner.os == 'Linux'
         run: bun run types:check
       - run: bun run rust:clippy
+        if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
       - name: Check mobile-ffi iOS targets
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.changes.outputs.mobile_ios == 'true'
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cargo check -p mailx-mobile-ffi --locked --target aarch64-apple-ios --target aarch64-apple-ios-sim
@@ -307,11 +354,23 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
 
+  docker:
+    name: Server Docker image
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.server_docker == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build server Docker image
+        run: docker build -t mailx-server:ci-check .
+
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three
   # names the ruleset waits for, so requiring the matrix jobs directly leaves every
   # docs-only pull request pending forever. This job always runs and decides:
-  #   - code changed: the frontend job and every Rust matrix job must have passed;
+  #   - code changed: the frontend job must have passed, plus Rust when rust=true
+  #     and Docker when server_docker=true;
   #   - a release PR: the release checks must have passed, the rest skipped;
   #   - website only: the website checks must have passed, the rest skipped;
   #   - documentation only: everything must have been skipped (or passed);
@@ -320,7 +379,7 @@ jobs:
   #   - anything failed or was cancelled, or change detection broke: fail.
   result:
     name: CI result
-    needs: [changes, release, website, frontend, rust]
+    needs: [changes, release, website, frontend, rust, docker]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -330,12 +389,15 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           KIND: ${{ needs.changes.outputs.kind }}
           SITE_NEEDED: ${{ needs.changes.outputs.website }}
+          RUST_NEEDED: ${{ needs.changes.outputs.rust }}
+          DOCKER_NEEDED: ${{ needs.changes.outputs.server_docker }}
           WEBSITE: ${{ needs.website.result }}
           RELEASE: ${{ needs.release.result }}
           FRONTEND: ${{ needs.frontend.result }}
           RUST: ${{ needs.rust.result }}
+          DOCKER: ${{ needs.docker.result }}
         run: |
-          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  rust: $RUST"
+          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED, rust=$RUST_NEEDED, docker=$DOCKER_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  rust: $RUST  docker: $DOCKER"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::Change detection did not succeed, so nothing can be trusted."
             exit 1
@@ -363,10 +425,36 @@ jobs:
           esac
           case "$KIND" in
             code)
-              if [ "$FRONTEND" != "success" ] || [ "$RUST" != "success" ]; then
-                echo "::error::Code changed, so the frontend and Rust checks must pass."
+              if [ "$FRONTEND" != "success" ]; then
+                echo "::error::Code changed, so the frontend checks must pass."
                 exit 1
               fi
+              case "$RUST_NEEDED" in
+                true)
+                  if [ "$RUST" != "success" ]; then
+                    echo "::error::Rust-affecting code changed, so the Rust checks must pass."
+                    exit 1
+                  fi
+                  ;;
+                false) settled "$RUST" ;;
+                *)
+                  echo "::error::Unexpected change detection output rust='$RUST_NEEDED'."
+                  exit 1
+                  ;;
+              esac
+              case "$DOCKER_NEEDED" in
+                true)
+                  if [ "$DOCKER" != "success" ]; then
+                    echo "::error::Server or shared code changed, so the Docker build must pass."
+                    exit 1
+                  fi
+                  ;;
+                false) settled "$DOCKER" ;;
+                *)
+                  echo "::error::Unexpected change detection output server_docker='$DOCKER_NEEDED'."
+                  exit 1
+                  ;;
+              esac
               settled "$RELEASE"
               ;;
             release)
@@ -374,13 +462,13 @@ jobs:
                 echo "::error::A release PR must pass the release checks."
                 exit 1
               fi
-              settled "$FRONTEND" "$RUST"
+              settled "$FRONTEND" "$RUST" "$DOCKER"
               ;;
             docs | site)
-              settled "$RELEASE" "$FRONTEND" "$RUST"
+              settled "$RELEASE" "$FRONTEND" "$RUST" "$DOCKER"
               ;;
             draft)
-              settled "$RELEASE" "$FRONTEND" "$RUST"
+              settled "$RELEASE" "$FRONTEND" "$RUST" "$DOCKER"
               echo "::notice::Draft pull request: checks run once it is ready for review."
               ;;
             *)

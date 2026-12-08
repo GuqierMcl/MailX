@@ -56,6 +56,7 @@ const AREA_PATH_RULES = [
       /^core\/src\/accounts\/(identities|alias_smtp|oauth|verification|mod|model|removal)\b/,
       /^core\/src\/identities\//,
       /^core\/src\/storage\/(identities|alias_smtp|identity_suggestions)\b/,
+      /^host-rpc\/src\/accounts\b/,
       /^desktop\/src\/identities\.rs$/,
       /^frontend\/src\/features\/accounts\//,
     ],
@@ -68,6 +69,7 @@ const AREA_PATH_RULES = [
       /^core\/src\/ews\//,
       /^core\/src\/accounts\/(sync_plan|moves|messages)\b/,
       /^core\/src\/storage\/(messages|moves)\b/,
+      /^host-rpc\/src\/sync\b/,
     ],
   },
   {
@@ -78,6 +80,7 @@ const AREA_PATH_RULES = [
       /^core\/src\/smtp\//,
       /^core\/src\/accounts\/(drafts|outbox|signatures|templates|sent_copies|attachments)\b/,
       /^core\/src\/storage\/(drafts|outbox|templates|attachments)\b/,
+      /^host-rpc\/src\/(drafts|outbox|identities|signatures|templates)\b/,
       /^desktop\/src\/(compose|templates)\.rs$/,
       /^frontend\/src\/features\/(composer|outbox)\//,
     ],
@@ -89,6 +92,7 @@ const AREA_PATH_RULES = [
       /^core\/src\/translation\//,
       /^core\/src\/verification_codes\//,
       /^core\/src\/storage\/bodies\.rs$/,
+      /^host-rpc\/src\/(emails|translation|action_items)\b/,
       /^frontend\/src\/features\/mail\//,
     ],
   },
@@ -98,6 +102,7 @@ const AREA_PATH_RULES = [
       /^core\/src\/ai\//,
       /^core\/src\/assistant\//,
       /^core\/src\/app\/ai\b/,
+      /^host-rpc\/src\/(ai|assistant|compose_assist)\b/,
       /^frontend\/src\/features\/ai\//,
     ],
   },
@@ -127,6 +132,15 @@ const AREA_PATH_RULES = [
     patterns: [
       /^mobile-ffi\//,
       /^mobile\/(?!ios\/|modules\/mailx-core\/ios\/)/,
+    ],
+  },
+  {
+    label: "platform:server",
+    patterns: [
+      /^server\//,
+      /^Dockerfile$/,
+      /^\.dockerignore$/,
+      /^compose(\.[^/]+)?\.ya?ml$/,
     ],
   },
   {
