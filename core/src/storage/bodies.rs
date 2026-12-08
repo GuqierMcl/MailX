@@ -628,6 +628,41 @@ fn body_is_partial_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool
 }
 
 impl Storage {
+    pub(crate) fn body_prefetch_neighbors(&self, id: &str) -> Result<Vec<String>, AppError> {
+        use super::messages::VISIBLE_MESSAGES;
+        let anchor: Option<(String, String)> = self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT m.folder_id, m.received_at {VISIBLE_MESSAGES}
+                      AND m.id = ?1 AND m.sync_link_state = 'linked'"
+                ),
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((folder, received)) = anchor else {
+            return Ok(Vec::new());
+        };
+        let mut ids = Vec::with_capacity(4);
+        for (comparison, order) in [("<", "DESC"), (">", "ASC")] {
+            let mut query = self.db.prepare(&format!(
+                "SELECT m.id, m.body_state {VISIBLE_MESSAGES} AND m.folder_id = ?1
+                 AND (m.received_at, m.id) {comparison} (?2, ?3)
+                 ORDER BY m.received_at {order}, m.id {order} LIMIT 2"
+            ))?;
+            for row in query.query_map(params![folder, received, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })? {
+                let (id, state) = row?;
+                if state == "missing" {
+                    ids.push(id);
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     /// The frozen snapshot of a local Sent copy, rendered on demand: the
     /// snapshot is the raw message and no body cache row exists for it.
     pub(super) fn local_snapshot(&self, identity: &BodyIdentity) -> Result<StoredBlob, AppError> {

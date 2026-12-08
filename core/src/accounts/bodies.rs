@@ -16,6 +16,10 @@ impl AccountService {
         self.storage.body_identity(id)
     }
 
+    pub(crate) fn body_prefetch_neighbors(&self, id: &str) -> Result<Vec<String>, AppError> {
+        self.storage.body_prefetch_neighbors(id)
+    }
+
     pub(crate) fn body_current(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
         self.storage.body_identity_current(identity)
     }

@@ -877,7 +877,13 @@ pub(crate) async fn emails_fetch_body(
         authorize(&window, "emails_fetch_body").and_then(|_| parse::<EmailGetArgs>(request.body()));
     Ok(respond(match args {
         Ok(args) => match state.core() {
-            Ok(core) => core.fetch_body(args.email_id).await,
+            Ok(core) => {
+                let result = core.fetch_body(args.email_id.clone()).await;
+                if result.is_ok() {
+                    crate::inbox_prefetch::after_read(window.app_handle(), &core, args.email_id);
+                }
+                result
+            }
             Err(error) => Err(error),
         },
         Err(error) => Err(error),

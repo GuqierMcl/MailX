@@ -783,6 +783,14 @@ impl MailxCore {
     }
 
     /// Queue a bounded pass for a successfully synced desktop account.
+    pub fn request_neighbor_prefetch(
+        &self,
+        email_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_neighbors(email_id, on_cached);
+    }
+
     pub fn request_inbox_prefetch(
         &self,
         account_id: String,

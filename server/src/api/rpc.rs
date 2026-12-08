@@ -496,12 +496,18 @@ pub async fn apply_settings_patch(
     if changes_mail {
         let sync_window = snapshot.settings.mail.sync_window;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
-        let _ = runtime
+        let enabled = snapshot.settings.mail.prefetch_recent_inbox;
+        let revision = snapshot.revision;
+        let changed = runtime
             .run_blocking(move |core| {
                 core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
-                core.set_sync_window(sync_window).map(|_| ())
+                let _ = core.set_sync_window(sync_window);
+                core.set_inbox_prefetch(enabled, revision)
             })
             .await;
+        if enabled && matches!(changed, Ok(true)) {
+            runtime.start_synced_inbox_prefetch();
+        }
     }
     if let Ok(val) = serde_json::to_value(SettingsChanged {
         revision: snapshot.revision,
@@ -833,7 +839,9 @@ pub async fn dispatch(
         }
         "emails_fetch_body" => {
             let args: EmailIdArgs = parse_args(payload)?;
-            to_json(runtime.core.fetch_body(args.email_id).await?)
+            let detail = runtime.core.fetch_body(args.email_id.clone()).await?;
+            runtime.request_neighbor_prefetch(args.email_id);
+            to_json(detail)
         }
         "emails_request_previews" => {
             let args: RequestPreviewsArgs = parse_args(payload)?;
