@@ -768,7 +768,7 @@ async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
 
 #[tokio::test]
 async fn from_requests_are_idempotent_and_reject_new() {
-    let f = fixture(&[plain("hi")]);
+    let f = fixture(&[plain("hi"), plain("forward me")]);
     let request = CreateDraftFromRequest {
         sender_address: None,
         email_id: f.emails[0].clone(),
@@ -782,6 +782,19 @@ async fn from_requests_are_idempotent_and_reject_new() {
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
     );
+    let forward_request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[1].clone(),
+        kind: DraftKind::Forward,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+    };
+    let forward = f.core.create_draft_from(forward_request.clone()).unwrap();
+    assert_eq!(
+        f.core.create_draft_from(forward_request.clone()).unwrap(),
+        forward
+    );
     // A replay does not need the message to be readable any more.
     f.db.execute("UPDATE messages SET remote_state = 'deleted'", [])
         .unwrap();
@@ -789,6 +802,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
     );
+    assert_eq!(f.core.create_draft_from(forward_request).unwrap(), forward);
     let other_kind = CreateDraftFromRequest {
         kind: DraftKind::Forward,
         ..request.clone()
@@ -797,7 +811,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         code(f.core.create_draft_from(other_kind)).0,
         ErrorCode::IdempotencyConflict
     );
-    assert_eq!(f.core.draft_list(None).unwrap().len(), 1);
+    assert_eq!(f.core.draft_list(None).unwrap().len(), 2);
     let new_kind = CreateDraftFromRequest {
         kind: DraftKind::New,
         client_mutation_id: id(),

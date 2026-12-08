@@ -306,22 +306,35 @@ async fn an_ews_body_uses_its_https_endpoint_and_never_the_imap_connector() {
     let id = emails(&f).remove(0).id;
     let service = Arc::new(std::sync::Mutex::new(f.service));
     let manager =
-        crate::sync::bodies::BodyManager::new(&service, tokio::runtime::Handle::current());
+        crate::sync::bodies::BodyManager::new(&service, tokio::runtime::Handle::current(), None);
     let (connector, mut imap) = tokio::sync::mpsc::unbounded_channel();
     manager.set_test_connector(connector);
+    let (stop_peer, mut stop) = tokio::sync::oneshot::channel();
     let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        // A controlled EOF fails TLS without relying on a system trust store.
-        drop(stream);
+        let mut accepted = 0;
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                connection = listener.accept() => {
+                    let (stream, _) = connection.unwrap();
+                    // Fail TLS with a controlled EOF on each retry.
+                    drop(stream);
+                    accepted += 1;
+                }
+            }
+        }
+        accepted
     });
     let detail = tokio::time::timeout(std::time::Duration::from_secs(3), manager.fetch(id))
         .await
         .unwrap()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(1), peer)
+    stop_peer.send(()).unwrap();
+    let accepted = tokio::time::timeout(std::time::Duration::from_secs(1), peer)
         .await
         .unwrap()
         .unwrap();
+    assert!(accepted >= 1);
     assert_eq!(detail.summary.body_state, crate::mail::BodyState::Failed);
     assert!(
         imap.try_recv().is_err(),

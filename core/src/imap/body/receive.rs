@@ -5,7 +5,7 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -14,7 +14,10 @@ use super::{Budget, ImapError, Limits, READ_CHUNK, literal_length};
 use crate::net::BoxedStream;
 
 #[derive(Clone, Debug, Default)]
-pub(in crate::imap) struct ReceiveGuard(Arc<AtomicU8>);
+pub(in crate::imap) struct ReceiveGuard {
+    state: Arc<AtomicU8>,
+    budget_epoch: Arc<AtomicU64>,
+}
 
 impl ReceiveGuard {
     pub(in crate::imap) fn wrap(&self, stream: BoxedStream) -> (BoxedStream, PlaintextGate) {
@@ -22,6 +25,7 @@ impl ReceiveGuard {
         let stream = ReceiveStream {
             stream,
             guard: self.clone(),
+            budget_epoch: self.budget_epoch.load(Ordering::Acquire),
             active: active.clone(),
             stage: Stage::Line,
             line: Vec::new(),
@@ -33,11 +37,17 @@ impl ReceiveGuard {
     }
 
     pub(in crate::imap) fn check<T>(&self, result: Result<T, ImapError>) -> Result<T, ImapError> {
-        match self.0.load(Ordering::Acquire) {
+        match self.state.load(Ordering::Acquire) {
             1 => Err(ImapError::TooLarge),
             2 => Err(super::protocol()),
             3 => Err(ImapError::ProviderPolicy),
             _ => result,
+        }
+    }
+
+    pub(in crate::imap) fn reset_budget(&self) {
+        if self.state.load(Ordering::Acquire) == 0 {
+            self.budget_epoch.fetch_add(1, Ordering::AcqRel);
         }
     }
 }
@@ -61,6 +71,7 @@ enum Stage {
 struct ReceiveStream {
     stream: BoxedStream,
     guard: ReceiveGuard,
+    budget_epoch: u64,
     active: Arc<AtomicBool>,
     stage: Stage,
     line: Vec<u8>,
@@ -77,7 +88,7 @@ impl fmt::Debug for ReceiveStream {
 
 impl ReceiveStream {
     fn reject(&self, error: ImapError) -> io::Error {
-        self.guard.0.store(
+        self.guard.state.store(
             match error {
                 ImapError::TooLarge => 1,
                 ImapError::ProviderPolicy => 3,
@@ -99,10 +110,21 @@ impl AsyncRead for ReceiveStream {
         if output.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+        if matches!(this.stage, Stage::Line)
+            && this.line.is_empty()
+            && this.guard.state.load(Ordering::Acquire) == 0
+        {
+            let epoch = this.guard.budget_epoch.load(Ordering::Acquire);
+            if epoch != this.budget_epoch {
+                this.budget = Budget::default();
+                this.nesting = 0;
+                this.budget_epoch = epoch;
+            }
+        }
         if !this.active.load(Ordering::Acquire) {
             return Pin::new(&mut this.stream).poll_read(context, output);
         }
-        if this.guard.0.load(Ordering::Acquire) != 0 {
+        if this.guard.state.load(Ordering::Acquire) != 0 {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "IMAP receive limit reached",
@@ -219,7 +241,7 @@ impl AsyncWrite for ReceiveStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn gate_never_exposes_an_overlimit_literal_header() {
@@ -249,6 +271,59 @@ mod tests {
         assert!(client.read(&mut bytes).await.is_err());
         assert!(bytes.iter().all(|byte| *byte == 0));
         assert_eq!(guard.check(Ok(())), Err(ImapError::TooLarge));
+    }
+
+    #[tokio::test]
+    async fn reset_budget_allows_many_clean_commands_but_keeps_the_per_command_limit() {
+        const COMMAND_LINES: usize = 14_000;
+        let line = b"* OK synthetic response metadata for command budget\r\n";
+        let (client, mut server) = tokio::io::duplex(4096);
+        let writer = tokio::spawn(async move {
+            for _ in 0..3 * COMMAND_LINES {
+                server.write_all(line).await.unwrap();
+            }
+        });
+        let guard = ReceiveGuard::default();
+        let (client, _) = guard.wrap(Box::new(client));
+        let mut reader = tokio::io::BufReader::new(client);
+        let mut line_buffer = Vec::new();
+        for command in 0..3 {
+            for _ in 0..COMMAND_LINES {
+                line_buffer.clear();
+                reader.read_until(b'\n', &mut line_buffer).await.unwrap();
+            }
+            if command < 2 {
+                guard.reset_budget();
+            }
+        }
+        writer.await.unwrap();
+
+        let (client, mut server) = tokio::io::duplex(4096);
+        let writer = tokio::spawn(async move {
+            for _ in 0..30_000 {
+                server.write_all(line).await.unwrap();
+            }
+        });
+        let guard = ReceiveGuard::default();
+        let (client, _) = guard.wrap(Box::new(client));
+        let mut reader = tokio::io::BufReader::new(client);
+        let mut line_buffer = Vec::new();
+        let mut rejected = false;
+        for _ in 0..30_000 {
+            line_buffer.clear();
+            if reader.read_until(b'\n', &mut line_buffer).await.is_err() {
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+        assert_eq!(
+            guard.check(Ok(())),
+            Err(ImapError::Protocol(
+                "invalid or incomplete message response".into()
+            ))
+        );
+        writer.abort();
     }
 
     #[tokio::test]

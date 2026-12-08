@@ -260,6 +260,40 @@ fn commit_is_atomic_and_preview_counts_unicode_characters() {
 }
 
 #[test]
+fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
+    let (_directory, mut store, identity) = fixture();
+    let partial = store.blobs.put(b"synthetic partial MIME").unwrap();
+    assert!(store.body_begin(&identity).unwrap());
+    assert!(
+        store
+            .body_commit_download(&identity, &partial, &rendered("partial"), true)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(cached.is_partial);
+    assert!(store.body_is_partial(&identity).unwrap());
+
+    let complete = store.blobs.put(b"synthetic complete MIME").unwrap();
+    assert!(
+        store
+            .body_commit_download(&identity, &complete, &rendered("complete"), false)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(!cached.is_partial);
+    assert!(!store.body_is_partial(&identity).unwrap());
+    let retired: i64 = store
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1",
+            [&partial.sha256],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retired, 1);
+}
+
+#[test]
 fn every_read_and_transition_rejects_a_changed_identity() {
     let mutations = [
         "UPDATE accounts SET revision = revision + 1",

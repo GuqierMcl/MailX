@@ -5,6 +5,8 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import type { BodyDownloadQueue } from './body-download-queue'
 
+export const BODY_AUTO_RETRY_COOLDOWN_MS = 15_000
+
 // The prefix still supports invalidating email(id); the suffix prevents an old
 // account revision or worker generation from populating the new reader's cache.
 export function bodyIdentity(account: Account, state?: AccountSyncState) {
@@ -28,7 +30,8 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   const identity = opened ? identities.get(opened.accountId) ?? '' : ''
   const id = opened?.id ?? ''
   const key = useMemo(() => [...mailKeys.email(id), identity] as const, [id, identity])
-  const attempted = useRef(new Set<string>())
+  const attempted = useRef(new Map<string, number>())
+  const [, setRetryWake] = useState(0)
   const flights = useRef(new Set<string>())
   const current = useRef(identities)
   useLayoutEffect(() => { current.current = identities })
@@ -57,6 +60,7 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
         email.summary.id !== input.email.summary.id || email.summary.accountId !== input.email.summary.accountId ||
         email.summary.folderId !== input.email.summary.folderId) return
       queryClient.setQueryData(input.key, email)
+      if (email.summary.bodyState === 'ready' && email.body) attempted.current.delete(input.flight)
       // Invalidation retains all loaded infinite-query pages and their cursors.
       await queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     },
@@ -77,15 +81,28 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   const download = useCallback(() => {
     if (!detail.data || !identity || pending) return
     if (flights.current.has(flightKey)) return
-    attempted.current.add(flightKey)
+    attempted.current.set(flightKey, Date.now())
     flights.current.add(flightKey)
     mutate({ email: detail.data, identity, key, flight: flightKey })
   }, [detail.data, identity, pending, flightKey, key, mutate])
   useEffect(() => {
     const state = detail.data?.summary.bodyState
     const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
-    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !pending && !attempted.current.has(flightKey)) download()
+    const lastAttemptAt = attempted.current.get(flightKey)
+    const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && lastAttemptAt !== undefined &&
+      (detail.data?.bodyFailure == null || ['network', 'protocol', 'storage'].includes(detail.data.bodyFailure))
+    if (canAutoDownload && !pending && cooledDown &&
+      (state === 'missing' || state === 'fetching' || retryableFailure)) download()
   }, [detail.data, pending, flightKey, download])
+  useEffect(() => {
+    const lastAttemptAt = attempted.current.get(flightKey)
+    if (detail.data?.summary.bodyState !== 'failed' || lastAttemptAt === undefined) return
+    const delay = BODY_AUTO_RETRY_COOLDOWN_MS - (Date.now() - lastAttemptAt)
+    if (delay <= 0) return
+    const timer = window.setTimeout(() => setRetryWake((value) => value + 1), delay)
+    return () => window.clearTimeout(timer)
+  }, [detail.data?.summary.bodyState, flightKey])
 
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
@@ -116,7 +133,8 @@ export function useConversationCardBody({
 }) {
   const queryClient = useQueryClient()
   const key = useMemo(() => [...mailKeys.email(message.id), identity] as const, [message.id, identity])
-  const attempted = useRef(new Set<string>())
+  const attempted = useRef(new Map<string, number>())
+  const [, setRetryWake] = useState(0)
   const flightAbort = useRef<AbortController | null>(null)
   const latestIdentity = useRef(identity)
   useLayoutEffect(() => { latestIdentity.current = identity })
@@ -146,6 +164,7 @@ export function useConversationCardBody({
         email.summary.accountId !== input.email.summary.accountId ||
         email.summary.folderId !== input.email.summary.folderId) return
       queryClient.setQueryData(input.key, email)
+      if (email.summary.bodyState === 'ready' && email.body) attempted.current.delete(input.flight)
       await queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     },
     onError: async (error, input) => {
@@ -166,7 +185,7 @@ export function useConversationCardBody({
 
   const download = useCallback(() => {
     if (!detail.data || !identity || pending) return
-    attempted.current.add(flightId)
+    attempted.current.set(flightId, Date.now())
     flightAbort.current?.abort()
     const controller = new AbortController()
     flightAbort.current = controller
@@ -177,10 +196,23 @@ export function useConversationCardBody({
     if (!enabled) return
     const state = detail.data?.summary.bodyState
     const canAutoDownload = detail.data?.summary.offlineState !== 'bodyUnavailable'
-    if ((state === 'missing' || state === 'fetching') && canAutoDownload && !attempted.current.has(flightId)) {
+    const lastAttemptAt = attempted.current.get(flightId)
+    const cooledDown = lastAttemptAt === undefined || Date.now() - lastAttemptAt >= BODY_AUTO_RETRY_COOLDOWN_MS
+    const retryableFailure = state === 'failed' && lastAttemptAt !== undefined &&
+      (detail.data?.bodyFailure == null || ['network', 'protocol', 'storage'].includes(detail.data.bodyFailure))
+    if (canAutoDownload && cooledDown &&
+      (state === 'missing' || state === 'fetching' || retryableFailure)) {
       download()
     }
   }, [enabled, detail.data, flightId, download])
+  useEffect(() => {
+    const lastAttemptAt = attempted.current.get(flightId)
+    if (detail.data?.summary.bodyState !== 'failed' || lastAttemptAt === undefined) return
+    const delay = BODY_AUTO_RETRY_COOLDOWN_MS - (Date.now() - lastAttemptAt)
+    if (delay <= 0) return
+    const timer = window.setTimeout(() => setRetryWake((value) => value + 1), delay)
+    return () => window.clearTimeout(timer)
+  }, [detail.data?.summary.bodyState, flightId])
 
   return { detail, email: detail.data ?? null, pending, download }
 }

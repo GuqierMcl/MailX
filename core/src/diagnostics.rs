@@ -11,6 +11,26 @@ pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BodyFetchMode {
+    Foreground,
+    Refresh,
+    Prefetch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyFetchOutcome {
+    CacheHit,
+    Rebuilt,
+    Downloaded,
+    PartialDownloaded,
+    Failed,
+    Stale,
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
@@ -183,6 +203,22 @@ pub enum DiagnosticEvent {
     LocalBodyUnavailable,
     /// An `authoritative` message's raw MIME blob was missing or failed SHA-256 verification.
     AuthoritativeBodyCorrupt,
+    /// On-demand or background message body fetch / rebuild metrics. No message text or ids.
+    BodyFetch {
+        account: u64,
+        backend: DiagnosticBackend,
+        mode: BodyFetchMode,
+        outcome: BodyFetchOutcome,
+        elapsed_ms: u64,
+        queue_wait_ms: u64,
+        connect_ms: u64,
+        transfer_ms: u64,
+        process_ms: u64,
+        bytes_received: u64,
+        session_reused: bool,
+        attempts: u32,
+        failure: Option<crate::mail::BodyFailureCode>,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -276,6 +312,40 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({"event": "window_build_failed", "code": "internal"})
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::BodyFetch {
+                account: 42,
+                backend: DiagnosticBackend::Imap,
+                mode: BodyFetchMode::Foreground,
+                outcome: BodyFetchOutcome::Downloaded,
+                elapsed_ms: 100,
+                queue_wait_ms: 10,
+                connect_ms: 30,
+                transfer_ms: 40,
+                process_ms: 20,
+                bytes_received: 2048,
+                session_reused: false,
+                attempts: 1,
+                failure: None,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "body_fetch",
+                "account": 42,
+                "backend": "imap",
+                "mode": "foreground",
+                "outcome": "downloaded",
+                "elapsed_ms": 100,
+                "queue_wait_ms": 10,
+                "connect_ms": 30,
+                "transfer_ms": 40,
+                "process_ms": 20,
+                "bytes_received": 2048,
+                "session_reused": false,
+                "attempts": 1,
+                "failure": null,
+            })
         );
     }
 

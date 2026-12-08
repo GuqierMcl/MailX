@@ -37,6 +37,7 @@ pub(crate) struct BodyIdentity {
     pub uid_validity: u32,
     pub uid: u32,
     pub size: Option<u64>,
+    pub has_attachment: bool,
 }
 
 impl BodyIdentity {
@@ -67,6 +68,7 @@ pub(crate) struct CachedBody {
     pub rendered: Rendered,
     pub sanitizer_version: u32,
     pub authoritative: bool,
+    pub is_partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -492,7 +494,7 @@ pub(super) fn retire_blob_hashes<'a>(
 }
 
 const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.revision,
-    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size
+    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size, m.has_attachment
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -519,6 +521,7 @@ fn read_local_identity(db: &Connection, outbox_id: &str) -> Result<Option<BodyId
                     remote_name: row.get(4)?,
                     uid_validity: 0,
                     uid: 0,
+                    has_attachment: false,
                     size: row
                         .get::<_, Option<i64>>(5)?
                         .and_then(|value| u64::try_from(value).ok()),
@@ -546,6 +549,7 @@ pub(super) fn read_identity(
                 remote_name: row.get(5)?,
                 uid_validity: row.get(6)?,
                 uid: row.get(7)?,
+                has_attachment: row.get(9)?,
                 size: row
                     .get::<_, Option<i64>>(8)?
                     .map(|value| {
@@ -609,8 +613,18 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
                 Ok(code.is_retryable())
             }
         },
+        "ready" => body_is_partial_in(conn, identity),
         _ => Ok(false),
     }
+}
+
+fn body_is_partial_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_bodies b JOIN messages m ON m.id = b.message_id
+         WHERE b.message_id = ?1 AND m.body_state = 'ready' AND b.is_partial = 1)",
+        [&identity.message_id],
+        |row| row.get(0),
+    )?)
 }
 
 impl Storage {
@@ -809,6 +823,13 @@ impl Storage {
         Ok(changed)
     }
 
+    pub(crate) fn body_is_partial(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !current(&self.db, identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        body_is_partial_in(&self.db, identity)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,
@@ -823,6 +844,7 @@ impl Storage {
                 rendered,
                 sanitizer_version: SANITIZER_VERSION,
                 authoritative: true,
+                is_partial: false,
             }));
         }
         let result = self
@@ -830,7 +852,7 @@ impl Storage {
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html,
                 b.sanitizer_version, b.links, b.remote_images_blocked, b.truncated,
-                m.body_retention
+                m.body_retention, b.is_partial
              FROM message_bodies b JOIN messages m ON m.id = b.message_id
              WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
@@ -847,6 +869,7 @@ impl Storage {
                         row.get::<_, u32>(6)?,
                         row.get::<_, bool>(7)?,
                         row.get::<_, String>(8)?,
+                        row.get::<_, bool>(9)?,
                     ))
                 },
             )
@@ -860,6 +883,7 @@ impl Storage {
             remote_images_blocked,
             truncated,
             retention_raw,
+            is_partial,
         )) = result
         else {
             return Ok(None);
@@ -897,6 +921,7 @@ impl Storage {
             },
             sanitizer_version,
             authoritative: retention == BodyRetention::Authoritative,
+            is_partial,
         }))
     }
 
@@ -1061,11 +1086,22 @@ impl Storage {
 
     /// `blob` has already been durably written outside the service lock. A failed
     /// identity check or transaction leaves only an unreferenced startup-GC blob.
+    #[allow(dead_code)]
     pub(crate) fn body_commit(
         &mut self,
         identity: &BodyIdentity,
         blob: &StoredBlob,
         rendered: &Rendered,
+    ) -> Result<bool, AppError> {
+        self.body_commit_download(identity, blob, rendered, false)
+    }
+
+    pub(crate) fn body_commit_download(
+        &mut self,
+        identity: &BodyIdentity,
+        blob: &StoredBlob,
+        rendered: &Rendered,
+        is_partial: bool,
     ) -> Result<bool, AppError> {
         if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
             return Err(storage_error());
@@ -1100,14 +1136,14 @@ impl Storage {
         tx.execute(
             "INSERT INTO message_bodies
                 (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
-                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at, is_partial)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(message_id) DO UPDATE SET
                 raw_sha256=excluded.raw_sha256, raw_size=excluded.raw_size,
                 plain_text=excluded.plain_text, sanitized_html=excluded.sanitized_html,
                 sanitizer_version=excluded.sanitizer_version, links=excluded.links,
                 remote_images_blocked=excluded.remote_images_blocked,
-                truncated=excluded.truncated",
+                truncated=excluded.truncated, is_partial=excluded.is_partial",
             params![
                 identity.message_id,
                 blob.sha256,
@@ -1118,7 +1154,8 @@ impl Storage {
                 links,
                 rendered.remote_images_blocked,
                 rendered.truncated,
-                now
+                now,
+                is_partial,
             ],
         )?;
         tx.execute(
