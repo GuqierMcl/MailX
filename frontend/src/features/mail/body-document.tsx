@@ -16,6 +16,7 @@ import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurity } from '@/features/settings/settings-queries'
 import { bodyAutoSizeEnabled, bodyDocumentUrl, bodySandbox, bodyScriptsEnabled } from '@/lib/host'
 import { cn } from '@/lib/utils'
+import { MAIL_FONT_SIZE_DEFAULT } from '@/lib/appearance'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
 import { BodyLinkMenu, type ActiveBodyLinkMenu } from './body-link-menu'
@@ -68,7 +69,8 @@ export function BodyDocument({ client, emailId, hasRemoteImages = false, forceBl
   // A settings read failure never silently grants remote access, and blocked senders always stay isolated.
   const policy: RemoteImagePolicy = forceBlockRemoteImages ? 'never' : (settings.data?.settings.security.remoteImages ?? 'ask')
   const detect = settings.data?.settings.mail.detectActionItems ?? true
-  return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}`} client={client} emailId={emailId} policy={policy} dark={dark}
+  const mailTypography = `${settings.data?.settings.appearance.mailFont ?? ''}:${settings.data?.settings.appearance.mailFontSize ?? MAIL_FONT_SIZE_DEFAULT}`
+  return <Reader key={`${emailId}:${version}:${policy}:${dark}:${detect}:${mailTypography}`} client={client} emailId={emailId} policy={policy} dark={dark}
     hasRemoteImages={hasRemoteImages} autoHeight={autoHeight} banner={banner} translated={translated}
     onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={onHeightChange} onFocus={onFocus} onMailto={onMailto}
     onReload={() => setVersion((value) => value + 1)} />

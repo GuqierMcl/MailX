@@ -1,6 +1,14 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+
+export const INTERFACE_FONT_SIZE_MIN = 14
+export const INTERFACE_FONT_SIZE_MAX = 20
+export const INTERFACE_FONT_SIZE_DEFAULT = 16
+
+export const MAIL_FONT_SIZE_MIN = 12
+export const MAIL_FONT_SIZE_MAX = 20
+export const MAIL_FONT_SIZE_DEFAULT = 14
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'system',
@@ -8,7 +16,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   interfaceFont: '',
   mailFont: '',
   mailTheme: 'follow',
-  fontSize: 'default',
+  interfaceFontSize: INTERFACE_FONT_SIZE_DEFAULT,
+  mailFontSize: MAIL_FONT_SIZE_DEFAULT,
   attachmentDisplay: 'full',
   listDensity: 'default',
   listDividers: false,
@@ -84,7 +93,15 @@ export const ACCENT_PRESETS = [
   { value: '#e11d48', label: 'settings:accentRose' },
 ] as const
 
-const ROOT_FONT_SIZE: Record<FontSize, string> = { small: '15px', default: '', large: '17px' }
+export function clampInterfaceFontSize(size: number): number {
+  if (!Number.isFinite(size)) return INTERFACE_FONT_SIZE_DEFAULT
+  return Math.min(INTERFACE_FONT_SIZE_MAX, Math.max(INTERFACE_FONT_SIZE_MIN, Math.round(size)))
+}
+
+export function clampMailFontSize(size: number): number {
+  if (!Number.isFinite(size)) return MAIL_FONT_SIZE_DEFAULT
+  return Math.min(MAIL_FONT_SIZE_MAX, Math.max(MAIL_FONT_SIZE_MIN, Math.round(size)))
+}
 
 const GENERIC_FAMILIES = new Set([
   'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'math', 'emoji', 'fangsong',
@@ -185,7 +202,8 @@ export function applyAppearance(appearance: AppearanceSettings) {
     style.removeProperty('--mail-selection-accent')
   }
   style.setProperty('--app-font-sans', fontFamilyCss(appearance.interfaceFont))
-  style.fontSize = ROOT_FONT_SIZE[appearance.fontSize] ?? ''
+  const px = clampInterfaceFontSize(appearance.interfaceFontSize)
+  style.fontSize = px === INTERFACE_FONT_SIZE_DEFAULT ? '' : `${px}px`
 }
 
 const CACHE_KEY = 'mailx.appearance'
@@ -194,12 +212,21 @@ const LEGACY_THEME_KEY = 'mailx.theme'
 
 const THEMES: readonly string[] = ['system', 'light', 'dark'] satisfies ThemeMode[]
 const MAIL_THEMES: readonly string[] = ['follow', 'light'] satisfies MailTheme[]
-const FONT_SIZES: readonly string[] = ['small', 'default', 'large'] satisfies FontSize[]
 const LIST_DENSITIES: readonly string[] = ['compact', 'default', 'comfortable'] satisfies ListDensity[]
 const MAILBOX_LABELS: readonly string[] = ['name', 'bar', 'icon'] satisfies MailboxLabel[]
 const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfies ThreadOrder[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
 const WEEK_STARTS: readonly string[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] satisfies WeekStartsOn[]
+
+function cachedFontSize(raw: unknown, min: number, max: number, fallback: number): number {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= min && raw <= max ? raw : fallback
+}
+
+function legacyFontSizes(preset: unknown): { ui: number; mail: number } {
+  if (preset === 'small') return { ui: 15, mail: 13 }
+  if (preset === 'large') return { ui: 17, mail: 16 }
+  return { ui: INTERFACE_FONT_SIZE_DEFAULT, mail: MAIL_FONT_SIZE_DEFAULT }
+}
 
 /**
  * The core's `settings.json` is the source of truth; this copy only lets the
@@ -210,13 +237,15 @@ export function cachedAppearance(): AppearanceSettings {
     const value: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null')
     if (value && typeof value === 'object') {
       const cached = value as Record<string, unknown>
+      const legacy = legacyFontSizes(cached.fontSize)
       return {
         theme: THEMES.includes(cached.theme as string) ? (cached.theme as ThemeMode) : 'system',
         accentColor: typeof cached.accentColor === 'string' ? cached.accentColor : '',
         interfaceFont: typeof cached.interfaceFont === 'string' ? cached.interfaceFont : '',
         mailFont: typeof cached.mailFont === 'string' ? cached.mailFont : '',
         mailTheme: MAIL_THEMES.includes(cached.mailTheme as string) ? (cached.mailTheme as MailTheme) : 'follow',
-        fontSize: FONT_SIZES.includes(cached.fontSize as string) ? (cached.fontSize as FontSize) : 'default',
+        interfaceFontSize: cachedFontSize(cached.interfaceFontSize, INTERFACE_FONT_SIZE_MIN, INTERFACE_FONT_SIZE_MAX, legacy.ui),
+        mailFontSize: cachedFontSize(cached.mailFontSize, MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX, legacy.mail),
         attachmentDisplay: cached.attachmentDisplay === 'compact' || cached.attachmentDisplay === 'hover' ? cached.attachmentDisplay : 'full',
         listDensity: LIST_DENSITIES.includes(cached.listDensity as string) ? (cached.listDensity as ListDensity) : 'default',
         listDividers: typeof cached.listDividers === 'boolean' ? cached.listDividers : DEFAULT_APPEARANCE.listDividers,

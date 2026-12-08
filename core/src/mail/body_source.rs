@@ -179,7 +179,7 @@ impl BodySource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CreateDraftRequest, FontSize};
+    use crate::CreateDraftRequest;
     use uuid::Uuid;
 
     #[test]
@@ -190,7 +190,7 @@ mod tests {
 
         let appearance = AppearanceSettings {
             mail_font: "Georgia".into(),
-            font_size: FontSize::Large,
+            mail_font_size: 16,
             accent_color: "#0ea5e9".into(),
             ..AppearanceSettings::default()
         };

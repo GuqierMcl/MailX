@@ -218,6 +218,53 @@ describe('settings dialog', () => {
     })
   })
 
+  it('steps interface and mail font sizes independently within their bounds and resets each', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+
+    const uiSpin = await screen.findByRole('spinbutton', { name: '界面字号' })
+    const mailSpin = screen.getByRole('spinbutton', { name: '邮件字号' })
+    expect(uiSpin).toHaveAttribute('aria-valuenow', '16')
+    expect(mailSpin).toHaveAttribute('aria-valuenow', '14')
+    expect(screen.getByRole('button', { name: '恢复默认界面字号' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '恢复默认邮件字号' })).toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: '增大界面字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 17, mailFontSize: 14 },
+    }))
+    expect(screen.getByRole('spinbutton', { name: '界面字号' })).toHaveAttribute('aria-valuenow', '17')
+    expect(screen.getByRole('spinbutton', { name: '邮件字号' })).toHaveAttribute('aria-valuenow', '14')
+
+    // Keyboard End jumps straight to the 20px ceiling and disables the + button.
+    const activeUiSpin = screen.getByRole('spinbutton', { name: '界面字号' })
+    activeUiSpin.focus()
+    await userEvent.keyboard('{End}')
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 20, mailFontSize: 14 },
+    }))
+    expect(screen.getByRole('button', { name: '增大界面字号' })).toBeDisabled()
+
+    // Adjust mail font size independently down to its 12px floor.
+    const activeMailSpin = screen.getByRole('spinbutton', { name: '邮件字号' })
+    activeMailSpin.focus()
+    await userEvent.keyboard('{Home}')
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 20, mailFontSize: 12 },
+    }))
+    expect(screen.getByRole('button', { name: '减小邮件字号' })).toBeDisabled()
+
+    // Reset buttons restore each default independently.
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认界面字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 16, mailFontSize: 12 },
+    }))
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认邮件字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: DEFAULT_APPEARANCE,
+    }))
+  })
+
   it('saves the mail body dark mode choice', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })

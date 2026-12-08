@@ -81,4 +81,17 @@ describe('ChatInput', () => {
     rerender(<ChatInput working={false} onSend={onSend} onStop={onStop} onEscape={onEscape} restore={{ text: '没发出去的话', key: 1 }} />)
     expect(field).toHaveValue('没发出去的话')
   })
+
+  it('scales vertical padding and line-height in rem and re-fits height when root font-size changes', async () => {
+    const { field } = setup()
+    expect(field.className).toContain('py-2.75')
+    expect(field.className).toContain('leading-[1.375rem]')
+    expect(field.className).not.toContain('py-[11px]')
+    expect(field.className).not.toContain('leading-[22px]')
+
+    Object.defineProperty(field, 'scrollHeight', { configurable: true, get: () => 55 })
+    document.documentElement.style.fontSize = '20px'
+    await vi.waitFor(() => expect(field.style.height).toBe('55px'))
+    document.documentElement.style.fontSize = ''
+  })
 })
