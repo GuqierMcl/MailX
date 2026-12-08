@@ -775,6 +775,11 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
     assert!(!default.contains("anywhere"));
+    assert!(default.contains(".mailx-blocked-pixel{display:none!important}"));
+    assert!(default.contains(".mailx-blocked-spacer{"));
+    assert!(default.contains(".mailx-blocked-image{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__icon{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__alt{"));
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),

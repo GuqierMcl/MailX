@@ -8,6 +8,7 @@ use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+mod blocked_image;
 mod css;
 mod html;
 mod image_layout;
