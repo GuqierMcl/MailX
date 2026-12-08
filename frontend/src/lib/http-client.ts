@@ -547,13 +547,11 @@ export function createHttpClient(): MailxClient {
       }
     },
 
-    // --- Local Folders (desktop-only) ---
-    createLocalFolder: () => unsupportedInWeb(),
-    renameLocalFolder: () => unsupportedInWeb(),
-    deleteLocalFolder: () => unsupportedInWeb(),
-    saveEmailsToLocal: () => unsupportedInWeb(),
+    // --- Local Folders ---
+    // Folder management is shared domain RPC and comes from `createCoreRpcMethods`
+    // above; a browser page has no file picker or download path, so only the
+    // file-facing commands stay unsupported here.
     importLocalMessages: () => unsupportedInWeb(),
-    undoLocalImport: () => unsupportedInWeb(),
     exportLocalMessage: () => unsupportedInWeb(),
     exportLocalFolder: () => unsupportedInWeb(),
 
