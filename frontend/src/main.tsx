@@ -3,7 +3,7 @@ import { CSPProvider } from '@base-ui/react/csp-provider'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
-import { host, isMac } from './lib/host'
+import { host, isMac, os } from './lib/host'
 import { applyAppearance, cachedAppearance } from './lib/appearance'
 import { installBrowserDefaultGuards } from './lib/browser-defaults'
 import { initializeLanguage } from './i18n/locale'
@@ -16,6 +16,10 @@ applyAppearance(cachedAppearance())
 if (host === 'desktop' && isMac) {
   document.documentElement.setAttribute('data-translucent', '')
 }
+// The desktop shell's platform, for rendering rules verified inside its webview
+// (index.css restores text weight on 1x macOS screens). Set before the first text
+// paint: a late switch would change glyph weight visibly.
+if (host === 'desktop') document.documentElement.setAttribute('data-os', os)
 initializeLanguage()
 
 // A packaged app should not act like a browser tab. Development builds keep

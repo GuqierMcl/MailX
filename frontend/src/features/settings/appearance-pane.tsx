@@ -16,7 +16,7 @@ import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
 import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
-import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS } from '@/lib/appearance'
+import { ACCENT_PRESETS, DEFAULT_MAIL_FONTS, defaultInterfaceFonts } from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
@@ -235,7 +235,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           id="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
           value={appearance.interfaceFont}
-          defaults={DEFAULT_INTERFACE_FONTS}
+          defaults={defaultInterfaceFonts()}
           fonts={systemFonts.data}
           loading={systemFonts.isPending}
           rejected={fontRejected}

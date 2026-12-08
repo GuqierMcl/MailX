@@ -135,7 +135,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 </SidebarGroup>
               </SidebarContent>
             </Sidebar>
-            <main className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
+            <main className="flex min-h-0 flex-1 transform-gpu flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
               {activeId ? (
                 <AccountDetail
                   key={`${activeId}:${connectionVersion}`}
