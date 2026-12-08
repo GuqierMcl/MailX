@@ -3,7 +3,7 @@ members = ["core", "host-rpc", "desktop", "mcp-server", "mcp-bridge", "mobile-ff
 resolver = "3"
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0-rc.1"
 authors = ["GuqierMcl"]
 edition = "2024"
 rust-version = "1.94"
