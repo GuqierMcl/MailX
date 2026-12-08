@@ -11,6 +11,7 @@ Choose the installer for your computer on the [download page](/en/download/), th
 
 - **Apple silicon (M series)** and **Intel** use different installers. Not sure which you have? Click the Apple menu in the top-left corner → **About This Mac**, and check **Chip** or **Processor**.
 - The macOS build is notarized by Apple and opens normally after download.
+- If you use [Homebrew](https://brew.sh/), you can also install MailX from a terminal with `brew install --cask mailx` (it picks Apple silicon or Intel automatically).
 
 ### Windows
 

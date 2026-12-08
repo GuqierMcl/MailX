@@ -111,6 +111,14 @@ Check each release for available Windows ARM64 and Linux packages. For releases 
 
 The macOS build is signed with a Developer ID and notarized, so it opens normally after download. The Windows and Linux builds are not code-signed yet, so your system may block the first launch; the install notes in each release explain how to open them. The macOS, Windows and AppImage builds can update themselves from within the app. These builds have not been verified on every platform yet.
 
+### Homebrew (macOS)
+
+Install the notarized macOS app with [Homebrew](https://brew.sh/) on Apple silicon or Intel:
+
+```sh
+brew install --cask mailx
+```
+
 For account setup, sending, MCP and upgrade precautions, see the [getting started guide](docs/guides/README.md).
 
 ### Build from source
