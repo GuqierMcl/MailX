@@ -342,24 +342,6 @@ struct ProviderHelpArgs {
     provider_id: String,
 }
 
-fn provider_help_url(provider_id: &str) -> Result<&'static str, AppError> {
-    match provider_id {
-        "qq" => Ok("https://help.mail.qq.com/detail/0/1087"),
-        "139" => Ok("https://help.mail.10086.cn/statichtml/22/Content/1234606.html"),
-        "icloud" => Ok("https://support.apple.com/en-us/102654"),
-        "gmail" => Ok("https://support.google.com/accounts/answer/185833"),
-        "sina" => Ok("https://help.sina.com.cn/comquestiondetail/view/1566/"),
-        "feishu" => Ok("https://www.feishu.cn/hc/zh-CN/articles/902478147400"),
-        "lark" => Ok(
-            "https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client",
-        ),
-        "netease163" | "netease126" | "neteaseYeah" => Ok(
-            "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
-        ),
-        _ => Err(AppError::validation("providerId")),
-    }
-}
-
 #[tauri::command]
 pub(crate) async fn accounts_open_provider_help(
     window: WebviewWindow,
@@ -371,7 +353,10 @@ pub(crate) async fn accounts_open_provider_help(
     Ok(respond(args.and_then(|args| {
         window
             .opener()
-            .open_url(provider_help_url(&args.provider_id)?, None::<&str>)
+            .open_url(
+                mailx_core::provider_help_url(&args.provider_id)?,
+                None::<&str>,
+            )
             .map_err(|_| AppError::new(ErrorCode::Internal))
     })))
 }
@@ -1426,6 +1411,7 @@ mod tests {
 
     #[test]
     fn verification_and_help_reject_arbitrary_targets_and_secret_arguments() {
+        use mailx_core::provider_help_url;
         let args = json!({"request": {"accountId":"account", "expectedRevision":1, "verificationId":"attempt"}});
         assert!(parse::<WriteArgs<VerifyAccountConnection>>(&InvokeBody::Json(args)).is_ok());
         let forged = json!({"request": {"accountId":"account", "expectedRevision":1, "verificationId":"attempt", "password":"secret", "host":"attacker"}});

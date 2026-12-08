@@ -113,7 +113,7 @@ branding/                   # 主 Logo 源稿、品牌变体、分享素材与�
 .github/workflows/ci.yml    # 按变更范围编排的前端、多平台 Rust、iOS 目标与 Docker 检查
 ```
 
-当前依赖为 **`desktop → host-rpc → core`**、**`server → host-rpc → core`**、**`mobile-ffi → host-rpc → core`**、**`desktop → mcp-server → core`**；`mcp-bridge` 不链接 `core`。不再单设 `infra` 包：存储、邮件协议、网络路由、模型适配与共享阅读正文源（`core/src/mail/body_source.rs` 的 `BodySource` 及 `mail_body_css` / 暗色样式辅助）随功能放入 `core` 内部模块。宿主无关意味着 `core` 与 `host-rpc` 不导入 Tauri、Axum 或 UI API；平台特定能力按需要由各自宿主实现，桌面专属 OS 能力严格留在 `desktop/` 并由 `frontend/src/lib/host/capabilities.ts` 门控，不在 `server/` 或 `mobile-ffi/` 添加伪无操作桩（由 `bun run guardrails:check` 校验）。
+当前依赖为 **`desktop → host-rpc → core`**、**`server → host-rpc → core`**、**`mobile-ffi → host-rpc → core`**、**`desktop → mcp-server → core`**、**`server → mcp-server → core`**；`mcp-bridge` 不链接 `core`。`server` 自行装配远程 MCP 传输与授权，与本地 MCP 共用 `mcp-server` 的工具描述符转换（`wire::to_tool`），两端向客户端公布的同一工具不会出现差异。不再单设 `infra` 包：存储、邮件协议、网络路由、模型适配与共享阅读正文源（`core/src/mail/body_source.rs` 的 `BodySource` 及 `mail_body_css` / 暗色样式辅助）随功能放入 `core` 内部模块。宿主无关意味着 `core` 与 `host-rpc` 不导入 Tauri、Axum 或 UI API；平台特定能力按需要由各自宿主实现，桌面专属 OS 能力严格留在 `desktop/` 并由 `frontend/src/lib/host/capabilities.ts` 门控，不在 `server/` 或 `mobile-ffi/` 添加伪无操作桩（由 `bun run guardrails:check` 校验）。
 
 邮件同步、收信、发信、重试与持久化均由 Rust core 承担，前端负责展示、输入和交互。桌面 IPC、Web `/api/v1/rpc/{command}` 与移动端 C-ABI 经 `host-rpc` 共享同一套领域命令契约与核心应用服务，本地 / 远程 MCP 与内置助手复用同一工具层与服务。出现独立发布、可选重依赖或明确复用需求时，再评估拆包。
 

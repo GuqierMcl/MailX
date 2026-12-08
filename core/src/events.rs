@@ -61,6 +61,35 @@ pub enum CoreEvent {
     AssistantConversationsChanged(crate::assistant::ConversationsChanged),
 }
 
+impl CoreEvent {
+    /// The transport event name for this event.
+    ///
+    /// Hosts deliver the same events over different transports — Tauri IPC for
+    /// the desktop, SSE for the web host — but the name is part of the shared
+    /// contract: the frontend's `HOST_EVENTS` table and both hosts' listeners
+    /// must agree. Keeping it here means a new variant fails to compile until
+    /// a name is chosen, instead of silently going unnamed in one host.
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            Self::AccountRemoved(_) => "mailx://account-removed",
+            Self::Sync(_) => "mailx://sync-state",
+            Self::Backfill(_) => "mailx://backfill",
+            Self::FlagWriteBack(_) => "mailx://flags",
+            Self::MailStateChanged(_) => "mailx://mail-state-changed",
+            Self::Deletions(_) => "mailx://deletions",
+            Self::Moves(_) => "mailx://moves",
+            Self::Previews(_) => "mailx://email-previews",
+            Self::NewMail(_) => "mailx://new-mail",
+            Self::SnoozeDue(_) => "mailx://snooze-due",
+            Self::Outbox(_) => "mailx://outbox",
+            Self::DraftChanged(_) => "mailx://drafts",
+            Self::SentCopies(_) => "mailx://sent-copies",
+            Self::Assistant(_) => "mailx://assistant",
+            Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
+        }
+    }
+}
+
 /// Origin is selected by the trusted caller, never from mail content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

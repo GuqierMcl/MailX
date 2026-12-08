@@ -20,6 +20,7 @@ mod limited;
 mod server;
 mod status;
 mod token;
+pub mod wire;
 
 pub use audit::StderrAudit;
 pub use discovery::{DISCOVERY_FILE_NAME, DISCOVERY_VERSION, Discovery, discovery_path};

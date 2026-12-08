@@ -189,7 +189,7 @@ pub struct DraftSummary {
 
 /// Creates an empty or pre-filled new draft. Retrying with the same
 /// `clientMutationId` returns the same draft.
-#[derive(Clone, Debug, Deserialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateDraftRequest {
     /// `null` picks the default sender account, else the first account.
@@ -245,7 +245,7 @@ pub struct CreateDraftFromRequest {
 
 /// Replaces the draft's content. Fails with `conflict` unless
 /// `expectedRevision` is the current revision.
-#[derive(Clone, Debug, Deserialize, TS)]
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateDraftRequest {
     pub id: String,
@@ -256,7 +256,14 @@ pub struct UpdateDraftRequest {
     /// One of the account's sending addresses; `null` is its primary
     /// address. Omitted keeps the current one, or uses the new account's
     /// default address when `accountId` changes the account.
-    #[serde(default, deserialize_with = "present")]
+    // Serialization must keep "omitted" omitted: a host may route the
+    // request through JSON (the web API does), and an explicit `null` means
+    // "the account's primary address" rather than "keep the current one".
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[ts(optional)]
     pub sender_address: Option<Option<String>>,
     pub to: Vec<MailAddress>,
@@ -271,4 +278,56 @@ pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn base() -> Value {
+        json!({
+            "id": "draft-1",
+            "expectedRevision": 1,
+            "accountId": null,
+            "to": [],
+            "cc": [],
+            "bcc": [],
+            "subject": "subject",
+            "bodyHtml": "<p>body</p>",
+        })
+    }
+
+    /// `senderAddress` has three states: omitted (keep the draft's current
+    /// address), `null` (the account's primary address) and an address. Hosts
+    /// may pass the request through JSON, so serialization must preserve them.
+    #[test]
+    fn sender_address_round_trips_its_three_states() {
+        let omitted: UpdateDraftRequest = serde_json::from_value(base()).unwrap();
+        assert_eq!(omitted.sender_address, None);
+        let json = serde_json::to_value(&omitted).unwrap();
+        assert!(
+            json.get("senderAddress").is_none(),
+            "omitted must stay omitted: {json}"
+        );
+        let again: UpdateDraftRequest = serde_json::from_value(json).unwrap();
+        assert_eq!(again.sender_address, None);
+
+        let mut primary = base();
+        primary["senderAddress"] = Value::Null;
+        let primary: UpdateDraftRequest = serde_json::from_value(primary).unwrap();
+        assert_eq!(primary.sender_address, Some(None));
+        let json = serde_json::to_value(&primary).unwrap();
+        assert_eq!(json["senderAddress"], Value::Null, "{json}");
+        let again: UpdateDraftRequest = serde_json::from_value(json).unwrap();
+        assert_eq!(again.sender_address, Some(None));
+
+        let mut named = base();
+        named["senderAddress"] = json!("alias@example.com");
+        let named: UpdateDraftRequest = serde_json::from_value(named).unwrap();
+        assert_eq!(named.sender_address, Some(Some("alias@example.com".into())));
+        let json = serde_json::to_value(&named).unwrap();
+        let again: UpdateDraftRequest = serde_json::from_value(json).unwrap();
+        assert_eq!(again.sender_address, named.sender_address);
+    }
 }

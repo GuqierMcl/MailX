@@ -4,8 +4,8 @@
 //! account configuration, IMAP sync and IDLE, cached message reading and search,
 //! flag writes, deletion, local archiving, drafts, attachments and the SMTP send queue.
 //! The transport-independent tool layer exposes authorized operations to local MCP;
-//! AI provider connections are configured here; no mail goes to a model yet, and
-//! the server host is not implemented.
+//! AI provider connections are configured here; no mail goes to a model yet. The
+//! self-hosted server host lives outside this crate and assembles one core per tenant.
 
 pub mod accounts;
 pub mod ai;
@@ -119,6 +119,7 @@ pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
+pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,

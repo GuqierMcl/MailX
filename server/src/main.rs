@@ -1,16 +1,6 @@
-//! `mailx-server` entrypoint: multi-user Web API, SSE, isolated HTML body sandbox,
-//! Remote Streamable HTTP MCP, `healthcheck` probe, and `reset-local-admin` CLI.
-
-mod api;
-mod auth;
-mod body_server;
-mod config;
-mod env_loader;
-mod mcp_http;
-mod mcp_oauth_http;
-mod secret_store;
-mod state;
-mod tenant_manager;
+//! `mailx-server` entrypoint: subcommand parsing, signal handling and listener
+//! binding. The HTTP surface, authentication and tenant lifecycle live in the
+//! library target so they can be exercised by `tests/`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -19,12 +9,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mailx_server::auth::AuthStore;
+use mailx_server::config::ServerConfig;
+use mailx_server::state::AppState;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-
-use crate::auth::AuthStore;
-use crate::config::ServerConfig;
-use crate::state::AppState;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -212,9 +201,9 @@ fn run_server() -> ExitCode {
         let mut main_rx = shutdown_rx.clone();
         let mut body_rx = shutdown_rx.clone();
 
-        let main_app = api::router(Arc::clone(&state))
+        let main_app = mailx_server::api::router(Arc::clone(&state))
             .into_make_service_with_connect_info::<SocketAddr>();
-        let body_app = body_server::router(Arc::clone(&state.tenants));
+        let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
 
         let main_task = tokio::spawn(async move {
             axum::serve(main_listener, main_app)
@@ -233,7 +222,9 @@ fn run_server() -> ExitCode {
         });
 
         wait_for_shutdown_signal().await;
-        eprintln!("[mailx-server] shutdown signal received; draining HTTP servers and tenant runtimes...");
+        eprintln!(
+            "[mailx-server] shutdown signal received; draining HTTP servers and tenant runtimes..."
+        );
         let _ = shutdown_tx.send(true);
 
         let _ = tokio::time::timeout(Duration::from_secs(10), async {

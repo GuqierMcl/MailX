@@ -2,18 +2,18 @@
 
 use std::sync::Arc;
 
-use mailx_core::tools::{Grant, Principal, RequestContext, ToolDescriptor, Tools};
+use mailx_core::tools::{Grant, Principal, RequestContext, Tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeResult, ListToolsResult, MetaObject, PaginatedRequestParams, ServerCapabilities,
-    Tool, ToolAnnotations,
+    InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
 };
 use rmcp::service::{NotificationContext, RequestContext as RmcpContext};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use crate::audit::sanitize_label;
 use crate::server::Shared;
+use crate::wire::to_tool;
 
 /// Prefix that namespaces MailX tools in clients that mix several servers.
 pub const TOOL_PREFIX: &str = "mailx_";
@@ -52,45 +52,6 @@ impl MailxMcp {
             session,
         }
     }
-}
-
-fn to_tool(descriptor: &ToolDescriptor) -> Tool {
-    let mut meta = Map::new();
-    meta.insert(
-        "mailx/requiredActions".to_owned(),
-        serde_json::to_value(&descriptor.required_actions).unwrap_or(Value::Null),
-    );
-    meta.insert(
-        "mailx/limits".to_owned(),
-        serde_json::to_value(descriptor.limits).unwrap_or(Value::Null),
-    );
-    meta.insert(
-        "mailx/writesLocalData".to_owned(),
-        json!(descriptor.annotations.writes_local_data),
-    );
-    meta.insert(
-        "mailx/writesServerData".to_owned(),
-        json!(descriptor.annotations.writes_server_data),
-    );
-    Tool::new(
-        format!("{TOOL_PREFIX}{}", descriptor.id),
-        descriptor.description,
-        object(&descriptor.input_schema),
-    )
-    .with_title(descriptor.title)
-    .with_raw_output_schema(object(&descriptor.output_schema))
-    .with_annotations(
-        ToolAnnotations::new()
-            .read_only(descriptor.annotations.read_only)
-            .destructive(descriptor.annotations.destructive)
-            .idempotent(descriptor.annotations.idempotent)
-            .open_world(descriptor.annotations.open_world),
-    )
-    .with_meta(MetaObject(meta))
-}
-
-fn object(value: &Value) -> Arc<Map<String, Value>> {
-    Arc::new(value.as_object().cloned().unwrap_or_default())
 }
 
 impl ServerHandler for MailxMcp {
