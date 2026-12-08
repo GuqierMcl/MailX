@@ -460,6 +460,23 @@ html[data-translucent].dark .app-canvas {
   color: color-mix(in oklab, var(--account-color) 55%, var(--muted-foreground));
 }
 
+/* Local user mail tag primitives driven by --tag-color: borderless light-tinted
+   pills and dots that preserve contrast in both light and dark themes. */
+.mail-tag-dot {
+  background-color: var(--tag-color);
+}
+.dark .mail-tag-dot {
+  background-color: color-mix(in oklab, var(--tag-color) 84%, white);
+}
+.mail-tag-pill {
+  background-color: color-mix(in oklab, var(--tag-color) 12%, transparent);
+  color: color-mix(in oklab, var(--tag-color) 78%, var(--foreground));
+}
+.dark .mail-tag-pill {
+  background-color: color-mix(in oklab, var(--tag-color) 20%, transparent);
+  color: color-mix(in oklab, var(--tag-color) 64%, white);
+}
+
 /* Base UI hides native scrollbars under its own with an injected <style> tag,
    which the desktop CSP blocks; main.tsx disables the tag and these rules
    take its place. Without them scroll areas show two scrollbars. */

@@ -13,6 +13,7 @@ Under **Settings → Appearance**:
 - **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable), toggle **Show dividers**, set **Message preview lines**, and choose whether multi-account views identify each mailbox by name, a leading color bar, or a small account icon.
 - **Fonts and sizes**: interface text (interface font size `14`–`20 px` and interface font) and message text (message font size `12`–`20 px` and message font) are configured separately, use sensible defaults out of the box, and can each be reset in one click. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
+- **Local tags**: under **Settings → Mail → Tags**, create tags, edit their names and colors, delete tags (without deleting mail), and reorder them for the sidebar by dragging or using the arrow buttons.
 
 ## Notifications and unread badge
 
@@ -60,6 +61,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `/` | Search mail |
 | `E` | Archive (or move back to inbox) |
 | `V` | Move to folder |
+| `L` | Tag message |
 | `S` | Add or remove star |
 | `U` | Mark read or unread |
 | `#` / `Delete` | Delete message |

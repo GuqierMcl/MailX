@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderRole } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, Folder, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -52,4 +52,9 @@ export type MailSidebarProps = {
   onFoldersChanged?: () => void
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
+  /** Local user tags; the sidebar group stays hidden until at least one tag exists. */
+  tags?: MailTag[]
+  onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
+  onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
+  onDeleteTag?: (id: string) => Promise<void>
 }

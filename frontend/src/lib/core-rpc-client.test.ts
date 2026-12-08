@@ -39,6 +39,12 @@ describe('createCoreRpcMethods', () => {
     await rpc.listFolders('acc-1')
     await rpc.setFlag('mail-1', 'read', true)
     await rpc.archiveInboxCategory({ category: 'notifications', accountId: 'acc-1', focusedOnly: true })
+    await rpc.listMailTags()
+    await rpc.createMailTag({ name: 'To reply', color: '#d97706' })
+    await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
+    await rpc.deleteMailTag('tag-1')
+    await rpc.reorderMailTags(['tag-2', 'tag-1'])
+    await rpc.setEmailTags({ emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [] }, true)
     await rpc.setSenderRule('alice@example.com', true, false)
     await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
     await rpc.suggestContacts('alice')
@@ -54,6 +60,12 @@ describe('createCoreRpcMethods', () => {
       ['folders_list', { accountId: 'acc-1' }],
       ['emails_set_flag', { emailId: 'mail-1', flag: 'read', wanted: true }],
       ['emails_archive_category', { category: 'notifications', accountId: 'acc-1', focusedOnly: true }],
+      ['tags_list'],
+      ['tags_create', { request: { name: 'To reply', color: '#d97706' } }],
+      ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],
+      ['tags_delete', { id: 'tag-1' }],
+      ['tags_reorder', { request: { tagIds: ['tag-2', 'tag-1'] } }],
+      ['emails_set_tags', { emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [], partial: true }],
       ['contacts_set_sender_rule', { address: 'alice@example.com', isPriority: true, isBlocked: false }],
       ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],
       ['contacts_suggest', { query: 'alice' }],

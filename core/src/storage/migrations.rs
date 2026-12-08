@@ -414,6 +414,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_rules", "messages"],
         sql: include_str!("migrations/0062_mail_categories.sql"),
     },
+    Migration {
+        version: 63,
+        description: "local mail tags and message bindings",
+        required_tables: &["mail_tags", "message_tags"],
+        sql: include_str!("migrations/0063_mail_tags.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1003,7 +1009,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 63);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1919,7 +1925,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            62
+            63
         );
     }
 
@@ -2146,7 +2152,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 63);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2346,7 +2352,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 63);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2415,7 +2421,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 63);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2449,6 +2455,30 @@ mod tests {
                 [],
             )
             .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_63_adds_mail_tags_and_message_tags() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(62)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 63);
+        db.execute(
+            "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+                 VALUES ('22222222-2222-4222-8222-222222222222', 'Bad Color', 'red', 1, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "color CHECK must reject non-hex colors"
         );
         apply(&mut db, MIGRATIONS).unwrap();
     }

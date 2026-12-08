@@ -5,8 +5,8 @@ import type { EmailSelection, EmailSummary, SelectedEmail } from '@/generated/ac
 export const SELECTION_LIMIT = 500
 
 /** The fields a batch action needs, from a listed row or from "select all". */
-export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly }: SelectedEmail | EmailSummary): SelectedEmail {
-  return { id, accountId, folderId, isRead, isStarred, archived, localOnly }
+export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds }: SelectedEmail | EmailSummary): SelectedEmail {
+  return { id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(tagIds ? { tagIds } : {}) }
 }
 
 type State = {
@@ -171,6 +171,21 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     const picked = new Map([...s.picked].filter(([id]) => wanted.has(id)))
     return leaveIfImplicitEmpty(s, picked, { all: false })
   }), [])
+  /** Keeps unloaded picked items' `tagIds` in sync after batch tagging. */
+  const updateTags = useCallback((ids: string[], tagId: string, attach: boolean) => setState((s) => {
+    if (!ids.some((id) => s.picked.has(id))) return s
+    const picked = new Map(s.picked)
+    for (const id of ids) {
+      const existing = picked.get(id)
+      if (!existing) continue
+      const currentTags = existing.tagIds ?? []
+      const nextTags = attach
+        ? (currentTags.includes(tagId) ? currentTags : [...currentTags, tagId])
+        : currentTags.filter((item) => item !== tagId)
+      picked.set(id, { ...existing, tagIds: nextTags })
+    }
+    return { ...s, picked }
+  }), [])
 
   const picked = current.picked
   const isSelected = useCallback((id: string) => picked.has(id), [picked])
@@ -185,7 +200,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     isSelected,
     allSelected,
     truncated: current.active && current.truncated,
-    start, enter, exit, toggle, extend, deselectAll, selectAll, drop, keep,
+    start, enter, exit, toggle, extend, deselectAll, selectAll, drop, keep, updateTags,
   }
 }
 

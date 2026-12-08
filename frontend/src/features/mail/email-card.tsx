@@ -5,12 +5,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
 import { SnoozePopover } from './snooze-picker'
+import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
@@ -131,6 +132,10 @@ type EmailCardProps = {
   onPointerHoverStart?: (emailId: string, point: { x: number; y: number }) => void
   /** Tells the list the pointer left this row. */
   onPointerHoverEnd?: (emailId: string) => void
+  /** Local tags lookup for fixed-height row micro-pills. */
+  tagsById?: ReadonlyMap<string, MailTag>
+  /** When viewing a single tag view, hide that tag's own micro-pill on rows. */
+  activeTagId?: string | null
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
   onSelect: (intent: RowClick) => void
 }
@@ -138,7 +143,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
@@ -628,6 +633,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
+                {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
                 <span className="truncate">
                   {categoryGroup
                     ? categorySendersLine

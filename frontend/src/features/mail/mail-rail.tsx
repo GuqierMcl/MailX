@@ -16,6 +16,7 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  Tag01Icon,
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { FolderRole } from '@/generated/accounts'
@@ -38,6 +39,7 @@ import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu } from './folder-context-menu'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import { TagDot } from './tag-badge'
 
 /** A small number on an icon; past 99 it stops growing. */
 function RailCount({ count }: { count: number }) {
@@ -113,7 +115,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -125,6 +127,8 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
   const moreActive = isUnified('junk') || isUnified('trash') || (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked'
+  const tagsActive = mailbox.kind === 'tag'
+  const tagsUnread = tags.reduce((total, tag) => total + tag.unreadCount, 0)
   const choose = (next: Mailbox) => () => onSelect(next)
 
   return (
@@ -205,6 +209,38 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+        {tags.length > 0 && (
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger
+                render={<DropdownMenuTrigger render={<button type="button" aria-label={t('mail:tagsGroup')} data-active={tagsActive || undefined} className={railButton(tagsActive)} />} />}
+              >
+                <HugeiconsIcon icon={Tag01Icon} />
+                {tagsUnread > 0 && <RailDot />}
+              </TooltipTrigger>
+              <TooltipContent side="right">{t('mail:tagsGroup')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent side="right" align="start" className="w-48">
+              <DropdownMenuLabel>{t('mail:tagsGroup')}</DropdownMenuLabel>
+              {tags.map((tag) => {
+                const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
+                return (
+                  <DropdownMenuItem
+                    key={tag.id}
+                    onClick={choose({ kind: 'tag', tagId: tag.id })}
+                    className={cn(active && 'bg-accent font-medium text-accent-foreground')}
+                  >
+                    <TagDot color={tag.color} />
+                    <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                    {tag.unreadCount > 0 && (
+                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">{tag.unreadCount}</span>
+                    )}
+                  </DropdownMenuItem>
+                )
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
       {/* Accounts scroll on their own, so compose and the footer stay put. */}
       <div className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">

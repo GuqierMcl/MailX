@@ -250,6 +250,7 @@ describe('date headings in the virtualized list', () => {
         selectAll: vi.fn(),
         drop: vi.fn(),
         keep: vi.fn(),
+        updateTags: vi.fn(),
       }
       const selectionActions: SelectionActions = {
         onSelectAll: vi.fn(),

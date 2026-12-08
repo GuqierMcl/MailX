@@ -17,6 +17,7 @@ import {
   InboxIcon,
   MailUpload01Icon,
   MoreHorizontalIcon,
+  PaintBoardIcon,
   PencilEdit02Icon,
   RefreshIcon,
   SentIcon,
@@ -24,9 +25,10 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  Tick02Icon,
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, Folder, FolderRole, SyncFailure } from '@/generated/accounts'
+import type { Account, AccountSyncState, Folder, FolderRole, MailTag, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   SidebarContent,
@@ -48,7 +50,16 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
@@ -66,17 +77,24 @@ import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-s
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
+import { TagDot } from './tag-badge'
+import { nextTagColor, TAG_COLORS } from './tag-utils'
+import { TagDialog } from './tag-dialog'
 
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
   const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
   const [busyLocal, setBusyLocal] = useState(false)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
+  const [creatingTag, setCreatingTag] = useState(false)
+  const [editingTag, setEditingTag] = useState<MailTag | null>(null)
+  const [removingTag, setRemovingTag] = useState<MailTag | null>(null)
+  const [busyTag, setBusyTag] = useState(false)
   // The local container has no inbox and its own group at the foot of the list.
   const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
   const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
@@ -376,6 +394,114 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+        {tags.length > 0 && (
+          <SidebarGroup data-slot="sidebar-tags-group">
+            <SidebarGroupLabel className="flex items-center justify-between pr-1">
+              <span>{t('mail:tagsGroup')}</span>
+              {onCreateTag && (
+                <button
+                  type="button"
+                  aria-label={t('mail:tagCreateTitle')}
+                  title={t('mail:tagCreateTitle')}
+                  onClick={() => setCreatingTag(true)}
+                  className="flex size-5 items-center justify-center rounded-md text-sidebar-foreground/70 outline-hidden transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                >
+                  <HugeiconsIcon icon={Add01Icon} className="size-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {tags.map((tag) => {
+                  const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
+                  const tooltip = `${tag.name} · ${t('mail:tagTotalCount', { count: tag.totalCount })}`
+                  const rowButton = (
+                    <SidebarMenuButton
+                      isActive={active}
+                      title={tooltip}
+                      onClick={() => onSelect({ kind: 'tag', tagId: tag.id })}
+                      className={cn(tag.unreadCount > 0 && 'pr-8')}
+                    >
+                      <TagDot color={tag.color} />
+                      <span className="truncate">{tag.name}</span>
+                    </SidebarMenuButton>
+                  )
+                  return (
+                    <SidebarMenuItem key={tag.id}>
+                      <ContextMenu>
+                        <ContextMenuTrigger render={rowButton} />
+                        <ContextMenuContent className="min-w-44">
+                          <ContextMenuItem onClick={() => onSelect({ kind: 'tag', tagId: tag.id })}>
+                            <TagDot color={tag.color} />
+                            <span>{t('mail:folderMenu.open')}</span>
+                          </ContextMenuItem>
+                          {onMarkScopeRead && (
+                            <ContextMenuItem
+                              disabled={tag.unreadCount === 0}
+                              onClick={() => onMarkScopeRead({
+                                scope: { kind: 'tag', tagId: tag.id },
+                                label: tag.name,
+                                unreadCount: tag.unreadCount,
+                                countsKnown: true,
+                                alwaysConfirm: false,
+                              })}
+                            >
+                              <HugeiconsIcon icon={Tick02Icon} />
+                              <span>{t('mail:markAllRead')}</span>
+                            </ContextMenuItem>
+                          )}
+                          {(onUpdateTag || onDeleteTag) && <ContextMenuSeparator />}
+                          {onUpdateTag && (
+                            <>
+                              <ContextMenuItem onClick={() => setEditingTag(tag)}>
+                                <HugeiconsIcon icon={PencilEdit02Icon} />
+                                <span>{t('mail:tagRename')}</span>
+                              </ContextMenuItem>
+                              <ContextMenuSub>
+                                <ContextMenuSubTrigger>
+                                  <HugeiconsIcon icon={PaintBoardIcon} />
+                                  <span>{t('mail:tagColorLabel')}</span>
+                                </ContextMenuSubTrigger>
+                                <ContextMenuSubContent className="w-40">
+                                  {TAG_COLORS.map((preset) => (
+                                    <ContextMenuItem
+                                      key={preset.value}
+                                      onClick={() => { void onUpdateTag({ id: tag.id, color: preset.value }).catch(() => undefined) }}
+                                      className="justify-between"
+                                    >
+                                      <span className="flex items-center gap-2">
+                                        <TagDot color={preset.value} />
+                                        <span>{preset.name}</span>
+                                      </span>
+                                      {tag.color.toLowerCase() === preset.value && (
+                                        <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />
+                                      )}
+                                    </ContextMenuItem>
+                                  ))}
+                                </ContextMenuSubContent>
+                              </ContextMenuSub>
+                            </>
+                          )}
+                          {onDeleteTag && (
+                            <ContextMenuItem variant="destructive" onClick={() => setRemovingTag(tag)}>
+                              <HugeiconsIcon icon={Delete02Icon} />
+                              <span>{t('mail:tagDelete')}</span>
+                            </ContextMenuItem>
+                          )}
+                        </ContextMenuContent>
+                      </ContextMenu>
+                      {tag.unreadCount > 0 && (
+                        <SidebarMenuBadge aria-label={t('mail:railUnread', { label: tag.name, count: tag.unreadCount })}>
+                          {tag.unreadCount}
+                        </SidebarMenuBadge>
+                      )}
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
         <SidebarGroup>
           <SidebarGroupLabel>{t('mail:mailboxes')}</SidebarGroupLabel>
           <SidebarGroupContent>
@@ -664,6 +790,58 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
               }}
             >
               {t('mail:localFolderDelete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {onCreateTag && creatingTag && (
+        <TagDialog
+          open
+          title={t('mail:tagCreateTitle')}
+          initialColor={nextTagColor(tags)}
+          submitLabel={t('mail:tagCreateSubmit')}
+          onClose={() => setCreatingTag(false)}
+          onSubmit={async ({ name, color }) => {
+            await onCreateTag({ name, color })
+          }}
+        />
+      )}
+      {onUpdateTag && editingTag && (
+        <TagDialog
+          open
+          title={t('mail:tagRenameTitle')}
+          initialName={editingTag.name}
+          initialColor={editingTag.color}
+          submitLabel={t('mail:save')}
+          onClose={() => setEditingTag(null)}
+          onSubmit={async ({ name, color }) => {
+            await onUpdateTag({ id: editingTag.id, name, color })
+          }}
+        />
+      )}
+      <AlertDialog open={removingTag !== null} onOpenChange={(open) => !open && !busyTag && setRemovingTag(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('mail:tagDeleteTitle', { name: removingTag?.name ?? '' })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('mail:tagDeleteHint')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busyTag}>{t('mail:cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busyTag}
+              onClick={() => {
+                if (!removingTag || !onDeleteTag) return
+                setBusyTag(true)
+                void onDeleteTag(removingTag.id)
+                  .catch(() => undefined)
+                  .finally(() => {
+                    setBusyTag(false)
+                    setRemovingTag(null)
+                  })
+              }}
+            >
+              {t('mail:tagDelete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

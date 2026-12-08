@@ -24,10 +24,11 @@ import {
   SortByUp02Icon,
   StarIcon,
   StarOffIcon,
+  Tag01Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
-import type { EmailSummary, ThreadOrder, UiArea, WeekStartsOn } from '@/generated/accounts'
+import type { EmailSummary, MailTag, ThreadOrder, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -57,6 +58,7 @@ import type { EmailSummaryState } from './summary/use-email-summary'
 import type { EmailActionItemsState } from './action-items/use-email-action-items'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+import { TagPickerDialog, TagPickerPopover } from './tag-picker'
 
 const ICON_SLOT_PX = 36
 const GROUP_GAP_PX = 12
@@ -84,6 +86,10 @@ export type ReaderToolbarProps = {
   onUnsnooze?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   moving?: MoveMenu
+  tags?: MailTag[]
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
   actionItems?: EmailActionItemsState
@@ -171,6 +177,10 @@ export function ReaderToolbar({
   onUnsnooze,
   weekStartsOn = 'monday',
   moving,
+  tags,
+  tagBusy = false,
+  onToggleTag,
+  onCreateAndApplyTag,
   translation,
   aiSummary,
   actionItems,
@@ -182,6 +192,7 @@ export function ReaderToolbar({
   const actionsAreaRef = useRef<HTMLDivElement>(null)
   const [availableWidth, setAvailableWidth] = useState(0)
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false)
+  const [tagDialogOpen, setTagDialogOpen] = useState(false)
   const [menuOpenedAt, setMenuOpenedAt] = useState(() => new Date())
 
   const localOnly = summary?.localOnly === true
@@ -189,6 +200,7 @@ export function ReaderToolbar({
   const canMove = Boolean(summary && !localOnly && moving?.onMove)
   const canSave = Boolean(summary && !localOnly && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
   const canExport = Boolean(summary && !localOnly && moving?.onExportLocal && moving.canExportLocal?.(summary))
+  const hasTagging = Boolean(tags && onToggleTag && onCreateAndApplyTag)
   const hasAiSummary = Boolean(aiSummary?.available && summary)
   const hasTranslation = Boolean(translation?.available && !localOnly && summary)
   const hasExpandAll = Boolean(threadControls?.canExpandAll)
@@ -216,8 +228,9 @@ export function ReaderToolbar({
     // Tier 3: Move/Save/Export + ReplyAll + Forward
     const moveCount = (canMoveToInbox ? 1 : 0) + (canMove ? 1 : 0) + (canSave ? 1 : 0) + (canExport ? 1 : 0)
     const t3 = (moveCount + 2) * ICON_SLOT_PX
-    // Tier 2: Read/Unread + Star
-    const t2 = localOnly ? 0 : 2 * ICON_SLOT_PX + GROUP_GAP_PX
+    // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
+    const t2Slots = (localOnly ? 0 : 2) + (hasTagging ? 1 : 0)
+    const t2 = t2Slots > 0 ? t2Slots * ICON_SLOT_PX + GROUP_GAP_PX : 0
     // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, ExpandAll, ThreadOrder
     let t1 = 0
     if (hasAiSummary) t1 += ICON_SLOT_PX + GROUP_GAP_PX
@@ -225,7 +238,7 @@ export function ReaderToolbar({
     if (hasExpandAll) t1 += ICON_SLOT_PX
     if (hasThreadOrder) t1 += ICON_SLOT_PX
     return { 1: t1, 2: t2, 3: t3, 4: t4 }
-  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasAiSummary, hasTranslation, hasExpandAll, hasThreadOrder])
+  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasExpandAll, hasThreadOrder])
 
   const minTier = computeMinVisibleTier(availableWidth, tierWidths)
   const showT4 = minTier <= 4
@@ -233,8 +246,9 @@ export function ReaderToolbar({
   const showT2 = minTier <= 2
   const showT1 = minTier <= 1
 
+  const hasTier2 = !localOnly || hasTagging
   const hasCollapsedTier1 = !showT1 && (hasAiSummary || hasTranslation || hasExpandAll || hasThreadOrder)
-  const hasCollapsedTier2 = !showT2 && !localOnly
+  const hasCollapsedTier2 = !showT2 && hasTier2
   const hasCollapsedTier3 = !showT3
   const hasCollapsedTier4 = !showT4
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
@@ -329,23 +343,41 @@ export function ReaderToolbar({
           </div>
         )}
 
-        {/* Flag group */}
-        {!localOnly && showT2 && (
+        {/* Flag & Tag group */}
+        {hasTier2 && showT2 && (
           <div className="flex shrink-0 items-center gap-1 not-first:ml-2">
-            <ReadStatusButton
-              disabled={!summary}
-              isRead={summary?.isRead ?? true}
-              onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
-            />
-            <IconButton
-              disabled={!summary}
-              label={summary?.isStarred ? t('mail:unstar') : t('mail:star')}
-              aria-pressed={summary?.isStarred ?? false}
-              onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
-              className={summary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
-            >
-              <HugeiconsIcon icon={StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
-            </IconButton>
+            {!localOnly && (
+              <>
+                <ReadStatusButton
+                  disabled={!summary}
+                  isRead={summary?.isRead ?? true}
+                  onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
+                />
+                <IconButton
+                  disabled={!summary}
+                  label={summary?.isStarred ? t('mail:unstar') : t('mail:star')}
+                  aria-pressed={summary?.isStarred ?? false}
+                  onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
+                  className={summary?.isStarred ? 'text-amber-500 hover:text-amber-500' : undefined}
+                >
+                  <HugeiconsIcon icon={StarIcon} fill={summary?.isStarred ? 'currentColor' : 'none'} />
+                </IconButton>
+              </>
+            )}
+            {hasTagging && tags && onToggleTag && onCreateAndApplyTag && (
+              <TagPickerPopover
+                disabled={!summary}
+                tags={tags}
+                targets={summary ? [summary] : []}
+                busy={tagBusy}
+                onToggleTag={async (tagId, attach) => {
+                  if (summary) await onToggleTag(summary, tagId, attach)
+                }}
+                onCreateAndApply={async (name, color) => {
+                  if (summary) await onCreateAndApplyTag(summary, name, color)
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -536,20 +568,33 @@ export function ReaderToolbar({
               {hasCollapsedTier2 && (
                 <>
                   <DropdownMenuGroup>
-                    <DropdownMenuItem
-                      disabled={!summary}
-                      onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
-                    >
-                      <HugeiconsIcon icon={summary?.isRead ? Mail01Icon : MailOpen01Icon} />
-                      <span>{summary?.isRead ? t('mail:markUnread') : t('mail:markRead')}</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!summary}
-                      onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
-                    >
-                      <HugeiconsIcon icon={summary?.isStarred ? StarOffIcon : StarIcon} />
-                      <span>{summary?.isStarred ? t('mail:unstar') : t('mail:star')}</span>
-                    </DropdownMenuItem>
+                    {!localOnly && (
+                      <>
+                        <DropdownMenuItem
+                          disabled={!summary}
+                          onClick={() => summary && onFlag(summary, 'read', !summary.isRead)}
+                        >
+                          <HugeiconsIcon icon={summary?.isRead ? Mail01Icon : MailOpen01Icon} />
+                          <span>{summary?.isRead ? t('mail:markUnread') : t('mail:markRead')}</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={!summary}
+                          onClick={() => summary && onFlag(summary, 'starred', !summary.isStarred)}
+                        >
+                          <HugeiconsIcon icon={summary?.isStarred ? StarOffIcon : StarIcon} />
+                          <span>{summary?.isStarred ? t('mail:unstar') : t('mail:star')}</span>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                    {hasTagging && (
+                      <DropdownMenuItem
+                        disabled={!summary}
+                        onClick={() => setTagDialogOpen(true)}
+                      >
+                        <HugeiconsIcon icon={Tag01Icon} />
+                        <span>{t('mail:tagsAction')}</span>
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuGroup>
                   {hasCollapsedTier1 && <DropdownMenuSeparator />}
                 </>
@@ -613,6 +658,17 @@ export function ReaderToolbar({
           onOpenChange={setCustomSnoozeOpen}
           onPick={(date) => onSnooze(summary, date)}
           onUnsnooze={summary.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+        />
+      )}
+      {summary && hasTagging && tags && onToggleTag && onCreateAndApplyTag && (
+        <TagPickerDialog
+          open={tagDialogOpen}
+          onOpenChange={setTagDialogOpen}
+          tags={tags}
+          targets={[summary]}
+          busy={tagBusy}
+          onToggleTag={(tagId, attach) => onToggleTag(summary, tagId, attach)}
+          onCreateAndApply={(name, color) => onCreateAndApplyTag(summary, name, color)}
         />
       )}
     </div>

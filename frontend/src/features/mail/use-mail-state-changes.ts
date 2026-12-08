@@ -4,7 +4,7 @@ import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { contactKeys, mailKeys, verificationCodeKeys } from '@/lib/query-client'
+import { contactKeys, mailKeys, tagKeys, verificationCodeKeys } from '@/lib/query-client'
 
 /** Agent writes and UI writes share the same committed local state events. */
 export function useMailStateChanges(client: MailxClient) {
@@ -13,6 +13,7 @@ export function useMailStateChanges(client: MailxClient) {
   useEffect(() => client.onMailStateChanged((change) => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+    void queryClient.invalidateQueries({ queryKey: tagKeys.all })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
     // A shared Message-ID can affect more rows than fit in the event's ID

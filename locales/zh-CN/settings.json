@@ -887,5 +887,21 @@
   "contactsShowInMainListShort": "主列表",
   "contactsShowInMainListLabel": "将 {{name}} 显示在主列表",
   "contactsResetCategory": "恢复默认",
-  "contactsResetCategoryLabel": "恢复 {{name}} 为自动判断"
+  "contactsResetCategoryLabel": "恢复 {{name}} 为自动判断",
+  "tags": "标签",
+  "tagsGroupTitle": "本地标签",
+  "tagsDescription": "标签仅保存在这台电脑上，支持跨账号整理收件箱、已归档、自定义文件夹与已发送邮件，不会改动邮箱服务器。删除标签不会删除邮件。",
+  "tagsEmpty": "还没有创建任何标签。",
+  "tagsOrderHint": "拖动或使用上下按钮调整侧边栏中的显示顺序。",
+  "tagsReadFailed": "无法读取本地标签",
+  "tagsReorderInstructions": "按空格键开始拖动，用方向键调整顺序，再按空格键确认，按 Esc 取消。",
+  "tagsReorderStarted": "已选中标签「{{tag}}」，当前第 {{position}} / {{count}} 位",
+  "tagsReorderMoved": "标签「{{tag}}」移至第 {{position}} / {{count}} 位",
+  "tagsReorderFinished": "标签「{{tag}}」已放到第 {{position}} / {{count}} 位",
+  "tagsReorderCanceled": "已取消调整标签「{{tag}}」的顺序",
+  "tagsReorderItem": "拖动调整「{{tag}}」顺序",
+  "tagsMoveUp": "将「{{tag}}」上移",
+  "tagsMoveDown": "将「{{tag}}」下移",
+  "tagsEdit": "编辑「{{tag}}」",
+  "tagsDelete": "删除「{{tag}}」"
 }

@@ -14,6 +14,7 @@ pub mod filename;
 pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
+pub mod tags;
 pub mod verification_code;
 
 pub use body_source::{
@@ -22,6 +23,10 @@ pub use body_source::{
 };
 pub use category::{
     ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+};
+pub use tags::{
+    CreateMailTagRequest, MAX_TAG_BATCH, MAX_TAG_NAME_CHARS, MailTag, ReorderMailTagsRequest,
+    SetEmailTagsOutcome, SetEmailTagsRequest, TAG_PRESET_COLORS, UpdateMailTagRequest,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -70,6 +75,8 @@ pub enum MarkReadScope {
         #[ts(as = "Option<bool>", optional)]
         focused_only: bool,
     },
+    #[serde(rename_all = "camelCase")]
+    Tag { tag_id: String },
 }
 
 /// Result of a scope-level mark-all-as-read operation.
@@ -480,6 +487,10 @@ pub struct EmailSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub category_group: Option<CategoryGroup>,
+    /// Local user tags attached to this message, ordered by tag `sort_order`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tag_ids: Vec<String>,
     /// A server folder move of this message is queued and not yet confirmed.
     /// Internal only: never sent to the frontend; MCP folds it into its own
     /// `pendingChanges`.
@@ -687,6 +698,9 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub focused_inbox: Option<bool>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub tag_id: Option<String>,
     pub has_attachment: Option<bool>,
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.
@@ -751,6 +765,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snoozed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tag_ids: Vec<String>,
 }
 
 /// The first messages of a list query, in list order; `truncated` says more

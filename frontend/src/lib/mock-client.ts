@@ -41,6 +41,11 @@ import type {
   MailAddress,
   MailCategory,
   MailStateChanged,
+  MailTag,
+  CreateMailTagRequest,
+  UpdateMailTagRequest,
+  SetEmailTagsRequest,
+  SetEmailTagsOutcome,
   SenderRule,
   SenderRuleState,
   SenderRulesSnapshot,
@@ -903,6 +908,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const contactRules = new Map<string, string>()
   /** Global exact-address priority/block/category rules. */
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
+  /** Local mail tags and email -> tagIds bindings. */
+  const mailTags: Array<{ id: string; name: string; color: string; sortOrder: number; createdAt: string; updatedAt: string }> = []
+  const emailTagSets = new Map<string, Set<string>>()
+
+  const orderedTagIdsFor = (emailId: string): string[] => {
+    const attached = emailTagSets.get(emailId)
+    if (!attached || attached.size === 0) return []
+    return [...mailTags]
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .filter((tag) => attached.has(tag.id))
+      .map((tag) => tag.id)
+  }
+
+  const listMockTags = (): MailTag[] =>
+    [...mailTags]
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((tag) => {
+        const matching = emails.filter((row) => {
+          const attached = emailTagSets.get(row.summary.id)
+          if (!attached?.has(tag.id)) return false
+          const role = folders.find((f) => f.id === row.summary.folderId)?.role
+          return role !== 'junk' && role !== 'trash' && !isBlockedSummary(row.summary)
+        })
+        return {
+          ...tag,
+          totalCount: matching.length,
+          unreadCount: matching.filter((row) => !row.summary.isRead).length,
+        }
+      })
+
+  const emitTagChange = (emailIds: string[] = [], accountIds: string[] = [], changedCount = 1) => {
+    const event: MailStateChanged = {
+      accountIds,
+      emailIds,
+      source: 'user',
+      kind: 'tags',
+      changedCount,
+      undoToken: null,
+    }
+    mailStateListeners.forEach((listener) => listener(structuredClone(event)))
+  }
 
   const normalizeExactSenderAddress = (value: string, field: string) => {
     const address = value.trim().toLowerCase()
@@ -947,12 +993,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (isCodeCandidateSubject(summary.subject) && Date.parse(summary.receivedAt) >= now - 15 * 60_000) return true
     return false
   }
-  const summaryWithRules = (summary: EmailSummary): EmailSummary => ({
-    ...summary,
-    isPriority: isPrioritySummary(summary),
-    isBlocked: isBlockedSummary(summary),
-    category: effectiveCategoryOf(summary),
-  })
+  const summaryWithRules = (summary: EmailSummary): EmailSummary => {
+    const tagIds = orderedTagIdsFor(summary.id)
+    return {
+      ...summary,
+      isPriority: isPrioritySummary(summary),
+      isBlocked: isBlockedSummary(summary),
+      category: effectiveCategoryOf(summary),
+      ...(tagIds.length > 0 ? { tagIds } : {}),
+    }
+  }
 
   function recomputeFolderUnreadCounts(folderId: string) {
     const folder = folders.find((row) => row.id === folderId)
@@ -1017,6 +1067,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       (query.starred == null || email.summary.isStarred === query.starred) &&
       (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
       (query.category == null || effectiveCategoryOf(email.summary) === query.category) &&
+      (query.tagId == null || Boolean(emailTagSets.get(email.summary.id)?.has(query.tagId))) &&
       (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
       (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
       // A local Sent copy's sender is the account's own address.
@@ -1411,8 +1462,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Group rows stand for several messages and cannot be selected.
       const { individual: items } = matchingEmails(query)
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil }) =>
-          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}) })),
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds }) =>
+          ({ id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(snoozedUntil ? { snoozed: true } : {}), ...(tagIds?.length ? { tagIds } : {}) })),
         truncated: items.length > 500,
       }
     },
@@ -1634,6 +1685,126 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return { results }
     },
+    async listMailTags() {
+      return structuredClone(listMockTags())
+    },
+    async createMailTag(request: CreateMailTagRequest) {
+      const name = request.name.trim()
+      const color = request.color.trim().toLowerCase()
+      // eslint-disable-next-line no-control-regex
+      if (!name || name.length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+        throw new MailxClientError({ code: 'validation', message: '标签名无效。', field: 'name' })
+      }
+      if (!/^#[0-9a-f]{6}$/.test(color)) {
+        throw new MailxClientError({ code: 'validation', message: '颜色格式无效。', field: 'color' })
+      }
+      if (mailTags.some((tag) => tag.name.toLowerCase() === name.toLowerCase())) {
+        throw new MailxClientError({ code: 'conflict', message: '已存在同名标签。', field: 'name' })
+      }
+      const timestamp = new Date().toISOString()
+      const sortOrder = mailTags.reduce((max, tag) => Math.max(max, tag.sortOrder), -1) + 1
+      const created = { id: crypto.randomUUID(), name, color, sortOrder, createdAt: timestamp, updatedAt: timestamp }
+      mailTags.push(created)
+      emitTagChange()
+      return { ...created, unreadCount: 0, totalCount: 0 }
+    },
+    async updateMailTag(request: UpdateMailTagRequest) {
+      const existing = mailTags.find((tag) => tag.id === request.id)
+      if (!existing) throw notFound()
+      const nextName = request.name !== undefined ? request.name.trim() : existing.name
+      const nextColor = request.color !== undefined ? request.color.trim().toLowerCase() : existing.color
+      // eslint-disable-next-line no-control-regex
+      if (!nextName || nextName.length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(nextName)) {
+        throw new MailxClientError({ code: 'validation', message: '标签名无效。', field: 'name' })
+      }
+      if (!/^#[0-9a-f]{6}$/.test(nextColor)) {
+        throw new MailxClientError({ code: 'validation', message: '颜色格式无效。', field: 'color' })
+      }
+      if (mailTags.some((tag) => tag.id !== existing.id && tag.name.toLowerCase() === nextName.toLowerCase())) {
+        throw new MailxClientError({ code: 'conflict', message: '已存在同名标签。', field: 'name' })
+      }
+      existing.name = nextName
+      existing.color = nextColor
+      existing.updatedAt = new Date().toISOString()
+      emitTagChange()
+      return structuredClone(listMockTags().find((tag) => tag.id === existing.id)!)
+    },
+    async deleteMailTag(id) {
+      const index = mailTags.findIndex((tag) => tag.id === id)
+      if (index < 0) throw notFound()
+      mailTags.splice(index, 1)
+      for (const attached of emailTagSets.values()) attached.delete(id)
+      emitTagChange()
+    },
+    async reorderMailTags(tagIds) {
+      const seen = new Set<string>()
+      for (const id of tagIds) {
+        if (seen.has(id)) throw new MailxClientError({ code: 'validation', message: '重复的标签顺序。', field: 'tagIds' })
+        if (!mailTags.some((tag) => tag.id === id)) throw notFound()
+        seen.add(id)
+      }
+      const rest = mailTags
+        .slice()
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((tag) => tag.id)
+        .filter((id) => !seen.has(id))
+      const fullOrder = [...tagIds, ...rest]
+      const timestamp = new Date().toISOString()
+      fullOrder.forEach((id, order) => {
+        const tag = mailTags.find((item) => item.id === id)
+        if (tag) {
+          tag.sortOrder = order
+          tag.updatedAt = timestamp
+        }
+      })
+      emitTagChange()
+      return structuredClone(listMockTags())
+    },
+    async setEmailTags(request: SetEmailTagsRequest, partial = false): Promise<SetEmailTagsOutcome> {
+      const addIds = [...new Set(request.addTagIds)]
+      const removeIds = [...new Set(request.removeTagIds)]
+      if ((addIds.length === 0 && removeIds.length === 0) || request.emailIds.length === 0) {
+        throw new MailxClientError({ code: 'validation', message: '标签更新参数无效。', field: 'tagIds' })
+      }
+      for (const tagId of [...addIds, ...removeIds]) {
+        if (!mailTags.some((tag) => tag.id === tagId)) throw notFound()
+      }
+      let processedCount = 0
+      let changedCount = 0
+      const skippedIds: string[] = []
+      const changedEmails: string[] = []
+      const changedAccounts = new Set<string>()
+      for (const emailId of new Set(request.emailIds)) {
+        const row = emails.find((item) => item.summary.id === emailId)
+        if (!row) {
+          if (partial) {
+            skippedIds.push(emailId)
+            continue
+          }
+          throw notFound()
+        }
+        processedCount += 1
+        const set = emailTagSets.get(emailId) ?? new Set<string>()
+        let changed = false
+        for (const tagId of addIds) {
+          if (!set.has(tagId)) {
+            set.add(tagId)
+            changed = true
+          }
+        }
+        for (const tagId of removeIds) {
+          if (set.delete(tagId)) changed = true
+        }
+        emailTagSets.set(emailId, set)
+        if (changed) {
+          changedCount += 1
+          changedEmails.push(emailId)
+          changedAccounts.add(row.summary.accountId)
+        }
+      }
+      if (changedCount > 0) emitTagChange(changedEmails, [...changedAccounts], changedCount)
+      return { processedCount, changedCount, skippedIds }
+    },
     async markScopeRead(scope) {
       const excludedRoles = new Set(['junk', 'trash', 'drafts', 'sent'])
       const isSnoozed = (row: EmailDetail) => Boolean(row.summary.snoozedUntil)
@@ -1699,6 +1870,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           && effectiveCategoryOf(row.summary) === scope.category
           && (!scope.focusedOnly || !isInMainListSummary(row.summary)),
         )
+      } else if (scope.kind === 'tag') {
+        if (!mailTags.some((tag) => tag.id === scope.tagId)) throw notFound()
+        targets = emails.filter((row) => {
+          if (row.summary.localOnly || row.summary.isRead || isBlockedSummary(row.summary)) return false
+          if (!emailTagSets.get(row.summary.id)?.has(scope.tagId)) return false
+          const role = folders.find((folder) => folder.id === row.summary.folderId)?.role
+          return role !== 'junk' && role !== 'trash'
+        })
       } else {
         if (!['inbox', 'archive', 'junk', 'trash'].includes(scope.role)) {
           throw new MailxClientError({ code: 'validation', message: '该视图不支持全部标为已读。', field: null })

@@ -12,7 +12,7 @@ use mailx_core::tools::Tools;
 use mailx_mcp_server::McpConfig;
 use serde_json::json;
 
-pub const DEFAULT_TOOL_COUNT: usize = 25;
+pub const DEFAULT_TOOL_COUNT: usize = 27;
 
 #[derive(Default)]
 struct MemorySecrets(Mutex<HashMap<String, SecretValue>>);

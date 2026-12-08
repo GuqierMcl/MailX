@@ -1,6 +1,7 @@
 import { Fragment, useMemo } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  Add01Icon,
   Archive02Icon,
   Calendar03Icon,
   Cancel01Icon,
@@ -10,6 +11,7 @@ import {
   News01Icon,
   Notification03Icon,
   RefreshIcon,
+  Tag01Icon,
   Tick02Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
@@ -27,6 +29,7 @@ import { t } from '@/i18n'
 import { formatScheduledTime } from './format'
 import { emailMenuActions, type EmailMenuCallbacks } from './email-menu-actions'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+import { TagDot } from './tag-badge'
 
 type EmailContextMenuContentProps = EmailMenuCallbacks & {
   email: EmailSummary
@@ -186,6 +189,44 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     </ContextMenuSub>
   )
 
+  const canTag = Boolean(!categoryGroup && !email.senderGroup && (callbacks.onToggleTag || callbacks.onOpenTagPicker))
+  const tagList = callbacks.tags ?? []
+  const tagsSubmenu = canTag && (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <HugeiconsIcon icon={Tag01Icon} />
+        {t('mail:tagsAction')}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="w-48">
+        {tagList.map((tag) => {
+          const attached = Boolean(email.tagIds?.includes(tag.id))
+          return (
+            <ContextMenuItem
+              key={tag.id}
+              onClick={() => callbacks.onToggleTag?.(email, tag.id, !attached)}
+              className="justify-between"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <TagDot color={tag.color} />
+                <span className="truncate">{tag.name}</span>
+              </span>
+              {attached && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 shrink-0 text-primary" />}
+            </ContextMenuItem>
+          )
+        })}
+        {callbacks.onOpenTagPicker && (
+          <>
+            {tagList.length > 0 && <ContextMenuSeparator />}
+            <ContextMenuItem onClick={() => callbacks.onOpenTagPicker?.(email)}>
+              <HugeiconsIcon icon={Add01Icon} />
+              {tagList.length > 0 ? t('mail:tagMenuManageOrCreate') : t('mail:tagMenuCreate')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  )
+
   return (
     <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-40">
       {groups.map((group, index) => (
@@ -208,6 +249,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
           ))}
           {index === contactGroupIndex && categorySubmenu}
           {index === snoozeGroupIndex && !group.some((action) => action.kind === 'archive' || action.kind === 'unarchive') && snoozeSubmenu}
+          {index === snoozeGroupIndex && tagsSubmenu}
         </Fragment>
       ))}
       {contactGroupIndex < 0 && categorySubmenu && (
@@ -216,10 +258,11 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
           {categorySubmenu}
         </>
       )}
-      {snoozeGroupIndex < 0 && snoozeSubmenu && (
+      {snoozeGroupIndex < 0 && (snoozeSubmenu || tagsSubmenu) && (
         <>
           {groups.length > 0 && <ContextMenuSeparator />}
           {snoozeSubmenu}
+          {tagsSubmenu}
         </>
       )}
     </ContextMenuContent>

@@ -894,5 +894,21 @@
   "contactsShowInMainListShort": "Main list",
   "contactsShowInMainListLabel": "Show {{name}} in main list",
   "contactsResetCategory": "Reset",
-  "contactsResetCategoryLabel": "Reset {{name}} to automatic classification"
+  "contactsResetCategoryLabel": "Reset {{name}} to automatic classification",
+  "tags": "Tags",
+  "tagsGroupTitle": "Local tags",
+  "tagsDescription": "Tags are stored only on this device and organize messages across all accounts — including Inbox, Archive, folders, and Sent — without modifying your mail servers. Deleting a tag never deletes mail.",
+  "tagsEmpty": "No tags created yet.",
+  "tagsOrderHint": "Drag or use the arrow buttons to set their order in the sidebar.",
+  "tagsReadFailed": "Could not load local tags",
+  "tagsReorderInstructions": "Press Space to pick up, use arrow keys to move, press Space again to drop, or Escape to cancel.",
+  "tagsReorderStarted": "Picked up tag “{{tag}}”, position {{position}} of {{count}}",
+  "tagsReorderMoved": "Moved tag “{{tag}}” to position {{position}} of {{count}}",
+  "tagsReorderFinished": "Dropped tag “{{tag}}” at position {{position}} of {{count}}",
+  "tagsReorderCanceled": "Cancelled reordering tag “{{tag}}”",
+  "tagsReorderItem": "Drag to reorder “{{tag}}”",
+  "tagsMoveUp": "Move “{{tag}}” up",
+  "tagsMoveDown": "Move “{{tag}}” down",
+  "tagsEdit": "Edit “{{tag}}”",
+  "tagsDelete": "Delete “{{tag}}”"
 }

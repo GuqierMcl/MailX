@@ -111,6 +111,7 @@ pub enum MailStateChangeKind {
     UndoSnooze,
     SnoozeAwakened,
     SenderRule,
+    Tags,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's

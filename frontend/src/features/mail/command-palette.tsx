@@ -28,11 +28,12 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  Tag01Icon,
   UnavailableIcon,
   UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
-import type { Account, EmailListQuery, EmailSummary, Folder, ThemeMode } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailSummary, Folder, MailTag, ThemeMode } from '@/generated/accounts'
 import {
   Command,
   CommandDialog,
@@ -99,6 +100,8 @@ export type CommandPaletteProps = {
   translation?: EmailTranslation | null
   /** Whether locally blocked senders exist so the Blocked view appears in jump commands. */
   showBlocked?: boolean
+  /** Local mail tags shown as jump targets. */
+  tags?: MailTag[]
 }
 
 type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
@@ -123,7 +126,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false, tags = [],
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -212,6 +215,14 @@ function PaletteBody({
   ]
   const jumps: Entry[] = [
     ...views.map(([id, title, icon, mailbox]): Entry => ({ id: `jump:view:${id}`, title, icon, run: () => onSelectMailbox(mailbox) })),
+    ...tags.map((tag): Entry => ({
+      id: `jump:tag:${tag.id}`,
+      title: `${t('mail:tagsGroup')} · ${tag.name}`,
+      keywords: tag.name,
+      color: tag.color,
+      icon: Tag01Icon,
+      run: () => onSelectMailbox({ kind: 'tag', tagId: tag.id }),
+    })),
     ...orderedFolders.filter((folder) => folder.selectable).map((folder): Entry => {
       const account = accounts.find((item) => item.id === folder.accountId)
       return {
