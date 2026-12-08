@@ -20,5 +20,10 @@ describe('nested dialogs', () => {
     expect(outer).toHaveAttribute('data-nested-dialog-open')
     expect(outer?.className).toContain('data-nested-dialog-open:after:bg-black/35')
     expect(inner).toHaveAttribute('data-nested')
+    // Margin centering snaps to integer device pixels; -50% translate blurs odd viewports at 1x.
+    expect(outer?.className).toContain('m-auto')
+    expect(outer?.className).not.toContain('-translate-x-1/2')
+    expect(inner.className).toContain('m-auto')
+    expect(inner.className).not.toContain('-translate-x-1/2')
   })
 })

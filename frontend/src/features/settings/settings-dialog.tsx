@@ -143,8 +143,8 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               </div>
             </nav>
           </Sidebar>
-          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
-            <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pb-4 md:pr-12">
+          <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
+            <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

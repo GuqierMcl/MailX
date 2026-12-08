@@ -1,4 +1,5 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
+import { os, type HostOs } from '@/lib/host'
 import type { AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -32,6 +33,28 @@ export const DEFAULT_INTERFACE_FONTS = [
   'system-ui',
   'sans-serif',
 ]
+
+/**
+ * Windows puts its ClearType-hinted UI faces ahead of macOS CJK fonts so an
+ * installed `PingFang SC` (unhinted on DirectWrite, or a partial Light-only
+ * copy) does not override `Microsoft YaHei UI`. Keep in sync with `index.css`.
+ */
+export const WINDOWS_INTERFACE_FONTS = [
+  'Inter Variable',
+  'Microsoft YaHei UI',
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Hiragino Sans GB',
+  'Noto Sans CJK SC',
+  'Noto Sans SC',
+  'Source Han Sans SC',
+  'system-ui',
+  'sans-serif',
+]
+
+export function defaultInterfaceFonts(platform: HostOs = os): string[] {
+  return platform === 'windows' ? WINDOWS_INTERFACE_FONTS : DEFAULT_INTERFACE_FONTS
+}
 
 /** Preview-only mirror of core's default message font stack (`DEFAULT_MAIL_FONTS`). */
 export const DEFAULT_MAIL_FONTS = [
@@ -77,13 +100,22 @@ export function parseFontFamilies(value: string): string[] {
 }
 
 /**
- * Builds the CSS `font-family` value. A non-empty user list is used as is, in
- * order; only an empty one falls back to the defaults. A trailing generic
- * family keeps text sans-serif when none of the listed fonts is installed.
+ * Builds the CSS `font-family` value. User-chosen families lead in order; when
+ * the user list does not end with its own generic family, the platform default
+ * stack is appended (deduplicated) so picking a Latin-only font still keeps
+ * native CJK fallbacks instead of dropping to bare `sans-serif`.
  */
-export function fontFamilyCss(interfaceFont: string, defaults: string[] = DEFAULT_INTERFACE_FONTS): string {
+export function fontFamilyCss(interfaceFont: string, defaults: string[] = defaultInterfaceFonts()): string {
   const user = parseFontFamilies(interfaceFont).filter((family) => !/["\\]/.test(family))
-  const families = user.length ? user : defaults
+  const hasUserGeneric = user.some((family) => GENERIC_FAMILIES.has(family.toLowerCase()))
+  const merged = user.length === 0 ? defaults : hasUserGeneric ? user : [...user, ...defaults]
+  const seen = new Set<string>()
+  const families = merged.filter((family) => {
+    const key = family.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
   const css = families.map((family) => (GENERIC_FAMILIES.has(family.toLowerCase()) ? family : `"${family}"`))
   if (!families.some((family) => GENERIC_FAMILIES.has(family.toLowerCase()))) css.push('sans-serif')
   return css.join(', ')

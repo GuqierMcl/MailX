@@ -5,6 +5,7 @@ import main from './main.tsx?raw'
 /** The single block that restores glyph weight on 1x macOS screens. */
 const densityRule = css.match(/@media \(min-resolution: 1dppx\) and \(max-resolution: 1\.5dppx\) \{[\s\S]*?\n\}/)?.[0] ?? ''
 const emValues = [...densityRule.matchAll(/-webkit-text-stroke:\s*([\d.]+)em/g)].map((match) => Number(match[1]))
+const windowsLowDpiRule = css.match(/@media \(min-resolution: 1dppx\) and \(max-resolution: 1\.3dppx\) \{[\s\S]*?\n\}/)?.[0] ?? ''
 
 describe('text weight at 1x', () => {
   // Grayscale smoothing is kept at every density: gating it by density made text
@@ -12,6 +13,7 @@ describe('text weight at 1x', () => {
   it('keeps one smoothing mode for every screen density', () => {
     expect(css.match(/-webkit-font-smoothing:\s*antialiased/g)).toHaveLength(1)
     expect(densityRule).not.toContain('font-smoothing')
+    expect(windowsLowDpiRule).not.toContain('font-smoothing')
   })
 
   it('compensates the weight macOS drops, and only for its 1x screens', () => {
@@ -23,6 +25,13 @@ describe('text weight at 1x', () => {
     expect(emValues).toHaveLength(2)
     expect(emValues[1]).toBeGreaterThan(emValues[0])
     expect(emValues.every((value) => value > 0 && value < 0.05)).toBe(true)
+  })
+
+  it('keeps ClearType hinting on Windows low-DPI screens without text-stroke', () => {
+    expect(css).toMatch(/:root\[data-os='windows'\] \{\s*--app-font-sans: "Inter Variable", "Microsoft YaHei UI"/)
+    expect(windowsLowDpiRule).not.toContain('-webkit-text-stroke')
+    expect(windowsLowDpiRule).toContain(":root[data-os='windows'] { --muted-foreground:")
+    expect(windowsLowDpiRule).toContain(":root[data-os='windows'].dark { --muted-foreground:")
   })
 
   it('sets the attribute for the desktop shell before any text is painted', () => {
