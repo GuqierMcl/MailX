@@ -216,4 +216,39 @@ describe('selecting messages in the list', () => {
     await act(async () => { await user.click(screen.getByRole('button', { name: '撤销' })) })
     await waitFor(() => expect(client.undoArchive).toHaveBeenCalledWith('archive-9'))
   })
+
+  it('enters selection mode and selects all messages on Ctrl+A directly or while the list right-click menu is open', async () => {
+    const { client, user } = await setup([email('a'), email('b')])
+    client.selectEmails.mockResolvedValue({
+      items: ['a', 'b'].map((id) => ({ id, accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false })),
+      truncated: false,
+    })
+
+    // Right-clicking a list row opens the context menu; pressing Ctrl+A closes it and selects all messages.
+    fireEvent.contextMenu(rows()[0])
+    expect(await screen.findByRole('menu', { name: '邮件菜单' })).toBeInTheDocument()
+    await user.keyboard('{Control>}a{/Control}')
+    expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument()
+
+    // Esc exits selection mode; pressing Ctrl+A again outside selection mode selects all again.
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    await user.keyboard('{Control>}a{/Control}')
+    expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
+
+    // Ctrl+A inside a text input never steals list selection.
+    await user.keyboard('{Escape}')
+    client.selectEmails.mockClear()
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    try {
+      input.focus()
+      await user.keyboard('{Control>}a{/Control}')
+      expect(client.selectEmails).not.toHaveBeenCalled()
+      expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+    } finally {
+      input.remove()
+    }
+  })
 })
