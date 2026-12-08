@@ -23,8 +23,8 @@ import { emailQuery } from '@/features/mail/format'
 import type { Mailbox } from '@/features/mail/mailbox'
 import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
 import { daySegment, lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
-import { occasionOn } from './calendar'
-import { useNowAmbientMode, useNowAmbientScene } from './ambient-preference'
+import { ambientOccasionOn } from './ambient-occasions'
+import { seasonForDate, useNowAmbientMode, useNowAmbientScene } from './ambient-preference'
 import { useNowMailActions } from './use-now-mail-actions'
 import { nowSuggestions } from './now-suggestions'
 import { useDayClock, useFirstVisitToday, useLastVisit, useMinuteClock } from './visit'
@@ -219,7 +219,8 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   const sync = syncSummary(accounts, syncStates)
 
   const segment = daySegment(now)
-  const occasion = occasionOn(now, language)
+  const ambientOccasion = ambientOccasionOn(now, language)
+  const season = seasonForDate(now)
   const [ambientMode] = useNowAmbientMode()
   const [ambientScene] = useNowAmbientScene()
   const [inConversation, setInConversation] = useState(openConversation)
@@ -345,7 +346,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">
-      <NowAmbient segment={segment} scene={ambientScene} occasion={occasion} mode={ambientMode} dimmed={inConversation} />
+      <NowAmbient segment={segment} scene={ambientScene} occasion={ambientOccasion} season={season} mode={ambientMode} dimmed={inConversation} />
       <NowChatShell
         client={client}
         chat={chat}

@@ -845,6 +845,22 @@ describe('Now page', () => {
       expect(document.querySelector('[data-slot="now-ambient-svg"]')).toHaveAttribute('data-scene', 'orbit')
     })
 
+    it('renders the dedicated solar-term doodle illustration in seasonal mode on Dahan', async () => {
+      vi.useFakeTimers({ now: new Date(2026, 0, 20, 10, 0, 0), toFake: ['Date'] })
+      try {
+        localStorage.setItem(NOW_AMBIENT_SCENE_KEY, 'seasonal')
+        setup()
+        await loaded()
+        const ambient = document.querySelector('[data-slot="now-ambient"]')
+        const svg = document.querySelector('[data-slot="now-ambient-svg"]')
+        expect(ambient).toHaveAttribute('data-scene', 'seasonal')
+        expect(ambient).toHaveAttribute('data-occasion', 'solarTerm:dahan')
+        expect(svg).toHaveAttribute('data-motif', 'plumSnow')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('runs mark-read, star and archive inline on unread rows without opening the message', async () => {
       const target = email('q1', { subject: '审批通知' })
       const { client, onOpenEmail } = setup({ unread: [target], props: { folders: [inbox(1)] } })

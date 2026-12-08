@@ -21,8 +21,8 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AddAccountFlow, type AddAccountPreviewState } from '@/features/accounts/add-account-flow'
 import { AiMark } from '@/features/ai/ai-mark'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
-import { useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient-preference'
-import { occasionOn } from '@/features/now/calendar'
+import { ambientOccasionOn } from '@/features/now/ambient-occasions'
+import { isClassicScene, seasonForDate, useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient-preference'
 import { daySegment } from '@/features/now/greeting'
 import { NowAmbient } from '@/features/now/now-ambient'
 import { useDayClock } from '@/features/now/visit'
@@ -87,9 +87,11 @@ export function OnboardingStage({
   const queryClient = useQueryClient()
   const now = useDayClock()
   const segment = daySegment(now)
-  const occasion = occasionOn(now, i18n.language)
+  const occasion = ambientOccasionOn(now, i18n.language)
   const [ambientScene] = useNowAmbientScene()
   const [ambientMode] = useNowAmbientMode()
+  const onboardingScene = isClassicScene(ambientScene) ? ambientScene : 'auto'
+  const season = seasonForDate(now)
   const settings = useSettings(client)
   const updateGeneral = useUpdateGeneral(client)
   const aiState = useAiState(client)
@@ -172,7 +174,7 @@ export function OnboardingStage({
     >
       <Island className="relative flex min-h-0 flex-1 flex-col">
         <div className="pointer-events-none absolute inset-0 overflow-hidden onboarding-ambient-enter motion-reduce:animate-none">
-          <NowAmbient segment={segment} scene={ambientScene} occasion={occasion} mode={ambientMode} />
+          <NowAmbient segment={segment} scene={onboardingScene} occasion={occasion} season={season} mode={ambientMode} />
         </div>
 
         {/* Top bar: brand (acts 2–3), 3-act pill indicator, language + settings (+ exit in replay) */}

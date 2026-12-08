@@ -1,18 +1,36 @@
 import { useEffect, useState } from 'react'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
-import { resolveAmbientScene, type NowAmbientMode, type NowAmbientScene, type NowConcreteScene } from './ambient-preference'
+import { ambientOccasionKey, type AmbientOccasion } from './ambient-occasions'
+import { isClassicConcreteScene, resolveAmbientScene, seasonForDate, type NowAmbientMode, type NowAmbientScene, type NowConcreteScene, type NowSeason } from './ambient-preference'
 import { AmbientSceneArt } from './ambient-scenes'
-import type { DayOccasion } from './calendar'
 import type { DaySegment } from './greeting'
 
 type OccasionEffect = 'snow' | 'rain' | 'fullMoon' | 'festive'
 
-function occasionEffect(occasion: DayOccasion | null): OccasionEffect | null {
+function classicOccasionEffect(occasion: AmbientOccasion | null): OccasionEffect | null {
   if (!occasion) return null
   if (occasion.kind === 'holiday') {
-    if (occasion.holiday === 'midAutumn' || occasion.holiday === 'lantern') return 'fullMoon'
-    if (occasion.holiday === 'springFestival' || occasion.holiday === 'newYear') return 'festive'
+    if (occasion.holiday === 'midAutumn' || occasion.holiday === 'lantern' || occasion.holiday === 'halloween') {
+      return 'fullMoon'
+    }
+    if (occasion.holiday === 'christmas') return 'snow'
+    if (
+      occasion.holiday === 'springFestival' ||
+      occasion.holiday === 'springFestivalEve' ||
+      occasion.holiday === 'newYear' ||
+      occasion.holiday === 'newYearEve' ||
+      occasion.holiday === 'nationalDayCN' ||
+      occasion.holiday === 'independenceDayUS' ||
+      occasion.holiday === 'canadaDay' ||
+      occasion.holiday === 'bastilleDay' ||
+      occasion.holiday === 'germanUnityDay' ||
+      occasion.holiday === 'singaporeNationalDay' ||
+      occasion.holiday === 'australiaDay' ||
+      occasion.holiday === 'indiaIndependenceDay'
+    ) {
+      return 'festive'
+    }
     return null
   }
   switch (occasion.term) {
@@ -63,17 +81,30 @@ function useDocumentHidden() {
   return hidden
 }
 
-type SceneSnapshot = { scene: NowConcreteScene; segment: DaySegment }
+type SceneSnapshot = {
+  scene: NowConcreteScene
+  segment: DaySegment
+  season: NowSeason
+  occasion: AmbientOccasion | null
+  occasionKey: string | null
+}
 
 /**
- * The Now page's preset SVG backdrop: fades in smoothly when entering the page,
- * cross-fades cleanly between scenes or day segments (only mounting the outgoing
- * scene during the 1.2s swap), and pauses all ambient motion when hidden or static.
+ * The Now page's SVG backdrop supporting both the classic fine-line scenes and
+ * the minimalist Google-Doodle seasonal/holiday scenes.
  */
-export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'full', dimmed = false }: {
+export function NowAmbient({
+  segment,
+  scene = 'auto',
+  occasion = null,
+  season,
+  mode = 'full',
+  dimmed = false,
+}: {
   segment: DaySegment
   scene?: NowAmbientScene
-  occasion?: DayOccasion | null
+  occasion?: AmbientOccasion | null
+  season?: NowSeason
   mode?: NowAmbientMode
   /** Softly recedes while the AI conversation covers the page, keeping long text crisp. */
   dimmed?: boolean
@@ -81,12 +112,39 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
   const reduced = usePrefersReducedMotion()
   const hidden = useDocumentHidden()
   const resolved = resolveAmbientScene(scene, segment)
-  const [current, setCurrent] = useState<SceneSnapshot>({ scene: resolved, segment })
+  const classic = isClassicConcreteScene(resolved)
+  const resolvedSeason = season ?? seasonForDate(new Date())
+  const classicEffect = classic ? classicOccasionEffect(occasion) : null
+  const activeOccasion = resolved === 'seasonal' ? occasion : null
+  const activeOccasionKey = activeOccasion
+    ? ambientOccasionKey(activeOccasion)
+    : classic && classicEffect && occasion
+      ? ambientOccasionKey(occasion)
+      : null
+
+  const [current, setCurrent] = useState<SceneSnapshot>(() => ({
+    scene: resolved,
+    segment,
+    season: resolvedSeason,
+    occasion: activeOccasion,
+    occasionKey: activeOccasionKey,
+  }))
   const [previous, setPrevious] = useState<SceneSnapshot | null>(null)
 
-  if (resolved !== current.scene || segment !== current.segment) {
+  if (
+    resolved !== current.scene ||
+    segment !== current.segment ||
+    resolvedSeason !== current.season ||
+    activeOccasionKey !== current.occasionKey
+  ) {
     setPrevious(current)
-    setCurrent({ scene: resolved, segment })
+    setCurrent({
+      scene: resolved,
+      segment,
+      season: resolvedSeason,
+      occasion: activeOccasion,
+      occasionKey: activeOccasionKey,
+    })
   }
   useEffect(() => {
     if (previous === null) return
@@ -96,7 +154,6 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
 
   const animate = mode === 'full' && !reduced
   const paused = !animate || hidden || dimmed
-  const effect = occasionEffect(occasion)
 
   if (mode === 'off') {
     return (
@@ -118,7 +175,7 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
       data-segment={segment}
       data-scene={resolved}
       data-mode={mode}
-      data-occasion={effect ?? undefined}
+      data-occasion={activeOccasionKey ?? undefined}
       data-paused={paused ? 'true' : undefined}
       data-dimmed={dimmed ? 'true' : undefined}
       className={cn(
@@ -127,26 +184,40 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
         dimmed && 'opacity-25',
       )}
     >
-      {/* Outgoing scene during a smooth cross-fade; unmounted once the swap ends. */}
-      {previous && !reduced && (
-        <div
-          key={`prev-${previous.scene}-${previous.segment}`}
-          className="animate-now-text-out absolute inset-0 [animation-duration:1200ms]"
-        >
-          <AmbientSceneArt scene={previous.scene} segment={previous.segment} animate={false} />
-        </div>
-      )}
+      <div className={cn('absolute inset-0', !classic && 'opacity-55 transition-opacity duration-300 sm:opacity-100')}>
+        {/* Outgoing scene during a smooth cross-fade; unmounted once the swap ends. */}
+        {previous && !reduced && (
+          <div
+            key={`prev-${previous.scene}-${previous.segment}-${previous.season}-${previous.occasionKey ?? 'none'}`}
+            className="animate-now-text-out absolute inset-0 [animation-duration:1200ms]"
+          >
+            <AmbientSceneArt
+              scene={previous.scene}
+              segment={previous.segment}
+              season={previous.season}
+              occasion={previous.occasion}
+              animate={false}
+            />
+          </div>
+        )}
 
-      {/* Active preset SVG scene. */}
-      <div
-        key={`cur-${current.scene}-${current.segment}`}
-        className={cn('absolute inset-0', previous && !reduced && 'animate-now-text-in [animation-duration:1200ms]')}
-      >
-        <AmbientSceneArt scene={current.scene} segment={current.segment} animate={animate} />
+        {/* Active preset SVG scene. */}
+        <div
+          key={`cur-${current.scene}-${current.segment}-${current.season}-${current.occasionKey ?? 'none'}`}
+          className={cn('absolute inset-0', previous && !reduced && 'animate-now-text-in [animation-duration:1200ms]')}
+        >
+          <AmbientSceneArt
+            scene={current.scene}
+            segment={current.segment}
+            season={current.season}
+            occasion={current.occasion}
+            animate={animate}
+          />
+        </div>
       </div>
 
-      {/* Solar term / holiday light overlays: snow, rain, full moon or warm festive glow. */}
-      {effect === 'fullMoon' && (
+      {/* Classic scenes keep their light solar-term / holiday overlays: snow, rain, full moon, or warm festive glow. */}
+      {classicEffect === 'fullMoon' && (
         <div
           data-slot="now-ambient-occasion"
           className={cn(
@@ -155,7 +226,7 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
           )}
         />
       )}
-      {effect === 'snow' && (
+      {classicEffect === 'snow' && (
         <svg data-slot="now-ambient-occasion" viewBox="0 0 100 50" preserveAspectRatio="xMidYMin slice" className="absolute inset-x-0 top-0 h-80 w-full">
           {SNOWFLAKES.map((flake, index) => (
             <circle
@@ -169,7 +240,7 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
           ))}
         </svg>
       )}
-      {effect === 'rain' && (
+      {classicEffect === 'rain' && (
         <svg data-slot="now-ambient-occasion" viewBox="0 0 100 50" preserveAspectRatio="xMidYMin slice" className="absolute inset-x-0 top-0 h-80 w-full">
           {RAINDROPS.map((drop, index) => (
             <line
@@ -186,7 +257,7 @@ export function NowAmbient({ segment, scene = 'auto', occasion = null, mode = 'f
           ))}
         </svg>
       )}
-      {effect === 'festive' && (
+      {classicEffect === 'festive' && (
         <div
           data-slot="now-ambient-occasion"
           className={cn(

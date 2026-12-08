@@ -704,7 +704,7 @@ html[data-translucent].dark .app-canvas {
   .startup-logo-glow {
     opacity: 0.5;}}
 
-/* The Now page's celestial backdrop: calm, clearly visible transform/opacity motion, paused when hidden or static. */
+/* The Now page's ambient backdrop: calm transform/opacity motion, paused when hidden or static. */
 .now-ambient-enter {
   animation: now-ambient-enter 480ms var(--ease-decel) both;}
 .now-ambient-breathe {

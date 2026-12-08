@@ -22,8 +22,10 @@ import { fixedOrder } from '@/features/now/modules/arrange'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { HIDEABLE_MODULES, moduleById } from '@/features/now/modules/registry'
 import type { NowModuleId } from '@/features/now/modules/types'
-import { AMBIENT_SCENES, resolveAmbientScene, useNowAmbientMode, useNowAmbientScene, type NowAmbientMode, type NowAmbientScene, type NowConcreteScene } from '@/features/now/ambient-preference'
+import { ambientOccasionOn, type AmbientOccasion, type RegionalHoliday } from '@/features/now/ambient-occasions'
+import { CLASSIC_AMBIENT_SCENES, SEASONAL_AMBIENT_SCENES, resolveAmbientScene, seasonForDate, useNowAmbientMode, useNowAmbientScene, type NowAmbientMode, type NowAmbientScene, type NowConcreteScene } from '@/features/now/ambient-preference'
 import { AmbientSceneArt } from '@/features/now/ambient-scenes'
+import type { Holiday } from '@/features/now/calendar'
 import { daySegment, type DaySegment } from '@/features/now/greeting'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNow } from './settings-queries'
@@ -49,19 +51,36 @@ export function NowPane({ client }: { client: MailxClient }) {
   )
 }
 
-const PREVIEW_SEGMENTS: Record<NowConcreteScene, DaySegment> = {
+const PREVIEW_SEGMENTS: Record<Exclude<NowConcreteScene, 'seasonal'>, DaySegment> = {
   peaks: 'earlyMorning',
   window: 'afternoon',
   sea: 'evening',
   orbit: 'night',
+  spring: 'morning',
+  summer: 'noon',
+  autumn: 'afternoon',
+  winter: 'earlyMorning',
+  minimal: 'morning',
+}
+
+const BASE_HOLIDAYS = new Set<string>(['newYear', 'springFestival', 'lantern', 'dragonBoat', 'qixi', 'midAutumn'])
+type ExtraHoliday = Exclude<RegionalHoliday, Holiday>
+
+function occasionBadgeLabel(occasion: AmbientOccasion): string {
+  if (occasion.kind === 'solarTerm') return t(`now:solarTerms.${occasion.term}`)
+  if (BASE_HOLIDAYS.has(occasion.holiday)) return t(`now:holidays.${occasion.holiday as Holiday}`)
+  return t(`settings:nowAmbientHolidays.${occasion.holiday as ExtraHoliday}`)
 }
 
 function AmbientGroup() {
-  useTranslation()
+  const { i18n } = useTranslation()
   const [mode, setMode] = useNowAmbientMode()
   const [scene, setScene] = useNowAmbientScene()
   const sceneLabelId = useId()
-  const currentSegment = daySegment(new Date())
+  const now = new Date()
+  const currentSegment = daySegment(now)
+  const currentSeason = seasonForDate(now)
+  const currentOccasion = ambientOccasionOn(now, i18n.language)
   const options: { value: NowAmbientMode; label: string }[] = [
     { value: 'full', label: t('settings:nowAmbientFull') },
     { value: 'static', label: t('settings:nowAmbientStatic') },
@@ -90,31 +109,55 @@ function AmbientGroup() {
             aria-label={t('settings:nowAmbientScene')}
             value={scene}
             onValueChange={(next) => setScene(next as NowAmbientScene)}
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+            className="flex flex-col gap-3"
           >
-            {AMBIENT_SCENES.map((item) => {
-              const concrete = resolveAmbientScene(item, currentSegment)
-              const previewSegment = item === 'auto' ? currentSegment : PREVIEW_SEGMENTS[concrete]
-              return (
-                <Radio.Root
-                  key={item}
-                  value={item}
-                  className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
-                >
-                  <div className="relative h-16 w-full overflow-hidden rounded-lg bg-(--settings-card)">
-                    <AmbientSceneArt scene={concrete} segment={previewSegment} animate={false} preview />
-                    {item === 'auto' && (
-                      <span className="absolute top-1.5 left-1.5 rounded-full bg-background/85 px-1.5 py-px text-[10px] font-medium text-foreground">
-                        {t('settings:nowAmbientSceneAutoBadge')}
-                      </span>
-                    )}
-                  </div>
-                  <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/scene:text-foreground">
-                    {t(`settings:nowAmbientScenes.${item}`)}
-                  </span>
-                </Radio.Root>
-              )
-            })}
+            {[
+              { label: t('settings:nowAmbientGroupClassic'), items: CLASSIC_AMBIENT_SCENES },
+              { label: t('settings:nowAmbientGroupSeasonal'), items: SEASONAL_AMBIENT_SCENES },
+            ].map((group) => (
+              <div key={group.label} className="flex flex-col gap-1.5">
+                <p className="text-xs font-medium text-muted-foreground">{group.label}</p>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  {group.items.map((item) => {
+                    const concrete = resolveAmbientScene(item, currentSegment)
+                    const previewSegment = item === 'auto' || item === 'seasonal'
+                      ? currentSegment
+                      : PREVIEW_SEGMENTS[concrete as Exclude<NowConcreteScene, 'seasonal'>]
+                    const badge = item === 'auto'
+                      ? t('settings:nowAmbientSceneAutoBadge')
+                      : item === 'seasonal'
+                        ? (currentOccasion ? occasionBadgeLabel(currentOccasion) : t('settings:nowAmbientSceneSeasonalBadge'))
+                        : null
+                    return (
+                      <Radio.Root
+                        key={item}
+                        value={item}
+                        className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
+                      >
+                        <div className="relative h-16 w-full overflow-hidden rounded-lg bg-(--settings-card)">
+                          <AmbientSceneArt
+                            scene={concrete}
+                            segment={previewSegment}
+                            season={item === 'seasonal' ? currentSeason : undefined}
+                            occasion={item === 'seasonal' ? currentOccasion : null}
+                            animate={false}
+                            preview
+                          />
+                          {badge && (
+                            <span className="absolute top-1.5 left-1.5 rounded-full bg-background/85 px-1.5 py-px text-[10px] font-medium text-foreground">
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/scene:text-foreground">
+                          {t(`settings:nowAmbientScenes.${item}`)}
+                        </span>
+                      </Radio.Root>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
           </RadioGroup>
         </div>
       )}
