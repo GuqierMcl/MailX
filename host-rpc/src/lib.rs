@@ -180,7 +180,8 @@ pub trait HostRpcContext: Send + Sync {
     /// Called after `accounts_remove` or `accounts_update_connection` succeeds.
     fn on_account_revoked(&self, _account_id: &str) {}
 
-    /// Called after `settings_update` restricts `remote_images` away from `Automatic`.
+    /// Called after `settings_update` narrows remote-image loading permissions
+    /// (tightening `remote_images` or removing a trusted sender/domain).
     fn on_remote_images_revoked(&self) {}
 
     /// Called after `settings_update` persists a new snapshot.

@@ -53,6 +53,7 @@ fn rendered(text: &str, filename: Option<&str>) -> Rendered {
             })
             .into_iter()
             .collect(),
+        list_unsubscribe: None,
     }
 }
 

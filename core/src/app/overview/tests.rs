@@ -165,6 +165,7 @@ impl Fixture {
                 has_attachment: mail.attachment,
                 detected_category: crate::mail::MailCategory::Personal,
                 is_code_candidate: false,
+                list_unsubscribe: None,
             })
             .collect();
         self.service
@@ -659,6 +660,7 @@ impl Fixture {
                     has_attachment: false,
                     detected_category: crate::mail::MailCategory::Personal,
                     is_code_candidate: false,
+                    list_unsubscribe: None,
                 }
             })
             .collect();

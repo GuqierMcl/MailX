@@ -125,6 +125,7 @@ fn main() {
         EmailSelection,
         AttachmentSummary,
         EmailBody,
+        EmailUnsubscribe,
         EmailDetail,
         VerificationCodeState,
         VerificationCodeStatus,

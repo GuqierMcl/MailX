@@ -238,6 +238,10 @@ frontend/src/features/startup/
 
 `0063_mail_tags.sql` 新建 `mail_tags(id, name, color, sort_order, created_at, updated_at)` 与 `message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)`（`WITHOUT ROWID`）两张 STRICT 表，以及 `mail_tags_order`、`message_tags_by_tag` 两个索引。标签名称唯一性在核心事务中按 Unicode 小写不区分大小写校验，颜色限定 `#rrggbb`；删除标签或移除账号时通过外键 `ON DELETE CASCADE` 自动清理关联行，绝不删除邮件。绑定键 `(account_id, mailbox_source_id, archive_key)` 与 `message_archives` / `message_snoozes` 保持一致（有 `Message-ID` 时使用 `m:<message_id_header>`，无头普通邮件使用 `i:<message_id>`，无头本机已发送副本使用 `o:<outbox_id>`），使标签跨文件夹移动、本机归档、`UIDVALIDITY` 重置持续保留；`reconcile_sent_copies` 核对服务商重写 `Message-ID` 的已发送副本时会自动把旧键标签迁移到新键。迁移不改已有表与数据；旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 快速退订信头（`List-Unsubscribe`）
+
+`0064_list_unsubscribe.sql` 为 `messages` 表增加可空列 `list_unsubscribe TEXT`，保存经过有界校验规范化的 RFC 2369 `List-Unsubscribe` 退订目标（仅保留合法 `http(s)://` 与 `mailto:`）。新同步的邮件头、已下载正文与导入邮件直接写入该列；迁移前已缓存正文但该列为空的旧邮件会在 `get_email` 读取时按需从本机原始 MIME 头部前缀（最多 64 KiB）惰性提取并回填，失败时静默降级为无退订入口，不影响邮件阅读。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

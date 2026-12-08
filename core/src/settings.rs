@@ -222,6 +222,10 @@ pub enum RemoteImagePolicy {
     Never,
 }
 
+pub const MAX_TRUSTED_IMAGE_SENDERS: usize = 500;
+pub const MAX_TRUSTED_IMAGE_DOMAINS: usize = 500;
+const MAX_DOMAIN_CHARS: usize = 253;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
@@ -229,6 +233,174 @@ pub struct SecuritySettings {
     /// Look sender avatars up on Gravatar, which learns a hash of each sender
     /// address. Off by default.
     pub sender_avatars: bool,
+    /// Lowercased exact sender addresses whose remote images load without asking
+    /// when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_senders: Vec<String>,
+    /// Lowercased sender domains (without leading `@`) whose remote images load
+    /// without asking when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_domains: Vec<String>,
+}
+
+fn canonical_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let candidate = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if candidate.is_empty()
+        || candidate.len() > MAX_DOMAIN_CHARS
+        || candidate.starts_with('.')
+        || candidate.ends_with('.')
+        || candidate.contains("..")
+        || candidate.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '@' | '/' | '\\' | ':' | '[' | ']' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    let url::Host::Domain(domain) = url::Host::parse(candidate).ok()? else {
+        return None;
+    };
+    if domain.is_empty()
+        || domain.len() > MAX_DOMAIN_CHARS
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(domain)
+}
+
+fn canonical_trusted_image_sender(raw: &str) -> Option<String> {
+    let address = canonical_address(raw)?;
+    let (local, raw_domain) = address.split_once('@')?;
+    let domain = canonical_domain(raw_domain)?;
+    let normalized = format!("{local}@{domain}");
+    (normalized.chars().count() <= 320).then_some(normalized)
+}
+
+impl SecuritySettings {
+    fn normalized_trusted_senders(&self) -> Option<Vec<String>> {
+        let mut senders = Vec::with_capacity(self.trusted_image_senders.len());
+        for sender in &self.trusted_image_senders {
+            senders.push(canonical_trusted_image_sender(sender)?);
+        }
+        senders.sort();
+        senders.dedup();
+        (senders.len() <= MAX_TRUSTED_IMAGE_SENDERS).then_some(senders)
+    }
+
+    fn normalized_trusted_domains(&self) -> Option<Vec<String>> {
+        let mut domains = Vec::with_capacity(self.trusted_image_domains.len());
+        for domain in &self.trusted_image_domains {
+            domains.push(canonical_domain(domain)?);
+        }
+        domains.sort();
+        domains.dedup();
+        (domains.len() <= MAX_TRUSTED_IMAGE_DOMAINS).then_some(domains)
+    }
+
+    fn sanitized_trusted_senders(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut senders: Vec<String> = self
+            .trusted_image_senders
+            .iter()
+            .filter_map(|sender| canonical_trusted_image_sender(sender))
+            .filter(|sender| seen.insert(sender.clone()))
+            .take(MAX_TRUSTED_IMAGE_SENDERS)
+            .collect();
+        senders.sort();
+        senders
+    }
+
+    fn sanitized_trusted_domains(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut domains: Vec<String> = self
+            .trusted_image_domains
+            .iter()
+            .filter_map(|domain| canonical_domain(domain))
+            .filter(|domain| seen.insert(domain.clone()))
+            .take(MAX_TRUSTED_IMAGE_DOMAINS)
+            .collect();
+        domains.sort();
+        domains
+    }
+
+    pub(crate) fn normalized(self) -> Result<Self, AppError> {
+        let trusted_image_senders = self
+            .normalized_trusted_senders()
+            .ok_or_else(|| AppError::validation("security.trustedImageSenders"))?;
+        let trusted_image_domains = self
+            .normalized_trusted_domains()
+            .ok_or_else(|| AppError::validation("security.trustedImageDomains"))?;
+        Ok(Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        })
+    }
+
+    pub(crate) fn sanitized(self) -> Self {
+        let trusted_image_senders = self.sanitized_trusted_senders();
+        let trusted_image_domains = self.sanitized_trusted_domains();
+        Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        }
+    }
+
+    /// Returns `true` when transitioning from `self` to `next` narrows remote-image
+    /// loading permissions and therefore must revoke active remote-image document grants.
+    pub fn remote_images_restricted_by(&self, next: &Self) -> bool {
+        if self.remote_images == RemoteImagePolicy::Automatic
+            && next.remote_images != RemoteImagePolicy::Automatic
+        {
+            return true;
+        }
+        if self.remote_images != RemoteImagePolicy::Never
+            && next.remote_images == RemoteImagePolicy::Never
+        {
+            return true;
+        }
+        self.remote_images == RemoteImagePolicy::Ask
+            && next.remote_images == RemoteImagePolicy::Ask
+            && (self
+                .trusted_image_senders
+                .iter()
+                .any(|sender| !next.trusted_image_senders.contains(sender))
+                || self
+                    .trusted_image_domains
+                    .iter()
+                    .any(|domain| !next.trusted_image_domains.contains(domain)))
+    }
+}
+
+fn repair_security(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    section.retain(|key, v| match key.as_str() {
+        "remoteImages" => serde_json::from_value::<RemoteImagePolicy>(v.clone()).is_ok(),
+        "senderAvatars" => v.is_boolean(),
+        "trustedImageSenders" | "trustedImageDomains" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => true,
+    });
 }
 
 /// Scope of desktop new-mail notifications.
@@ -1414,7 +1586,7 @@ impl AppSettings {
         Ok(Self {
             general: self.general,
             mail: self.mail,
-            security: self.security,
+            security: self.security.normalized()?,
             layout,
             notifications,
             badge,
@@ -1488,7 +1660,7 @@ impl AppSettings {
                     ..self.general
                 }
             },
-            security: self.security,
+            security: self.security.sanitized(),
             notifications,
             badge,
             compose,
@@ -1732,7 +1904,17 @@ impl SettingsStore {
     }
 
     pub fn patch(&self, patch: SettingsPatch) -> Result<SettingsSnapshot, AppError> {
+        Ok(self.patch_with_previous_security(patch)?.1)
+    }
+
+    /// Atomically applies `patch` under the store lock and returns both the prior
+    /// [`SecuritySettings`] and the newly persisted [`SettingsSnapshot`].
+    pub fn patch_with_previous_security(
+        &self,
+        patch: SettingsPatch,
+    ) -> Result<(SecuritySettings, SettingsSnapshot), AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let previous_security = state.settings.security.clone();
         let settings = AppSettings {
             general: match patch.general {
                 // Only the host's native folder picker may change the download
@@ -1786,7 +1968,7 @@ impl SettingsStore {
             stored: true,
             recovered: false,
         };
-        Ok(state.snapshot(self.system_locale))
+        Ok((previous_security, state.snapshot(self.system_locale)))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
@@ -2107,6 +2289,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }
             } else {
                 settings.remove("mail");
+            }
+        }
+        if let Some(security) = settings.get_mut("security") {
+            if security.is_object() {
+                repair_security(security);
+            } else {
+                settings.remove("security");
             }
         }
         if let Some(translation) = settings.get_mut("translation") {

@@ -215,6 +215,12 @@ impl Storage {
                     .as_ref()
                     .map(|body| preview(body.rendered.plain_text.as_deref()))
                     .unwrap_or_default();
+                let list_unsubscribe = message.header.list_unsubscribe.clone().or_else(|| {
+                    message
+                        .body
+                        .as_ref()
+                        .and_then(|body| body.rendered.list_unsubscribe.clone())
+                });
                 tx.execute(
                     "INSERT INTO messages (
                         id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
@@ -223,10 +229,11 @@ impl Storage {
                         is_flagged, flags, has_attachment, remote_state, updated_at,
                         original_message_id, sent_identity_policy, in_reply_to,
                         references_header, body_state, body_failure, preview_state, preview,
-                        sync_link_state, body_retention, detected_category, is_code_candidate)
+                        sync_link_state, body_retention, detected_category, is_code_candidate,
+                        list_unsubscribe)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                         ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25,
-                        ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
+                        ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34)",
                     params![
                         message.message_id,
                         account_id,
@@ -261,6 +268,7 @@ impl Storage {
                         retention_text(defaults.body_retention),
                         message.header.detected_category.as_db_str(),
                         message.header.is_code_candidate,
+                        list_unsubscribe,
                     ],
                 )?;
                 uid
@@ -311,7 +319,8 @@ impl Storage {
                 body_retention = CASE WHEN body_retention = 'authoritative' THEN 'authoritative'
                                       ELSE ?24 END,
                 detected_category = ?25,
-                is_code_candidate = ?26
+                is_code_candidate = ?26,
+                list_unsubscribe = COALESCE(?27, NULLIF(list_unsubscribe, ''))
              WHERE id = ?1",
             params![
                 message.message_id,
@@ -340,6 +349,7 @@ impl Storage {
                 retention_text(defaults.body_retention),
                 message.header.detected_category.as_db_str(),
                 message.header.is_code_candidate,
+                message.header.list_unsubscribe,
             ],
         )?;
         Ok(())
@@ -404,8 +414,8 @@ impl Storage {
             }
         }
         tx.execute(
-            "UPDATE messages SET preview = ?2 WHERE id = ?1",
-            params![message_id, preview_text],
+            "UPDATE messages SET preview = ?2, list_unsubscribe = COALESCE(?3, NULLIF(list_unsubscribe, ''), '') WHERE id = ?1",
+            params![message_id, preview_text, body.rendered.list_unsubscribe],
         )?;
         Ok(())
     }
@@ -539,6 +549,7 @@ mod tests {
             has_attachment: false,
             detected_category: crate::mail::MailCategory::Personal,
             is_code_candidate: false,
+            list_unsubscribe: None,
         }
     }
 

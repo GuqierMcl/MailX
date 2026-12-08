@@ -422,8 +422,8 @@ impl Storage {
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
              received_at, sent_at, size, is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
              original_message_id, sent_identity_policy, in_reply_to, references_header,
-             detected_category, is_code_candidate)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+             detected_category, is_code_candidate, list_unsubscribe)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -437,6 +437,7 @@ impl Storage {
              has_attachment = CASE WHEN messages.body_state = 'ready' THEN messages.has_attachment ELSE excluded.has_attachment END,
              detected_category = excluded.detected_category,
              is_code_candidate = excluded.is_code_candidate,
+             list_unsubscribe = COALESCE(excluded.list_unsubscribe, NULLIF(messages.list_unsubscribe, '')),
              remote_state = 'present', updated_at = excluded.updated_at",
         )?;
         for record in records {
@@ -468,6 +469,7 @@ impl Storage {
                 record.references_header,
                 record.detected_category.as_db_str(),
                 record.is_code_candidate,
+                record.list_unsubscribe,
             ])?;
         }
         drop(statement);
@@ -1711,7 +1713,7 @@ impl Storage {
             return self.local_email(outbox_id);
         }
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention {VISIBLE_MESSAGES} AND m.id = ?1"
+            "SELECT {SUMMARY_COLUMNS}, m.to_addresses, m.cc_addresses, m.reply_to_addresses, m.body_failure, m.body_retention, m.list_unsubscribe {VISIBLE_MESSAGES} AND m.id = ?1"
         );
         let result = self
             .db
@@ -1723,10 +1725,11 @@ impl Storage {
                     row.get::<_, String>(SUMMARY_LEN + 2)?,
                     row.get::<_, Option<String>>(SUMMARY_LEN + 3)?,
                     row.get::<_, String>(SUMMARY_LEN + 4)?,
+                    row.get::<_, Option<String>>(SUMMARY_LEN + 5)?,
                 ))
             })
             .optional()?;
-        let (checked_summary, to, cc, reply_to, body_failure, retention_raw) =
+        let (checked_summary, to, cc, reply_to, body_failure, retention_raw, mut list_unsubscribe) =
             result.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let (mut summary, anomaly) = checked_summary?;
         if anomaly {
@@ -1788,8 +1791,39 @@ impl Storage {
                 body_failure = Some(BodyFailureCode::Corrupt);
                 (None, vec![])
             } else {
-                let (body, _, _) =
+                let (body, sha256, raw_size) =
                     stored.ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                if list_unsubscribe.is_none()
+                    && let Ok(size) = u64::try_from(raw_size)
+                    && let Some(prefix) = self
+                        .blobs
+                        .read_header_prefix(&super::bodies::StoredBlob { sha256, size }, 65_536)
+                {
+                    let header_slice = prefix
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map(|p| &prefix[..p + 4])
+                        .or_else(|| {
+                            prefix
+                                .windows(2)
+                                .position(|w| w == b"\n\n")
+                                .map(|p| &prefix[..p + 2])
+                        })
+                        .unwrap_or(&prefix);
+                    let extracted = mail_parser::MessageParser::default()
+                        .parse_headers(header_slice)
+                        .and_then(|parsed_headers| {
+                            crate::mail::unsubscribe::extract_list_unsubscribe(&parsed_headers)
+                        });
+                    // Store "" as a checked-empty sentinel so messages genuinely without
+                    // List-Unsubscribe do not re-read the MIME blob on every open.
+                    let sentinel = extracted.as_deref().unwrap_or("");
+                    let _ = self.db.execute(
+                        "UPDATE messages SET list_unsubscribe = ?2 WHERE id = ?1 AND list_unsubscribe IS NULL",
+                        params![id, sentinel],
+                    );
+                    list_unsubscribe = extracted;
+                }
                 let mut statement = self.db.prepare(
                     "SELECT part_index, filename, mime_type, size, is_inline FROM message_parts
                      WHERE message_id = ?1 ORDER BY part_index",
@@ -1821,6 +1855,9 @@ impl Storage {
         } else {
             (None, vec![])
         };
+        let unsubscribe = list_unsubscribe
+            .as_deref()
+            .and_then(crate::mail::unsubscribe::parse_list_unsubscribe);
         Ok(EmailDetail {
             summary,
             to: decode(&to)?,
@@ -1830,6 +1867,7 @@ impl Storage {
             body,
             body_failure,
             attachments,
+            unsubscribe,
         })
     }
 }
@@ -1911,6 +1949,7 @@ impl Storage {
             }),
             body_failure: None,
             attachments,
+            unsubscribe: None,
         })
     }
 }

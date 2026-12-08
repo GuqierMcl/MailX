@@ -2348,7 +2348,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
               weekStartsOn={weekStartsOn}
               addressActions={addressActions}
-              onMailto={(url) => handleMailto(url, opened?.accountId)}
+              onMailto={(url) => handleMailto(url, body.email?.summary.accountId ?? opened?.accountId)}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
               tagBusy={mailTags.busy}

@@ -128,6 +128,7 @@ type EmailPage = {
 | `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` / `links_open_context` |
 
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
+`EmailDetail` 另含可选 `unsubscribe?: { webUrl: string | null, mailtoUrl: string | null } | null`，由核心从 `List-Unsubscribe` 信头提取并仅保留合法的明文 `http(s)://`（不含内嵌凭证）与带有效收件人的 `mailto:`；非法或缺失时省略。阅读区在发件人右侧展示轻量「退订」按钮，点击先弹窗展示目标域名与链接或退订邮箱，用户确认后经 `openExternalLink` 或应用内写信草稿执行，不发起静默后台请求。
 `bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
 `AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本；本轮不提供附件保存接口。
 HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
@@ -146,7 +147,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。右键正文链接（或对聚焦链接按上下文菜单键）时，正文静态宿主脚本阻止 WebView 原生菜单并通知主窗口在点击位置弹出“打开链接 / 复制链接”（存在文本选区时附带“复制”）；主窗口仅提交 `{ emailId, index, documentToken }` 给 `links_copy` 或 `links_open_context`，由宿主重新核验活跃绑定并限制 http / https / mailto 后写入系统剪贴板或交由系统打开，不把内部 `mailx-body` 地址与文档令牌写入剪贴板。右键命中 L1 识别高亮（`/action/`）时不提供链接操作。悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
 
-远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`。ask 在 HTML 正文上方显示单行提示；“加载图片”只授权当前打开，“不再提示”单独勾选不生效，勾选后加载须先成功保存 automatic；关闭仅隐藏本次提示。重新打开重新询问，never 不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，收紧设置还会撤销已有授权。
+远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`，配合同节下的 `trustedImageSenders`（小写精确邮箱数组，最多 500 项）与 `trustedImageDomains`（去前导 `@` 的小写域名数组，最多 500 项）。`ask` 下，若发件人未处于本机屏蔽且命中发件人或域名白名单则直接放行；否则在 HTML 正文上方显示单行提示，拆分按钮主操作「加载图片」只授权当前打开，下拉提供「始终信任该发件人 / 始终信任该域名」（须先成功保存设置再放行）；关闭仅隐藏本次提示，重新打开重新询问。`never` 与本机已屏蔽发件人始终拦截且不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，仅当设置收紧（如切换为 `never`、由 `automatic` 收紧或移除白名单条目）时撤销已有授权。
 
 正文只包含 `/remote/<emailId>/<index>?token=…`，原始图片 URL 不交给 WebView。Rust 根据净化结果解析索引，按账号路由加载，成功图片在当前阅读内存（总量最多 64 MiB）及账号 / 来源 / 连接版本隔离的磁盘缓存中复用。读取始终校验当前身份与显示授权，关闭阅读或收紧策略取消等待/网络任务。支持 `<img src>` 的 http/https（含 // 地址），每封最多 32 个资源、输入最多 8 MiB、总等待 30 秒、至多 3 次重定向；远程格式和账号代理策略见[网络与安全](../architecture/network-security.md)。CSS URL、srcset、正文内联 SVG 等继续移除。详情缓存沿用 email(id) 前缀并增加来源 / revision / generation，下载结束刷新详情和已加载列表页并保留有效选中。
 
