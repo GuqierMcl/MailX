@@ -130,55 +130,12 @@ impl Session {
             && ((has_attachment && size.unwrap_or(u64::MAX) >= 96 * 1024)
                 || size.is_some_and(|size| size >= 256 * 1024))
         {
-            self.body_tag = self.body_tag.wrapping_add(1).max(1);
-            let guard = self.body_guard.clone().ok_or_else(protocol)?;
-            guard.reset_budget();
-            let query = timeout(
-                body_timeout(size),
-                fetch_bodystructure(
-                    self.inner.get_mut(),
-                    &format!("MAILXB{}", self.body_tag),
-                    uid,
-                ),
-            )
-            .await
-            .map_err(|_| ImapError::Timeout)?;
-            match guard.check(query) {
-                Ok(Some(structure)) => {
-                    if let Ok(Some(plan)) = partial_plan(&structure) {
-                        self.body_tag = self.body_tag.wrapping_add(1).max(1);
-                        guard.reset_budget();
-                        let fetched = timeout(
-                            body_timeout(size),
-                            fetch_sections(
-                                self.inner.get_mut(),
-                                &format!("MAILXB{}", self.body_tag),
-                                uid,
-                                &plan.sections,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| ImapError::Timeout)?;
-                        let parts = match guard.check(fetched) {
-                            Ok(parts) => parts,
-                            Err(ImapError::Rejected | ImapError::Protocol(_)) => None,
-                            Err(error) => return Err(error),
-                        };
-                        if let Some(parts) = parts
-                            && let Ok(raw) = synthesize_partial(&plan, &parts)
-                        {
-                            let bytes_received = parts.values().map(|part| part.len() as u64).sum();
-                            return Ok(Some(FetchedBody {
-                                raw,
-                                is_partial: true,
-                                bytes_received,
-                            }));
-                        }
-                    }
-                }
-                Ok(None) => {}
-                Err(ImapError::Rejected) => {}
-                Err(ImapError::Protocol(_)) => {}
+            match self
+                .fetch_partial_message(uid, size, MAX_MESSAGE_BYTES)
+                .await
+            {
+                Ok(Some(body)) => return Ok(Some(body)),
+                Ok(None) | Err(ImapError::Rejected) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -192,6 +149,66 @@ impl Session {
                     is_partial: false,
                 })
             })
+    }
+
+    pub(crate) async fn fetch_partial_message(
+        &mut self,
+        uid: u32,
+        size: Option<u64>,
+        payload_limit: usize,
+    ) -> Result<Option<FetchedBody>, ImapError> {
+        self.body_tag = self.body_tag.wrapping_add(1).max(1);
+        let guard = self.body_guard.clone().ok_or_else(protocol)?;
+        guard.reset_budget();
+        let query = timeout(
+            body_timeout(size),
+            fetch_bodystructure(
+                self.inner.get_mut(),
+                &format!("MAILXB{}", self.body_tag),
+                uid,
+            ),
+        )
+        .await
+        .map_err(|_| ImapError::Timeout)?;
+        match guard.check(query) {
+            Ok(Some(structure)) => {
+                if let Ok(Some(plan)) = partial_plan(&structure) {
+                    self.body_tag = self.body_tag.wrapping_add(1).max(1);
+                    guard.reset_budget();
+                    let fetched = timeout(
+                        body_timeout(size),
+                        fetch_sections(
+                            self.inner.get_mut(),
+                            &format!("MAILXB{}", self.body_tag),
+                            uid,
+                            &plan.sections,
+                            payload_limit,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| ImapError::Timeout)?;
+                    let parts = match guard.check(fetched) {
+                        Ok(parts) => parts,
+                        Err(ImapError::Rejected) => None,
+                        Err(error) => return Err(error),
+                    };
+                    if let Some(parts) = parts
+                        && let Ok(raw) = synthesize_partial(&plan, &parts)
+                    {
+                        let bytes_received = parts.values().map(|part| part.len() as u64).sum();
+                        return Ok(Some(FetchedBody {
+                            raw,
+                            is_partial: true,
+                            bytes_received,
+                        }));
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(ImapError::Rejected) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(None)
     }
 
     pub(crate) async fn fetch_message_limited_reusing(
@@ -415,6 +432,7 @@ async fn fetch_sections<S: AsyncRead + AsyncWrite + Unpin>(
     tag: &str,
     uid: u32,
     sections: &[String],
+    payload_limit: usize,
 ) -> Result<Option<HashMap<String, Vec<u8>>>, ImapError> {
     let requested = sections
         .iter()
@@ -429,8 +447,12 @@ async fn fetch_sections<S: AsyncRead + AsyncWrite + Unpin>(
     let mut reader = BufReader::with_capacity(READ_CHUNK, stream);
     let mut budget = Budget::default();
     let mut bodies = HashMap::new();
+    let limits = Limits {
+        payload: payload_limit,
+        ..Limits::default()
+    };
     loop {
-        let raw = read_response(&mut reader, &mut budget, Limits::default()).await?;
+        let raw = read_response(&mut reader, &mut budget, limits).await?;
         match classify_sections(&raw, tag, uid)? {
             SectionReply::Bodies(values) => {
                 for (section, range, quoted) in values {

@@ -496,7 +496,7 @@ pub async fn apply_settings_patch(
     if changes_mail {
         let sync_window = snapshot.settings.mail.sync_window;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
-        let enabled = snapshot.settings.mail.prefetch_recent_inbox;
+        let enabled = snapshot.settings.mail.prefetch_inbox_bodies;
         let revision = snapshot.revision;
         let changed = runtime
             .run_blocking(move |core| {

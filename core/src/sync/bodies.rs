@@ -751,15 +751,16 @@ fn register(
             .prefetch_skipped
             .get(&identity.account_id)
             .is_some_and(|skipped| skipped.contains(id))
-            || identity
-                .size
-                .is_none_or(|size| size > PREFETCH_MAX_BYTES as u64)
-            || !service
-                .get(&identity.account_id)?
-                .connection
-                .backend()
-                .capabilities()
-                .supports_on_demand_body
+        {
+            return Ok(None);
+        }
+        let backend = service.get(&identity.account_id)?.connection.backend();
+        let Some(size) = identity.size else {
+            return Ok(None);
+        };
+        if !backend.capabilities().supports_on_demand_body
+            || (size > PREFETCH_MAX_BYTES as u64
+                && (backend != MailBackend::ImapSmtp || !identity.has_attachment))
         {
             return Ok(None);
         }
@@ -1116,10 +1117,11 @@ async fn run(
             Err(error) => FlightOutcome::Err(error),
         };
     }
-    if token
-        .identity
-        .size
-        .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64)
+    if !token.prefetch
+        && token
+            .identity
+            .size
+            .is_some_and(|size| size > MAX_MESSAGE_BYTES as u64)
     {
         return fail_and_emit(&shared, &token, BodyFailureCode::TooLarge, metrics).await;
     }
@@ -1359,7 +1361,17 @@ async fn fetch_selected(
             }
         }
         let started = Instant::now();
-        let result = if token.prefetch {
+        let result = if token.prefetch && identity.size.is_some_and(|size| size > limit as u64) {
+            match idle
+                .session
+                .fetch_partial_message(identity.uid, identity.size, limit)
+                .await
+            {
+                Ok(Some(body)) => Ok(Some(body)),
+                Ok(None) | Err(ImapError::Rejected) => Err(ImapError::TooLarge),
+                Err(error) => Err(error),
+            }
+        } else if token.prefetch {
             idle.session
                 .fetch_message_limited_reusing(identity.uid, identity.size, limit)
                 .await
