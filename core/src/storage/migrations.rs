@@ -408,6 +408,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["sender_rules"],
         sql: include_str!("migrations/0061_sender_rules.sql"),
     },
+    Migration {
+        version: 62,
+        description: "partial message body cache",
+        required_tables: &["message_bodies"],
+        sql: include_str!("migrations/0062_partial_message_bodies.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -997,7 +1003,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1913,7 +1919,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            61
+            62
         );
     }
 
@@ -2140,7 +2146,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2340,7 +2346,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 61);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 62);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2366,6 +2372,24 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 1, "missing index {index}");
         }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn partial_body_migration_upgrades_sender_rules_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(61)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let (not_null, default): (bool, String) = db
+            .query_row(
+                "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
+                 WHERE name = 'is_partial'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(not_null);
+        assert_eq!(default, "0");
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

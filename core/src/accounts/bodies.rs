@@ -121,6 +121,10 @@ impl AccountService {
         Ok(reset)
     }
 
+    pub(crate) fn body_is_partial(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        self.storage.body_is_partial(identity)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,
@@ -128,6 +132,7 @@ impl AccountService {
         self.storage.body_cache(identity)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn body_commit(
         &mut self,
         identity: &BodyIdentity,
@@ -135,6 +140,17 @@ impl AccountService {
         rendered: &Rendered,
     ) -> Result<bool, AppError> {
         self.storage.body_commit(identity, blob, rendered)
+    }
+
+    pub(crate) fn body_commit_download(
+        &mut self,
+        identity: &BodyIdentity,
+        blob: &StoredBlob,
+        rendered: &Rendered,
+        is_partial: bool,
+    ) -> Result<bool, AppError> {
+        self.storage
+            .body_commit_download(identity, blob, rendered, is_partial)
     }
 
     #[cfg(feature = "test-support")]

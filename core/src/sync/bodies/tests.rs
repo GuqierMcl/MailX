@@ -1577,3 +1577,102 @@ async fn a_closed_idle_session_reconnects_without_spending_fresh_retries() {
         .collect();
     assert_eq!(body_events, [(1, false), (2, false)]);
 }
+
+#[tokio::test]
+async fn failed_full_upgrade_keeps_the_ready_partial_body_available() {
+    let mut fixture = fixture(&[None]);
+    {
+        let mut service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let blob = service.body_blobs().put(RAW).unwrap();
+        let rendered = crate::mail::render::render(RAW, &identity.message_id).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, true)
+                .unwrap()
+        );
+    }
+
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let upgrade = tokio::spawn(async move { manager.fetch_full(id).await });
+    for _ in 0..MAX_BODY_FETCH_ATTEMPTS {
+        assert!(
+            connection(&mut fixture)
+                .await
+                .send(Err(ImapError::Net(crate::net::NetError::Connect(
+                    "synthetic offline".into(),
+                ))))
+                .is_ok()
+        );
+    }
+    assert_eq!(
+        finished(upgrade).await.unwrap_err().code,
+        ErrorCode::BodyFetchFailed
+    );
+    assert_eq!(state(&fixture, 0), BodyState::Ready);
+    let cached = {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        service.body_cache(&identity).unwrap().unwrap()
+    };
+    assert!(cached.is_partial);
+}
+
+#[tokio::test]
+async fn successful_full_upgrade_replaces_the_stub_with_attachment_bytes() {
+    const PARTIAL: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nsynthetic body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\nX-MailX-Deferred-Attachment: 4\r\n\r\n\r\n--upgrade--\r\n";
+    const COMPLETE: &[u8] = b"From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <body@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"upgrade\"\r\n\r\n--upgrade\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nsynthetic body\r\n--upgrade\r\nContent-Type: application/octet-stream; name=\"note.bin\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"note.bin\"\r\n\r\nZGF0YQ==\r\n--upgrade--\r\n";
+
+    let mut fixture = fixture(&[None]);
+    {
+        let mut service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let blob = service.body_blobs().put(PARTIAL).unwrap();
+        let rendered =
+            crate::mail::render::render_stored(PARTIAL, &identity.message_id, true).unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, true)
+                .unwrap()
+        );
+    }
+
+    let manager = fixture.manager.clone();
+    let id = fixture.messages[0].clone();
+    let upgrade = tokio::spawn(async move { manager.fetch_full(id).await });
+    let request = connection(&mut fixture).await;
+    let (session, release, server) = session(1, 7, COMPLETE).await;
+    assert!(request.send(Ok(session)).is_ok());
+    release.send(()).unwrap();
+    assert_ready(&finished(upgrade).await.unwrap());
+    server.await.unwrap();
+
+    let (identity, cached, blobs) = {
+        let service = fixture.service.lock().unwrap();
+        let identity = service.body_identity(&fixture.messages[0]).unwrap();
+        let cached = service.body_cache(&identity).unwrap().unwrap();
+        (identity, cached, service.body_blobs())
+    };
+    assert!(!cached.is_partial);
+    let raw = blobs.read(&cached.raw).unwrap();
+    assert_eq!(raw, COMPLETE);
+    let part = cached
+        .rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("note.bin"))
+        .unwrap();
+    let content = crate::mail::render::attachment_content(&raw, part.part_index).unwrap();
+    assert_eq!(content.bytes, b"data");
+    assert!(
+        !fixture
+            .service
+            .lock()
+            .unwrap()
+            .body_is_partial(&identity)
+            .unwrap()
+    );
+}

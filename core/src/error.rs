@@ -29,6 +29,8 @@ pub enum ErrorCode {
     AlreadyMoving,
     /// The message body is not downloaded yet; fetch it, then retry.
     BodyNotCached,
+    /// A network or protocol failure prevented a complete message body fetch.
+    BodyFetchFailed,
     /// The draft's attachments would exceed the total size allowed.
     AttachmentTooLarge,
     /// The draft already carries as many attachments as allowed.
@@ -144,6 +146,7 @@ impl AppError {
             ErrorCode::AlreadyDeleting => "已开始删除，无法撤销。",
             ErrorCode::AlreadyMoving => "已开始移动，无法撤销。",
             ErrorCode::BodyNotCached => "邮件正文尚未下载，请先打开这封邮件。",
+            ErrorCode::BodyFetchFailed => "无法下载完整邮件正文，请检查网络后重试。",
             ErrorCode::AttachmentTooLarge => "附件总大小超过上限。",
             ErrorCode::TooManyAttachments => "附件数量已达上限。",
             ErrorCode::UnsupportedImage => "不支持该图片，仅支持 PNG、JPEG、GIF 和 WebP 静态图片。",
