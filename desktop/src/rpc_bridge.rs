@@ -25,14 +25,11 @@ use crate::window_access::WindowKind;
 pub(crate) struct DesktopRpcContext {
     app: AppHandle,
     state: DesktopState,
-    protocol: Option<Arc<BodyProtocol>>,
+    protocol: Arc<BodyProtocol>,
 }
 
 impl DesktopRpcContext {
-    pub(crate) fn new(app: AppHandle, state: DesktopState) -> Self {
-        let protocol = app
-            .try_state::<Arc<BodyProtocol>>()
-            .map(|managed| managed.inner().clone());
+    pub(crate) fn new(app: AppHandle, state: DesktopState, protocol: Arc<BodyProtocol>) -> Self {
         Self {
             app,
             state,
@@ -71,15 +68,11 @@ impl HostRpcContext for DesktopRpcContext {
     }
 
     fn on_account_revoked(&self, account_id: &str) {
-        if let Some(protocol) = &self.protocol {
-            protocol.revoke_account(account_id);
-        }
+        self.protocol.revoke_account(account_id);
     }
 
     fn on_remote_images_revoked(&self) {
-        if let Some(protocol) = &self.protocol {
-            protocol.revoke_remote_images();
-        }
+        self.protocol.revoke_remote_images();
     }
 
     fn on_settings_updated(&self, snapshot: &SettingsSnapshot, prefetch_started: bool) {
@@ -117,9 +110,7 @@ impl HostRpcContext for DesktopRpcContext {
 
     fn on_sender_blocked(&self, address: &str) {
         crate::notifications::revoke_sender_codes(&self.app, address);
-        if let Some(protocol) = &self.protocol {
-            protocol.revoke_remote_images();
-        }
+        self.protocol.revoke_remote_images();
     }
 
     fn on_identities_changed(&self, identities: &[SenderIdentity]) {
@@ -154,6 +145,7 @@ pub(crate) fn extract_json_payload(body: &InvokeBody) -> Result<Value, AppError>
 pub(crate) async fn invoke_shared(
     window: &WebviewWindow,
     state: &DesktopState,
+    protocol: &Arc<BodyProtocol>,
     command: &str,
     body: &InvokeBody,
 ) -> Result<ApiResult<Value>, ()> {
@@ -161,7 +153,11 @@ pub(crate) async fn invoke_shared(
         .and_then(|kind| extract_json_payload(body).map(|payload| (window_scope(kind), payload)))
     {
         Ok((scope, payload)) => {
-            let ctx = DesktopRpcContext::new(window.app_handle().clone(), state.clone());
+            let ctx = DesktopRpcContext::new(
+                window.app_handle().clone(),
+                state.clone(),
+                protocol.clone(),
+            );
             Box::pin(mailx_host_rpc::dispatch(&ctx, scope, command, payload)).await
         }
         Err(error) => Err(error),
@@ -174,13 +170,15 @@ macro_rules! desktop_rpc_commands {
         $(
             #[tauri::command]
             pub(crate) async fn $cmd(
-                window: tauri::WebviewWindow,
-                state: tauri::State<'_, crate::state::DesktopState>,
-                request: tauri::ipc::Request<'_>,
-            ) -> Result<mailx_core::ApiResult<serde_json::Value>, ()> {
+                window: ::tauri::WebviewWindow,
+                state: ::tauri::State<'_, crate::state::DesktopState>,
+                protocol: ::tauri::State<'_, ::std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+                request: ::tauri::ipc::Request<'_>,
+            ) -> Result<::mailx_core::ApiResult<::serde_json::Value>, ()> {
                 crate::rpc_bridge::invoke_shared(
                     &window,
                     state.inner(),
+                    protocol.inner(),
                     stringify!($cmd),
                     request.body(),
                 )

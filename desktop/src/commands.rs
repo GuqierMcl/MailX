@@ -1681,7 +1681,12 @@ mod future_size_tests {
     use std::future::Future;
 
     fn command_future_size<F: Future>(
-        _: fn(WebviewWindow, State<'static, DesktopState>, tauri::ipc::Request<'static>) -> F,
+        _: fn(
+            WebviewWindow,
+            State<'static, DesktopState>,
+            State<'static, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+            tauri::ipc::Request<'static>,
+        ) -> F,
     ) -> usize {
         std::mem::size_of::<F>()
     }

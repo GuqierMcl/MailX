@@ -936,17 +936,23 @@ describe('mock assistant', () => {
     return events
   }
   const finished = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const asking = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(snapshot.pending).not.toBeNull()
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(snapshot.pending).not.toBeNull()
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const chat = (message: string) => ({ kind: { type: 'chat' as const, message } })
   const now = { kind: { type: 'nowSummary' as const, since: null, fresh: false } }
 

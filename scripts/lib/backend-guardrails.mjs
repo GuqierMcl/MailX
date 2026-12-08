@@ -456,6 +456,17 @@ function findRustRpcMatchArmLiterals(codeWithStrings) {
     const quoteOffset = match.index + match[0].indexOf('"');
     add(match[1], quoteOffset);
   }
+  for (const match of codeWithStrings.matchAll(
+    /\b[A-Za-z0-9_]*(?:command|cmd)[A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\))?\s*(?:==|!=)\s*"([a-z][a-z0-9_]*)"/g,
+  )) {
+    const quoteOffset = match.index + match[0].indexOf('"');
+    add(match[1], quoteOffset);
+  }
+  for (const match of codeWithStrings.matchAll(
+    /"([a-z][a-z0-9_]*)"\s*(?:==|!=)\s*(?:&?\s*[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*&?\s*[A-Za-z0-9_]*(?:command|cmd)[A-Za-z0-9_]*\b/g,
+  )) {
+    add(match[1], match.index);
+  }
 
   results.sort((a, b) => a.offset - b.offset);
   return results;

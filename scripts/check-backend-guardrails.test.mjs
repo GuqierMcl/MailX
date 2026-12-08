@@ -317,6 +317,60 @@ describe("host-rpc anti-drift guardrails", () => {
     ]);
   });
 
+  test("rejects if-chain == and != comparisons against command/cmd identifiers in server and mobile-ffi", () => {
+    const result = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      hostFiles: [
+        {
+          path: "server/src/api/rpc.rs",
+          content: [
+            "pub fn dispatch(command: &str) {",
+            '    if command == "accounts_list" {}',
+            '    if "window_get_chrome" == command {}',
+            "}",
+          ].join("\n"),
+        },
+        {
+          path: "mobile-ffi/src/commands.rs",
+          content: [
+            "pub fn dispatch(cmd: &str) {",
+            '    if cmd != "autostart_get" {}',
+            '    if "emails_get" == cmd {}',
+            "}",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.violations).toEqual([
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 2,
+        text: 'if command == "accounts_list" {}',
+      },
+      {
+        rule: "host-forbidden-desktop-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 3,
+        text: 'if "window_get_chrome" == command {}',
+      },
+      {
+        rule: "host-forbidden-desktop-rpc",
+        path: "mobile-ffi/src/commands.rs",
+        line: 2,
+        text: 'if cmd != "autostart_get" {}',
+      },
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "mobile-ffi/src/commands.rs",
+        line: 3,
+        text: 'if "emails_get" == cmd {}',
+      },
+    ]);
+  });
+
   test("enforces bidirectional command parity between host-rpc SHARED_RPC_COMMANDS and frontend core-rpc-client.ts", () => {
     const matchingClient = [
       "export interface RpcTransport {",

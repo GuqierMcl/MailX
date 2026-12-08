@@ -37,7 +37,7 @@ Mobile UI（规划中；Expo Router 原生导航栈 + FlashList + Reanimated + T
 1. **控制与元数据通道（JSON over C-ABI）**
    - 仅导出极少量 C 函数（初始化、命令调用、字符串释放等），所有异常在 FFI 边界通过 `catch_unwind` 拦截并转为结构化错误，禁止 Rust panic 跨越 C-ABI 进入 Swift / JNI。
    - 初始化接口对同一规范化数据目录保持幂等重入，避免开发期前端热重载或原生视图重建触发 `mailx.lock` 的 `AlreadyOpen` 冲突；切换不同数据目录时先释放旧实例以有序排空后台任务并解除文件锁。
-   - 业务命令统一经 `mailx-host-rpc` 分发，直接沿用桌面端规范 wire 契约（同一命令名、JSON `Args` 形状与 `ApiResult<T>` JSON 信封），不再为移动端维护改名命令或重复的 `Args` 结构体，也禁止为桌面专属 OS 命令添加伪无操作桩（由 `bun run guardrails:check` 强制校验）。信封仅承载轻量元数据（账号、文件夹、邮件摘要分页、设置快照、整理指令、草稿元数据与 AI 运行控制）。`mobile-ffi` 在进入耗时存储或异步网络操作前，仅持短锁克隆 `MailxCore` 与运行时句柄并立即释放全局互斥锁，防止并发请求与正文资源读取互相阻塞。
+   - 业务命令统一经 `mailx-host-rpc` 分发，直接沿用桌面端规范 wire 契约（同一命令名、JSON `Args` 形状与 `ApiResult<T>` JSON 信封），不再为移动端维护改名命令或重复的 `Args` 结构体，也禁止为桌面专属 OS 命令添加伪无操作桩（由 `bun run guardrails:check` 强制校验）。具体而言，`mobile-ffi` 经 `mailx-host-rpc` 统一采用桌面端的复数与包裹式规范命令名及参数形状（例如 `emails_archive`、带 `{ "request": ... }` 的 `settings_update` 等），不再保留早期独立的 `settings_patch` 或单数 `email_*` 变体。信封仅承载轻量元数据（账号、文件夹、邮件摘要分页、设置快照、整理指令、草稿元数据与 AI 运行控制）。`mobile-ffi` 在进入耗时存储或异步网络操作前，仅持短锁克隆 `MailxCore` 与运行时句柄并立即释放全局互斥锁，防止并发请求与正文资源读取互相阻塞。
 
 2. **单向事件流通道（C Callback → Native EventEmitter）**
    - `mobile-ffi` 实现 `mailx_core::EventSink`，将 `CoreEvent`（同步状态推进、列表预览到达、标记与删除写回结果、新邮件到达、发件箱状态变更、内置助手流式输出）序列化后经无捕获 C 函数指针回调至 Swift / Kotlin，再通过 Expo Module 事件发射器推送至 TypeScript。

@@ -370,9 +370,184 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "outbox_remove_local_copy",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RpcDomain {
+    Accounts,
+    Folders,
+    Emails,
+    Sync,
+    Contacts,
+    Translation,
+    Ai,
+    Assistant,
+    ActionItems,
+    ComposeAssist,
+    Settings,
+    Drafts,
+    Identities,
+    Signatures,
+    Templates,
+    Outbox,
+}
+
+fn domain_for_command(command: &str) -> Option<RpcDomain> {
+    match command {
+        "accounts_list"
+        | "accounts_get"
+        | "accounts_create"
+        | "accounts_remove"
+        | "accounts_update_connection"
+        | "accounts_update_profile"
+        | "accounts_verify_connection"
+        | "accounts_cancel_verification"
+        | "accounts_verify_draft_connection"
+        | "accounts_cancel_draft_verification"
+        | "accounts_discover_ews_settings" => Some(RpcDomain::Accounts),
+
+        "folders_list"
+        | "folders_create_local"
+        | "folders_rename_local"
+        | "folders_delete_local"
+        | "local_import_undo" => Some(RpcDomain::Folders),
+
+        "emails_list"
+        | "emails_save_to_local"
+        | "emails_overview"
+        | "emails_get"
+        | "emails_get_conversation"
+        | "emails_fetch_body"
+        | "emails_verification_code_status"
+        | "emails_request_previews"
+        | "emails_set_flag"
+        | "emails_delete"
+        | "emails_undo_delete"
+        | "emails_move"
+        | "emails_undo_move"
+        | "emails_archive"
+        | "emails_unarchive"
+        | "emails_undo_archive"
+        | "emails_snooze"
+        | "emails_unsnooze"
+        | "emails_undo_snooze"
+        | "emails_acknowledge_snooze"
+        | "emails_set_flags"
+        | "emails_mark_scope_read"
+        | "emails_select"
+        | "avatars_get"
+        | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "sync_states"
+        | "sync_refresh"
+        | "sync_backfill_tasks"
+        | "sync_load_older_folder"
+        | "sync_control_backfill" => Some(RpcDomain::Sync),
+
+        "contacts_list_aggregations"
+        | "contacts_set_aggregation"
+        | "contacts_list_sender_rules"
+        | "contacts_set_sender_rule"
+        | "contacts_suggest" => Some(RpcDomain::Contacts),
+
+        "translation_status"
+        | "translation_translate"
+        | "translation_cancel"
+        | "translation_clear"
+        | "translation_clear_all"
+        | "translation_cache_stats"
+        | "translation_keys"
+        | "translation_set_key"
+        | "translation_remove_key"
+        | "translation_proxy_password"
+        | "translation_set_proxy_password"
+        | "translation_remove_proxy_password"
+        | "translation_test" => Some(RpcDomain::Translation),
+
+        "ai_state"
+        | "ai_save_connection"
+        | "ai_remove_connection"
+        | "ai_set_default_model"
+        | "ai_set_translation_model"
+        | "ai_set_route"
+        | "ai_set_proxy_password"
+        | "ai_remove_proxy_password"
+        | "ai_catalog"
+        | "ai_list_models"
+        | "ai_test"
+        | "ai_provider_icon" => Some(RpcDomain::Ai),
+
+        "assistant_start"
+        | "assistant_cancel"
+        | "assistant_snapshot"
+        | "assistant_respond"
+        | "assistant_grant_consent"
+        | "assistant_revoke_consent"
+        | "assistant_list_conversations"
+        | "assistant_get_conversation"
+        | "assistant_delete_conversation"
+        | "assistant_clear_conversations"
+        | "assistant_email_summary"
+        | "assistant_clear_email_summaries" => Some(RpcDomain::Assistant),
+
+        "assistant_email_action_items"
+        | "mail_get_calendar_items"
+        | "mail_set_action_item_status" => Some(RpcDomain::ActionItems),
+
+        "compose_assist_state"
+        | "compose_assist_grant_consent"
+        | "compose_assist_start"
+        | "compose_assist_cancel"
+        | "compose_assist_snapshot" => Some(RpcDomain::ComposeAssist),
+
+        "settings_get" | "settings_update" => Some(RpcDomain::Settings),
+
+        "drafts_create" | "drafts_create_from" | "drafts_list" | "drafts_get" | "drafts_update"
+        | "drafts_delete" | "attachments_remove" | "attachments_policy" => Some(RpcDomain::Drafts),
+
+        "identities_list"
+        | "identities_save"
+        | "identities_save_smtp"
+        | "identities_remove_smtp"
+        | "identities_verify_smtp"
+        | "identities_save_primary"
+        | "identities_suggestions"
+        | "identities_dismiss_suggestion"
+        | "identities_delete"
+        | "identities_set_default" => Some(RpcDomain::Identities),
+
+        "signatures_list"
+        | "signatures_save"
+        | "signatures_delete"
+        | "signatures_set_default"
+        | "signatures_set_account_default"
+        | "drafts_apply_signature" => Some(RpcDomain::Signatures),
+
+        "templates_list"
+        | "templates_save"
+        | "templates_save_from_draft"
+        | "templates_delete"
+        | "templates_set_default"
+        | "templates_set_account_default"
+        | "drafts_apply_template" => Some(RpcDomain::Templates),
+
+        "outbox_queue_send"
+        | "outbox_list"
+        | "outbox_get"
+        | "outbox_cancel"
+        | "outbox_delete_failed"
+        | "outbox_delete"
+        | "outbox_send_now"
+        | "outbox_retry_now"
+        | "outbox_retry_sent_copy"
+        | "outbox_resolve_unknown"
+        | "outbox_remove_local_copy" => Some(RpcDomain::Outbox),
+
+        _ => None,
+    }
+}
+
 /// Returns `true` if `command` is handled by the shared domain RPC dispatcher.
 pub fn is_shared_command(command: &str) -> bool {
-    SHARED_RPC_COMMANDS.contains(&command)
+    domain_for_command(command).is_some()
 }
 
 /// Dispatches a shared domain RPC command under `scope`.
@@ -382,55 +557,28 @@ pub async fn dispatch<C: HostRpcContext>(
     command: &str,
     payload: Value,
 ) -> Result<Value, AppError> {
-    if let Some(res) = accounts::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = folders::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = emails::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = sync::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = contacts::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = translation::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = ai::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = assistant::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = action_items::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = compose_assist::dispatch(ctx, scope, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = settings::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = drafts::dispatch(ctx, scope, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = identities::dispatch(ctx, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = signatures::dispatch(ctx, scope, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = templates::dispatch(ctx, scope, command, payload.clone()).await {
-        return res;
-    }
-    if let Some(res) = outbox::dispatch(ctx, scope, command, payload).await {
-        return res;
-    }
-    Err(AppError::new(ErrorCode::Unsupported))
+    let Some(domain) = domain_for_command(command) else {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    };
+    let result = match domain {
+        RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
+        RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
+        RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
+        RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,
+        RpcDomain::Translation => translation::dispatch(ctx, command, payload).await,
+        RpcDomain::Ai => ai::dispatch(ctx, command, payload).await,
+        RpcDomain::Assistant => assistant::dispatch(ctx, command, payload).await,
+        RpcDomain::ActionItems => action_items::dispatch(ctx, command, payload).await,
+        RpcDomain::ComposeAssist => compose_assist::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Settings => settings::dispatch(ctx, command, payload).await,
+        RpcDomain::Drafts => drafts::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Identities => identities::dispatch(ctx, command, payload).await,
+        RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,
+    };
+    result.unwrap_or_else(|| Err(AppError::new(ErrorCode::Unsupported)))
 }
 
 #[cfg(test)]
