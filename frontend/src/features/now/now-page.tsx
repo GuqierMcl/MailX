@@ -70,6 +70,8 @@ export type NowPageProps = {
   onOpenUnread: () => void
   /** The unified inbox with the Priority filter on. */
   onOpenPriority?: () => void
+  /** The unified inbox drilled into a Focused Inbox category sub-view. */
+  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
   onOpenAccount: (accountId: string) => void
@@ -99,7 +101,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const { i18n } = useTranslation()
   const language = i18n.language
   const now = useDayClock()
@@ -197,6 +199,9 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     ...priorityItems,
     ...(unreadList.data?.pages[0]?.items ?? []).filter((email) => !priorityIds.has(email.id)),
   ].slice(0, UNREAD_ROWS)
+  const focusedInboxOn = settings.data?.settings.mail.focusedInbox ?? true
+  const inboxRows = focusedInboxOn && data?.focusedUnread !== undefined ? data.focusedUnread : unreadRows
+  const categoryUnread = focusedInboxOn ? data?.categoryUnread : undefined
   const starredUnread = data?.starredUnread ?? 0
   const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
@@ -205,7 +210,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     attention,
     draftCount,
     codes,
-    inbox: { newMail, unread, starredUnread, priorityUnread, rows: unreadRows, accountUnread },
+    inbox: { newMail, unread, starredUnread, priorityUnread, categoryUnread, rows: inboxRows, accountUnread },
     attachments,
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
@@ -221,7 +226,8 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   const mailActions = useNowMailActions(client)
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
-    && starredUnread === 0 && priorityUnread === 0 && codes.length === 0 && attachments.length === 0
+    && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
+    && codes.length === 0 && attachments.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
   const name = (accounts.find((account) => account.id === defaultId) ?? accounts[0])?.senderName?.trim() || null
@@ -271,7 +277,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     client,
     folders,
     mailActions,
-    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenContact, onOpenAccount, onOpenEmail },
+    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail },
   }
   // A failed overview is reported once, where its first module would be.
   const overviewFailed = overview.isError && data === undefined

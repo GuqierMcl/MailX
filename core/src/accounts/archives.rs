@@ -35,6 +35,20 @@ impl AccountService {
             .change_archive_with(ids, archive, partial, mark_read)
     }
 
+    pub(crate) fn archive_inbox_category(
+        &mut self,
+        category: crate::mail::MailCategory,
+        account_id: Option<&str>,
+        focused_only: bool,
+        mark_read: bool,
+    ) -> Result<ArchiveChange, AppError> {
+        if let Some(account_id) = account_id {
+            super::validate_uuid(account_id, "accountId")?;
+        }
+        self.storage
+            .archive_inbox_category(category, account_id, focused_only, mark_read)
+    }
+
     pub(crate) fn restore_archive(
         &mut self,
         entries: &[ArchiveEntry],

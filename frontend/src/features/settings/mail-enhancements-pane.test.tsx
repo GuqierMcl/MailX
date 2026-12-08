@@ -148,4 +148,24 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.markReadOnArchiveOrDelete).toBe(false)
   })
 
+  it('defaults focusedInbox on and unreadCountsMainListOnly off and persists changes', async () => {
+    const client = testClient()
+    render(<MailEnhancementsPane client={client} />)
+    const focused = await screen.findByRole('switch', { name: '启用聚焦收件箱' })
+    const mainOnly = screen.getByRole('switch', { name: '未读计数仅统计主列表' })
+    await waitFor(() => expect(focused).not.toBeDisabled())
+    expect(focused).toBeChecked()
+    expect(mainOnly).not.toBeChecked()
+
+    await userEvent.click(focused)
+    await waitFor(() => expect(focused).not.toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false } })
+
+    await userEvent.click(mainOnly)
+    await waitFor(() => expect(mainOnly).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false, unreadCountsMainListOnly: true },
+    })
+  })
+
 })

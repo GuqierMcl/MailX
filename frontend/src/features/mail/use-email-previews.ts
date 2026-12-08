@@ -20,17 +20,34 @@ export function useEmailPreviews(client: MailxClient) {
       else resolved.set(item.emailId, item)
     }
     if (resolved.size === 0) return
-    queryClient.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) =>
-      data && {
-        ...data,
-        pages: data.pages.map((page) => ({
+    // Record already-invalidated list queries so patching a preview never resets
+    // their stale marker (e.g. an inactive category sub-view invalidated by sync).
+    const invalidatedBefore = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: mailKeys.emailLists() })
+      .filter((query) => query.state.isInvalidated)
+      .map((query) => query.queryKey)
+    queryClient.setQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() }, (data) => {
+      if (!data) return data
+      let changed = false
+      const pages = data.pages.map((page) => {
+        if (!page.items.some((row) => resolved.has(row.id))) return page
+        changed = true
+        return {
           ...page,
           items: page.items.map((row) => {
             const item = resolved.get(row.id)
             return item ? { ...row, preview: item.preview, previewState: item.previewState } : row
           }),
-        })),
+        }
       })
+      return changed ? { ...data, pages } : data
+    })
+    for (const queryKey of invalidatedBefore) {
+      if (queryClient.getQueryState(queryKey)?.isInvalidated === false) {
+        void queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' })
+      }
+    }
   }), [client, queryClient])
   useEffect(() => client.onInboxBodiesCached?.((emailIds) => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })

@@ -228,6 +228,16 @@ pub struct SecuritySettings {
     pub sender_avatars: bool,
 }
 
+/// Scope of desktop new-mail notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationScope {
+    #[default]
+    All,
+    MainList,
+    PriorityOnly,
+}
+
 /// The sound of a new-mail notification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -284,6 +294,10 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub priority_only: bool,
+    /// Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
+    #[serde(default)]
+    #[ts(as = "Option<NotificationScope>", optional)]
+    pub scope: NotificationScope,
 }
 
 impl Default for NotificationSettings {
@@ -297,11 +311,24 @@ impl Default for NotificationSettings {
             muted_senders: Vec::new(),
             tray_flash: false,
             priority_only: false,
+            scope: NotificationScope::default(),
         }
     }
 }
 
 impl NotificationSettings {
+    /// Resolves the effective notification scope while honoring legacy
+    /// `priorityOnly: true` configurations when `scope` is absent.
+    pub fn effective_scope(&self) -> NotificationScope {
+        if self.scope != NotificationScope::All {
+            self.scope
+        } else if self.priority_only {
+            NotificationScope::PriorityOnly
+        } else {
+            NotificationScope::All
+        }
+    }
+
     fn normalized_muted(&self) -> Option<Vec<String>> {
         normalize_account_ids(&self.muted_accounts)
     }
@@ -349,11 +376,21 @@ fn repair_notifications(value: &mut serde_json::Value) {
     section.retain(|key, v| match key.as_str() {
         "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
+        "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
         "mutedAccounts" | "mutedSenders" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
         _ => true,
     });
+    // Upgrade legacy settings files that persisted `priorityOnly: true` before `scope` existed.
+    if !section.contains_key("scope")
+        && section
+            .get("priorityOnly")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        section.insert("scope".into(), serde_json::json!("priorityOnly"));
+    }
 }
 
 /// Sorted, unique, bounded account ids; `None` for input that is not. Ids of
@@ -1144,6 +1181,12 @@ pub struct MailSettings {
     pub auto_mark_as_read: bool,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
+    /// Fold Notifications and Newsletters into summary rows in Inbox views.
+    #[ts(as = "Option<bool>", optional)]
+    pub focused_inbox: bool,
+    /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
+    #[ts(as = "Option<bool>", optional)]
+    pub unread_counts_main_list_only: bool,
 }
 
 impl Default for MailSettings {
@@ -1158,6 +1201,8 @@ impl Default for MailSettings {
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
+            focused_inbox: true,
+            unread_counts_main_list_only: false,
         }
     }
 }
@@ -1321,6 +1366,7 @@ impl AppSettings {
                 .ok_or_else(|| AppError::validation("layout.accountOrder"))?,
             ..self.layout
         };
+        let scope = self.notifications.scope;
         let notifications = NotificationSettings {
             muted_accounts: self
                 .notifications
@@ -1330,6 +1376,8 @@ impl AppSettings {
                 .notifications
                 .normalized_muted_senders()
                 .ok_or_else(|| AppError::validation("notifications.mutedSenders"))?,
+            scope,
+            priority_only: scope == NotificationScope::PriorityOnly,
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1381,9 +1429,12 @@ impl AppSettings {
     fn sanitized(self) -> Self {
         let defaults = AppearanceSettings::default();
         let appearance = self.appearance;
+        let scope = self.notifications.scope;
         let notifications = NotificationSettings {
             muted_accounts: self.notifications.normalized_muted().unwrap_or_default(),
             muted_senders: self.notifications.sanitized_muted_senders(),
+            scope,
+            priority_only: scope == NotificationScope::PriorityOnly,
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1961,6 +2012,8 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
+                    "focusedInbox",
+                    "unreadCountsMainListOnly",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

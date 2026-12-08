@@ -15,6 +15,7 @@ import type {
   AppError,
   ApplyDraftSignatureRequest,
   ApplyDraftTemplateRequest,
+  ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   AssistantEvent,
   AttachmentPolicy,
@@ -55,6 +56,7 @@ import type {
   IdentitySuggestion,
   LocalFolderDeletion,
   LocalFolderSave,
+  MailCategory,
   MailOverview,
   MailOverviewQuery,
   MailStateChanged,
@@ -321,6 +323,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<{ emailIds: string[] }>(HOST_EVENTS.verificationCodeChanged, listener),
     archiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
+    archiveInboxCategory: (request: ArchiveInboxCategoryRequest) =>
+      call<ArchiveOutcome>('emails_archive_category', { ...request }),
     unarchiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),
@@ -348,8 +352,19 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
 
     // --- Contacts & Sender Rules ---
     listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules'),
-    setSenderRule: (address: string, isPriority: boolean, isBlocked: boolean) =>
-      call<SenderRuleState>('contacts_set_sender_rule', { address, isPriority, isBlocked }),
+    setSenderRule: (
+      address: string,
+      isPriority: boolean,
+      isBlocked: boolean,
+      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+    ) =>
+      call<SenderRuleState>('contacts_set_sender_rule', {
+        address,
+        isPriority,
+        isBlocked,
+        ...(options?.categoryOverride !== undefined ? { categoryOverride: options.categoryOverride } : {}),
+        ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
+      }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
     setContactAggregation: (address: string, aggregated: boolean) =>
       call<void>('contacts_set_aggregation', { address, aggregated }),

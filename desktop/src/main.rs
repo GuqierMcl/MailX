@@ -419,6 +419,7 @@ fn main() {
             commands::emails_move,
             commands::emails_undo_move,
             commands::emails_archive,
+            commands::emails_archive_category,
             commands::emails_unarchive,
             commands::emails_set_flags,
             commands::emails_mark_scope_read,

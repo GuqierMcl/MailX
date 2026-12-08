@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use super::messages::{
+    archived_sql, blocked_sql, in_main_list_sql, snoozed_sql, verification_code_cutoff,
+};
 use super::{Storage, encode};
 use crate::error::AppError;
 use crate::mail::{Folder, FolderOrigin, FolderRole};
@@ -160,7 +163,18 @@ impl Storage {
     }
 
     /// Folders cached for the account's current server, in no particular order.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
+        self.mail_folders_with_options(account_id, false)
+    }
+
+    /// Like [`Self::mail_folders`]; when `main_list_only` is true, Inbox
+    /// `unread_count` excludes folded non-main-list messages.
+    pub fn mail_folders_with_options(
+        &self,
+        account_id: &str,
+        main_list_only: bool,
+    ) -> Result<Vec<Folder>, AppError> {
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
@@ -215,7 +229,7 @@ impl Storage {
             .db
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM sender_rules WHERE is_blocked = 1)")?
             .query_row([], |row| row.get(0))?;
-        if !has_archives && !has_snoozes && !has_blocked {
+        if !has_archives && !has_snoozes && !has_blocked && !main_list_only {
             return Ok(rows.into_iter().map(|(folder, _)| folder).collect());
         }
         let mut archived_counts = if has_archives {
@@ -292,6 +306,30 @@ impl Storage {
         } else {
             None
         };
+        let code_cutoff = main_list_only.then(verification_code_cutoff);
+        let mut folded_unread_stmt = if main_list_only {
+            Some(self.db.prepare(&format!(
+                "SELECT COUNT(*)
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                      AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND f.id = ?3 AND f.role = 'inbox'
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT {}
+                   AND NOT {}
+                   AND NOT {}
+                   AND NOT {}",
+                archived_sql!(),
+                snoozed_sql!(),
+                blocked_sql!(),
+                in_main_list_sql!(),
+            ))?)
+        } else {
+            None
+        };
         let mut folders = Vec::with_capacity(rows.len());
         for (mut folder, source_id) in rows {
             if folder.role == FolderRole::Inbox {
@@ -322,6 +360,15 @@ impl Storage {
                 let blocked_unread: u32 =
                     stmt.query_row(params![account_id, source_id, folder.id], |row| row.get(0))?;
                 folder.unread_count = folder.unread_count.saturating_sub(blocked_unread);
+            }
+            if folder.role == FolderRole::Inbox
+                && let (Some(stmt), Some(cutoff)) = (folded_unread_stmt.as_mut(), &code_cutoff)
+            {
+                let folded_unread: u32 = stmt
+                    .query_row(params![account_id, source_id, folder.id, cutoff], |row| {
+                        row.get(0)
+                    })?;
+                folder.unread_count = folder.unread_count.saturating_sub(folded_unread);
             }
             folders.push(folder);
         }

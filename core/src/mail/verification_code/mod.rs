@@ -110,6 +110,18 @@ const SUFFIXES: &[&str] = &[
     "to verify your account",
 ];
 
+/// Stricter subject check matching explicit verification-code phrases only
+/// (e.g. "verification code", "login code", "otp", "验证码"), excluding
+/// replies/forwards and oversized subjects. Used by offline mail categorization
+/// so ordinary human subjects mentioning bare "verify" or "login" stay Personal.
+pub(crate) fn has_explicit_code_keyword(subject: &str) -> bool {
+    if subject.len() > MAX_SUBJECT_BYTES || reply_subject(subject) {
+        return false;
+    }
+    let lower = normalize(subject).to_ascii_lowercase();
+    keyword_in(&lower).is_some()
+}
+
 /// Cheap admission filter for notification-only body reads. It intentionally
 /// accepts common login/verification subjects without claiming a code exists.
 /// Reply/forward subjects and oversized text never start background fetching.

@@ -554,7 +554,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -582,7 +582,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "mutedAccounts": [],
                     "mutedSenders": [],
                     "trayFlash": false,
-                    "priorityOnly": false
+                    "priorityOnly": false,
+                    "scope": "all"
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -2124,6 +2125,126 @@ fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persis
             .mail
             .mark_read_on_archive_or_delete
     );
+}
+
+#[test]
+fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
+    let defaults = MailSettings::default();
+    assert!(defaults.focused_inbox);
+    assert!(!defaults.unread_counts_main_list_only);
+
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": "not-a-bool",
+                    "unreadCountsMainListOnly": 123
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(repaired.settings.mail.focused_inbox);
+    assert!(!repaired.settings.mail.unread_counts_main_list_only);
+
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                focused_inbox: false,
+                unread_counts_main_list_only: true,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.mail.focused_inbox);
+    assert!(updated.settings.mail.unread_counts_main_list_only);
+
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!reloaded.settings.mail.focused_inbox);
+    assert!(reloaded.settings.mail.unread_counts_main_list_only);
+}
+
+#[test]
+fn notification_scope_compat_with_legacy_priority_only_and_main_list() {
+    assert_eq!(
+        NotificationSettings::default().effective_scope(),
+        NotificationScope::All
+    );
+
+    // Legacy file with priorityOnly: true and no scope resolves to PriorityOnly.
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"priorityOnly":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let loaded = store.get().unwrap().settings.notifications;
+    assert_eq!(loaded.effective_scope(), NotificationScope::PriorityOnly);
+    assert!(loaded.priority_only);
+
+    // Switching to MainList clears priority_only.
+    let main_list = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::MainList,
+                priority_only: false,
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(main_list.scope, NotificationScope::MainList);
+    assert_eq!(main_list.effective_scope(), NotificationScope::MainList);
+    assert!(!main_list.priority_only);
+
+    // Switching to PriorityOnly keeps priority_only in sync as true.
+    let priority = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::PriorityOnly,
+                priority_only: false,
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(priority.scope, NotificationScope::PriorityOnly);
+    assert!(priority.priority_only);
+
+    // Switching back to All without explicitly resetting `priority_only: false`
+    // must honor the explicit `scope: All` and clear `priority_only`.
+    let back_to_all = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::All,
+                ..priority
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(back_to_all.scope, NotificationScope::All);
+    assert_eq!(back_to_all.effective_scope(), NotificationScope::All);
+    assert!(!back_to_all.priority_only);
 }
 
 #[test]

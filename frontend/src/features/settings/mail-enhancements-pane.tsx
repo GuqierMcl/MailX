@@ -1,9 +1,11 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import type { SwipeAction, SyncWindow } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import type { MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { errorText } from '@/i18n/errors'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
@@ -14,6 +16,7 @@ const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 
 export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
+  const queryClient = useQueryClient()
   const settings = useSettings(client)
   const update = useUpdateMailSettings(client)
   const syncWindow = settings.data?.settings.mail.syncWindow ?? 'days30'
@@ -22,6 +25,26 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   ) as Record<SyncWindow, string>
   const swipeOptions = Object.fromEntries(SWIPE_ACTIONS.map((action) => [action, t(`swipeOption.${action}`)]))
   return <SettingsPage>
+    <SettingsGroup title={t('focusedInboxGroup')}>
+      <SettingsRow label={t('focusedInbox')} description={t('focusedInboxHint')} htmlFor="mail.focusedInbox">
+        <Switch id="mail.focusedInbox" checked={settings.data?.settings.mail.focusedInbox ?? true}
+          disabled={!settings.data}
+          onCheckedChange={(focusedInbox) => update.mutate({ focusedInbox })} />
+      </SettingsRow>
+      <SettingsRow label={t('unreadCountsMainListOnly')} description={t('unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
+        <Switch id="mail.unreadCountsMainListOnly" checked={settings.data?.settings.mail.unreadCountsMainListOnly ?? false}
+          disabled={!settings.data}
+          onCheckedChange={(unreadCountsMainListOnly) => {
+            update.mutate({ unreadCountsMainListOnly }, {
+              onSuccess: () => {
+                void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+                void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+              },
+            })
+          }} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['focusedInbox', 'unreadCountsMainListOnly']} />
+    </SettingsGroup>
     <SettingsGroup title={t('reading')}>
       {client.onInboxBodiesCached && (
         <>

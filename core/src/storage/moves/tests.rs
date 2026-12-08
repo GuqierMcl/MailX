@@ -65,6 +65,8 @@ fn record(uid: u32, is_read: bool) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
     }
 }
 

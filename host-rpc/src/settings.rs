@@ -23,11 +23,13 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
     if changes_mail {
         let window = snapshot.settings.mail.sync_window;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
+        let unread_counts_main_list_only = snapshot.settings.mail.unread_counts_main_list_only;
         let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
         let revision = snapshot.revision;
         if let Ok(started) = ctx
             .run_core(move |core| {
                 core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
+                core.set_unread_counts_main_list_only(unread_counts_main_list_only);
                 let changed = core.set_inbox_prefetch(prefetch, revision)?;
                 let _ = core.set_sync_window(window);
                 Ok(changed && prefetch)
@@ -36,6 +38,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         {
             prefetch_started = started;
         }
+        ctx.on_badge_changed();
     }
     ctx.on_settings_updated(&snapshot, prefetch_started);
     Ok(snapshot)

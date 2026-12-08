@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
+import type { ArchiveInboxCategoryRequest, EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -22,6 +22,7 @@ function useArchiveChange(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     // The inbox and archived unread numbers move together.
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
   }, [queryClient])
 
   const invalidateDetails = useCallback((emailIds: string[]) => {
@@ -126,4 +127,47 @@ export function useArchiveEmails(client: MailxClient, onHidden: (email: { id: st
     })
     settle({ done, failed })
   }, [change, undo])
+}
+
+/** Archives every visible inbox message matching a category with a 5-second Undo toast. */
+export function useArchiveInboxCategory(client: MailxClient) {
+  const queryClient = useQueryClient()
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+  }, [queryClient])
+
+  return useCallback(async (request: ArchiveInboxCategoryRequest) => {
+    let receipt
+    try {
+      receipt = await client.archiveInboxCategory(request)
+    } catch (error) {
+      toast.error(t('mail:archiveFailed'), { description: errorText(error) })
+      return null
+    }
+    refresh()
+    if (receipt.changedCount === 0) {
+      toast.info(t('mail:categoryArchiveEmpty'))
+      return receipt
+    }
+    const undoToken = receipt.undoToken
+    toast.info(t('mail:batchArchived', { count: receipt.changedCount }), {
+      action: undoToken
+        ? {
+            label: t('mail:undo'),
+            onClick: () => {
+              void client.undoArchive(undoToken).then(() => {
+                refresh()
+              }).catch((error: unknown) => {
+                toast.error(t('mail:undoArchiveFailed'), { description: errorText(error) })
+              })
+            },
+          }
+        : undefined,
+    })
+    return receipt
+  }, [client, refresh])
 }

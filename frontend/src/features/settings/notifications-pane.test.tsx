@@ -68,12 +68,13 @@ describe('notification settings', () => {
     expect(within(dialog).getByRole('button', { name: '发送测试通知' })).toBeDisabled()
   })
 
-  it('toggles notify-only-for-priority-senders setting', async () => {
+  it('selects priority-only notification scope', async () => {
     const { client, dialog } = renderPane()
-    const prioritySwitch = await within(dialog).findByRole('switch', { name: '仅优先发件人发送通知' })
-    expect(prioritySwitch).not.toBeChecked()
-    await userEvent.click(prioritySwitch)
-    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, priorityOnly: true })
+    const scopeTrigger = await within(dialog).findByRole('combobox', { name: '新邮件通知范围' })
+    expect(scopeTrigger).toHaveTextContent('全部新邮件')
+    await userEvent.click(scopeTrigger)
+    await userEvent.click(await screen.findByRole('option', { name: '仅优先发件人' }))
+    expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, scope: 'priorityOnly', priorityOnly: true })
   })
 
   it('plays a chosen MailX sound right away and offers to play it again', async () => {
@@ -181,7 +182,7 @@ describe('notification settings', () => {
       expect(within(dialog).queryByRole('button', { name: '试听' })).not.toBeInTheDocument()
       // The sound choice itself stays: it is what a desktop host would play later.
       expect(within(dialog).getByRole('combobox', { name: '提示音' })).toBeInTheDocument()
-      expect(within(dialog).getByRole('switch', { name: '仅优先发件人发送通知' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('combobox', { name: '新邮件通知范围' })).toBeInTheDocument()
     } finally {
       hostSupports.mockImplementation(() => true)
     }
@@ -199,5 +200,19 @@ describe('notification settings', () => {
     await userEvent.click(preview)
     await waitFor(() => expect(preview).not.toBeChecked())
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('switches notification scope between all, mainList, and priorityOnly while keeping priorityOnly synced', async () => {
+    const { client, dialog } = renderPane(testClient([work, home]))
+    const scopeTrigger = await within(dialog).findByRole('combobox', { name: '新邮件通知范围' })
+    expect(scopeTrigger).toHaveTextContent('全部新邮件')
+
+    await userEvent.click(scopeTrigger)
+    await userEvent.click(await screen.findByRole('option', { name: '仅主列表新邮件' }))
+    await waitFor(() => expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, scope: 'mainList', priorityOnly: false }))
+
+    await userEvent.click(scopeTrigger)
+    await userEvent.click(await screen.findByRole('option', { name: '仅优先发件人' }))
+    await waitFor(() => expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, scope: 'priorityOnly', priorityOnly: true }))
   })
 })

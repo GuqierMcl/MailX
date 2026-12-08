@@ -126,10 +126,10 @@ pub use settings::{
     AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
     ComposeOpenMode, ComposeSettings, FontSize, GeneralSettings, LayoutSettings,
     LayoutSettingsPatch, ListDensity, MAX_MUTED_SENDERS, MailSettings, MailTheme, MailboxLabel,
-    McpSettings, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
-    PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged,
-    SettingsPatch, SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow,
-    ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings, WeekStartsOn,
+    McpSettings, NotificationScope, NotificationSettings, NotificationSound, NowArrangement,
+    NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute,
+    SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView, SwipeAction,
+    SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings, WeekStartsOn,
     mail_body_css,
 };
 pub use startup::StartupStatus;

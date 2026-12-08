@@ -18,18 +18,26 @@ impl MailxCore {
         if !settings.enabled {
             return Ok(0);
         }
-        badge_count_in(&*self.accounts()?, settings)
+        badge_count_in(
+            &*self.accounts()?,
+            settings,
+            self.unread_counts_main_list_only(),
+        )
     }
 }
 
 pub(crate) fn badge_count_in(
     service: &AccountService,
     settings: &BadgeSettings,
+    main_list_only: bool,
 ) -> Result<u32, AppError> {
     if !settings.enabled {
         return Ok(0);
     }
-    Ok(count_unread(&service.all_folders()?, settings))
+    Ok(count_unread(
+        &service.all_folders_with_options(main_list_only)?,
+        settings,
+    ))
 }
 
 /// Sums the unread count of every selectable inbox with known counts, outside

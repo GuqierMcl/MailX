@@ -35,9 +35,9 @@ pub(crate) struct SourceMessage<'a> {
 /// What `create_draft_from` needs from the store before it touches any file.
 pub(crate) enum DraftSource {
     /// The mutation id already created a draft for this very request.
-    Existing(Draft),
+    Existing(Box<Draft>),
     Fresh {
-        detail: EmailDetail,
+        detail: Box<EmailDetail>,
         account_address: String,
         message_id: Option<String>,
         raw: Option<(BlobStore, StoredBlob)>,
@@ -301,7 +301,7 @@ impl AccountService {
         if let Some(draft) =
             self.replay(&request.client_mutation_id, &Self::from_canonical(request)?)?
         {
-            return Ok(DraftSource::Existing(draft));
+            return Ok(DraftSource::Existing(Box::new(draft)));
         }
         // Visible messages only: a deleted, stale or unselectable one is NotFound.
         let detail = self.storage.get_email(&request.email_id)?;
@@ -317,7 +317,7 @@ impl AccountService {
         Ok(DraftSource::Fresh {
             message_id: self.storage.message_id_header(&request.email_id)?,
             account_address,
-            detail,
+            detail: Box::new(detail),
             raw,
         })
     }

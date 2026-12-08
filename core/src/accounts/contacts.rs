@@ -5,7 +5,9 @@ use std::{cmp::Reverse, collections::HashMap, collections::HashSet};
 use super::AccountService;
 use crate::{
     AppError,
-    mail::{ContactAggregation, ContactSuggestion, SenderRuleState, SenderRulesSnapshot},
+    mail::{
+        ContactAggregation, ContactSuggestion, MailCategory, SenderRuleState, SenderRulesSnapshot,
+    },
     storage::contacts::{CandidateFilter, ContactStats},
 };
 
@@ -136,6 +138,7 @@ impl AccountService {
             .map(|message| message.from.address.clone())
             .collect();
         let rules = self.storage.sender_rules_for_addresses(&addresses)?;
+        let code_cutoff = chrono::Utc::now() - chrono::Duration::minutes(15);
         let mut messages = Vec::with_capacity(arrivals.len());
         for mut message in arrivals {
             let key = message.from.address.trim().to_ascii_lowercase();
@@ -143,7 +146,26 @@ impl AccountService {
             if rule.is_blocked {
                 continue;
             }
+            let within_code_window = chrono::DateTime::parse_from_rfc3339(&message.received_at)
+                .is_ok_and(|dt| dt.with_timezone(&chrono::Utc) >= code_cutoff);
+            let is_fresh_code = within_code_window
+                && crate::mail::category::classify_message(
+                    crate::mail::category::ClassificationInput {
+                        from_address: &message.from.address,
+                        from_name: message.from.name.as_deref(),
+                        subject: &message.subject,
+                        ..Default::default()
+                    },
+                )
+                .1;
+            let effective_personal = match rule.category_override {
+                Some(MailCategory::Personal) => true,
+                Some(MailCategory::Notifications | MailCategory::Newsletters) => false,
+                None => message.in_main_list,
+            };
             message.is_priority = rule.is_priority;
+            message.in_main_list =
+                rule.is_priority || rule.show_in_main_list || is_fresh_code || effective_personal;
             messages.push(message);
         }
         if messages.is_empty() {

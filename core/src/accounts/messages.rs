@@ -128,6 +128,21 @@ impl AccountService {
         self.storage.overview_priority_unread()
     }
 
+    pub(crate) fn overview_focused_unread(
+        &self,
+        code_cutoff: &str,
+        limit: u32,
+    ) -> Result<Vec<EmailSummary>, AppError> {
+        self.storage.overview_focused_unread(code_cutoff, limit)
+    }
+
+    pub(crate) fn overview_category_unread(
+        &self,
+        code_cutoff: &str,
+    ) -> Result<crate::mail::CategoryUnreadCounts, AppError> {
+        self.storage.overview_category_unread(code_cutoff)
+    }
+
     pub(crate) fn overview_code_sources(
         &self,
         after: &str,

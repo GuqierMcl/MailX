@@ -883,3 +883,100 @@ async fn mark_read_on_archive_or_delete_setting_marks_read_without_double_decrem
     assert!(!message_is_read(&f.db, &f.ids[2]));
     assert!(!message_is_read(&f.db, "m-in-trash"));
 }
+
+#[tokio::test]
+async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
+    let f = fixture();
+    // f.ids has 3 unread inbox messages. Make [0] notifications (folded), [1] notifications (priority passthrough), [2] newsletters (folded).
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'notifications', from_address = 'notif@example.test' WHERE id = ?1",
+        [&f.ids[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'notifications', from_address = 'vip-notif@example.test' WHERE id = ?1",
+        [&f.ids[1]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET detected_category = 'newsletters', from_address = 'news@example.test' WHERE id = ?1",
+        [&f.ids[2]],
+    )
+    .unwrap();
+    f.core
+        .set_sender_rule(
+            "vip-notif@example.test",
+            crate::SenderRuleState {
+                is_priority: true,
+                is_blocked: false,
+                category_override: None,
+                show_in_main_list: false,
+            },
+        )
+        .unwrap();
+
+    // Mark read with focused_only = true touches only the folded notification [0], leaving priority [1] unread.
+    let marked_folded = f
+        .core
+        .mark_scope_read(crate::MarkReadScope::InboxCategory {
+            category: crate::MailCategory::Notifications,
+            account_id: None,
+            focused_only: true,
+        })
+        .unwrap();
+    assert_eq!(marked_folded.changed_count, 1);
+    assert!(message_is_read(&f.db, &f.ids[0]));
+    assert!(!message_is_read(&f.db, &f.ids[1]));
+    assert!(!message_is_read(&f.db, &f.ids[2]));
+
+    // Mark read with focused_only = false also marks priority notification [1] read.
+    let marked_all = f
+        .core
+        .mark_scope_read(crate::MarkReadScope::InboxCategory {
+            category: crate::MailCategory::Notifications,
+            account_id: None,
+            focused_only: false,
+        })
+        .unwrap();
+    assert_eq!(marked_all.changed_count, 1);
+    assert!(message_is_read(&f.db, &f.ids[1]));
+
+    // Archive with focused_only = true archives only folded [0] and supports undo.
+    let archived_folded = f
+        .core
+        .archive_inbox_category(
+            crate::ArchiveInboxCategoryRequest {
+                category: crate::MailCategory::Notifications,
+                account_id: None,
+                focused_only: true,
+            },
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(archived_folded.changed_count, 1);
+    let token = archived_folded.undo_token.expect("undo token");
+    let archived_count: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_archives", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(archived_count, 1);
+
+    f.core.undo_archive(&token).unwrap();
+    let after_undo: i64 =
+        f.db.query_row("SELECT COUNT(*) FROM message_archives", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(after_undo, 0);
+
+    // Archive with focused_only = false archives both [0] and [1], leaving newsletters [2] untouched.
+    let archived_all = f
+        .core
+        .archive_inbox_category(
+            crate::ArchiveInboxCategoryRequest {
+                category: crate::MailCategory::Notifications,
+                account_id: None,
+                focused_only: false,
+            },
+            MailChangeSource::User,
+        )
+        .unwrap();
+    assert_eq!(archived_all.changed_count, 2);
+}

@@ -57,8 +57,8 @@ function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | Ema
   const next = new Map(picked)
   let truncated = false
   for (const row of rows) {
-    // A sender's group row stands for many messages and is never picked itself.
-    if ('senderGroup' in row && row.senderGroup) continue
+    // A sender's or category's group row stands for many messages and is never picked itself.
+    if (('senderGroup' in row && row.senderGroup) || ('categoryGroup' in row && row.categoryGroup)) continue
     if (next.has(row.id)) continue
     if (next.size >= SELECTION_LIMIT) {
       truncated = true

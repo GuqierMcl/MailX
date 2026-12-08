@@ -351,6 +351,8 @@ mod tests {
             new_mail: NewMailOverview::default(),
             starred_unread: 0,
             priority_unread: 0,
+            focused_unread: vec![],
+            category_unread: Default::default(),
             unread_senders: vec![],
             verification_codes: vec![],
             code_candidates: vec![],

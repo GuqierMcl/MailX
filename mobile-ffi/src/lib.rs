@@ -303,6 +303,7 @@ fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     )?;
     if let Ok(snap) = settings.get() {
         core.set_mark_read_on_archive_or_delete(snap.settings.mail.mark_read_on_archive_or_delete);
+        core.set_unread_counts_main_list_only(snap.settings.mail.unread_counts_main_list_only);
         let _ = core.set_sync_window(snap.settings.mail.sync_window);
         let _ = core.set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
     }

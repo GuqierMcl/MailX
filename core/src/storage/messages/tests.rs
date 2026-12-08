@@ -1,3 +1,4 @@
+mod categories;
 mod contacts;
 mod identity_suggestions;
 mod sent_identity;
@@ -123,6 +124,8 @@ fn record(uid: u32) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
     }
 }
 

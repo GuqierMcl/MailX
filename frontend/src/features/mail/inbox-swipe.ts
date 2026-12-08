@@ -20,7 +20,7 @@ export type SwipeCallbacks = Omit<EmailMenuCallbacks, 'onSnooze'> & {
 }
 
 export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
-  if (email.senderGroup || email.localOnly || choice === 'none') return
+  if (email.senderGroup || email.categoryGroup || email.localOnly || choice === 'none') return
   if (choice === 'summary' || choice === 'aiTranslate') {
     return {
       label: choice === 'summary' ? 'settings:swipeOption.summary' : 'settings:swipeOption.aiTranslate',

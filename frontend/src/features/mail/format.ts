@@ -15,6 +15,8 @@ export function emailQuery(query: Partial<EmailListQuery>): EmailListQuery {
     hasAttachment: null,
     fromAddress: null,
     groupSenders: false,
+    category: null,
+    focusedInbox: false,
     receivedAfter: null,
     receivedBefore: null,
     limit: null,

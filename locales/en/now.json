@@ -212,5 +212,7 @@
   "suggestDeadlines": "Are there any upcoming deadlines in my mail?",
   "aiPrompt": "Connect an AI model to ask about your mail and get briefings here",
   "aiPromptConnect": "Connect AI",
-  "aiPromptDismiss": "Dismiss"
+  "aiPromptDismiss": "Dismiss",
+  "categoryUnreadLabel_one": "{{category}}, {{count}} unread",
+  "categoryUnreadLabel_other": "{{category}}, {{count}} unread"
 }

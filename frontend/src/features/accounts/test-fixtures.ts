@@ -113,6 +113,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onVerificationCodeCopied: vi.fn<MailxClient['onVerificationCodeCopied']>().mockReturnValue(() => undefined),
     onVerificationCodeChanged: vi.fn<MailxClient['onVerificationCodeChanged']>().mockReturnValue(() => undefined),
     archiveEmails: vi.fn<MailxClient['archiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'archive-1', skippedIds: [] }),
+    archiveInboxCategory: vi.fn<MailxClient['archiveInboxCategory']>().mockResolvedValue({ processedCount: 0, changedCount: 0, undoToken: null, skippedIds: [] }),
     unarchiveEmails: vi.fn<MailxClient['unarchiveEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unarchive-1', skippedIds: [] }),
     setFlags: vi.fn<MailxClient['setFlags']>().mockImplementation(async (emailIds) => ({ results: emailIds.map((emailId) => ({ emailId, outcome: 'queued' as const, code: null })) })),
     markScopeRead: vi.fn<MailxClient['markScopeRead']>().mockResolvedValue({ changedCount: 0 }),

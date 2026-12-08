@@ -2,24 +2,37 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
+  ArrowDown01Icon,
   Copy01Icon,
   FlashIcon,
+  InboxIcon,
+  News01Icon,
   Notification03Icon,
   PencilEdit02Icon,
+  RefreshIcon,
   Search01Icon,
   SparklesIcon,
   Tick02Icon,
   UnavailableIcon,
+  UserIcon,
   UserMultiple02Icon,
   UserSearch01Icon,
 } from '@hugeicons/core-free-icons'
-import type { MailAddress } from '@/generated/accounts'
+import type { MailAddress, MailCategory } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
+import { effectiveNotificationScope } from '@/features/notifications/defaults'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import {
   DEFAULT_EMAIL_SUMMARY,
@@ -48,6 +61,9 @@ export type AddressActions = {
   onBlock?: (person: MailAddress) => void
   onUnblock?: (person: MailAddress) => void
   isOwnAddress?: (address: string) => boolean
+  getSenderCategory?: (address: string) => { effective: MailCategory; override: MailCategory | null; showInMainList: boolean }
+  onSetSenderCategory?: (person: MailAddress, category: MailCategory | null) => void
+  onSetShowInMainList?: (person: MailAddress, show: boolean) => void
 }
 
 function formattedAddress(address: MailAddress): string {
@@ -277,6 +293,15 @@ function AddressPopoverBody({
   const canPriority = Boolean(actions?.isPriority && actions?.onSetPriority)
   const canUnblock = senderBlocked && Boolean(actions?.onUnblock)
   const canBlock = !senderBlocked && !ownAddress && Boolean(actions?.onBlock)
+  const categoryInfo = !senderBlocked && !ownAddress && actions?.getSenderCategory
+    ? actions.getSenderCategory(canonical)
+    : null
+  const canChangeCategory = Boolean(categoryInfo && actions?.onSetSenderCategory)
+  const showMainListToggle = Boolean(
+    categoryInfo
+    && categoryInfo.effective !== 'personal'
+    && actions?.onSetShowInMainList,
+  )
 
   const notifications = settings.data?.settings.notifications
   const globalOff = notifications ? !notifications.enabled : false
@@ -284,15 +309,22 @@ function AddressPopoverBody({
   const senderMuted = notifications
     ? notifications.mutedSenders.some((item) => item.trim().toLowerCase() === canonicalLower)
     : false
+  const effectiveNotifyScope = effectiveNotificationScope(notifications)
   const notifyChecked = !globalOff && !accountMuted && !senderMuted
   const notifyDisabled = settings.isPending || settings.isError || updateNotifications.isPending || globalOff || accountMuted
   const notifyHint = globalOff
     ? t('mail:addressCardNotificationsDisabled')
     : accountMuted
       ? t('mail:addressCardAccountMuted')
-      : notifications?.priorityOnly && !senderPriority
+      : effectiveNotifyScope === 'priorityOnly' && !senderPriority
         ? t('mail:addressCardPriorityOnlyHint')
-        : undefined
+        : effectiveNotifyScope === 'mainList'
+          && categoryInfo
+          && categoryInfo.effective !== 'personal'
+          && !senderPriority
+          && !categoryInfo.showInMainList
+          ? t('mail:addressCardMainListNotifyHint')
+          : undefined
 
   const assistantPrefs = settings.data?.settings.assistant
   const summaryPrefs = assistantPrefs?.summary ?? DEFAULT_EMAIL_SUMMARY
@@ -362,6 +394,68 @@ function AddressPopoverBody({
           >
             {canonical}
           </div>
+          {canChangeCategory && categoryInfo && (
+            <div className="mt-1">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  aria-label={t('mail:addressCardCategoryLabel')}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <HugeiconsIcon
+                    icon={
+                      categoryInfo.effective === 'notifications'
+                        ? Notification03Icon
+                        : categoryInfo.effective === 'newsletters'
+                          ? News01Icon
+                          : UserIcon
+                    }
+                    className="size-3 shrink-0"
+                    aria-hidden
+                  />
+                  <span>
+                    {t(
+                      categoryInfo.effective === 'notifications'
+                        ? 'mail:categoryNotifications'
+                        : categoryInfo.effective === 'newsletters'
+                          ? 'mail:categoryNewsletters'
+                          : 'mail:categoryPersonal',
+                    )}
+                  </span>
+                  <HugeiconsIcon icon={ArrowDown01Icon} className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-44">
+                  {(
+                    [
+                      ['personal', 'mail:categoryPersonal', UserIcon],
+                      ['notifications', 'mail:categoryNotifications', Notification03Icon],
+                      ['newsletters', 'mail:categoryNewsletters', News01Icon],
+                    ] as const
+                  ).map(([value, labelKey, icon]) => (
+                    <DropdownMenuItem
+                      key={value}
+                      onClick={() => actions?.onSetSenderCategory?.(address, value)}
+                      className="justify-between"
+                    >
+                      <span className="flex items-center gap-2">
+                        <HugeiconsIcon icon={icon} className="size-3.5" />
+                        <span>{t(labelKey)}</span>
+                      </span>
+                      {categoryInfo.effective === value && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+                    </DropdownMenuItem>
+                  ))}
+                  {categoryInfo.override !== null && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => actions?.onSetSenderCategory?.(address, null)}>
+                        <HugeiconsIcon icon={RefreshIcon} className="size-3.5" />
+                        {t('mail:categoryResetAuto')}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
         </div>
         <Button
           type="button"
@@ -410,6 +504,16 @@ function AddressPopoverBody({
       )}
 
       <div className="flex flex-col gap-1 pt-0.5">
+        {showMainListToggle && categoryInfo && actions && (
+          <PreferenceRow
+            icon={InboxIcon}
+            label={t('mail:addressCardShowInMainList')}
+            hint={senderPriority ? t('mail:addressCardMainListPriorityHint') : t('mail:addressCardMainListHint')}
+            checked={senderPriority || categoryInfo.showInMainList}
+            disabled={senderPriority}
+            onCheckedChange={(checked) => actions.onSetShowInMainList!(address, checked)}
+          />
+        )}
         {canPriority && actions && (
           <PreferenceRow
             icon={FlashIcon}

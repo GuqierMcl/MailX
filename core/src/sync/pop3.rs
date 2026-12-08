@@ -418,17 +418,19 @@ async fn sync_maildrop(
 
     // Everything the ledger knows and the server no longer lists is either a
     // confirmed deletion or gone for another reason.
-    {
+    let reconciled = {
         let now = now();
         let mut service = lock_service(service);
-        service
+        let reconciled = service
             .pop3_reconcile_absences(account_id, &state.source_id, uidl_kind, &present, &now)
             .map_err(|_| Pop3Error::Io)?;
         let cutoff = (Utc::now() - chrono::Duration::days(TOMBSTONE_RETENTION_DAYS)).to_rfc3339();
         let _ = service.pop3_cleanup_tombstones(account_id, &state.source_id, &cutoff);
-    }
+        reconciled
+    };
 
-    let arrivals = fetch(service, account_id, &state, &mut session, uidl_kind, fresh).await?;
+    let (arrivals, stored_ids) =
+        fetch(service, account_id, &state, &mut session, uidl_kind, fresh).await?;
 
     // Only after this round's new mail is durably stored: `deleteAfterFetch`
     // may reach the messages just fetched, and nothing may be deleted that
@@ -460,6 +462,24 @@ async fn sync_maildrop(
     let quit = session.quit().await;
     if !arrivals.is_empty() && !settling_history {
         announce(service, account_id, arrivals, events);
+    }
+    let state_changed_count = u32::try_from(stored_ids.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(reconciled.reverted)
+        .saturating_add(reconciled.gone);
+    if state_changed_count > 0 && (!settling_history || quit.is_err()) {
+        let mut sampled_ids = stored_ids;
+        sampled_ids.truncate(500);
+        events.emit(&CoreEvent::MailStateChanged(
+            crate::events::MailStateChanged {
+                account_ids: vec![account_id.to_owned()],
+                email_ids: sampled_ids,
+                source: crate::events::MailChangeSource::User,
+                kind: crate::events::MailStateChangeKind::Flags,
+                changed_count: state_changed_count,
+                undo_token: None,
+            },
+        ));
     }
     if quit.is_err() {
         return Ok(Round::Retry);
@@ -674,8 +694,9 @@ async fn fetch(
     session: &mut Session,
     uidl_kind: &'static str,
     fresh: Vec<Candidate>,
-) -> Result<Vec<NewMailMessage>, Pop3Error> {
+) -> Result<(Vec<NewMailMessage>, Vec<String>), Pop3Error> {
     let mut arrivals = Vec::new();
+    let mut stored_ids = Vec::new();
     for candidate in fresh {
         let too_large = candidate
             .size
@@ -711,8 +732,9 @@ async fn fetch(
                 message_id_header: record.message_id_header.clone(),
                 state: Pop3LedgerState::BodySkipped,
             };
+            let message_id = Uuid::new_v4().to_string();
             let message = SequencedMessage {
-                message_id: Uuid::new_v4().to_string(),
+                message_id: message_id.clone(),
                 header: record,
                 body: None,
                 body_failure: Some(BodyFailureCode::TooLarge),
@@ -731,6 +753,7 @@ async fn fetch(
                     )
                     .map_err(|_| Pop3Error::Io)?;
             }
+            stored_ids.push(message_id);
             continue;
         }
 
@@ -790,6 +813,7 @@ async fn fetch(
                 body_failure: Some(failure),
             },
         };
+        let stored_id = message.message_id.clone();
         let arrival = arrival(&message);
         let now = now();
         {
@@ -805,11 +829,12 @@ async fn fetch(
                 )
                 .map_err(|_| Pop3Error::Io)?;
         }
+        stored_ids.push(stored_id);
         if let Some(arrival) = arrival {
             arrivals.push(arrival);
         }
     }
-    Ok(arrivals)
+    Ok((arrivals, stored_ids))
 }
 
 /// Records a message the round will not read, so the next round skips it.
@@ -871,12 +896,18 @@ fn arrival(message: &SequencedMessage) -> Option<NewMailMessage> {
     if from.address.is_empty() {
         return None;
     }
+    let code_cutoff = Utc::now() - chrono::Duration::minutes(15);
+    let fresh_code = message.header.is_code_candidate
+        && chrono::DateTime::parse_from_rfc3339(&message.header.received_at)
+            .is_ok_and(|dt| dt.with_timezone(&Utc) >= code_cutoff);
     Some(NewMailMessage {
         email_id: message.message_id.clone(),
         from,
         subject: message.header.subject.clone(),
         received_at: message.header.received_at.clone(),
         is_priority: false,
+        in_main_list: message.header.detected_category == crate::mail::MailCategory::Personal
+            || fresh_code,
     })
 }
 
@@ -2163,5 +2194,45 @@ mod tests {
         assert!(row.deleted_locally_at.is_none());
         assert_eq!(row.state, crate::storage::pop3::Pop3LedgerState::Fetched);
         assert_eq!(dele_count(&seen), 0, "keepForever must never send DELE");
+    }
+
+    #[test]
+    fn fetched_pop3_arrivals_emit_mail_state_changed_for_ui_refresh() {
+        #[derive(Default)]
+        struct Collector {
+            state_changes: Mutex<Vec<crate::events::MailStateChanged>>,
+        }
+        impl EventSink for Collector {
+            fn emit(&self, event: &CoreEvent) {
+                if let CoreEvent::MailStateChanged(change) = event {
+                    self.state_changes.lock().unwrap().push(change.clone());
+                }
+            }
+        }
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let script = Script::new("alice", "mail-secret")
+            .with_messages(vec![message("u1", "New POP3 notification")]);
+        let (port, _seen) = runtime.block_on(fake_server::start(script));
+        let service = Arc::new(Mutex::new(
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap(),
+        ));
+        let collector = Arc::new(Collector::default());
+        let events: Events = collector.clone();
+        let account = lock_service(&service)
+            .create(request(port, "keepForever", None))
+            .unwrap();
+
+        assert!(matches!(
+            runtime.block_on(round(&service, &account.id, &events)),
+            Round::Synced
+        ));
+        let changes = collector.state_changes.lock().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].account_ids, vec![account.id]);
+        assert_eq!(changes[0].changed_count, 1);
+        assert_eq!(changes[0].email_ids.len(), 1);
+        assert_eq!(changes[0].source, crate::events::MailChangeSource::User);
     }
 }

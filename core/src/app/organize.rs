@@ -279,6 +279,58 @@ impl MailxCore {
         Ok(outcome)
     }
 
+    /// Archives every visible inbox message matching `request` in one
+    /// undoable batch, without the 500-item selection cap.
+    pub fn archive_inbox_category(
+        &self,
+        request: crate::mail::ArchiveInboxCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<ArchiveOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
+        let changed = service.archive_inbox_category(
+            request.category,
+            request.account_id.as_deref(),
+            request.focused_only,
+            mark_read,
+        )?;
+        registry.invalidate(&changed.touched_keys);
+        snooze_registry.invalidate(&changed.touched_keys);
+        let undo_token = if !changed.entries.is_empty() {
+            Some(registry.add(changed.entries))
+        } else {
+            None
+        };
+        let outcome = ArchiveOutcome {
+            processed_count: changed.processed_count,
+            changed_count: changed.effects.changed_count,
+            undo_token: undo_token.clone(),
+            skipped_ids: changed.skipped_ids,
+        };
+        drop(snooze_registry);
+        drop(registry);
+        drop(service);
+        for account in changed.wake_accounts {
+            self.sync.changes_waiting(&account);
+        }
+        self.snooze.wake();
+        self.emit_mail_state(
+            changed.effects,
+            source,
+            MailStateChangeKind::Archive,
+            undo_token,
+        );
+        Ok(outcome)
+    }
+
     /// Trusted host action: restores only this operation's changed keys. A
     /// later operation on any of them invalidates the entire short-lived token.
     pub fn undo_archive(&self, token: &str) -> Result<(), AppError> {

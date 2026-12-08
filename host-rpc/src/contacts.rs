@@ -1,6 +1,6 @@
 //! Contact suggestion, sender aggregation, and priority/block rule commands.
 
-use mailx_core::{AppError, SenderRuleState};
+use mailx_core::{AppError, MailCategory, SenderRuleState};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -27,6 +27,10 @@ pub struct SetSenderRuleArgs {
     pub address: String,
     pub is_priority: bool,
     pub is_blocked: bool,
+    #[serde(default)]
+    pub category_override: Option<MailCategory>,
+    #[serde(default)]
+    pub show_in_main_list: bool,
 }
 
 pub(crate) async fn dispatch<C: HostRpcContext>(
@@ -70,6 +74,8 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let next_state = SenderRuleState {
                     is_priority: args.is_priority,
                     is_blocked: args.is_blocked,
+                    category_override: args.category_override,
+                    show_in_main_list: args.show_in_main_list,
                 };
                 let result = ctx
                     .run_core(move |core| core.set_sender_rule(&args.address, next_state))

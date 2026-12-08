@@ -120,10 +120,10 @@ impl Storage {
                 reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
                 has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
                 in_reply_to, references_header, body_state, preview_state, preview,
-                sync_link_state, body_retention, import_batch_id)
+                sync_link_state, body_retention, import_batch_id, detected_category, is_code_candidate)
              VALUES (?1, ?2, 'local', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                 1, 0, '[]', ?16, 'present', ?17, ?18, '', ?19, ?20, 'ready', 'ready', ?21,
-                'local_only', 'authoritative', ?22)",
+                'local_only', 'authoritative', ?22, ?23, ?24)",
             params![
                 message_id,
                 account_id,
@@ -147,6 +147,8 @@ impl Storage {
                 record.references_header,
                 preview(rendered.plain_text.as_deref()),
                 batch_id,
+                record.detected_category.as_db_str(),
+                record.is_code_candidate,
             ],
         )?;
         tx.execute(

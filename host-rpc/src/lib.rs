@@ -230,7 +230,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_rename_local",
     "folders_delete_local",
     "local_import_undo",
-    // emails (25)
+    // emails (26)
     "emails_list",
     "emails_save_to_local",
     "emails_overview",
@@ -245,6 +245,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_move",
     "emails_undo_move",
     "emails_archive",
+    "emails_archive_category",
     "emails_unarchive",
     "emails_undo_archive",
     "emails_snooze",
@@ -424,6 +425,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_move"
         | "emails_undo_move"
         | "emails_archive"
+        | "emails_archive_category"
         | "emails_unarchive"
         | "emails_undo_archive"
         | "emails_snooze"

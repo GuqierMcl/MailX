@@ -659,6 +659,7 @@ mod tests {
                     subject: "周报".into(),
                     received_at: "2026-10-22T08:00:00.000Z".into(),
                     is_priority: false,
+                    in_main_list: true,
                 })
                 .collect(),
         }
@@ -875,5 +876,24 @@ mod tests {
             ..NotificationSettings::default()
         };
         assert!(plan(&mail(2, &["e1", "e2"]), &settings, false).is_none());
+    }
+
+    #[test]
+    fn main_list_notification_scope_filters_folded_arrivals() {
+        let mut mixed = mail(2, &["e1", "e2"]);
+        mixed.messages[0].in_main_list = false;
+        mixed.messages[1].in_main_list = true;
+
+        let main_only = NotificationSettings {
+            scope: mailx_core::NotificationScope::MainList,
+            ..NotificationSettings::default()
+        };
+        let planned = plan(&mixed, &main_only, false).unwrap();
+        assert_eq!(planned.email_id.as_deref(), Some("e2"));
+
+        let mut all_folded = mail(1, &["e1"]);
+        all_folded.messages[0].in_main_list = false;
+        assert!(plan(&all_folded, &main_only, false).is_none());
+        assert!(plan(&all_folded, &NotificationSettings::default(), false).is_some());
     }
 }

@@ -1,8 +1,8 @@
 //! Email listing, reading, flags, deletion, moving, archiving, snoozing, avatars, and cache commands.
 
 use mailx_core::{
-    AppError, EmailListQuery, FlagChange, MailChangeSource, MailOverviewQuery, MarkReadScope,
-    MessageFlag,
+    AppError, ArchiveInboxCategoryRequest, EmailListQuery, FlagChange, MailChangeSource,
+    MailOverviewQuery, MarkReadScope, MessageFlag,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -347,6 +347,18 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                             args.partial,
                             MailChangeSource::User,
                         )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_archive_category" => Some(
+            async {
+                let args: ArchiveInboxCategoryRequest = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.archive_inbox_category(args, MailChangeSource::User)
                     })
                     .await?,
                 )

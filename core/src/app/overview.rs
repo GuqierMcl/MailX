@@ -19,7 +19,7 @@ use crate::{
         messages::{TopSender, normalized_time},
     },
     mail::{
-        BodyState, EmailSummary, MailAddress,
+        BodyState, CategoryUnreadCounts, EmailSummary, MailAddress,
         verification_code::{self, Detection},
     },
 };
@@ -42,6 +42,8 @@ pub const OVERVIEW_ATTACHMENTS: u32 = 5;
 pub const OVERVIEW_SENDERS: u32 = 5;
 /// Fewest unread messages that make a sender worth listing in `unreadSenders`.
 pub const OVERVIEW_UNREAD_SENDER_MIN: u32 = 3;
+/// Most unread main-list messages returned in `focusedUnread`.
+pub const OVERVIEW_FOCUSED_UNREAD: u32 = 6;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -69,6 +71,14 @@ pub struct MailOverview {
     #[serde(default)]
     #[ts(as = "Option<u32>", optional)]
     pub priority_unread: u32,
+    /// Up to six newest unread inbox messages belonging to the Focused Inbox main list.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<EmailSummary>>", optional)]
+    pub focused_unread: Vec<EmailSummary>,
+    /// Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
+    #[serde(default)]
+    #[ts(as = "Option<CategoryUnreadCounts>", optional)]
+    pub category_unread: CategoryUnreadCounts,
     /// Senders with at least three unread messages in the unified inbox
     /// (locally archived mail left out), most unread first, then the most
     /// recent; at most five.
@@ -320,6 +330,8 @@ pub(crate) fn overview_at(
         new_mail,
         starred_unread: service.overview_starred_unread()?,
         priority_unread: service.overview_priority_unread()?,
+        focused_unread: service.overview_focused_unread(&code_since, OVERVIEW_FOCUSED_UNREAD)?,
+        category_unread: service.overview_category_unread(&code_since)?,
         unread_senders: service
             .overview_unread_senders(OVERVIEW_UNREAD_SENDER_MIN, OVERVIEW_SENDERS)?
             .into_iter()

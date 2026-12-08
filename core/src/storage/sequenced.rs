@@ -223,10 +223,10 @@ impl Storage {
                         is_flagged, flags, has_attachment, remote_state, updated_at,
                         original_message_id, sent_identity_policy, in_reply_to,
                         references_header, body_state, body_failure, preview_state, preview,
-                        sync_link_state, body_retention)
+                        sync_link_state, body_retention, detected_category, is_code_candidate)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                         ?16, ?17, ?18, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25,
-                        ?26, ?27, ?28, ?29, ?30, ?31)",
+                        ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)",
                     params![
                         message.message_id,
                         account_id,
@@ -259,6 +259,8 @@ impl Storage {
                         preview_text,
                         state_text(defaults.sync_link_state),
                         retention_text(defaults.body_retention),
+                        message.header.detected_category.as_db_str(),
+                        message.header.is_code_candidate,
                     ],
                 )?;
                 uid
@@ -307,7 +309,9 @@ impl Storage {
                 -- `authoritative` is a fact about where the only copy lives and
                 -- is never downgraded by a later store.
                 body_retention = CASE WHEN body_retention = 'authoritative' THEN 'authoritative'
-                                      ELSE ?24 END
+                                      ELSE ?24 END,
+                detected_category = ?25,
+                is_code_candidate = ?26
              WHERE id = ?1",
             params![
                 message.message_id,
@@ -334,6 +338,8 @@ impl Storage {
                 message.body_failure.map(BodyFailureCode::as_db_str),
                 state_text(defaults.sync_link_state),
                 retention_text(defaults.body_retention),
+                message.header.detected_category.as_db_str(),
+                message.header.is_code_candidate,
             ],
         )?;
         Ok(())
@@ -531,6 +537,8 @@ mod tests {
             is_flagged: false,
             flags: vec![],
             has_attachment: false,
+            detected_category: crate::mail::MailCategory::Personal,
+            is_code_candidate: false,
         }
     }
 

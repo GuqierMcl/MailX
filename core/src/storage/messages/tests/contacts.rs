@@ -398,6 +398,7 @@ fn sender_rules_enforce_mutual_exclusion_validation_and_own_address_protection()
     let rule_state = |is_priority: bool, is_blocked: bool| crate::mail::SenderRuleState {
         is_priority,
         is_blocked,
+        ..Default::default()
     };
 
     for bad in [
@@ -445,13 +446,7 @@ fn sender_rules_enforce_mutual_exclusion_validation_and_own_address_protection()
         .service
         .set_sender_rule(" Alice@Example.Test ", rule_state(true, false))
         .unwrap();
-    assert_eq!(
-        prev1,
-        crate::mail::SenderRuleState {
-            is_priority: false,
-            is_blocked: false
-        }
-    );
+    assert_eq!(prev1, crate::mail::SenderRuleState::default());
     let prev2 = f
         .service
         .set_sender_rule("alice@example.test", rule_state(false, true))
@@ -460,7 +455,7 @@ fn sender_rules_enforce_mutual_exclusion_validation_and_own_address_protection()
         prev2,
         crate::mail::SenderRuleState {
             is_priority: true,
-            is_blocked: false
+            ..Default::default()
         }
     );
     let snapshot = f.service.list_sender_rules().unwrap();
@@ -570,7 +565,7 @@ fn blocked_and_priority_filters_cover_lists_conversations_and_mark_scope_read() 
             vip,
             crate::mail::SenderRuleState {
                 is_priority: true,
-                is_blocked: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -578,8 +573,8 @@ fn blocked_and_priority_filters_cover_lists_conversations_and_mark_scope_read() 
         .set_sender_rule(
             blocked,
             crate::mail::SenderRuleState {
-                is_priority: false,
                 is_blocked: true,
+                ..Default::default()
             },
         )
         .unwrap();

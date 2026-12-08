@@ -131,6 +131,7 @@ pub struct MailxCore {
     translation: Arc<translation::Translations>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
+    unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -257,6 +258,9 @@ impl MailxCore {
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
+        let unread_counts_main_list_only = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_mail.unread_counts_main_list_only,
+        ));
         sync.watch_for_sleep();
         let outbox = Arc::new(OutboxManager::new(
             &service,
@@ -320,6 +324,7 @@ impl MailxCore {
             translation,
             notification_codes: Arc::default(),
             mark_read_on_archive_or_delete,
+            unread_counts_main_list_only,
         })
     }
 
@@ -625,7 +630,8 @@ impl MailxCore {
     }
 
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
-        self.accounts()?.mail_folders(account_id)
+        self.accounts()?
+            .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
     }
 
     /// Creates a folder in the local container, which is created on demand.
@@ -1098,13 +1104,13 @@ impl MailxCore {
     ) -> Result<(Draft, bool), AppError> {
         let source = self.accounts()?.draft_source(&request)?;
         let (detail, account_address, message_id, raw) = match source {
-            crate::accounts::DraftSource::Existing(draft) => return Ok((draft, false)),
+            crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (detail, account_address, message_id, raw),
+            } => (*detail, account_address, message_id, raw),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
@@ -1745,6 +1751,18 @@ impl MailxCore {
 
     pub(crate) fn mark_read_on_archive_or_delete(&self) -> bool {
         self.mark_read_on_archive_or_delete
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Updates whether Inbox folder and app-badge unread counts exclude folded
+    /// non-main-list categories.
+    pub fn set_unread_counts_main_list_only(&self, enabled: bool) {
+        self.unread_counts_main_list_only
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn unread_counts_main_list_only(&self) -> bool {
+        self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 }

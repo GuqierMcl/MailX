@@ -101,6 +101,8 @@ pub(crate) fn seed(
             is_flagged: false,
             flags: Vec::new(),
             has_attachment: false,
+            detected_category: crate::mail::MailCategory::Personal,
+            is_code_candidate: false,
         })
         .collect();
     service
