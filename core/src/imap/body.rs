@@ -78,6 +78,7 @@ impl Session {
     /// beyond a response boundary. Thus EXAMINE leaves no hidden buffered tail
     /// when this collector takes over. Consuming the session ensures that an
     /// interrupted or rejected body transfer can never contaminate later work.
+    #[cfg(test)]
     pub(crate) async fn fetch_message(
         self,
         uid: u32,
@@ -113,6 +114,16 @@ impl Session {
         size: Option<u64>,
         payload_limit: usize,
     ) -> Result<Option<Vec<u8>>, ImapError> {
+        self.fetch_message_limited_reusing(uid, size, payload_limit)
+            .await
+    }
+
+    pub(crate) async fn fetch_message_limited_reusing(
+        &mut self,
+        uid: u32,
+        size: Option<u64>,
+        payload_limit: usize,
+    ) -> Result<Option<Vec<u8>>, ImapError> {
         if uid == 0 {
             return Err(protocol());
         }
@@ -121,15 +132,14 @@ impl Session {
             return Err(ImapError::TooLarge);
         }
         let guard = self.body_guard.clone().ok_or_else(protocol)?;
-        // Some providers truncate long tags. This is the final command on a
-        // consumed, dedicated session, so a short tag distinct from async-imap's
-        // tags is sufficient; completion matching remains exact.
-        let tag = "MAILXBODY";
+        self.body_tag = self.body_tag.wrapping_add(1).max(1);
+        let tag = format!("MAILXB{}", self.body_tag);
+        guard.reset_budget();
         let result = timeout(
             body_timeout(size),
             fetch(
                 self.inner.get_mut(),
-                tag,
+                &tag,
                 uid,
                 Limits {
                     payload: payload_limit,

@@ -38,6 +38,7 @@ const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const PREFETCH_NOTIFY_BATCH: usize = 4;
 const PREFETCH_SKIPPED_CAP: usize = 256;
 const MAX_BODY_FETCH_ATTEMPTS: u32 = 3;
+const BODY_SESSION_IDLE_TTL: Duration = Duration::from_secs(30);
 #[cfg(not(test))]
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
@@ -80,10 +81,27 @@ struct Flight {
 struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
+    idle_sessions: HashMap<String, IdleBodySession>,
     prefetch_enabled: bool,
     prefetch_settings_revision: u64,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
     prefetch_skipped: HashMap<String, HashSet<String>>,
+}
+
+struct IdleBodySession {
+    mailbox_source_id: String,
+    account_revision: u32,
+    selected: Option<(String, u32)>,
+    last_used: Instant,
+    session: imap::Session,
+}
+
+impl IdleBodySession {
+    fn matches_account(&self, identity: &BodyIdentity) -> bool {
+        self.mailbox_source_id == identity.mailbox_source_id
+            && self.account_revision == identity.account_revision
+            && self.last_used.elapsed() < BODY_SESSION_IDLE_TTL
+    }
 }
 
 struct Shared {
@@ -213,7 +231,11 @@ impl BodyManager {
     }
 
     #[cfg(feature = "test-support")]
-    pub(crate) fn clear_sessions_for_bench(&self) {}
+    pub(crate) fn clear_sessions_for_bench(&self) {
+        if let Ok(mut flights) = self.shared.flights.lock() {
+            flights.idle_sessions.clear();
+        }
+    }
 
     pub(crate) fn new(
         service: &Arc<Mutex<AccountService>>,
@@ -509,6 +531,7 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
             .messages
@@ -552,6 +575,7 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
             if flight.token.identity.account_id != account_id {
@@ -573,6 +597,7 @@ impl BodyManager {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.prefetch_enabled = false;
+            flights.idle_sessions.clear();
             flights.prefetch_skipped.clear();
             for (_, (_, abort)) in flights.prefetch_accounts.drain() {
                 abort.abort();
@@ -1039,77 +1064,9 @@ async fn run(
                     return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
                 }
             };
-            metrics.attempts = 1;
-            if token.prefetch {
-                let connect_started = Instant::now();
-                let connected =
-                    tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(&shared, &plan))
-                        .await
-                        .unwrap_or(Err(ImapError::Timeout));
-                metrics.connect = connect_started.elapsed();
-                match connected {
-                    Ok(mut session) => {
-                        let transfer_started = Instant::now();
-                        let result = tokio::time::timeout(PREFETCH_FETCH_TIMEOUT, async {
-                            let mailbox = session.examine(&token.identity.remote_name).await?;
-                            if mailbox.uid_validity != token.identity.uid_validity {
-                                return Ok(None);
-                            }
-                            session
-                                .fetch_message_limited(
-                                    token.identity.uid,
-                                    token.identity.size,
-                                    PREFETCH_MAX_BYTES,
-                                )
-                                .await
-                        })
-                        .await
-                        .unwrap_or(Err(ImapError::Timeout));
-                        metrics.transfer = transfer_started.elapsed();
-                        result
-                    }
-                    Err(error) => Err(error),
-                }
-            } else {
-                let mut fetched = Err(ImapError::Protocol("body fetch did not run".into()));
-                for attempt in 1..=MAX_BODY_FETCH_ATTEMPTS {
-                    metrics.attempts = attempt;
-                    let connect_started = Instant::now();
-                    let connect_result = async {
-                        let mut session = connect(&shared, &plan).await?;
-                        let mailbox = session.examine(&token.identity.remote_name).await?;
-                        Ok::<_, ImapError>((session, mailbox))
-                    }
-                    .await;
-                    metrics.connect += connect_started.elapsed();
-                    fetched = match connect_result {
-                        Err(error) => Err(error),
-                        Ok((_session, mailbox))
-                            if mailbox.uid_validity != token.identity.uid_validity =>
-                        {
-                            Ok(None)
-                        }
-                        Ok((session, _)) => {
-                            let transfer_started = Instant::now();
-                            let result = session
-                                .fetch_message(token.identity.uid, token.identity.size)
-                                .await;
-                            metrics.transfer += transfer_started.elapsed();
-                            result
-                        }
-                    };
-                    if fetched.is_ok()
-                        || attempt == MAX_BODY_FETCH_ATTEMPTS
-                        || !fetched.as_ref().is_err_and(retryable)
-                    {
-                        break;
-                    }
-                    retry_pause(attempt).await;
-                    if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
-                        return FlightOutcome::Err(error);
-                    }
-                }
-                fetched
+            match fetch_imap_body(&shared, &token, &plan, metrics).await {
+                Ok(fetched) => fetched,
+                Err(error) => return FlightOutcome::Err(error),
             }
         }
     };
@@ -1166,6 +1123,148 @@ async fn run(
             fail_and_emit(&shared, &token, code, metrics).await
         }
     }
+}
+
+async fn fetch_imap_body(
+    shared: &Arc<Shared>,
+    token: &Token,
+    plan: &crate::accounts::sync_plan::SyncPlan,
+    metrics: &mut BodyMetrics,
+) -> Result<Result<Option<Vec<u8>>, ImapError>, AppError> {
+    let identity = &token.identity;
+    let idle = shared
+        .flights
+        .lock()
+        .map_err(|_| internal())?
+        .idle_sessions
+        .remove(&identity.account_id)
+        .filter(|idle| idle.matches_account(identity));
+    let limit = if token.prefetch {
+        PREFETCH_MAX_BYTES
+    } else {
+        MAX_MESSAGE_BYTES
+    };
+    if let Some(mut idle) = idle {
+        metrics.attempts += 1;
+        let result = fetch_selected(&mut idle, token, limit, metrics).await;
+        if result.is_ok() {
+            metrics.session_reused = true;
+            cache_idle_session(shared, token, idle);
+            return Ok(result);
+        }
+        if !result.as_ref().is_err_and(retryable) {
+            return Ok(result);
+        }
+        // A peer may close an idle session without notice. Try a fresh
+        // connection immediately, preserving the bounded foreground budget.
+    }
+    let max_attempts = if token.prefetch {
+        1
+    } else {
+        MAX_BODY_FETCH_ATTEMPTS
+    };
+    for attempt in 1.. {
+        store(shared, token, |_, _| Ok(())).await?;
+        metrics.attempts += 1;
+        let started = Instant::now();
+        let connected = if token.prefetch {
+            tokio::time::timeout(PREFETCH_CONNECT_TIMEOUT, connect(shared, plan))
+                .await
+                .unwrap_or(Err(ImapError::Timeout))
+        } else {
+            connect(shared, plan).await
+        };
+        metrics.connect += started.elapsed();
+        let result = match connected {
+            Ok(session) => {
+                let mut idle = IdleBodySession {
+                    mailbox_source_id: identity.mailbox_source_id.clone(),
+                    account_revision: identity.account_revision,
+                    selected: None,
+                    last_used: Instant::now(),
+                    session,
+                };
+                let result = fetch_selected(&mut idle, token, limit, metrics).await;
+                if result.is_ok() {
+                    cache_idle_session(shared, token, idle);
+                }
+                result
+            }
+            Err(error) => Err(error),
+        };
+        if attempt == max_attempts || !result.as_ref().is_err_and(retryable) {
+            return Ok(result);
+        }
+        retry_pause(attempt).await;
+    }
+    unreachable!()
+}
+
+async fn fetch_selected(
+    idle: &mut IdleBodySession,
+    token: &Token,
+    limit: usize,
+    metrics: &mut BodyMetrics,
+) -> Result<Option<Vec<u8>>, ImapError> {
+    let identity = &token.identity;
+    let fetch = async {
+        if !idle.selected.as_ref().is_some_and(|(name, validity)| {
+            name == &identity.remote_name && *validity == identity.uid_validity
+        }) {
+            let started = Instant::now();
+            let mailbox = idle.session.examine(&identity.remote_name).await;
+            metrics.connect += started.elapsed();
+            let validity = mailbox?.uid_validity;
+            idle.selected = Some((identity.remote_name.clone(), validity));
+            if validity != identity.uid_validity {
+                return Ok(None);
+            }
+        }
+        let started = Instant::now();
+        let result = idle
+            .session
+            .fetch_message_limited_reusing(identity.uid, identity.size, limit)
+            .await;
+        metrics.transfer += started.elapsed();
+        result
+    };
+    if token.prefetch {
+        tokio::time::timeout(PREFETCH_FETCH_TIMEOUT, fetch)
+            .await
+            .unwrap_or(Err(ImapError::Timeout))
+    } else {
+        fetch.await
+    }
+}
+
+fn cache_idle_session(shared: &Arc<Shared>, token: &Token, mut idle: IdleBodySession) {
+    let Ok(mut flights) = shared.flights.lock() else {
+        return;
+    };
+    if flights
+        .messages
+        .get(&token.identity.message_id)
+        .is_none_or(|flight| flight.token.id != token.id)
+    {
+        return;
+    }
+    idle.last_used = Instant::now();
+    let idle_since = idle.last_used;
+    let account = token.identity.account_id.clone();
+    flights.idle_sessions.insert(account.clone(), idle);
+    let shared = Arc::downgrade(shared);
+    tokio::spawn(async move {
+        tokio::time::sleep(BODY_SESSION_IDLE_TTL).await;
+        if let Some(shared) = shared.upgrade()
+            && let Ok(mut flights) = shared.flights.lock()
+            && flights
+                .idle_sessions
+                .get(&account)
+                .is_some_and(|idle| idle.last_used == idle_since)
+        {
+            flights.idle_sessions.remove(&account);
+        }
+    });
 }
 
 async fn fetch_ews(
