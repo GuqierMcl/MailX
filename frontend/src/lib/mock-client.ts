@@ -544,13 +544,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     { id: 'legacy', name: 'Legacy', contextLength: null, outputLength: null, toolCall: false, source: 'catalog' },
   ]
   const aiKeys = new Map<string, string>()
-  let aiConnections: Omit<AiConnectionState, 'hasKey'>[] = []
+  const aiCachedModels = new Map<string, { fetchedAt: string; models: import('@/generated/accounts').AiModel[] | null }>()
+  let aiConnections: Omit<AiConnectionState, 'hasKey' | 'cachedModelCount' | 'modelsFetchedAt' | 'modelsUnsupported'>[] = []
   let aiDefault: AiState['defaultModel'] = null
   let aiTranslation: AiState['translationModel'] = null
   let aiRoute: AiState['route'] = { kind: 'direct' }
   let aiProxyPassword: string | null = null
   const aiState = (): AiState => ({
-    connections: aiConnections.map((connection) => ({ ...connection, hasKey: aiKeys.has(connection.id) })),
+    connections: aiConnections.map((connection) => {
+      const cached = aiCachedModels.get(connection.id)
+      return {
+        ...connection,
+        hasKey: aiKeys.has(connection.id),
+        ...(cached?.models ? { cachedModelCount: cached.models.length } : {}),
+        ...(cached?.fetchedAt ? { modelsFetchedAt: cached.fetchedAt } : {}),
+        ...(cached && cached.models === null ? { modelsUnsupported: true } : {}),
+      }
+    }),
     defaultModel: aiDefault, translationModel: aiTranslation, route: aiRoute, proxyPasswordSet: aiProxyPassword !== null,
   })
   const aiFailure = (code: Extract<import('@/generated/accounts').ErrorCode, `ai${string}`>) => new MailxClientError({ code, message: '服务商未响应。', field: null })
@@ -2271,17 +2281,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (request.id !== null && !aiConnections.some((connection) => connection.id === request.id)) throw aiFailure('aiNotConfigured')
       if (request.verify) { await aiDelay(); aiCheckKey(request.id, request.apiKey) }
       const id = request.id ?? crypto.randomUUID()
-      const saved = { id, providerId: request.providerId, name: request.name.trim(), protocol: request.protocol, baseUrl: request.baseUrl.replace(/\/+$/, ''), useProxy: request.useProxy }
+      const existing = aiConnections.find((connection) => connection.id === id)
+      const headerNames = request.headers !== undefined ? request.headers.map((entry) => entry.name.trim()).filter(Boolean) : existing?.headerNames ?? []
+      const saved = {
+        id,
+        providerId: request.providerId,
+        name: request.name.trim(),
+        protocol: request.protocol,
+        baseUrl: request.baseUrl.replace(/\/+$/, ''),
+        useProxy: request.useProxy,
+        headerNames,
+        models: existing?.models ?? [],
+      }
       aiConnections = request.id === null ? [...aiConnections, saved] : aiConnections.map((connection) => connection.id === id ? saved : connection)
       if (request.apiKey === '') aiKeys.delete(id)
       else if (request.apiKey !== null) aiKeys.set(id, request.apiKey)
+      if (request.verify) aiCachedModels.set(id, { fetchedAt: new Date().toISOString(), models: clone(MOCK_AI_MODELS) })
       return { state: aiState(), connectionId: id, models: request.verify ? clone(MOCK_AI_MODELS) : null }
     },
     aiRemoveConnection: async (id) => {
       aiConnections = aiConnections.filter((connection) => connection.id !== id)
       aiKeys.delete(id)
+      aiCachedModels.delete(id)
       if (aiDefault?.connectionId === id) aiDefault = null
       if (aiTranslation?.connectionId === id) aiTranslation = null
+      return aiState()
+    },
+    aiSaveModel: async (request) => {
+      const idx = aiConnections.findIndex((connection) => connection.id === request.connectionId)
+      if (idx === -1) throw aiFailure('aiNotConfigured')
+      const current = aiConnections[idx]
+      const list = current.models ?? []
+      const models = list.some((m) => m.id === request.model.id)
+        ? list.map((m) => m.id === request.model.id ? request.model : m)
+        : [...list, request.model]
+      aiConnections = aiConnections.map((connection, i) => i === idx ? { ...connection, models } : connection)
+      return aiState()
+    },
+    aiRemoveModel: async (connectionId, modelId) => {
+      const idx = aiConnections.findIndex((connection) => connection.id === connectionId)
+      if (idx === -1) throw aiFailure('aiNotConfigured')
+      aiConnections = aiConnections.map((connection, i) => i === idx ? { ...connection, models: (connection.models ?? []).filter((m) => m.id !== modelId) } : connection)
       return aiState()
     },
     aiSetDefaultModel: async (model) => {
@@ -2305,10 +2345,51 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     aiListModels: async (connectionId, source) => {
       const connection = aiConnections.find(({ id }) => id === connectionId)
       if (!connection) throw aiFailure('aiNotConfigured')
-      if (source === 'catalog') return connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS)
+      const applyOverrides = (base: import('@/generated/accounts').AiModel[], includeCustom: boolean) => {
+        const configured = connection.models ?? []
+        const byId = new Map(configured.map((m) => [m.id, m]))
+        const seen = new Set<string>()
+        const mapped = base.map((entry) => {
+          seen.add(entry.id)
+          const cfg = byId.get(entry.id)
+          if (!cfg) return entry
+          return {
+            ...entry,
+            name: cfg.name ?? entry.name,
+            contextLength: cfg.contextLength ?? entry.contextLength,
+            outputLength: cfg.outputLength ?? entry.outputLength,
+            toolCall: cfg.toolCall ?? entry.toolCall,
+          }
+        })
+        if (!includeCustom) return mapped
+        const custom = configured
+          .filter((cfg) => !seen.has(cfg.id))
+          .map((cfg): import('@/generated/accounts').AiModel => ({
+            id: cfg.id,
+            name: cfg.name ?? cfg.id,
+            contextLength: cfg.contextLength ?? null,
+            outputLength: cfg.outputLength ?? null,
+            toolCall: cfg.toolCall ?? null,
+            source: 'custom',
+          }))
+        return [...custom, ...mapped]
+      }
+      if (source === 'catalog') {
+        const presets = connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS)
+        return applyOverrides(presets, false)
+      }
+      if (source === 'local') {
+        const cached = aiCachedModels.get(connectionId)?.models
+        const base = cached ?? (connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS))
+        return applyOverrides(clone(base), true)
+      }
+      if (source === 'custom') {
+        return applyOverrides([], true)
+      }
       await aiDelay()
       aiCheckKey(connectionId, null)
-      return clone(MOCK_AI_MODELS)
+      aiCachedModels.set(connectionId, { fetchedAt: new Date().toISOString(), models: clone(MOCK_AI_MODELS) })
+      return applyOverrides(clone(MOCK_AI_MODELS), (connection.models ?? []).length > 0)
     },
     aiTest: async (connectionId, modelId) => {
       await aiDelay()

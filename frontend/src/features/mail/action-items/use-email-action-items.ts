@@ -44,6 +44,7 @@ export type EmailActionItemsState = {
   phase: ActionItemsPhase
   error: ErrorCode | null
   service: string
+  separateConsent?: boolean
   /** L0 `.ics` events from the email. */
   icsItems: DetectedActionItem[]
   /** L2 AI-extracted events and tasks. */
@@ -85,7 +86,7 @@ export function useEmailActionItems(
   const assistant = settings.data?.settings.assistant
   const prefs = assistant?.actionItems ?? DEFAULT_ACTION_ITEMS
   const updateAssistant = useUpdateAssistant(client)
-  const { usable, service } = useAssistantUsable(client)
+  const { usable, service, separateSummaryConnection } = useAssistantUsable(client, 'summary')
   const run = useAssistantRun(client)
   const { start, cancel } = run
 
@@ -281,6 +282,7 @@ export function useEmailActionItems(
     phase,
     error,
     service,
+    separateConsent: separateSummaryConnection,
     icsItems,
     aiItems,
     l1Items,

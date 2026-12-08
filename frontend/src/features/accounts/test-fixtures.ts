@@ -168,6 +168,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     aiState: vi.fn<MailxClient['aiState']>().mockResolvedValue({ connections: [], defaultModel: null, translationModel: null, route: { kind: 'direct' }, proxyPasswordSet: false }),
     aiSaveConnection: vi.fn<MailxClient['aiSaveConnection']>().mockRejectedValue(new Error('not configured')),
     aiRemoveConnection: vi.fn<MailxClient['aiRemoveConnection']>().mockRejectedValue(new Error('not configured')),
+    aiSaveModel: vi.fn<MailxClient['aiSaveModel']>().mockRejectedValue(new Error('not configured')),
+    aiRemoveModel: vi.fn<MailxClient['aiRemoveModel']>().mockRejectedValue(new Error('not configured')),
     aiSetDefaultModel: vi.fn<MailxClient['aiSetDefaultModel']>().mockRejectedValue(new Error('not configured')),
     aiSetTranslationModel: vi.fn<MailxClient['aiSetTranslationModel']>().mockRejectedValue(new Error('not configured')),
     aiSetRoute: vi.fn<MailxClient['aiSetRoute']>().mockRejectedValue(new Error('not configured')),

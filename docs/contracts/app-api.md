@@ -827,15 +827,17 @@ type TranslationTest = { translated: string }; // 固定英文句子的译文，
 | MailxClient 方法 | Tauri 命令与参数 | 成功结果 |
 | --- | --- | --- |
 | `aiState()` | `ai_state`，`{}` | `AiState` |
-| `aiSaveConnection(input)` | `ai_save_connection`，`SaveAiConnection`（`id` 为 null 表示新建；`providerId`、`name`、`protocol`、`baseUrl`、`useProxy`、`apiKey`、`verify`） | `SavedAiConnection { state, connectionId, models }`；`apiKey` 为 null 不改密钥、空串清除；`verify` 为真时先获取接口模型列表，失败不保存（`404` / `405` 除外）；未检查或接口不支持列表时 `models` 为 null |
-| `aiRemoveConnection(id)` | `ai_remove_connection`，`{ id }` | `AiState`；同时删除该连接的密钥，默认模型与翻译模型指向它时分别清空 |
+| `aiSaveConnection(input)` | `ai_save_connection`，`SaveAiConnection`（`id` 为 null 表示新建；`providerId`、`name`、`protocol`、`baseUrl`、`useProxy`、`apiKey`、可选 `headers`、`verify`） | `SavedAiConnection { state, connectionId, models }`；`apiKey` 为 null 不改密钥、空串清除；`headers` 省略时不改动自定义请求头，值存入 `SecretStore`；`verify` 为真时先获取接口模型列表并写入本地缓存，失败不保存（`404` / `405` 除外）；未检查或接口不支持列表时 `models` 为 null |
+| `aiRemoveConnection(id)` | `ai_remove_connection`，`{ id }` | `AiState`；同时删除该连接的密钥、自定义请求头与本地模型缓存，清空指向它的已选模型 |
+| `aiSaveModel(request)` | `ai_save_model`，`{ request: SaveAiModel }` | `AiState`；在连接下新增自定义模型或更新单模型参数覆盖，并同步活跃 `AiModelRef` 快照 |
+| `aiRemoveModel(connectionId, modelId)` | `ai_remove_model`，`{ connectionId, modelId }` | `AiState`；移除自定义模型或清除参数覆盖，并重新同步活跃 `AiModelRef` 快照 |
 | `aiSetDefaultModel(model)` | `ai_set_default_model`，`{ model: AiModelRef \| null }` | `AiState`；连接必须存在 |
 | `aiSetTranslationModel(model)` | `ai_set_translation_model`，`{ model: AiModelRef \| null }` | `AiState`；`null` 表示翻译跟随默认模型；连接必须存在（否则 `aiNotConfigured`） |
 | `aiSetRoute(route)` | `ai_set_route`，`{ route: ServiceRoute }` | `AiState` |
 | `aiSetProxyPassword(password)` | `ai_set_proxy_password`，`{ password }` | `AiState` |
 | `aiRemoveProxyPassword()` | `ai_remove_proxy_password`，`{}` | `AiState` |
 | `aiCatalog(refresh)` | `ai_catalog`，`{ refresh }` | `AiCatalog`；`refresh` 为真时联网刷新 models.dev 目录 |
-| `aiListModels(connectionId, source)` | `ai_list_models`，`{ connectionId, source }` | `AiModel[] \| null`；`provider` 实时获取，`404` / `405` 返回 null；`catalog` 仅查询本机目录，无匹配预设时返回空数组，不读取连接密钥、不请求连接地址 |
+| `aiListModels(connectionId, source)` | `ai_list_models`，`{ connectionId, source }` | `AiModel[] \| null`；`provider` 实时获取并更新本地缓存（`404` / `405` 返回 null）；`local` 零网络读取自定义模型 + 本地缓存（无缓存回退预设目录）；`catalog` 仅查询本机目录；`custom` 仅返回自定义配置 |
 | `aiTest(connectionId, modelId)` | `ai_test`，`{ connectionId, modelId }` | `AiTestResult { latencyMs }`；发送固定英文句子 |
 | `aiProviderIcon(providerId)` | `ai_provider_icon`，`{ providerId }` | `AiProviderIcon \| null` |
 
@@ -853,7 +855,7 @@ type AiState = {
   proxyPasswordSet: boolean;
 };
 type AiModelRef = { connectionId: string; modelId: string; name: string; contextLength: number | null; outputLength: number | null; toolCall?: boolean | null };  // toolCall：模型是否支持工具调用，选择时取自目录；缺省或 null 为未知（按支持处理）
-type AiModelSource = "provider" | "catalog";
+type AiModelSource = "provider" | "catalog" | "local" | "custom";
 type AiModel = { id: string; name: string; contextLength: number | null; outputLength: number | null; toolCall: boolean | null; ownedBy?: string; source: AiModelSource };  // ownedBy 来自接口的 owned_by，仅用于展示与搜索，不影响请求路由
 type AiCatalog = { providers: AiCatalogProvider[]; updatedAt: string | null; stale: boolean; refreshError: ErrorCode | null };
 type AiCatalogProvider = { id: string; name: string; protocol: AiProtocol; baseUrl: string; builtIn: boolean; local?: boolean };
@@ -875,7 +877,7 @@ type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 S
 | `assistantCancel(runId)` | `assistant_cancel`，`{ runId }` | 空；已结束的运行保持原样 |
 | `assistantSnapshot(runId)` | `assistant_snapshot`，`{ runId }` | `RunSnapshot`；结束后保留十分钟（最多 20 个），之后 `notFound` |
 | `assistantRespond(runId, requestId, approved)` | `assistant_respond`，`{ runId, requestId, approved }` | 空 |
-| `assistantGrantConsent()` | `assistant_grant_consent`，`{}` | `AiConsent`（当前助手模型所属的连接 id 与规范化地址） |
+| `assistantGrantConsent(purpose?)` | `assistant_grant_consent`，`{ purpose?: "chat" \| "summary" }` | `AiConsent`（默认 `"chat"`，也可为单独配置的摘要与写作模型连接授权） |
 | `assistantRevokeConsent()` | `assistant_revoke_consent`，`{}` | 空；同时取消所有进行中的运行；核心未就绪时也能执行 |
 | `assistantEmailSummary(emailId)` | `assistant_email_summary`，`{ emailId }` | `CachedEmailSummary \| null`：该邮件正文未变时保存的最新一条摘要（任一篇幅与语言）；没有则 `null`。不需要同意、不请求模型。`assistantDisabled`、`validation`（`emailId`）、`notFound`（含账号被助手排除）、`bodyNotCached` |
 | `assistantClearEmailSummaries()` | `assistant_clear_email_summaries`，`{}` | 删除的摘要条数（数字）；只清除已保存的摘要，不取消进行中的运行 |

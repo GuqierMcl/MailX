@@ -259,6 +259,31 @@ impl CatalogData {
         self.providers.iter().find(|provider| provider.id == id)
     }
 
+    /// Looks up a text-capable model by id: prefers the exact provider first,
+    /// then falls back across built-in providers in display order, then all
+    /// remaining catalog providers (used to enrich custom endpoints and
+    /// manually-added models).
+    pub(crate) fn find_model(&self, provider_id: &str, model_id: &str) -> Option<&CatalogModel> {
+        if provider_id != CUSTOM_PROVIDER_ID
+            && let Some(model) = self
+                .provider(provider_id)
+                .and_then(|provider| provider.models.iter().find(|m| m.id == model_id))
+        {
+            return model.text.then_some(model);
+        }
+        for built_in in BUILT_INS {
+            if let Some(model) = self
+                .provider(built_in.id)
+                .and_then(|provider| provider.models.iter().find(|m| m.id == model_id && m.text))
+            {
+                return Some(model);
+            }
+        }
+        self.providers
+            .iter()
+            .find_map(|provider| provider.models.iter().find(|m| m.id == model_id && m.text))
+    }
+
     pub(crate) fn stale(&self, now: i64) -> bool {
         now.saturating_sub(self.fetched_at) > STALE_AFTER_SECONDS
     }

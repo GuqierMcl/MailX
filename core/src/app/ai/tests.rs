@@ -46,6 +46,7 @@ fn request(url: &str, key: Option<&str>, verify: bool) -> SaveAiConnection {
         base_url: format!("{url}/v1/"),
         use_proxy: false,
         api_key: key.map(|key| SecretValue::new(key.into())),
+        headers: None,
         verify,
     }
 }
@@ -129,6 +130,8 @@ async fn saving_a_connection_stores_it_and_its_key_separately() {
             protocol: AiProtocol::OpenaiCompatible,
             base_url: "https://api.example.com/v1".into(),
             use_proxy: false,
+            header_names: Vec::new(),
+            models: Vec::new(),
         }]
     );
     assert_eq!(saved.state.connections.len(), 1);
@@ -474,7 +477,8 @@ async fn model_lists_are_labelled_from_the_catalog() {
     );
     assert!(models.iter().all(|m| m.source == AiModelSource::Provider));
 
-    // A custom connection is never matched against the catalog.
+    // A custom connection enriches known text-capable models across the catalog
+    // without dropping unrecognized or non-text entries.
     let custom = save(&f, &server.url(), Some("k")).await;
     let models = f
         .service
@@ -483,7 +487,12 @@ async fn model_lists_are_labelled_from_the_catalog() {
         .unwrap()
         .unwrap();
     assert_eq!(models.len(), 5);
-    assert!(models.iter().all(|m| m.context_length.is_none()));
+    let gpt_a = models.iter().find(|m| m.id == "gpt-a").unwrap();
+    assert_eq!(gpt_a.context_length, Some(400_000));
+    assert_eq!(gpt_a.output_length, Some(128_000));
+    assert_eq!(gpt_a.tool_call, Some(true));
+    let unknown = models.iter().find(|m| m.id == "unknown").unwrap();
+    assert_eq!(unknown.context_length, None);
 }
 
 #[tokio::test]
@@ -1123,4 +1132,136 @@ async fn the_translation_target_uses_the_ai_route_and_hides_its_key() {
             .expose_secret(),
         ""
     );
+}
+
+#[tokio::test]
+async fn custom_headers_are_kept_in_secret_store_and_sent_on_requests() {
+    let f = fixture();
+    let server = ok_server().await;
+    let mut ask = request(&server.url(), Some("sk-main"), true);
+    ask.headers = Some(vec![AiHeaderInput {
+        name: "X-Gateway-Token".into(),
+        value: Some(SecretValue::new("hdr-secret-99".into())),
+    }]);
+    let saved = f.service.save_connection(ask).await.unwrap();
+    let id = saved.connection_id;
+    assert_eq!(
+        saved.state.connections[0].connection.header_names,
+        vec!["X-Gateway-Token"]
+    );
+    assert_eq!(
+        server.last().header("x-gateway-token"),
+        Some("hdr-secret-99")
+    );
+    let file = std::fs::read_to_string(f.directory.path().join("settings.json")).unwrap();
+    assert!(!file.contains("hdr-secret-99"));
+
+    // Updating the connection while leaving value None preserves the saved header secret.
+    let mut edit = request(&server.url(), None, false);
+    edit.id = Some(id.clone());
+    edit.headers = Some(vec![AiHeaderInput {
+        name: "X-Gateway-Token".into(),
+        value: None,
+    }]);
+    f.service.save_connection(edit).await.unwrap();
+    f.service.test(&id, "gpt-a").await.unwrap();
+    assert_eq!(
+        server.last().header("x-gateway-token"),
+        Some("hdr-secret-99")
+    );
+
+    // Removing the connection removes the header secret too.
+    f.service.remove_connection(&id).await.unwrap();
+    assert!(f.secrets.get(&headers_secret(&id)).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn local_cache_custom_models_and_active_ref_sync_work_without_network() {
+    let f = fixture();
+    write_catalog(&f, now());
+    let server = ok_server().await;
+    let saved = f
+        .service
+        .save_connection(request(&server.url(), Some("k"), true))
+        .await
+        .unwrap();
+    let id = saved.connection_id;
+    assert_eq!(saved.state.connections[0].cached_model_count, Some(3));
+
+    // Add a custom model with custom display name, context window and thinking toggle.
+    let state = f
+        .service
+        .save_model(SaveAiModel {
+            connection_id: id.clone(),
+            model: AiModelConfig {
+                id: "ep-20260501".into(),
+                name: Some("DeepSeek Ark".into()),
+                context_length: Some(131_072),
+                output_length: Some(16_384),
+                tool_call: Some(true),
+                thinking: Some(crate::ai::AiThinkingOverride::Toggle),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(state.connections[0].connection.models.len(), 1);
+
+    // Local listing returns the custom model first plus cached provider models without hitting HTTP.
+    let before_count = server.count();
+    let local = f
+        .service
+        .list_models(&id, AiModelSource::Local)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(server.count(), before_count);
+    assert_eq!(local[0].id, "ep-20260501");
+    assert_eq!(local[0].name, "DeepSeek Ark");
+    assert_eq!(local[0].context_length, Some(131_072));
+    assert_eq!(local[0].source, AiModelSource::Custom);
+    assert!(local[0].reasoning.is_some());
+
+    // Select it as default, then update its context window and verify defaultModel & summary_target sync.
+    let chosen = AiModelRef {
+        connection_id: id.clone(),
+        model_id: "ep-20260501".into(),
+        name: "DeepSeek Ark".into(),
+        context_length: Some(131_072),
+        output_length: Some(16_384),
+        tool_call: Some(true),
+        reasoning: local[0].reasoning.clone(),
+    };
+    f.service.set_default_model(Some(chosen)).await.unwrap();
+    let updated = f
+        .service
+        .save_model(SaveAiModel {
+            connection_id: id.clone(),
+            model: AiModelConfig {
+                id: "ep-20260501".into(),
+                name: Some("DeepSeek Ark V3".into()),
+                context_length: Some(262_144),
+                output_length: Some(32_768),
+                tool_call: Some(false),
+                thinking: Some(crate::ai::AiThinkingOverride::Toggle),
+            },
+        })
+        .await
+        .unwrap();
+    let synced = updated.default_model.unwrap();
+    assert_eq!(synced.name, "DeepSeek Ark V3");
+    assert_eq!(synced.context_length, Some(262_144));
+    assert_eq!(synced.output_length, Some(32_768));
+    assert_eq!(synced.tool_call, Some(false));
+
+    // Summary target defaults thinking to None (off) when toggle is declared, while chat follows Default.
+    let summary_target = f.service.summary_target().await.unwrap();
+    assert_eq!(summary_target.context_length, Some(262_144));
+    assert!(summary_target.thinking.is_some());
+    let chat_target = f.service.assistant_target().await.unwrap();
+    assert!(chat_target.thinking.is_none());
+
+    // Removing the custom model clears the override and re-syncs cleanly.
+    let after_remove = f.service.remove_model(&id, "ep-20260501").await.unwrap();
+    assert!(after_remove.connections[0].connection.models.is_empty());
+    assert_eq!(after_remove.default_model.unwrap().name, "ep-20260501");
 }

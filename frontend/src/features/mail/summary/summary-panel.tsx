@@ -280,7 +280,14 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
       <div className={cn('mt-1 overflow-y-auto leading-relaxed', !collapsed && 'max-h-60')}>{body}</div>
       <div aria-hidden data-slot="ai-border" data-flow={working && !reduced && visible} className="ai-border pointer-events-none absolute inset-0 rounded-[inherit]" />
       </div>
-      <AiConsentDialog client={client} service={summary.service} open={consenting} onOpenChange={setConsenting} onGranted={summary.resume} />
+      <AiConsentDialog
+        client={client}
+        service={summary.service}
+        open={consenting}
+        onOpenChange={setConsenting}
+        onGranted={summary.resume}
+        grant={summary.separateConsent ? () => client.assistantGrantConsent('summary') : undefined}
+      />
     </section>
   )
 }

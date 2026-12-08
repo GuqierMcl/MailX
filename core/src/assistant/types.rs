@@ -14,6 +14,17 @@ pub const MAX_MESSAGE_CHARS: usize = 20_000;
 /// Most selected emails a chat message can be about.
 pub const MAX_CONTEXT_EMAILS: usize = 20;
 
+/// Which assistant module a run or consent request belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantPurpose {
+    /// Interactive chat with tool use.
+    #[default]
+    Chat,
+    /// Summaries (Now one-liner, email summaries), action-item extraction and compose assist.
+    Summary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartRun {

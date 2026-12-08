@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowDown01Icon, ComputerIcon, SparklesIcon } from '@hugeicons/core-free-icons'
+import { Add01Icon, ArrowDown01Icon, ComputerIcon, Delete02Icon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
@@ -14,7 +14,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
-import type { AiCatalogProvider, AiConnectionState, AiModelRef, AiProtocol, AiState } from '@/generated/accounts'
+import type { AiCatalogProvider, AiConnectionState, AiHeaderInput, AiModelRef, AiProtocol, AiState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, settingsKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -24,6 +24,8 @@ import { AiProviderIcon } from './ai-provider-icon'
 import { type ModelPickerConnection, useAiCatalog } from './ai-queries'
 
 const CUSTOM_ID = 'custom'
+const MAX_CUSTOM_HEADERS = 16
+const ENDPOINT_TAILS = ['/chat/completions', '/messages', '/models'] as const
 
 const CLOUD_ORDER_ZH = [
   'deepseek',
@@ -62,8 +64,55 @@ type Step =
   | { kind: 'form'; provider: AiCatalogProvider }
   | { kind: 'model'; connection: ModelPickerConnection; baseUrl: string }
 
+type HeaderDraft = {
+  key: string
+  name: string
+  value: string
+  saved: boolean
+}
+
 const hostOf = (baseUrl: string) => {
   try { return new URL(baseUrl).host } catch { return baseUrl }
+}
+
+function stripEndpointTail(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return trimmed
+    let path = parsed.pathname.replace(/\/+$/, '')
+    let changed = true
+    while (changed) {
+      changed = false
+      const lower = path.toLowerCase()
+      for (const tail of ENDPOINT_TAILS) {
+        if (lower.endsWith(tail)) {
+          path = path.slice(0, -tail.length).replace(/\/+$/, '')
+          changed = true
+          break
+        }
+      }
+    }
+    parsed.pathname = path || '/'
+    return parsed.toString().replace(/\/+$/, '')
+  } catch {
+    return trimmed
+  }
+}
+
+function endpointPreview(raw: string, protocol: AiProtocol): { url: string; bareOrigin: boolean } | null {
+  const cleaned = stripEndpointTail(raw)
+  if (!cleaned) return null
+  try {
+    const parsed = new URL(cleaned)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const suffix = protocol === 'anthropic' ? '/messages' : '/chat/completions'
+    const base = parsed.toString().replace(/\/+$/, '')
+    return { url: `${base}${suffix}`, bareOrigin: parsed.pathname === '/' }
+  } catch {
+    return null
+  }
 }
 
 function sortFeaturedCloud(providers: AiCatalogProvider[], language: string): AiCatalogProvider[] {
@@ -157,6 +206,7 @@ export function AiConnectFlow({
                   id: saved.connectionId,
                   name: connection?.name ?? step.provider.name,
                   providerId: step.provider.id,
+                  modelsUnsupported: connection?.modelsUnsupported,
                   initialModels: verified ? saved.models : undefined,
                 },
               })
@@ -297,14 +347,48 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
   const [useProxy, setUseProxy] = useState(editing?.useProxy ?? true)
   const [key, setKey] = useState('')
   const [cleared, setCleared] = useState(false)
+  const [headers, setHeaders] = useState<HeaderDraft[]>(() =>
+    (editing?.headerNames ?? []).map((headerName, index) => ({
+      key: `saved-${index}-${headerName}`,
+      name: headerName,
+      value: '',
+      saved: true,
+    })),
+  )
+  const [headersTouched, setHeadersTouched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
-  const [detailsOpen, setDetailsOpen] = useState(!isPresetAdd)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(() => (editing?.headerNames?.length ?? 0) > 0)
   const hasKey = editing?.hasKey === true
-  const ready = name.trim() !== '' && baseUrl.trim() !== ''
+  const preview = endpointPreview(baseUrl, protocol)
+  const headersValid = headers.every((entry) => {
+    const trimmedName = entry.name.trim()
+    const trimmedValue = entry.value.trim()
+    if (trimmedName === '' && trimmedValue === '' && !entry.saved) return true
+    if (trimmedName === '') return false
+    return entry.saved || trimmedValue !== ''
+  })
+  const ready = name.trim() !== '' && baseUrl.trim() !== '' && headersValid
   const protocols: Record<string, string> = {
     openaiCompatible: t('settings:aiProtocolOpenai'),
     anthropic: t('settings:aiProtocolAnthropic'),
+  }
+
+  const addHeaderRow = () => {
+    if (headers.length >= MAX_CUSTOM_HEADERS) return
+    setHeadersTouched(true)
+    setHeaders((prev) => [...prev, { key: `new-${Date.now()}-${prev.length}`, name: '', value: '', saved: false }])
+  }
+
+  const updateHeader = (rowKey: string, patch: Partial<Pick<HeaderDraft, 'name' | 'value'>>) => {
+    setHeadersTouched(true)
+    setHeaders((prev) => prev.map((row) => row.key === rowKey ? { ...row, ...patch } : row))
+  }
+
+  const removeHeader = (rowKey: string) => {
+    setHeadersTouched(true)
+    setHeaders((prev) => prev.filter((row) => row.key !== rowKey))
   }
 
   const submit = (verify: boolean) => {
@@ -312,14 +396,24 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
     setBusy(true)
     setFailure(null)
     const typed = key.trim()
+    const cleanedUrl = stripEndpointTail(baseUrl)
+    const payloadHeaders: AiHeaderInput[] | undefined = headersTouched
+      ? headers
+          .filter((row) => row.name.trim() !== '' || row.saved)
+          .map((row) => ({
+            name: row.name.trim(),
+            value: row.value.trim() === '' ? null : row.value.trim(),
+          }))
+      : undefined
     client.aiSaveConnection({
       id: editing?.id ?? null,
       providerId: provider.id,
       name: name.trim(),
       protocol,
-      baseUrl: baseUrl.trim(),
+      baseUrl: cleanedUrl,
       useProxy: proxyAvailable && useProxy,
       apiKey: cleared ? '' : typed === '' ? null : typed,
+      ...(payloadHeaders !== undefined ? { headers: payloadHeaders } : {}),
       verify,
     }).then(
       (saved) => onSaved(saved, verify),
@@ -356,17 +450,112 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
     </Field>
   )
 
-  const nameAndUrlFields = (
-    <>
-      <Field>
-        <FieldLabel htmlFor="ai.name">{t('settings:aiFieldName')}</FieldLabel>
-        <Input id="ai.name" value={name} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setName(event.target.value)} />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="ai.baseUrl">{t('settings:aiFieldUrl')}</FieldLabel>
-        <Input id="ai.baseUrl" value={baseUrl} autoComplete="off" spellCheck={false} disabled={busy} placeholder="https://" onChange={(event) => setBaseUrl(event.target.value)} />
-      </Field>
-    </>
+  const baseUrlField = (
+    <Field>
+      <FieldLabel htmlFor="ai.baseUrl">{t('settings:aiFieldUrl')}</FieldLabel>
+      <Input
+        id="ai.baseUrl"
+        value={baseUrl}
+        autoComplete="off"
+        spellCheck={false}
+        disabled={busy}
+        placeholder="https://api.example.com/v1"
+        onChange={(event) => setBaseUrl(event.target.value)}
+        onBlur={() => {
+          const cleaned = stripEndpointTail(baseUrl)
+          if (cleaned && cleaned !== baseUrl.trim()) setBaseUrl(cleaned)
+        }}
+      />
+      {preview && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="truncate font-mono" title={preview.url}>
+            {t('settings:aiEndpointPreview', { url: preview.url })}
+          </span>
+          {preview.bareOrigin && (isCustom || editing !== null) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="h-5 px-1.5 text-[11px] text-primary"
+              disabled={busy}
+              onClick={() => setBaseUrl(`${baseUrl.trim().replace(/\/+$/, '')}/v1`)}
+            >
+              {t('settings:aiAppendV1')}
+            </Button>
+          )}
+        </div>
+      )}
+    </Field>
+  )
+
+  const protocolField = (
+    <Field>
+      <FieldLabel htmlFor="ai.protocol">{t('settings:aiFieldProtocol')}</FieldLabel>
+      <Select value={protocol} items={protocols} disabled={busy} onValueChange={(value: string | null) => { if (value === 'openaiCompatible' || value === 'anthropic') setProtocol(value) }}>
+        <SelectTrigger id="ai.protocol" className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>{Object.entries(protocols).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+      </Select>
+    </Field>
+  )
+
+  const headersField = (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">{t('settings:aiCustomHeaders')}</span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="gap-1 text-xs"
+          disabled={busy || headers.length >= MAX_CUSTOM_HEADERS}
+          onClick={addHeaderRow}
+        >
+          <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+          <span>{t('settings:aiAddHeader')}</span>
+        </Button>
+      </div>
+      {headers.length === 0 ? (
+        <p className="text-[11px] text-muted-foreground">{t('settings:aiCustomHeadersHint')}</p>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {headers.map((row) => (
+            <div key={row.key} className="flex items-center gap-1.5">
+              <Input
+                value={row.name}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t('settings:aiHeaderNamePlaceholder')}
+                aria-label={t('settings:aiHeaderName')}
+                className="h-8 flex-1 text-xs font-mono"
+                onChange={(event) => updateHeader(row.key, { name: event.target.value })}
+              />
+              <Input
+                type="password"
+                value={row.value}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={row.saved ? t('settings:aiKeySaved') : t('settings:aiHeaderValuePlaceholder')}
+                aria-label={t('settings:aiHeaderValue')}
+                className="h-8 flex-1 text-xs"
+                onChange={(event) => updateHeader(row.key, { value: event.target.value })}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                disabled={busy}
+                aria-label={t('settings:aiRemoveHeader')}
+                onClick={() => removeHeader(row.key)}
+              >
+                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   )
 
   return (
@@ -397,12 +586,11 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
             <Input id="ai.name" value={name} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setName(event.target.value)} />
           </Field>
           {keyField}
-          <Field>
-            <FieldLabel htmlFor="ai.baseUrl">{t('settings:aiFieldUrl')}</FieldLabel>
-            <Input id="ai.baseUrl" value={baseUrl} autoComplete="off" spellCheck={false} disabled={busy} placeholder="https://" onChange={(event) => setBaseUrl(event.target.value)} />
-          </Field>
+          {baseUrlField}
         </>
       )}
+
+      {isCustom && protocolField}
 
       {isPresetAdd && (
         <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
@@ -416,23 +604,46 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
             <span>{t('settings:aiCustomizeEndpoint')}</span>
           </CollapsibleTrigger>
           <CollapsibleContent className="mt-3 flex flex-col gap-3 rounded-xl bg-muted/30 p-3">
-            {nameAndUrlFields}
+            <Field>
+              <FieldLabel htmlFor="ai.name">{t('settings:aiFieldName')}</FieldLabel>
+              <Input id="ai.name" value={name} maxLength={64} autoComplete="off" disabled={busy} onChange={(event) => setName(event.target.value)} />
+            </Field>
+            {baseUrlField}
+            {protocolField}
             {isLocalPreset && keyField}
+            {headersField}
           </CollapsibleContent>
         </Collapsible>
       )}
 
-      {isCustom && (
-        <Field>
-          <FieldLabel htmlFor="ai.protocol">{t('settings:aiFieldProtocol')}</FieldLabel>
-          <Select value={protocol} items={protocols} disabled={busy} onValueChange={(value: string | null) => { if (value === 'openaiCompatible' || value === 'anthropic') setProtocol(value) }}>
-            <SelectTrigger id="ai.protocol" className="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>{Object.entries(protocols).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
-          </Select>
-        </Field>
+      {!isPresetAdd && (
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <CollapsibleTrigger className="inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
+            <HugeiconsIcon
+              icon={ArrowDown01Icon}
+              strokeWidth={2}
+              className={cn('size-3.5 transition-transform duration-150', advancedOpen ? 'rotate-180' : '')}
+              aria-hidden="true"
+            />
+            <span>
+              {t('settings:aiConnectionAdvanced')}
+              {headers.length > 0 && ` · ${t('settings:aiHeadersCount', { count: headers.length })}`}
+            </span>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-3 flex flex-col gap-3 rounded-xl bg-muted/30 p-3">
+            {!isCustom && protocolField}
+            {proxyAvailable && (
+              <Field orientation="horizontal">
+                <FieldContent><FieldLabel htmlFor="ai.useProxy">{t('settings:aiUseProxy')}</FieldLabel></FieldContent>
+                <Switch id="ai.useProxy" checked={useProxy} disabled={busy} onCheckedChange={setUseProxy} />
+              </Field>
+            )}
+            {headersField}
+          </CollapsibleContent>
+        </Collapsible>
       )}
 
-      {proxyAvailable && (
+      {isPresetAdd && proxyAvailable && (
         <Field orientation="horizontal">
           <FieldContent><FieldLabel htmlFor="ai.useProxy">{t('settings:aiUseProxy')}</FieldLabel></FieldContent>
           <Switch id="ai.useProxy" checked={useProxy} disabled={busy} onCheckedChange={setUseProxy} />
@@ -447,7 +658,7 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
         {failure !== null && <Button type="button" variant="outline" disabled={busy} onClick={() => submit(false)}>{t('settings:aiSaveAnyway')}</Button>}
         <Button type="submit" disabled={!ready || busy}>
           {busy && <Spinner />}
-          {busy ? t('settings:aiConnecting') : t('settings:aiConnect')}
+          {busy ? t('settings:aiConnecting') : editing ? t('settings:aiSave') : t('settings:aiConnect')}
         </Button>
       </div>
     </form>

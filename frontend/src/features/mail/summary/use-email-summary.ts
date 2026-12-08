@@ -34,6 +34,7 @@ export type EmailSummaryState = {
   senderAddress: string
   /** The connection the mail would go to, for the consent dialog. */
   service: string
+  separateConsent?: boolean
   /** Makes (or shows the kept) summary in this style and language and saves them as the panel's choice. */
   generate: (style: SummaryStyle, language: SummaryLanguage) => void
   /** Asks the model again in the shown style and language. */
@@ -66,7 +67,7 @@ export function useEmailSummary(client: MailxClient, email: EmailDetail | null):
   const assistant = settings.data?.settings.assistant
   const preferences = assistant?.summary ?? DEFAULT_EMAIL_SUMMARY
   const update = useUpdateAssistant(client)
-  const { usable, service } = useAssistantUsable(client)
+  const { usable, service, separateSummaryConnection } = useAssistantUsable(client, 'summary')
   const run = useAssistantRun(client)
   const { start, cancel } = run
   const emailId = email?.summary.id ?? null
@@ -205,6 +206,7 @@ export function useEmailSummary(client: MailxClient, email: EmailDetail | null):
     alwaysForSender: always,
     senderAddress,
     service,
+    separateConsent: separateSummaryConnection,
     generate,
     regenerate,
     resume,

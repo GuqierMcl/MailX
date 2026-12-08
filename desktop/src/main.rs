@@ -460,6 +460,8 @@ fn main() {
             commands::ai_state,
             commands::ai_save_connection,
             commands::ai_remove_connection,
+            commands::ai_save_model,
+            commands::ai_remove_model,
             commands::ai_set_default_model,
             commands::ai_set_translation_model,
             commands::ai_set_route,
