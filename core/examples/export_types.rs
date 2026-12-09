@@ -171,6 +171,7 @@ fn main() {
         LanguagePreference,
         SupportedLocale,
         CloseBehavior,
+        UpdateSource,
         StartupView,
         GeneralSettings,
         SwipeAction,

@@ -1075,6 +1075,8 @@ export type SupportedLocale = "zh-CN" | "en";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 
+export type UpdateSource = "github" | "cnb";
+
 export type StartupView = "inbox" | "now";
 
 export type GeneralSettings = { language: LanguagePreference,
@@ -1083,6 +1085,11 @@ export type GeneralSettings = { language: LanguagePreference,
  * exit. Update checks always run; the desktop never restarts by itself.
  */
 autoUpdate: boolean,
+/**
+ * Preferred host for desktop update checks and downloads (`github` by
+ * default, or `cnb` mirror); the other source acts as fallback.
+ */
+updateSource: UpdateSource,
 /**
  * Ask until the user chooses whether closing should keep MailX running.
  * The desktop host applies platform and tray availability constraints.

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   syncReleaseToCnb,
   triggerCnbMirrorBuild,
   updateAndVerifyChecksums,
+  withdrawReleaseOnCnb,
 } from "./sync-cnb-release.mjs";
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -329,7 +330,7 @@ describe("syncReleaseToCnb end-to-end", () => {
       `${sha256(manifestJson)}  latest.json`,
     ];
 
-    Bun.spawnSync(["mkdir", "-p", assetsDir]);
+    mkdirSync(assetsDir, { recursive: true });
     for (const [name, content] of Object.entries(files)) {
       writeFileSync(join(assetsDir, name), content);
     }
@@ -651,5 +652,98 @@ describe("triggerCnbMirrorBuild", () => {
     await expect(triggerCnbMirrorBuild(forbiddenArgs, { pollIntervalMs: 1 })).rejects.toThrow(
       /repo-cnb-trigger:rw/,
     );
+  });
+
+  test("passes MAILX_WITHDRAW when triggering a withdrawal rollback build and respects --skip-if-missing", async () => {
+    expect(() =>
+      parseArgs(["--trigger-build", "--withdraw", "--make-latest", "--tag", "v0.8.1"], {
+        CNB_TOKEN: "secret-token",
+      }),
+    ).toThrow(/cannot be combined/);
+
+    server = createFakeCnbServer({
+      initialReleases: {
+        "v0.8.1": { id: "81", prerelease: false, make_latest: "true" },
+      },
+      buildStatuses: ["success"],
+    });
+    const skippedArgs = parseArgs(["--trigger-build", "--withdraw", "--skip-if-missing", "--tag", "v0.8.9"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    const skipped = await triggerCnbMirrorBuild(skippedArgs, { pollIntervalMs: 1, timeoutMs: 5000 });
+    expect(skipped.skipped).toBe(true);
+    expect(server.events.some((event) => event.type === "build_start")).toBe(false);
+
+    const args = parseArgs(
+      ["--trigger-build", "--withdraw", "--skip-if-missing", "--tag", "v0.8.1", "--promote-latest-tag", "v0.8.0"],
+      {
+        CNB_TOKEN: "secret-token",
+        CNB_API_BASE: server.baseUrl,
+      },
+    );
+    expect(args.withdraw).toBe(true);
+    await triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000 });
+    const startEvent = server.events.find((event) => event.type === "build_start");
+    expect(startEvent.payload).toEqual({
+      branch: "main",
+      event: "api_trigger_mirror_release",
+      title: "Withdraw release v0.8.1",
+      sync: "false",
+      env: {
+        MAILX_TAG: "v0.8.1",
+        MAILX_MAKE_LATEST: "false",
+        MAILX_PROMOTE_LATEST_TAG: "v0.8.0",
+        MAILX_OVERWRITE: "false",
+        MAILX_WITHDRAW: "true",
+      },
+    });
+  });
+});
+
+describe("withdrawReleaseOnCnb", () => {
+  let server;
+  afterEach(() => {
+    if (server) {
+      server.stop();
+      server = null;
+    }
+  });
+
+  test("demotes a withdrawn mirrored release and restores the previous latest tag", async () => {
+    server = createFakeCnbServer({
+      initialReleases: {
+        "v0.8.0": { id: "80", prerelease: false, make_latest: "false" },
+        "v0.8.1": { id: "81", prerelease: false, make_latest: "true" },
+      },
+    });
+    const args = parseArgs(["--from-env"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+      MAILX_TAG: "v0.8.1",
+      MAILX_PROMOTE_LATEST_TAG: "v0.8.0",
+      MAILX_WITHDRAW: "true",
+    });
+    expect(args.withdraw).toBe(true);
+    await withdrawReleaseOnCnb(args);
+
+    expect(server.releasesByTag.get("v0.8.1").prerelease).toBe(true);
+    expect(server.releasesByTag.get("v0.8.0").make_latest).toBe("true");
+  });
+
+  test("is idempotent when the withdrawn tag was never mirrored to CNB", async () => {
+    server = createFakeCnbServer({
+      initialReleases: {
+        "v0.8.0": { id: "80", prerelease: false, make_latest: "false" },
+      },
+    });
+    const args = parseArgs(["--withdraw", "--tag", "v0.8.2", "--promote-latest-tag", "v0.8.0"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    await withdrawReleaseOnCnb(args);
+
+    expect(server.releasesByTag.has("v0.8.2")).toBe(false);
+    expect(server.releasesByTag.get("v0.8.0").make_latest).toBe("true");
   });
 });

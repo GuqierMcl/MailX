@@ -12,7 +12,7 @@ name: Mirror release to CNB
 
 on:
   release:
-    types: [published, released, edited]
+    types: [published, unpublished, released, edited, deleted]
   workflow_dispatch:
     inputs:
       tag:
@@ -37,7 +37,12 @@ jobs:
     name: Mirror release to CNB
     if: >-
       github.repository == 'GuqierMcl/MailX' &&
-      (github.event_name == 'workflow_dispatch' || github.event.release.draft == false)
+      (
+        github.event_name == 'workflow_dispatch' ||
+        github.event.release.draft == false ||
+        github.event.action == 'unpublished' ||
+        github.event.action == 'edited'
+      )
     runs-on: ubuntu-24.04
     environment: cnb-mirror
     timeout-minutes: 25
@@ -57,6 +62,9 @@ jobs:
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_IS_DRAFT: ${{ github.event.release.draft || false }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           OVERWRITE: ${{ inputs.overwrite || 'false' }}
         run: |
@@ -65,9 +73,36 @@ jobs:
             echo "::notice::CNB_TOKEN is not set in the cnb-mirror environment; skipping CNB release mirror."
             exit 0
           fi
+          if [ "$EVENT_NAME" = "release" ] && [ "$EVENT_IS_DRAFT" = "true" ] && [ -z "${TAG}" ]; then
+            echo "Untagged draft release event; skipping CNB sync."
+            exit 0
+          fi
           if [ -z "${TAG}" ]; then
             echo "::error::No release tag provided."
             exit 1
+          fi
+
+          cnb_remote="https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git"
+
+          # Withdrawn releases (reverted to draft via unpublished/edited, or deleted)
+          # never upload draft assets: demote any previously mirrored CNB release and
+          # restore CNB's latest alias to the current GitHub Latest.
+          if [ "$EVENT_NAME" = "release" ] && { [ "$EVENT_ACTION" = "deleted" ] || [ "$EVENT_ACTION" = "unpublished" ] || [ "$EVENT_IS_DRAFT" = "true" ]; }; then
+            git push "$cnb_remote" --force HEAD:refs/heads/main
+            github_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+            extra=()
+            if [ "$EVENT_ACTION" = "edited" ] && [ "$EVENT_IS_DRAFT" = "true" ]; then
+              extra+=(--skip-if-missing)
+            fi
+            if [ -n "$github_latest" ] && [ "$github_latest" != "$TAG" ]; then
+              extra+=(--promote-latest-tag "$github_latest")
+            fi
+            bun scripts/sync-cnb-release.mjs \
+              --trigger-build \
+              --withdraw \
+              --tag "$TAG" \
+              "${extra[@]}"
+            exit 0
           fi
 
           release_json="$RUNNER_TEMP/release.json"
@@ -81,7 +116,6 @@ jobs:
           fi
 
           # Ensure CNB has the latest main (`.cnb.yml` + sync script) and the target tag.
-          cnb_remote="https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git"
           git push "$cnb_remote" --force HEAD:refs/heads/main
           git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
           git push "$cnb_remote" --force "refs/tags/${TAG}:refs/tags/${TAG}"

@@ -555,7 +555,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
-                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
@@ -1885,6 +1885,7 @@ fn saved_background_preferences_recover_independently() {
             GeneralSettings {
                 language: language.into(),
                 auto_update,
+                update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
@@ -1904,6 +1905,7 @@ fn saved_background_preferences_recover_independently() {
         general: GeneralSettings {
             language: "invalid".into(),
             auto_update: false,
+            update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
             show_menu_bar_icon: true,
@@ -2083,6 +2085,71 @@ fn startup_view_defaults_to_now_recovers_and_persists() {
     assert!(
         serde_json::from_value::<SettingsPatch>(
             serde_json::json!({"general": {"startupView": "home"}})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn update_source_defaults_to_github_recovers_and_persists() {
+    for (value, expected) in [
+        (
+            serde_json::json!({"language": "en", "showMenuBarIcon": false}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": "invalid"}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": 1}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": "cnb"}),
+            UpdateSource::Cnb,
+        ),
+    ] {
+        let directory = TempDir::new().unwrap();
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1,"settings":{"general":value,"appearance":{"theme":"dark"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert_eq!(snapshot.settings.general.update_source, expected, "{value}");
+        assert_eq!(snapshot.settings.general.language, "en");
+        assert_eq!(snapshot.settings.appearance.theme, ThemeMode::Dark);
+        assert!(!snapshot.recovered);
+    }
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let snapshot = store.get().unwrap();
+    assert_eq!(
+        snapshot.settings.general.update_source,
+        UpdateSource::Github
+    );
+    let mut general = snapshot.settings.general;
+    general.update_source = UpdateSource::Cnb;
+    store
+        .patch(SettingsPatch {
+            general: Some(general),
+            ..Default::default()
+        })
+        .unwrap();
+    let persisted: serde_json::Value =
+        serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+    assert_eq!(persisted["settings"]["general"]["updateSource"], "cnb");
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(restored.settings.general.update_source, UpdateSource::Cnb);
+    assert!(
+        serde_json::from_value::<SettingsPatch>(
+            serde_json::json!({"general": {"updateSource": "invalid"}})
         )
         .is_err()
     );

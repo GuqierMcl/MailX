@@ -1214,6 +1214,15 @@ pub enum CloseBehavior {
     Quit,
 }
 
+/// Preferred host for desktop update checks and downloads; the other acts as fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    #[default]
+    Github,
+    Cnb,
+}
+
 /// The view the main window opens with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1234,6 +1243,9 @@ pub struct GeneralSettings {
     /// Download new versions automatically and install on a normal application
     /// exit. Update checks always run; the desktop never restarts by itself.
     pub auto_update: bool,
+    /// Preferred host for desktop update checks and downloads (`github` by
+    /// default, or `cnb` mirror); the other source acts as fallback.
+    pub update_source: UpdateSource,
     /// Ask until the user chooses whether closing should keep MailX running.
     /// The desktop host applies platform and tray availability constraints.
     pub close_behavior: CloseBehavior,
@@ -1396,6 +1408,7 @@ impl Default for GeneralSettings {
         Self {
             language: "system".into(),
             auto_update: true,
+            update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
@@ -2428,6 +2441,11 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         serde_json::from_value::<StartupView>(value.clone()).is_err()
                     }) {
                         general.remove("startupView");
+                    }
+                    if general.get("updateSource").is_some_and(|value| {
+                        serde_json::from_value::<UpdateSource>(value.clone()).is_err()
+                    }) {
+                        general.remove("updateSource");
                     }
                 }
             }
