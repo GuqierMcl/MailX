@@ -29,14 +29,14 @@ describe('profile shortcut labels', () => {
   it('labels the assigned ID after reordering and leaves the closed sidebar and All Accounts unnumbered', async () => {
     const { rerender } = render(<ProfileSwitcher profiles={profiles.slice(0, 2)} activeProfileId="id-0"
       shortcutSlots={['id-1', null, 'id-0']} onSelect={vi.fn()} onNew={vi.fn()} onManage={vi.fn()} />)
-    expect(screen.queryByText('⌘3')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Client 1/ }).querySelector('kbd')).toBeNull()
     rerender(<ProfileSwitcher profiles={profiles.slice(0, 2).reverse()} activeProfileId="id-0"
       shortcutSlots={['id-1', null, 'id-0']} onSelect={vi.fn()} onNew={vi.fn()} onManage={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /Client 1/ }))
     expect(await screen.findByRole('menuitemradio', { name: 'Client 1', checked: true })).toHaveAttribute('aria-keyshortcuts', 'Meta+3')
     expect(screen.getByRole('menuitemradio', { name: 'Client 2' })).toHaveTextContent('⌘1')
     expect(screen.getByRole('menuitemradio', { name: '全部账号' })).not.toHaveAttribute('aria-keyshortcuts')
-    expect(screen.queryByText('⌘2')).not.toBeInTheDocument()
+    expect(Array.from(screen.getByRole('menu').querySelectorAll('kbd'), (key) => key.textContent)).toEqual(['⌘1', '⌘3'])
   })
 
   it.each([3, 10])('keeps All Accounts first and other rows in shortcut order after switching (%i profiles)', async (count) => {

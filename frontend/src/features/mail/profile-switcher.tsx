@@ -64,7 +64,11 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     const label = <>
       <ProfileGlyph profile={choice.profile} />
       <span className="min-w-0 flex-1 break-words">{choice.name}</span>
-      {keys && <kbd aria-hidden className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">{`⌘${choice.shortcut}`}</kbd>}
+      {keys && (
+        <kbd aria-hidden className="inline-grid shrink-0 grid-cols-[auto_1ch] items-baseline whitespace-nowrap font-sans text-xs tabular-nums text-muted-foreground">
+          <span>⌘</span><span className="text-center">{choice.shortcut}</span>
+        </kbd>
+      )}
     </>
     return searchable ? (
       <CommandItem key={choice.id ?? 'all'} value={choice.name} aria-keyshortcuts={keys}
@@ -74,7 +78,7 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
         {label}
       </CommandItem>
     ) : (
-      <DropdownMenuRadioItem closeOnClick key={choice.id ?? 'all'} value={choice.id ?? ''} aria-keyshortcuts={keys}>
+      <DropdownMenuRadioItem closeOnClick indicatorPosition="start" key={choice.id ?? 'all'} value={choice.id ?? ''} aria-keyshortcuts={keys}>
         {label}
       </DropdownMenuRadioItem>
     )
