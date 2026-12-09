@@ -2,7 +2,7 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { useCallback, useEffect, useRef } from 'react'
 import { useDebouncedCallback } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
+import type { AppSettings, AssistantSettings, EmailSummarySettings, LayoutSettings, SecuritySettings, SettingsPatch, SettingsSnapshot, TranslationSettings } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -55,7 +55,14 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
 }
 
 export const useUpdateAppearance = (client: MailxClient) => useSettingsSection(client, 'appearance', DEFAULT_APPEARANCE)
-export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', { remoteImages: 'ask', senderAvatars: false })
+export const DEFAULT_SECURITY: SecuritySettings = {
+  remoteImages: 'ask',
+  senderAvatars: false,
+  trustedImageSenders: [],
+  trustedImageDomains: [],
+}
+export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY)
+export const useUpdateSecurityImmediate = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY, false)
 export const useUpdateLayout = (client: MailxClient) => useSettingsSection(client, 'layout', DEFAULT_LAYOUT)
 export const useUpdateNotifications = (client: MailxClient) => useSettingsSection(client, 'notifications', DEFAULT_NOTIFICATIONS)
 export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client, 'badge', DEFAULT_BADGE)

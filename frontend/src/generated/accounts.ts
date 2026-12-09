@@ -786,6 +786,8 @@ export type AttachmentSummary = { id: string, filename: string, mimeType: string
 
 export type EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number, };
 
+export type EmailUnsubscribe = { webUrl: string | null, mailtoUrl: string | null, };
+
 export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>,
 /**
  * The alias that received the message, when one matched its headers.
@@ -794,7 +796,11 @@ receivedAs: string | null, replyTo: Array<MailAddress>,
 /**
  * `None` until `summary.body_state` is `ready`.
  */
-body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>, };
+body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>,
+/**
+ * Validated `List-Unsubscribe` targets when the message provides one.
+ */
+unsubscribe?: EmailUnsubscribe, };
 
 export type VerificationCodeState = "unchecked" | "ready" | "notFound" | "ambiguous" | "unavailable";
 
@@ -920,7 +926,17 @@ export type SecuritySettings = { remoteImages: RemoteImagePolicy,
  * Look sender avatars up on Gravatar, which learns a hash of each sender
  * address. Off by default.
  */
-senderAvatars: boolean, };
+senderAvatars: boolean,
+/**
+ * Lowercased exact sender addresses whose remote images load without asking
+ * when `remote_images` is `Ask`.
+ */
+trustedImageSenders?: Array<string>,
+/**
+ * Lowercased sender domains (without leading `@`) whose remote images load
+ * without asking when `remote_images` is `Ask`.
+ */
+trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
 

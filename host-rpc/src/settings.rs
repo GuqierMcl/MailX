@@ -1,6 +1,6 @@
 //! Settings retrieval and patch commands with synchronized core/host side effects.
 
-use mailx_core::{AppError, RemoteImagePolicy, SettingsPatch, SettingsSnapshot};
+use mailx_core::{AppError, SettingsPatch, SettingsSnapshot};
 use serde_json::Value;
 
 use crate::{EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
@@ -14,8 +14,11 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
-    let snapshot = ctx.run_settings(move |store| store.patch(patch)).await?;
-    if changes_security && snapshot.settings.security.remote_images != RemoteImagePolicy::Automatic
+    let (previous_security, snapshot) = ctx
+        .run_settings(move |store| store.patch_with_previous_security(patch))
+        .await?;
+    if changes_security
+        && previous_security.remote_images_restricted_by(&snapshot.settings.security)
     {
         ctx.on_remote_images_revoked();
     }
@@ -65,5 +68,168 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             .await,
         ),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mailx_core::{
+        AiService, AppError, ErrorCode, MailxCore, RemoteImagePolicy, SecuritySettings,
+        SettingsPatch, SettingsStore, assistant::Assistant,
+    };
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("mailx-host-rpc-settings-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct SettingsOnlyCtx {
+        store: SettingsStore,
+        revocations: AtomicUsize,
+    }
+
+    impl HostRpcContext for SettingsOnlyCtx {
+        fn core(&self) -> Result<MailxCore, AppError> {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        async fn run_core<T, F>(&self, _op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static,
+        {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        async fn run_settings<T, F>(&self, op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static,
+        {
+            op(&self.store)
+        }
+
+        fn ai(&self) -> Result<Arc<AiService>, AppError> {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        fn assistant(&self) -> Result<Assistant, AppError> {
+            Err(AppError::new(ErrorCode::StorageUnavailable))
+        }
+
+        fn on_remote_images_revoked(&self) {
+            self.revocations.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn revokes_remote_images_only_when_permissions_narrow() {
+        let dir = TempDir::new();
+        let ctx = SettingsOnlyCtx {
+            store: SettingsStore::open(&dir.0).unwrap(),
+            revocations: AtomicUsize::new(0),
+        };
+
+        // Expanding trust in Ask mode must NOT revoke open document grants.
+        apply_settings_patch(
+            &ctx,
+            SettingsPatch {
+                security: Some(SecuritySettings {
+                    remote_images: RemoteImagePolicy::Ask,
+                    sender_avatars: false,
+                    trusted_image_senders: vec!["alice@example.com".into()],
+                    trusted_image_domains: vec!["news.example.com".into()],
+                }),
+                ..SettingsPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.revocations.load(Ordering::SeqCst), 0);
+
+        // Removing a trusted sender in Ask mode MUST revoke active grants.
+        apply_settings_patch(
+            &ctx,
+            SettingsPatch {
+                security: Some(SecuritySettings {
+                    remote_images: RemoteImagePolicy::Ask,
+                    sender_avatars: false,
+                    trusted_image_senders: vec![],
+                    trusted_image_domains: vec!["news.example.com".into()],
+                }),
+                ..SettingsPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.revocations.load(Ordering::SeqCst), 1);
+
+        // Switching to Automatic does not revoke; switching back to Ask does.
+        apply_settings_patch(
+            &ctx,
+            SettingsPatch {
+                security: Some(SecuritySettings {
+                    remote_images: RemoteImagePolicy::Automatic,
+                    sender_avatars: false,
+                    trusted_image_senders: vec![],
+                    trusted_image_domains: vec!["news.example.com".into()],
+                }),
+                ..SettingsPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.revocations.load(Ordering::SeqCst), 1);
+
+        apply_settings_patch(
+            &ctx,
+            SettingsPatch {
+                security: Some(SecuritySettings {
+                    remote_images: RemoteImagePolicy::Ask,
+                    sender_avatars: false,
+                    trusted_image_senders: vec![],
+                    trusted_image_domains: vec!["news.example.com".into()],
+                }),
+                ..SettingsPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.revocations.load(Ordering::SeqCst), 2);
+
+        // Switching to Never revokes.
+        apply_settings_patch(
+            &ctx,
+            SettingsPatch {
+                security: Some(SecuritySettings {
+                    remote_images: RemoteImagePolicy::Never,
+                    sender_avatars: false,
+                    trusted_image_senders: vec![],
+                    trusted_image_domains: vec!["news.example.com".into()],
+                }),
+                ..SettingsPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.revocations.load(Ordering::SeqCst), 3);
     }
 }

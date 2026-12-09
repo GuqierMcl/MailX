@@ -222,6 +222,10 @@ pub enum RemoteImagePolicy {
     Never,
 }
 
+pub const MAX_TRUSTED_IMAGE_SENDERS: usize = 500;
+pub const MAX_TRUSTED_IMAGE_DOMAINS: usize = 500;
+const MAX_DOMAIN_CHARS: usize = 253;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
@@ -229,6 +233,174 @@ pub struct SecuritySettings {
     /// Look sender avatars up on Gravatar, which learns a hash of each sender
     /// address. Off by default.
     pub sender_avatars: bool,
+    /// Lowercased exact sender addresses whose remote images load without asking
+    /// when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_senders: Vec<String>,
+    /// Lowercased sender domains (without leading `@`) whose remote images load
+    /// without asking when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_domains: Vec<String>,
+}
+
+fn canonical_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let candidate = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if candidate.is_empty()
+        || candidate.len() > MAX_DOMAIN_CHARS
+        || candidate.starts_with('.')
+        || candidate.ends_with('.')
+        || candidate.contains("..")
+        || candidate.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '@' | '/' | '\\' | ':' | '[' | ']' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    let url::Host::Domain(domain) = url::Host::parse(candidate).ok()? else {
+        return None;
+    };
+    if domain.is_empty()
+        || domain.len() > MAX_DOMAIN_CHARS
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(domain)
+}
+
+fn canonical_trusted_image_sender(raw: &str) -> Option<String> {
+    let address = canonical_address(raw)?;
+    let (local, raw_domain) = address.split_once('@')?;
+    let domain = canonical_domain(raw_domain)?;
+    let normalized = format!("{local}@{domain}");
+    (normalized.chars().count() <= 320).then_some(normalized)
+}
+
+impl SecuritySettings {
+    fn normalized_trusted_senders(&self) -> Option<Vec<String>> {
+        let mut senders = Vec::with_capacity(self.trusted_image_senders.len());
+        for sender in &self.trusted_image_senders {
+            senders.push(canonical_trusted_image_sender(sender)?);
+        }
+        senders.sort();
+        senders.dedup();
+        (senders.len() <= MAX_TRUSTED_IMAGE_SENDERS).then_some(senders)
+    }
+
+    fn normalized_trusted_domains(&self) -> Option<Vec<String>> {
+        let mut domains = Vec::with_capacity(self.trusted_image_domains.len());
+        for domain in &self.trusted_image_domains {
+            domains.push(canonical_domain(domain)?);
+        }
+        domains.sort();
+        domains.dedup();
+        (domains.len() <= MAX_TRUSTED_IMAGE_DOMAINS).then_some(domains)
+    }
+
+    fn sanitized_trusted_senders(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut senders: Vec<String> = self
+            .trusted_image_senders
+            .iter()
+            .filter_map(|sender| canonical_trusted_image_sender(sender))
+            .filter(|sender| seen.insert(sender.clone()))
+            .take(MAX_TRUSTED_IMAGE_SENDERS)
+            .collect();
+        senders.sort();
+        senders
+    }
+
+    fn sanitized_trusted_domains(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut domains: Vec<String> = self
+            .trusted_image_domains
+            .iter()
+            .filter_map(|domain| canonical_domain(domain))
+            .filter(|domain| seen.insert(domain.clone()))
+            .take(MAX_TRUSTED_IMAGE_DOMAINS)
+            .collect();
+        domains.sort();
+        domains
+    }
+
+    pub(crate) fn normalized(self) -> Result<Self, AppError> {
+        let trusted_image_senders = self
+            .normalized_trusted_senders()
+            .ok_or_else(|| AppError::validation("security.trustedImageSenders"))?;
+        let trusted_image_domains = self
+            .normalized_trusted_domains()
+            .ok_or_else(|| AppError::validation("security.trustedImageDomains"))?;
+        Ok(Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        })
+    }
+
+    pub(crate) fn sanitized(self) -> Self {
+        let trusted_image_senders = self.sanitized_trusted_senders();
+        let trusted_image_domains = self.sanitized_trusted_domains();
+        Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        }
+    }
+
+    /// Returns `true` when transitioning from `self` to `next` narrows remote-image
+    /// loading permissions and therefore must revoke active remote-image document grants.
+    pub fn remote_images_restricted_by(&self, next: &Self) -> bool {
+        if self.remote_images == RemoteImagePolicy::Automatic
+            && next.remote_images != RemoteImagePolicy::Automatic
+        {
+            return true;
+        }
+        if self.remote_images != RemoteImagePolicy::Never
+            && next.remote_images == RemoteImagePolicy::Never
+        {
+            return true;
+        }
+        self.remote_images == RemoteImagePolicy::Ask
+            && next.remote_images == RemoteImagePolicy::Ask
+            && (self
+                .trusted_image_senders
+                .iter()
+                .any(|sender| !next.trusted_image_senders.contains(sender))
+                || self
+                    .trusted_image_domains
+                    .iter()
+                    .any(|domain| !next.trusted_image_domains.contains(domain)))
+    }
+}
+
+fn repair_security(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    section.retain(|key, v| match key.as_str() {
+        "remoteImages" => serde_json::from_value::<RemoteImagePolicy>(v.clone()).is_ok(),
+        "senderAvatars" => v.is_boolean(),
+        "trustedImageSenders" | "trustedImageDomains" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => true,
+    });
 }
 
 /// Scope of desktop new-mail notifications.
@@ -1414,7 +1586,7 @@ impl AppSettings {
         Ok(Self {
             general: self.general,
             mail: self.mail,
-            security: self.security,
+            security: self.security.normalized()?,
             layout,
             notifications,
             badge,
@@ -1488,7 +1660,7 @@ impl AppSettings {
                     ..self.general
                 }
             },
-            security: self.security,
+            security: self.security.sanitized(),
             notifications,
             badge,
             compose,
@@ -1602,6 +1774,39 @@ const QUOTE_FOLD_CSS: &str = concat!(
     "details.mailx-quote[open]>summary{margin-bottom:12px}",
 );
 
+/// Passive, layout-preserving placeholders for locally blocked remote images
+/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`).
+/// Uses translucent neutral surfaces so both light mode and `DARK_BODY_CSS`
+/// inversion remain subtle and readable.
+const BLOCKED_IMAGE_CSS: &str = concat!(
+    ".mailx-blocked-pixel{display:none!important}",
+    ".mailx-blocked-spacer{display:inline-block!important;box-sizing:border-box!important;pointer-events:none!important}",
+    ".mailx-blocked-spacer.mailx-blocked-spacer--block{display:block!important}",
+    ".mailx-blocked-image{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;",
+    "box-sizing:border-box!important;max-width:100%;max-block-size:360px;min-width:0;min-height:0;",
+    "padding:4px 10px!important;vertical-align:middle;overflow:hidden!important;border-radius:8px;",
+    "background-color:rgba(100,116,139,0.08)!important;border:1px dashed rgba(100,116,139,0.28)!important;",
+    "color:#64748b!important;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif!important;",
+    "font-size:12px!important;line-height:1.35!important;font-weight:400!important;font-style:normal!important;letter-spacing:normal!important;",
+    "text-decoration:none!important;text-transform:none!important;text-indent:0!important;white-space:normal!important;user-select:none!important}",
+    ".mailx-blocked-image.mailx-blocked-image--block{display:flex!important}",
+    ".mailx-blocked-image.mailx-blocked-image--unsized{min-width:56px;min-height:36px;padding:8px 12px!important}",
+    ".mailx-blocked-image.mailx-blocked-image--tall{flex-direction:column!important;gap:6px!important;padding:12px 16px!important;text-align:center!important}",
+    ".mailx-blocked-image.mailx-blocked-image--compact{min-width:0;min-height:0;padding:2px!important;gap:0!important;border-radius:6px}",
+    ".mailx-blocked-image.mailx-blocked-image--tiny{padding:0!important;border-radius:3px}",
+    ".mailx-blocked-image>.mailx-blocked-image__icon{display:inline-block!important;flex:0 0 auto!important;width:16px!important;height:16px!important;",
+    "max-width:100%!important;max-block-size:100%!important;opacity:0.8!important;background-color:currentColor!important;",
+    "-webkit-mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='2' y1='2' x2='22' y2='22'/%3E%3Cpath d='M10.41 10.41a2 2 0 1 1-2.83-2.83'/%3E%3Cline x1='13.5' y1='13.5' x2='6' y2='21'/%3E%3Cline x1='18' y1='12' x2='21' y2='15'/%3E%3Cpath d='M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59'/%3E%3Cpath d='M21 15V5a2 2 0 0 0-2-2H9'/%3E%3C/svg%3E\") no-repeat center/contain!important;",
+    "mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='2' y1='2' x2='22' y2='22'/%3E%3Cpath d='M10.41 10.41a2 2 0 1 1-2.83-2.83'/%3E%3Cline x1='13.5' y1='13.5' x2='6' y2='21'/%3E%3Cline x1='18' y1='12' x2='21' y2='15'/%3E%3Cpath d='M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59'/%3E%3Cpath d='M21 15V5a2 2 0 0 0-2-2H9'/%3E%3C/svg%3E\") no-repeat center/contain!important}",
+    ".mailx-blocked-image--tall>.mailx-blocked-image__icon{width:20px!important;height:20px!important}",
+    ".mailx-blocked-image--compact>.mailx-blocked-image__icon{width:14px!important;height:14px!important}",
+    ".mailx-blocked-image--tiny>.mailx-blocked-image__icon{width:10px!important;height:10px!important}",
+    ".mailx-blocked-image>.mailx-blocked-image__alt{display:-webkit-box!important;-webkit-box-orient:vertical!important;-webkit-line-clamp:1!important;",
+    "min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:break-word!important;",
+    "color:inherit!important;font-size:12px!important;line-height:16px!important;text-decoration:none!important}",
+    ".mailx-blocked-image--tall>.mailx-blocked-image__alt,.mailx-blocked-image--unsized>.mailx-blocked-image__alt{-webkit-line-clamp:2!important}",
+);
+
 /// Base style for the message document: only what the message itself does not
 /// specify. Family names were validated by `normalized`, so quoting is safe.
 pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
@@ -1640,7 +1845,7 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 
@@ -1732,7 +1937,17 @@ impl SettingsStore {
     }
 
     pub fn patch(&self, patch: SettingsPatch) -> Result<SettingsSnapshot, AppError> {
+        Ok(self.patch_with_previous_security(patch)?.1)
+    }
+
+    /// Atomically applies `patch` under the store lock and returns both the prior
+    /// [`SecuritySettings`] and the newly persisted [`SettingsSnapshot`].
+    pub fn patch_with_previous_security(
+        &self,
+        patch: SettingsPatch,
+    ) -> Result<(SecuritySettings, SettingsSnapshot), AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let previous_security = state.settings.security.clone();
         let settings = AppSettings {
             general: match patch.general {
                 // Only the host's native folder picker may change the download
@@ -1786,7 +2001,7 @@ impl SettingsStore {
             stored: true,
             recovered: false,
         };
-        Ok(state.snapshot(self.system_locale))
+        Ok((previous_security, state.snapshot(self.system_locale)))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
@@ -2107,6 +2322,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }
             } else {
                 settings.remove("mail");
+            }
+        }
+        if let Some(security) = settings.get_mut("security") {
+            if security.is_object() {
+                repair_security(security);
+            } else {
+                settings.remove("security");
             }
         }
         if let Some(translation) = settings.get_mut("translation") {

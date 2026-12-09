@@ -505,6 +505,7 @@ pub(super) fn message_record(uid: u32, item: &EwsItem, now: DateTime<Utc>) -> Me
         has_attachment: item.has_attachments,
         detected_category,
         is_code_candidate,
+        list_unsubscribe: None,
     }
 }
 

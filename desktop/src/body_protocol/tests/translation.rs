@@ -233,6 +233,8 @@ async fn blocked_sender_denies_remote_images_even_when_allowed() {
         .unwrap();
     let (_, open_html) = serve_document(&protocol, &core, id, &open.document_token).await;
     assert!(open_html.contains("/remote/"));
+    let open_body = &open_html[open_html.find("<body>").expect("body")..];
+    assert!(!open_body.contains("mailx-blocked-image"));
 
     core.set_sender_rule(
         "blocked@example.invalid",
@@ -248,6 +250,9 @@ async fn blocked_sender_denies_remote_images_even_when_allowed() {
 
     let (_, revoked_html) = serve_document(&protocol, &core, id, &open.document_token).await;
     assert!(!revoked_html.contains("/remote/"));
+    let revoked_body = &revoked_html[revoked_html.find("<body>").expect("body")..];
+    assert!(revoked_body.contains("mailx-blocked-image"));
+    assert!(!revoked_body.contains("<img"));
     assert!(
         protocol
             .image_status(&core, id, &open.document_token, Automatic)
@@ -261,6 +266,9 @@ async fn blocked_sender_denies_remote_images_even_when_allowed() {
         .unwrap();
     let (_, fresh_html) = serve_document(&protocol, &core, id, &fresh.document_token).await;
     assert!(!fresh_html.contains("/remote/"));
+    let fresh_body = &fresh_html[fresh_html.find("<body>").expect("body")..];
+    assert!(fresh_body.contains("mailx-blocked-image"));
+    assert!(!fresh_body.contains("<img"));
     assert!(
         protocol
             .image_status(&core, id, &fresh.document_token, Automatic)

@@ -15,6 +15,7 @@ pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
 pub mod tags;
+pub mod unsubscribe;
 pub mod verification_code;
 
 pub use body_source::{
@@ -28,6 +29,7 @@ pub use tags::{
     CreateMailTagRequest, MAX_TAG_BATCH, MAX_TAG_NAME_CHARS, MailTag, ReorderMailTagsRequest,
     SetEmailTagsOutcome, SetEmailTagsRequest, TAG_PRESET_COLORS, UpdateMailTagRequest,
 };
+pub use unsubscribe::EmailUnsubscribe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -813,6 +815,10 @@ pub struct EmailDetail {
     pub body: Option<EmailBody>,
     pub body_failure: Option<BodyFailureCode>,
     pub attachments: Vec<AttachmentSummary>,
+    /// Validated `List-Unsubscribe` targets when the message provides one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unsubscribe: Option<EmailUnsubscribe>,
 }
 
 #[cfg(test)]

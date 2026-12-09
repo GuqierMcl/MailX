@@ -25,7 +25,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | A translation service | After you agree to and use translation | The subject and text of the message |
 | The AI provider you add | After you agree to and use AI | See below |
 | models.dev | Opening AI settings | Downloads the public list of AI providers and models and their icons; no mail content or keys |
-| Pictures in mail | Asks first by default | A request to the website that hosts the picture |
+| Pictures in mail | Asks first by default (can always allow specific senders, domains, or all) | A request to the website that hosts the picture |
 | Sender avatars | Off by default | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
 
 ## What AI sends

@@ -180,19 +180,35 @@ fn bind(
         .collect();
     let mut remote_index = 0;
     for id in ids {
+        let blocked_remote = {
+            let mut node = document.tree.get_mut(id).unwrap();
+            let Node::Element(element) = node.value() else {
+                continue;
+            };
+            let remote = element.name() == "img" && element.attr(REMOTE_SLOT).is_some();
+            if remote {
+                let resolved = resolve(ResourceBinding::Remote {
+                    index: remote_index,
+                });
+                remote_index += 1;
+                if let Some(url) = resolved {
+                    set_attr(element, "src", &url);
+                    false
+                } else {
+                    true
+                }
+            } else {
+                false
+            }
+        };
+        if blocked_remote {
+            super::blocked_image::replace_unresolved_remote_img(&mut document.tree, id);
+            continue;
+        }
         let mut node = document.tree.get_mut(id).unwrap();
         let Node::Element(element) = node.value() else {
             continue;
         };
-        let remote = element.name() == "img" && element.attr(REMOTE_SLOT).is_some();
-        if remote {
-            if let Some(url) = resolve(ResourceBinding::Remote {
-                index: remote_index,
-            }) {
-                set_attr(element, "src", &url);
-            }
-            remote_index += 1;
-        }
         let slot = match element.name() {
             "img" => element
                 .attr(CID_SLOT)

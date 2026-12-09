@@ -8,6 +8,7 @@ use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+mod blocked_image;
 mod css;
 mod html;
 mod image_layout;
@@ -60,6 +61,8 @@ pub struct Rendered {
     pub remote_images_blocked: u32,
     pub truncated: bool,
     pub parts: Vec<RenderedPart>,
+    /// Sanitized `List-Unsubscribe` header extracted from raw MIME, if valid.
+    pub list_unsubscribe: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -152,6 +155,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
     // the MIME tree is available; the result is an ordinary part slot.
     let sanitized_html =
         sanitized_html.map(|html| html::resolve_part_references(&html, &references));
+    let list_unsubscribe = crate::mail::unsubscribe::extract_list_unsubscribe(&message);
     Ok(Rendered {
         plain_text,
         sanitized_html,
@@ -159,6 +163,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
         remote_images_blocked,
         truncated,
         parts,
+        list_unsubscribe,
     })
 }
 

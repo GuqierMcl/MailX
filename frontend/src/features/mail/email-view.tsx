@@ -40,6 +40,7 @@ import { SenderAvatar } from './sender-avatar'
 import { ReaderToolbar } from './reader-toolbar'
 import { SnoozePopover } from './snooze-picker'
 import { ReaderTagChips } from './tag-badge'
+import { UnsubscribeButton } from './unsubscribe-button'
 import type { MoveMenu } from './email-menu-actions'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
@@ -303,6 +304,17 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
                   />
                 </AddressBoundary>
                 <PriorityMarkerSlot summary={summary} actions={props.addressActions} report={report} className="ml-1.5 self-center" />
+                <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                  <UnsubscribeButton
+                    client={props.client}
+                    accountId={summary.accountId}
+                    unsubscribe={email.unsubscribe}
+                    localOnly={summary.localOnly}
+                    isOwnSender={Boolean(props.addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                    onMailto={props.onMailto ? (url) => props.onMailto?.(url) : undefined}
+                    className="ml-1.5 self-center"
+                  />
+                </FailureBoundary>
               </div>
               <AddressListRow
                 label={t('mail:toLabel')}
@@ -379,7 +391,7 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
     {body.hasHtml
-      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0} forceBlockRemoteImages={senderBlocked}
+      ? <BodyDocument client={client} emailId={summary.id} senderAddress={summary.from.address} hasRemoteImages={body.remoteImagesBlocked > 0} forceBlockRemoteImages={senderBlocked}
         onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem} onMailto={onMailto}
         banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {
