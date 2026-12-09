@@ -1806,18 +1806,17 @@ export function Workbench({ client }: { client: MailxClient }) {
         profiles={profiles}
         shortcutSlots={nativeProfileKeys ? profileSlots : undefined}
         onClose={() => setProfileEditor(null)}
-        onSave={async (fields, nextShortcutSlots) => {
-          const id = profileEditor.id ?? crypto.randomUUID()
+        onSave={async (saved, nextShortcutSlots) => {
+          const { id } = saved
           const editing = profileEditor.id !== null
           if (!editing || id === activeProfileId) resetProfileView(INITIAL_MAILBOX)
           await saveProfiles({
             profiles: profilesWithEligibleSenders(editing
-              ? profiles.map((profile) => profile.id === id ? { ...fields, id } : profile)
-              : [...profiles, { ...fields, id }]),
+              ? profiles.map((profile) => profile.id === id ? saved : profile)
+              : [...profiles, saved]),
             ...(nextShortcutSlots ? { shortcutSlots: nextShortcutSlots } : {}),
             ...(editing ? {} : { activeProfileId: id }),
           })
-          if (!editing) setAccountsTarget(null)
         }}
         onDelete={async (id) => {
           if (id === activeProfileId) resetProfileView(INITIAL_MAILBOX)

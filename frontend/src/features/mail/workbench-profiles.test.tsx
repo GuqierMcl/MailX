@@ -51,6 +51,23 @@ describe('Workbench Profiles', () => {
     expect(client.listEmails.mock.calls.every(([query]) => query.accountIds?.join(',') === 'team,work')).toBe(true)
   })
 
+  it('returns to Manage Profiles after creating so a second profile can be added', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    render(withTitleBar(<Workbench client={client} />))
+    fireEvent.click(await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '管理邮箱分组…' }))
+    for (const [name, account] of [['Work', 'Company'], ['Home', 'Personal Mail']]) {
+      await user.click(await screen.findByRole('button', { name: '新建邮箱分组…' }))
+      const editor = await screen.findByRole('dialog', { name: '新建邮箱分组' })
+      await user.type(within(editor).getByRole('textbox', { name: '名称' }), name)
+      await user.click(within(editor).getByRole('checkbox', { name: new RegExp(account) }))
+      await user.click(within(editor).getByRole('button', { name: '创建' }))
+      await screen.findByRole('button', { name: new RegExp(name + '.*1 个账号') })
+    }
+    expect((await client.getSettings()).settings.profiles.profiles.map(({ name }) => name)).toEqual(['Work', 'Home'])
+  })
+
   it('sends the profile scope with unified mark-all and picks the profile sender', async () => {
     const user = userEvent.setup()
     const client = fixture()

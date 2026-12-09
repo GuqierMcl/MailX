@@ -35,8 +35,31 @@ describe('MailProfileDialog', () => {
     fireEvent.click(create)
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      name: 'Work', color: '#2563eb', accountIds: [company.id, ops.id, personal.id], defaultSenderAccountId: ops.id,
+      id: expect.any(String), name: 'Work', color: '#2563eb', accountIds: [company.id, ops.id, personal.id], defaultSenderAccountId: ops.id,
     })
+  })
+
+  it.each([
+    { choice: 1, expectedSlots: ['new', 'taken'] },
+    { choice: 0, expectedSlots: [null, 'taken'] },
+    { choice: 3, expectedSlots: undefined },
+  ])('shows the next automatic number and can create with shortcut choice $choice', async ({ choice, expectedSlots }) => {
+    const taken = { ...profile, id: 'taken' }
+    const onSave = vi.fn<React.ComponentProps<typeof MailProfileDialog>['onSave']>().mockResolvedValue(undefined)
+    render(<MailProfileDialog profile={null} profiles={[taken]} shortcutSlots={[null, taken.id]}
+      accounts={[company]} onSave={onSave} onClose={vi.fn()} />)
+    const shortcut = screen.getByRole('combobox', { name: '键盘快捷键' })
+    expect(shortcut).toHaveValue('3')
+    expect(screen.getByRole('option', { name: '⌘2 · Work' })).toBeDisabled()
+    fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'Company' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Company/ }))
+    if (choice !== 3) fireEvent.change(shortcut, { target: { value: String(choice) } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce())
+    const [created, slots] = onSave.mock.calls[0]
+    expect(created.accountIds).toEqual([company.id])
+    expect(created.id).toMatch(/^[\da-f-]{36}$/)
+    expect(slots).toEqual(expectedSlots?.map((slot) => slot === 'new' ? created.id : slot))
   })
 
   it('keeps the editor open after a failed save and clears a removed sender', async () => {
@@ -47,7 +70,7 @@ describe('MailProfileDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('无法保存邮箱分组')
     expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      name: 'Work', color: profile.color, accountIds: [company.id], defaultSenderAccountId: null,
+      id: profile.id, name: 'Work', color: profile.color, accountIds: [company.id], defaultSenderAccountId: null,
     })
     expect(screen.getByRole('textbox', { name: '名称' })).toHaveValue('Work')
     expect(onClose).not.toHaveBeenCalled()
@@ -63,7 +86,7 @@ describe('MailProfileDialog', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'New Work' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      name: 'New Work', color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
+      id: profile.id, name: 'New Work', color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
     }))
   })
 
@@ -74,7 +97,7 @@ describe('MailProfileDialog', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '键盘快捷键' }), { target: { value: String(choice) } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      name: profile.name, color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
+      id: profile.id, name: profile.name, color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
     }, nextSlots))
   })
 

@@ -16,7 +16,7 @@ type MailProfileDialogProps = {
   accounts: readonly Account[]
   profiles: readonly MailProfile[]
   shortcutSlots?: readonly (string | null)[]
-  onSave: (profile: Omit<MailProfile, 'id'>, shortcutSlots?: (string | null)[]) => Promise<void>
+  onSave: (profile: MailProfile, shortcutSlots?: (string | null)[]) => Promise<void>
   onDelete?: (id: string) => Promise<void>
   onClose: () => void
 }
@@ -32,7 +32,10 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
   const [sender, setSender] = useState(profile?.defaultSenderAccountId ?? '')
   const assignedShortcut = profile ? (shortcutSlots?.indexOf(profile.id) ?? -1) + 1 : 0
   const [shortcutChoice, setShortcutChoice] = useState<number | null>(null)
-  const shortcut = shortcutChoice ?? assignedShortcut
+  // Automatic assignment appends a slot. A cleared number stays free until chosen explicitly.
+  const automaticShortcut = !profile && shortcutSlots && shortcutSlots.length < SHORTCUT_NUMBERS.length
+    ? shortcutSlots.length + 1 : assignedShortcut
+  const shortcut = shortcutChoice ?? automaticShortcut
   const [deleting, setDeleting] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -62,17 +65,18 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
     setError(null)
     setPending(true)
     try {
-      const fields = {
+      const fields: MailProfile = {
+        id: profile?.id ?? crypto.randomUUID(),
         name: trimmedName,
         color,
         accountIds: selected.map(({ id }) => id),
         defaultSenderAccountId: eligible.some(({ id }) => id === sender) ? sender : null,
       }
-      if (profile && shortcutSlots && shortcut !== assignedShortcut) {
+      if (shortcutSlots && shortcut !== automaticShortcut) {
         const next = [...shortcutSlots]
         if (assignedShortcut) next[assignedShortcut - 1] = null
         while (next.length < shortcut) next.push(null)
-        if (shortcut) next[shortcut - 1] = profile.id
+        if (shortcut) next[shortcut - 1] = fields.id
         await onSave(fields, next)
       } else {
         await onSave(fields)
@@ -155,7 +159,7 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
                 </select>
               </label>
             )}
-            {profile && shortcutSlots && (
+            {shortcutSlots && (
               <label className="grid gap-1.5 text-sm font-medium">
                 {t('shortcut')}
                 <select value={shortcut} disabled={pending} aria-invalid={shortcutTaken || undefined}
@@ -164,7 +168,7 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
                   <option value={0}>{t('noShortcut')}</option>
                   {SHORTCUT_NUMBERS.map((number) => {
                     const id = shortcutSlots[number - 1]
-                    const other = id && id !== profile.id && profiles.find((item) => item.id === id)
+                    const other = id && id !== profile?.id && profiles.find((item) => item.id === id)
                     return <option key={number} value={number} disabled={!!other}>{other ? `⌘${number} · ${other.name}` : `⌘${number}`}</option>
                   })}
                 </select>
