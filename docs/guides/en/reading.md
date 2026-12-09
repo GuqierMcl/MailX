@@ -37,7 +37,7 @@ In the desktop app, press **⌘1–6** on Mac or **Ctrl+1–6** on Windows and L
 
 The picker starts with **All Accounts**, followed by numbered profiles in shortcut order, then unassigned profiles in their saved order. Switching moves only the checkmark. On Mac, **View → Profiles** uses the same profile order and places **All Accounts** just below the numbered profiles. Opening the picker and pressing Return keeps the current profile. Typing an exact name highlights it without moving any rows. Use the arrow keys to choose another match.
 
-Choose an available number or **None** under **Keyboard Shortcut** when creating or editing a profile in the desktop app. Each number stays with its profile after renaming, reordering, or restarting. Deleting a profile frees its number. To reassign it or change the list order, open **Accounts → Profiles**. Creating from **Manage Profiles** leaves the manager open so you can add another. **All Accounts** has no number.
+Choose an available number or **None** under **Keyboard Shortcut** when creating or editing a profile in the desktop app. Each number stays with its profile after renaming, reordering, or restarting. Deleting a profile frees its number. In **Accounts → Profiles**, each row shows its mailboxes and any assigned shortcut. Click the row or focus it and press **Return** to edit. To move a profile, choose **Reorder**, use its up or down button, then choose **Done**. Creating from **Manage Profiles** leaves the manager open so you can add another. **All Accounts** has no number.
 
 From the main window, press **Ctrl+K** (**⌘K** on Mac), type the full command such as **Switch to Work**, and press **Return** to switch. Typing just **Work** still searches your mail.
 

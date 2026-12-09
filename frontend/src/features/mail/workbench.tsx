@@ -1794,6 +1794,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         onAddAccount={() => setAddingAccount(true)}
         profiles={settingsQuery.isSuccess ? {
           items: profiles,
+          shortcutSlots: desktopProfileKeys ? profileSlots : undefined,
           busy: savingProfiles,
           onReorder: (items) => saveProfiles({ profiles: profilesWithEligibleSenders(items) }),
           onNew: newProfile,

@@ -63,9 +63,31 @@ describe('Workbench Profiles', () => {
       await user.type(within(editor).getByRole('textbox', { name: '名称' }), name)
       await user.click(within(editor).getByRole('checkbox', { name: new RegExp(account) }))
       await user.click(within(editor).getByRole('button', { name: '创建' }))
-      await screen.findByRole('button', { name: new RegExp(name + '.*1 个账号') })
+      expect(await screen.findByRole('button', { name: '编辑' + name })).toHaveAccessibleDescription(expect.stringContaining(account))
     }
     expect((await client.getSettings()).settings.profiles.profiles.map(({ name }) => name)).toEqual(['Work', 'Home'])
+  })
+
+  it('keeps the active inbox and fixed slots when another profile is renamed and moved', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    const slots = [personalProfile.id, null, workProfile.id]
+    await client.updateSettings({ profiles: { profiles: [personalProfile, workProfile], activeProfileId: personalProfile.id, shortcutSlots: slots } })
+    render(withTitleBar(<Workbench client={client} />))
+    fireEvent.click(await screen.findByRole('button', { name: '切换邮箱分组，当前为Home' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '管理邮箱分组…' }))
+    await user.click(await screen.findByRole('button', { name: '编辑Work' }))
+    const editor = within(await screen.findByRole('dialog', { name: '编辑邮箱分组' }))
+    const name = editor.getByRole('textbox', { name: '名称' })
+    await user.clear(name)
+    await user.type(name, 'Office')
+    await user.click(editor.getByRole('button', { name: '保存' }))
+    await screen.findByRole('button', { name: '编辑Office' })
+    await user.click(screen.getByRole('button', { name: '调整顺序' }))
+    await user.click(screen.getByRole('button', { name: '上移Office' }))
+    await waitFor(async () => expect((await client.getSettings()).settings.profiles).toEqual({
+      profiles: [{ ...workProfile, name: 'Office' }, personalProfile], activeProfileId: personalProfile.id, shortcutSlots: slots,
+    }))
   })
 
   it('sends the profile scope with unified mark-all and picks the profile sender', async () => {
