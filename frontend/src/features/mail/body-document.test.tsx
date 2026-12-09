@@ -441,14 +441,56 @@ describe('isolated body, inline links and image policy', () => {
     await waitFor(() => expect(neverClient.prepareBody).toHaveBeenCalledWith('four', false))
   })
 
-  it('degrades to a plain load button when senderAddress is missing or malformed', async () => {
+  it('persists automatic policy when choosing allow-all from the split button only after a successful save', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'ask',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@keep.example'],
+          trustedImageDomains: ['keep.example'],
+        },
+      },
+    })
+    render(<BodyDocument client={client} emailId="one" senderAddress="alice@news.example.com" hasRemoteImages />)
+    await frame()
+    client.updateSettings.mockRejectedValueOnce(new Error('disk error'))
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: {
+        remoteImages: 'automatic',
+        senderAvatars: false,
+        trustedImageSenders: ['vip@keep.example'],
+        trustedImageDomains: ['keep.example'],
+      },
+    })
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('offers only global allow-all in dropdown when senderAddress is missing or malformed', async () => {
     const { client } = setup()
     render(<BodyDocument client={client} emailId="one" senderAddress="malformed-address" hasRemoteImages />)
     await frame()
     expect(screen.getByRole('button', { name: '加载图片' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '更多图片加载选项' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    expect(await screen.findByRole('menuitem', { name: '始终信任所有来源' })).toBeInTheDocument()
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    await userEvent.keyboard('{Escape}')
     await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
     await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.updateSettings).not.toHaveBeenCalled()
   })
 
   it('hides persistent trust dropdown when settings failed to load so saved preferences cannot be overwritten', async () => {

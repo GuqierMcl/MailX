@@ -26,6 +26,7 @@
   "moreImageLoadOptions": "More image loading options",
   "alwaysAllowImagesFromSender": "Always allow from {{sender}}",
   "alwaysAllowImagesFromDomain": "Always allow from @{{domain}}",
+  "alwaysAllowAllImages": "Always allow from all senders",
   "closeRemoteImagesNotice": "Dismiss remote images notice",
   "unsubscribe": "Unsubscribe",
   "unsubscribeWebTitle": "Open unsubscribe page?",

@@ -26,6 +26,7 @@
   "moreImageLoadOptions": "更多图片加载选项",
   "alwaysAllowImagesFromSender": "始终信任 {{sender}}",
   "alwaysAllowImagesFromDomain": "始终信任 @{{domain}}",
+  "alwaysAllowAllImages": "始终信任所有来源",
   "closeRemoteImagesNotice": "关闭远程图片提示",
   "unsubscribe": "退订",
   "unsubscribeWebTitle": "前往网页退订？",

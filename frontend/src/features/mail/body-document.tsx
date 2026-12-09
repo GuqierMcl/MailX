@@ -13,6 +13,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -112,6 +113,7 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
   const allowImages = policy === 'automatic' || (policy === 'ask' && (senderTrusted || granted))
   // Only expose persistent trust actions when authoritative settings were loaded;
   // a settings read error must never overwrite previously saved preferences.
+  const canPersistTrust = Boolean(securitySettings)
   const trustTargets = securitySettings ? parseSenderTrustTargets(senderAddress) : null
   const trustSender = () => {
     if (!securitySettings || !trustTargets || update.isPending) return
@@ -128,6 +130,10 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
       ? existing
       : [...existing, trustTargets.domain]
     update.mutate({ trustedImageDomains: next })
+  }
+  const trustAll = () => {
+    if (!securitySettings || update.isPending) return
+    update.mutate({ remoteImages: 'automatic' })
   }
   const originalClass = autoHeight
     ? cn('flex flex-col', showTranslated ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
@@ -146,13 +152,13 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
             <Button
               size="sm"
               variant="outline"
-              className={cn('h-6 shrink-0 text-xs', trustTargets && 'rounded-r-none border-r-0')}
+              className={cn('h-6 shrink-0 text-xs', canPersistTrust && 'rounded-r-none border-r-0')}
               onClick={() => setGranted(true)}
               disabled={update.isPending}
             >
               {update.isPending ? t('mail:savingEllipsis') : t('mail:loadImages')}
             </Button>
-            {trustTargets && (
+            {canPersistTrust && (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -168,11 +174,19 @@ function Reader({ client, emailId, senderAddress, senderTrusted, securitySetting
                   <HugeiconsIcon icon={ArrowDown01Icon} className="size-3" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-52">
-                  <DropdownMenuItem onClick={trustSender}>
-                    {t('mail:alwaysAllowImagesFromSender', { sender: trustTargets.address })}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={trustDomain}>
-                    {t('mail:alwaysAllowImagesFromDomain', { domain: trustTargets.domain })}
+                  {trustTargets && (
+                    <>
+                      <DropdownMenuItem onClick={trustSender}>
+                        {t('mail:alwaysAllowImagesFromSender', { sender: trustTargets.address })}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={trustDomain}>
+                        {t('mail:alwaysAllowImagesFromDomain', { domain: trustTargets.domain })}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
+                  <DropdownMenuItem onClick={trustAll}>
+                    {t('mail:alwaysAllowAllImages')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
