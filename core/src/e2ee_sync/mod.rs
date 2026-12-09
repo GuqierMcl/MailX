@@ -74,6 +74,16 @@ struct RuntimeStatus {
     last_error: Option<AppError>,
 }
 
+struct SyncingGuard<'a>(&'a Mutex<RuntimeStatus>);
+
+impl Drop for SyncingGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut rt) = self.0.lock() {
+            rt.syncing = false;
+        }
+    }
+}
+
 pub(crate) type AccountsReconcileFn = Arc<dyn Fn(&[String]) + Send + Sync>;
 
 pub struct CloudSyncManager {
@@ -699,6 +709,11 @@ impl CloudSyncManager {
                 } else {
                     previous.config.last_remote_meta.clone()
                 },
+                account_id_aliases: if endpoint_changed {
+                    BTreeMap::new()
+                } else {
+                    previous.config.account_id_aliases.clone()
+                },
             };
             if endpoint_changed {
                 if let Some(old_vid) = row.vault_id.take() {
@@ -1017,6 +1032,7 @@ impl CloudSyncManager {
 
         let now_ms = now_utc_ms();
         let settings = self.settings_store();
+        let no_aliases = BTreeMap::new();
         let collected = {
             let svc = lock_service(&self.service);
             collect_local_records(
@@ -1026,6 +1042,7 @@ impl CloudSyncManager {
                 dek,
                 vault_id,
                 &state_row.config.categories,
+                &no_aliases,
                 now_ms,
                 true,
             )?
@@ -1053,9 +1070,11 @@ impl CloudSyncManager {
             .await
             .map_err(|e| e.to_app_error())?;
 
+        let no_applied = std::collections::HashSet::new();
         self.record_push_success(
             &collected.records,
             &collected.payload_hashes,
+            &no_applied,
             &collected.updated_hlc,
             outcome,
             skipped_count,
@@ -1216,6 +1235,7 @@ impl CloudSyncManager {
             row.config.backend = None;
             row.config.auto_sync = false;
             row.config.last_remote_meta = None;
+            row.config.account_id_aliases.clear();
             row.last_remote_etag = None;
             row.last_remote_updated_at = None;
             row.last_synced_hlc = None;
@@ -1399,7 +1419,7 @@ impl CloudSyncManager {
         &self,
         force_pull: bool,
         strategy: E2eeMergeStrategy,
-        dedup_accounts: bool,
+        initial_join: bool,
     ) -> Result<(), AppError> {
         let _guard = self.sync_lock.lock().await;
         let state_row = {
@@ -1437,16 +1457,19 @@ impl CloudSyncManager {
         }
 
         // Mark syncing & emit event so the bright titlebar dynamic sync icon appears.
+        // `syncing_guard` guarantees `rt.syncing` resets to `false` even if this future is
+        // cancelled or timed out mid-flight (e.g. during `flush_on_exit`).
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.syncing = true;
             rt.last_error = None;
         }
+        let syncing_guard = SyncingGuard(&self.runtime_status);
         if let Ok(st) = self.status() {
             self.emit_status(st, 0, None);
         }
 
         let result = self
-            .execute_sync_loop(&*transport, &dek, &vault_id, strategy, dedup_accounts)
+            .execute_sync_loop(&*transport, &dek, &vault_id, strategy, initial_join)
             .await;
 
         let (applied_records, settings_revision, affected_accounts) = match &result {
@@ -1454,8 +1477,8 @@ impl CloudSyncManager {
             Err(_) => (0, None, Vec::new()),
         };
 
+        drop(syncing_guard);
         if let Ok(mut rt) = self.runtime_status.lock() {
-            rt.syncing = false;
             rt.last_error = result.as_ref().err().cloned();
         }
 
@@ -1476,14 +1499,14 @@ impl CloudSyncManager {
         dek: &VaultDek,
         vault_id: &str,
         strategy: E2eeMergeStrategy,
-        dedup_accounts: bool,
+        initial_join: bool,
     ) -> Result<(u32, Option<u64>, Vec<String>), AppError> {
         let mut total_applied = 0u32;
         let mut last_settings_rev = None;
         let mut all_affected_accounts = Vec::new();
 
         for attempt in 0..MAX_CONFLICT_RETRIES {
-            let state_row = {
+            let mut state_row = {
                 let svc = lock_service(&self.service);
                 svc.storage().ensure_e2ee_sync_state()?
             };
@@ -1502,6 +1525,64 @@ impl CloudSyncManager {
                 None => (None, None),
             };
 
+            // Reconcile local<->vault account UUID aliases when two devices independently
+            // added the same `(email, backend, host)` before syncing, so local SQLite keeps
+            // its existing account UUID (preserving cached mail/folders) while the vault
+            // maintains one canonical account record without duplicating or ping-ponging.
+            if let Some(remote) = remote_doc.as_ref() {
+                let svc = lock_service(&self.service);
+                if let Ok(local_accounts) = svc.storage().export_synced_accounts() {
+                    let local_by_dedup: std::collections::HashMap<_, String> = local_accounts
+                        .iter()
+                        .map(|(a, _, _)| {
+                            (
+                                crate::storage::e2ee_sync::account_dedup_key(a),
+                                a.id.clone(),
+                            )
+                        })
+                        .collect();
+                    let mut aliases_changed = false;
+                    for (key, env) in &remote.records {
+                        if env.kind != record_kinds::ACCOUNT || env.deleted {
+                            continue;
+                        }
+                        if let Ok(plain) = crypto::decrypt_record(
+                            dek,
+                            vault_id,
+                            key,
+                            &env.kind,
+                            &env.id,
+                            &env.hlc,
+                            env.deleted,
+                            env.schema_version,
+                            &env.nonce_b64,
+                            &env.ciphertext_b64,
+                        ) && let Ok(acct) = serde_json::from_slice::<
+                            crate::storage::e2ee_sync::SyncedAccountPayload,
+                        >(&plain)
+                            && let Some(local_id) = local_by_dedup
+                                .get(&crate::storage::e2ee_sync::account_dedup_key(&acct))
+                            && local_id != &acct.id
+                            && !state_row.config.account_id_aliases.contains_key(local_id)
+                            && !state_row
+                                .config
+                                .account_id_aliases
+                                .values()
+                                .any(|v| v == &acct.id)
+                        {
+                            state_row
+                                .config
+                                .account_id_aliases
+                                .insert(local_id.clone(), acct.id.clone());
+                            aliases_changed = true;
+                        }
+                    }
+                    if aliases_changed {
+                        let _ = svc.storage().save_e2ee_sync_state(&state_row);
+                    }
+                }
+            }
+
             let now_ms = now_utc_ms();
             let settings = self.settings_store();
             let (collected, local_passthrough) = {
@@ -1513,6 +1594,7 @@ impl CloudSyncManager {
                     dek,
                     vault_id,
                     &state_row.config.categories,
+                    &state_row.config.account_id_aliases,
                     now_ms,
                     true,
                 )?;
@@ -1529,6 +1611,7 @@ impl CloudSyncManager {
                 now_ms,
                 &collected.updated_hlc,
                 &state_row.device_id,
+                initial_join.then_some(&collected.untracked_keys),
             );
 
             // Download any blobs needed by winning remote signature/template records.
@@ -1559,6 +1642,7 @@ impl CloudSyncManager {
             }
 
             // Apply winning remote records locally (`RemoteApply`, dirty = 0).
+            let mut applied_keys = std::collections::HashSet::new();
             if !merge_out.remote_winners.is_empty() {
                 let mut svc = lock_service(&self.service);
                 let report = apply_remote_winners(
@@ -1570,13 +1654,15 @@ impl CloudSyncManager {
                     &merge_out.remote_winners,
                     &decrypted_blobs,
                     &state_row.config.categories,
-                    dedup_accounts,
+                    &state_row.config.account_id_aliases,
+                    true,
                 )?;
                 total_applied = total_applied.saturating_add(report.applied_records);
                 if report.settings_revision.is_some() {
                     last_settings_rev = report.settings_revision;
                 }
                 all_affected_accounts.extend(report.affected_account_ids);
+                applied_keys = report.applied_keys;
             }
 
             // Save passthrough records for forward compatibility.
@@ -1625,6 +1711,7 @@ impl CloudSyncManager {
                         self.record_push_success(
                             &merge_out.merged_records,
                             &collected.payload_hashes,
+                            &applied_keys,
                             &next_hlc,
                             put_outcome,
                             skipped_count,
@@ -1661,6 +1748,9 @@ impl CloudSyncManager {
                 row.last_error_code = None;
                 svc.storage().save_e2ee_sync_state(&row)?;
                 for (key, env) in &collected.records {
+                    if applied_keys.contains(key) {
+                        continue;
+                    }
                     svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
                         record_key: key.clone(),
                         kind: env.kind.clone(),
@@ -1782,10 +1872,12 @@ impl CloudSyncManager {
         Ok((inline_blobs, skipped))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_push_success(
         &self,
         merged: &BTreeMap<String, model::SyncRecordEnvelope>,
         payload_hashes: &std::collections::HashMap<String, String>,
+        applied_keys: &std::collections::HashSet<String>,
         next_hlc: &HlcTimestamp,
         put_outcome: transport::PutOutcome,
         skipped_attachments_count: u32,
@@ -1819,7 +1911,7 @@ impl CloudSyncManager {
         svc.storage().save_e2ee_sync_state(&row)?;
 
         for (key, env) in merged {
-            if record_kinds::is_known(&env.kind) {
+            if record_kinds::is_known(&env.kind) && !applied_keys.contains(key) {
                 svc.storage().upsert_e2ee_sync_record(&E2eeSyncRecordRow {
                     record_key: key.clone(),
                     kind: env.kind.clone(),
@@ -2165,5 +2257,304 @@ mod integration_tests {
         assert_eq!(preview.updated_at_ms, 1_700_000_000_500);
         assert_eq!(preview.updated_by_device, "dev_future");
         assert_eq!(preview.passthrough_record_count, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_join_gist_merge_across_two_mailx_cores_reconciles_accounts_without_deadlock() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let stored: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored_bg = stored.clone();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored_bg.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let header_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in header_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && buf.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let Some(end) = header_end else {
+                        return;
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..end]);
+                    let method = header_str
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().next())
+                        .unwrap_or("");
+                    let body = &buf[end..buf.len().min(end + content_len)];
+                    let resp_body = match method {
+                        "POST" | "PATCH" => {
+                            let val: serde_json::Value = serde_json::from_slice(body).unwrap();
+                            let content = val["files"]["mailx-sync.v1.json"]["content"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned();
+                            *stored.lock().unwrap() = Some(content.clone());
+                            serde_json::json!({
+                                "id": "gist-e2e-1",
+                                "updated_at": "2026-12-10T01:00:00Z",
+                                "files": {
+                                    "mailx-sync.v1.json": {
+                                        "content": content,
+                                        "truncated": false
+                                    }
+                                }
+                            })
+                            .to_string()
+                        }
+                        "GET" => {
+                            let content = stored.lock().unwrap().clone();
+                            match content {
+                                Some(c) => serde_json::json!({
+                                    "id": "gist-e2e-1",
+                                    "updated_at": "2026-12-10T01:00:00Z",
+                                    "files": {
+                                        "mailx-sync.v1.json": {
+                                            "content": c,
+                                            "truncated": false
+                                        }
+                                    }
+                                })
+                                .to_string(),
+                                None => {
+                                    let resp =
+                                        "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}";
+                                    let _ = sock.write_all(resp.as_bytes()).await;
+                                    return;
+                                }
+                            }
+                        }
+                        _ => "{}".to_owned(),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-{}\"\r\nContent-Length: {}\r\n\r\n{resp_body}",
+                        resp_body.len(),
+                        resp_body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let _api_guard =
+            transport::gist::override_github_api_base_for_test(format!("http://{addr}/gists"));
+
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a,
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        let mut req_alice_a = make_imap_account_request("alice@example.test", TlsMode::Implicit);
+        req_alice_a.config.display_name = "Alice (From A)".into();
+        core_a.create_account(req_alice_a).unwrap();
+        core_a
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "FromA".into(),
+                    color: "#2563eb".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_device_a".into()),
+                    },
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+
+        let init_a = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_a
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: None,
+                }),
+        )
+        .await
+        .expect("Device A initial setup must not hang")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::Ready { status: status_a } = init_a else {
+            panic!("expected Ready on empty remote vault");
+        };
+        assert_eq!(status_a.phase, E2eeSyncPhase::Idle);
+        assert!(status_a.last_sync_at.is_some());
+
+        // Device B already has `alice@example.test` (different UUID) + local-only `bob@example.test`
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b =
+            crate::MailxCore::open(dir_b.path(), secrets_b, Handle::current(), noop_events)
+                .unwrap();
+        core_b
+            .create_account(make_imap_account_request(
+                "alice@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_b
+            .create_account(make_imap_account_request(
+                "bob@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        core_b
+            .create_mail_tag(
+                &crate::mail::CreateMailTagRequest {
+                    name: "FromB".into(),
+                    color: "#16a34a".into(),
+                },
+                crate::events::MailChangeSource::User,
+            )
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: "gist-e2e-1".into(),
+                    filename: "mailx-sync.v1.json".into(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("ghp_device_b".into()),
+                    },
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+
+        // Step 1 on Device B: preview conflict returns NeedsMergeConfirmation
+        let preview_outcome = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_b
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: None,
+                }),
+        )
+        .await
+        .expect("Device B preview must not hang")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview } = preview_outcome else {
+            panic!("expected NeedsMergeConfirmation when Device B has local accounts");
+        };
+        assert_eq!(
+            preview.duplicate_account_emails,
+            vec!["alice@example.test".to_owned()]
+        );
+
+        // Step 2 on Device B: confirm Merge (first option). Before the `on_accounts_reconcile`
+        // lock-drop fix, this deadlocked permanently inside `SyncManager::restart`.
+        let merged_b = tokio::time::timeout(
+            Duration::from_secs(15),
+            core_b
+                .e2ee_sync()
+                .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                    passphrase: SecretValue::new("shared-vault-pass".into()),
+                    confirm_merge: Some(E2eeMergeStrategy::Merge),
+                }),
+        )
+        .await
+        .expect("Device B first-join merge must not deadlock")
+        .unwrap();
+        let E2eeSetupOrUnlockOutcome::Ready { status: status_b } = merged_b else {
+            panic!("expected Ready after confirming merge");
+        };
+        assert_eq!(status_b.phase, E2eeSyncPhase::Idle);
+        assert!(status_b.last_sync_at.is_some());
+
+        let accts_b = core_b.accounts_list().unwrap();
+        assert_eq!(
+            accts_b.len(),
+            2,
+            "alice must be deduplicated, not duplicated"
+        );
+        let alice_b = accts_b
+            .iter()
+            .find(|a| a.email_address == "alice@example.test")
+            .unwrap();
+        assert_eq!(
+            alice_b.display_name, "Alice (From A)",
+            "first-join Merge should adopt established remote account fields over untracked local copy"
+        );
+        let tags_b: Vec<String> = core_b
+            .list_mail_tags()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tags_b.contains(&"FromA".to_owned()));
+        assert!(tags_b.contains(&"FromB".to_owned()));
+
+        // Step 3: Device A syncs again -> pulls Bob & FromB without duplicating Alice or deadlocking!
+        let status_a2 = tokio::time::timeout(Duration::from_secs(15), core_a.e2ee_sync().run_now())
+            .await
+            .expect("Device A follow-up sync must not deadlock")
+            .unwrap();
+        assert_eq!(status_a2.phase, E2eeSyncPhase::Idle);
+        let accts_a = core_a.accounts_list().unwrap();
+        assert_eq!(
+            accts_a.len(),
+            2,
+            "Device A must have alice + bob without duplicates"
+        );
+        let tags_a: Vec<String> = core_a
+            .list_mail_tags()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert!(tags_a.contains(&"FromA".to_owned()));
+        assert!(tags_a.contains(&"FromB".to_owned()));
+
+        server_task.abort();
     }
 }

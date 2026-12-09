@@ -68,6 +68,7 @@ pub fn export_backup_bytes(
         preferences: true,
     };
     let now_ms = now_utc_ms();
+    let no_aliases = BTreeMap::new();
     let collected = collect_local_records(
         service,
         settings,
@@ -75,6 +76,7 @@ pub fn export_backup_bytes(
         &dek,
         &vault_id,
         &categories,
+        &no_aliases,
         now_ms,
         false,
     )?;
@@ -233,6 +235,7 @@ pub fn import_backup_bytes(
         }
     };
 
+    let no_aliases = BTreeMap::new();
     let report = apply_remote_winners(
         service,
         settings,
@@ -242,6 +245,7 @@ pub fn import_backup_bytes(
         &winners,
         &blobs,
         &categories,
+        &no_aliases,
         strategy == E2eeMergeStrategy::Merge,
     )?;
 

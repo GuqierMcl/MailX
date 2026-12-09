@@ -314,16 +314,25 @@ impl MailxCore {
             events.clone(),
             runtime.clone(),
             Arc::new(move |affected_ids| {
-                let svc = crate::accounts::lock_service(&reconcile_service);
-                for id in affected_ids {
-                    if let Ok(account) = svc.get(id) {
-                        Self::start_workers(
-                            &reconcile_sync,
-                            &reconcile_pop3,
-                            &reconcile_outbox,
-                            &account,
-                        );
-                    }
+                // Collect affected accounts and release the `AccountService` mutex BEFORE
+                // calling `start_workers`, because `SyncManager::restart` locks the same
+                // non-reentrant `AccountService` mutex internally.
+                let accounts: Vec<Account> = {
+                    let svc = crate::accounts::lock_service(&reconcile_service);
+                    let mut seen = std::collections::HashSet::new();
+                    affected_ids
+                        .iter()
+                        .filter(|id| seen.insert(id.as_str()))
+                        .filter_map(|id| svc.get(id).ok())
+                        .collect()
+                };
+                for account in &accounts {
+                    Self::start_workers(
+                        &reconcile_sync,
+                        &reconcile_pop3,
+                        &reconcile_outbox,
+                        account,
+                    );
                 }
             }),
         );

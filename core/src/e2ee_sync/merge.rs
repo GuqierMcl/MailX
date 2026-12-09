@@ -1,7 +1,7 @@
 //! Decentralized record-level HLC merge engine, 90-day tombstones,
 //! forward-compatible passthrough, and stale-device protection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::crypto::{
     DocumentEnvelopeMeta, FORMAT_NAME, SUPPORTED_FORMAT_VERSION, VaultDek, compute_document_mac,
@@ -125,6 +125,7 @@ pub fn merge_records(
     now_ms: u64,
     local_last_hlc: &HlcTimestamp,
     device_id: &str,
+    untracked_local_keys: Option<&HashSet<String>>,
 ) -> (MergeOutcome, HlcTimestamp) {
     let mut merged = BTreeMap::new();
     let mut remote_winners = Vec::new();
@@ -192,7 +193,11 @@ pub fn merge_records(
                 (E2eeMergeStrategy::PreferLocal, None) => false,
                 (E2eeMergeStrategy::Merge, None) => true,
                 (E2eeMergeStrategy::Merge, Some(local)) => {
-                    compare_hlc(&remote_env.hlc, &local.hlc).is_gt()
+                    if untracked_local_keys.is_some_and(|untracked| untracked.contains(key)) {
+                        true
+                    } else {
+                        compare_hlc(&remote_env.hlc, &local.hlc).is_gt()
+                    }
                 }
             };
 
@@ -380,6 +385,7 @@ mod tests {
             1_700_000_000_200,
             &HlcTimestamp::zero(),
             "dev_b",
+            None,
         );
 
         assert!(outcome.remote_winners.is_empty());
@@ -416,6 +422,7 @@ mod tests {
             now_ms,
             &HlcTimestamp::new(old_ms, 0, "dev_a"),
             "dev_a",
+            None,
         );
 
         assert!(!outcome.merged_records.contains_key(&k));
@@ -474,6 +481,7 @@ mod tests {
             1_700_000_000_600,
             &HlcTimestamp::zero(),
             "dev_old",
+            None,
         );
 
         assert!(outcome.remote_winners.is_empty());

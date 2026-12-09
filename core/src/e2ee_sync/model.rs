@@ -149,6 +149,9 @@ pub(crate) struct StoredSyncConfig {
     pub auto_sync: bool,
     pub route: ServiceRoute,
     pub last_remote_meta: Option<StoredRemoteMeta>,
+    /// Maps `local_account_id -> canonical_vault_account_id` when two devices
+    /// independently added the same `(email, backend, host)` before syncing.
+    pub account_id_aliases: BTreeMap<String, String>,
 }
 
 fn default_secret_update() -> SecretUpdate {

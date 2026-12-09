@@ -75,6 +75,8 @@ pub struct CollectedLocalState {
     pub blobs: BTreeMap<String, Vec<u8>>,
     /// Map of `record_key -> payload_hash` for net-change detection.
     pub payload_hashes: HashMap<String, String>,
+    /// Record keys that did not yet have a tracking row in `e2ee_sync_records`.
+    pub untracked_keys: HashSet<String>,
     pub updated_hlc: HlcTimestamp,
 }
 
@@ -85,6 +87,8 @@ pub struct ApplyReport {
     pub accounts_changed: bool,
     pub settings_revision: Option<u64>,
     pub affected_account_ids: Vec<String>,
+    /// Record keys whose `e2ee_sync_records` tracking rows were persisted during apply.
+    pub applied_keys: HashSet<String>,
 }
 
 fn now_rfc3339() -> String {
@@ -121,6 +125,7 @@ pub fn collect_local_records(
     dek: &VaultDek,
     vault_id: &str,
     categories: &E2eeSyncCategories,
+    account_aliases: &BTreeMap<String, String>,
     now_ms: u64,
     include_tombstones: bool,
 ) -> Result<CollectedLocalState, AppError> {
@@ -137,17 +142,30 @@ pub fn collect_local_records(
         .map(|r| (r.record_key.clone(), r))
         .collect();
 
+    let map_account_id = |local_id: &str| -> String {
+        account_aliases
+            .get(local_id)
+            .cloned()
+            .unwrap_or_else(|| local_id.to_owned())
+    };
+
     let mut plain_entries: Vec<(String, String, Vec<u8>)> = Vec::new();
     let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
     // 1. Accounts & optional account secrets
     if categories.accounts || categories.secrets {
         let exported_accounts = storage.export_synced_accounts()?;
-        for (acct, profiles, proxy_secret) in exported_accounts {
+        for (mut acct, profiles, proxy_secret) in exported_accounts {
+            let vault_acct_id = map_account_id(&acct.id);
+            acct.id = vault_acct_id.clone();
             if categories.accounts {
                 let bytes =
                     serde_json::to_vec(&acct).map_err(|_| AppError::new(ErrorCode::Internal))?;
-                plain_entries.push((record_kinds::ACCOUNT.to_owned(), acct.id.clone(), bytes));
+                plain_entries.push((
+                    record_kinds::ACCOUNT.to_owned(),
+                    vault_acct_id.clone(),
+                    bytes,
+                ));
             }
             if categories.secrets && acct.oauth_binding.is_none() {
                 let non_oauth: Vec<_> = profiles.iter().filter(|p| p.oauth.is_none()).collect();
@@ -176,7 +194,7 @@ pub fn collect_local_records(
                         serde_json::to_vec(&sec).map_err(|_| AppError::new(ErrorCode::Internal))?;
                     plain_entries.push((
                         record_kinds::SECRET_ACCOUNT.to_owned(),
-                        acct.id.clone(),
+                        vault_acct_id,
                         bytes,
                     ));
                 }
@@ -184,7 +202,8 @@ pub fn collect_local_records(
         }
 
         let exported_identities = storage.export_synced_identities()?;
-        for (ident, smtp_secret_ref) in exported_identities {
+        for (mut ident, smtp_secret_ref) in exported_identities {
+            ident.account_id = map_account_id(&ident.account_id);
             if categories.accounts {
                 let bytes =
                     serde_json::to_vec(&ident).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -212,7 +231,8 @@ pub fn collect_local_records(
         }
 
         if categories.accounts {
-            for dismissal in storage.export_synced_identity_dismissals()? {
+            for mut dismissal in storage.export_synced_identity_dismissals()? {
+                dismissal.account_id = map_account_id(&dismissal.account_id);
                 let natural = format!(
                     "{}:{}",
                     dismissal.account_id,
@@ -242,7 +262,10 @@ pub fn collect_local_records(
             let bytes = serde_json::to_vec(&sig).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SIGNATURE.to_owned(), sig.id.clone(), bytes));
         }
-        for binding in storage.export_synced_signature_bindings()? {
+        for mut binding in storage.export_synced_signature_bindings()? {
+            if binding.scope == "account" {
+                binding.target_id = map_account_id(&binding.target_id);
+            }
             let rec_id = format!("{}:{}", binding.scope, binding.target_id);
             let bytes =
                 serde_json::to_vec(&binding).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -263,7 +286,12 @@ pub fn collect_local_records(
                 serde_json::to_vec(&tmpl).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::TEMPLATE.to_owned(), tmpl.id.clone(), bytes));
         }
-        for binding in storage.export_synced_template_bindings()? {
+        for mut binding in storage.export_synced_template_bindings()? {
+            if binding.scope == "account"
+                && let Some(tid) = binding.target_id.as_deref()
+            {
+                binding.target_id = Some(map_account_id(tid));
+            }
             let rec_id = format!(
                 "{}:{}:{}",
                 binding.scope,
@@ -403,6 +431,7 @@ pub fn collect_local_records(
 
     let mut records = BTreeMap::new();
     let mut payload_hashes = HashMap::new();
+    let mut untracked_keys = HashSet::new();
     let mut live_keys = HashSet::new();
 
     for (kind, id, plaintext) in plain_entries {
@@ -411,6 +440,9 @@ pub fn collect_local_records(
         live_keys.insert(record_key.clone());
         let p_hash = sha256_hex(&plaintext);
         payload_hashes.insert(record_key.clone(), p_hash.clone());
+        if !existing_rows.contains_key(&record_key) {
+            untracked_keys.insert(record_key.clone());
+        }
 
         let hlc = match existing_rows.get(&record_key) {
             Some(row) if !row.deleted && row.payload_hash.as_deref() == Some(p_hash.as_str()) => {
@@ -501,6 +533,7 @@ pub fn collect_local_records(
         records,
         blobs,
         payload_hashes,
+        untracked_keys,
         updated_hlc: clock,
     })
 }
@@ -605,6 +638,7 @@ pub fn apply_remote_winners(
     winners: &[(String, SyncRecordEnvelope)],
     decrypted_blobs: &BTreeMap<String, Vec<u8>>,
     categories: &E2eeSyncCategories,
+    account_aliases: &BTreeMap<String, String>,
     dedup_accounts: bool,
 ) -> Result<ApplyReport, AppError> {
     if winners.is_empty() {
@@ -667,8 +701,12 @@ pub fn apply_remote_winners(
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
 
-    // Build duplicate-account remap map (`remote_account_id -> local_account_id`) if requested.
+    // Build duplicate-account remap map (`remote_account_id -> local_account_id`).
+    // Start with any persisted vault->local aliases, then scan by `(email, backend, host)`.
     let mut account_id_remap: HashMap<String, String> = HashMap::new();
+    for (local_id, vault_acct_id) in account_aliases {
+        account_id_remap.insert(vault_acct_id.clone(), local_id.clone());
+    }
     if dedup_accounts {
         let local_accounts = service.storage().export_synced_accounts()?;
         let local_by_dedup: HashMap<_, String> = local_accounts
@@ -678,6 +716,7 @@ pub fn apply_remote_winners(
         for (_, env, plain) in &decrypted {
             if env.kind == record_kinds::ACCOUNT
                 && !env.deleted
+                && !account_id_remap.contains_key(&env.id)
                 && let Ok(acct) = serde_json::from_slice::<SyncedAccountPayload>(plain)
                 && let Some(local_id) = local_by_dedup.get(&account_dedup_key(&acct))
                 && local_id != &acct.id
@@ -1002,6 +1041,7 @@ pub fn apply_remote_winners(
                     dirty: false,
                     payload_hash,
                 })?;
+            report.applied_keys.insert(key.clone());
         }
     }
 

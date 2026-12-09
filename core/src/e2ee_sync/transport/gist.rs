@@ -35,6 +35,29 @@ pub struct GistTransport {
     allow_test_http: bool,
 }
 
+#[cfg(test)]
+static TEST_GITHUB_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) struct TestGithubApiBaseGuard;
+
+#[cfg(test)]
+impl Drop for TestGithubApiBaseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = TEST_GITHUB_API_BASE.lock() {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_github_api_base_for_test(base: String) -> TestGithubApiBaseGuard {
+    if let Ok(mut slot) = TEST_GITHUB_API_BASE.lock() {
+        *slot = Some(base);
+    }
+    TestGithubApiBaseGuard
+}
+
 impl GistTransport {
     pub fn new(
         provider: GistProvider,
@@ -43,6 +66,21 @@ impl GistTransport {
         token: SecretValue,
         route: NetRoute,
     ) -> Result<Self, SyncTransportError> {
+        #[cfg(test)]
+        if provider == GistProvider::GitHub
+            && let Ok(slot) = TEST_GITHUB_API_BASE.lock()
+            && let Some(override_base) = slot.as_deref()
+        {
+            return Self::with_api_base(
+                provider,
+                override_base,
+                gist_id,
+                filename,
+                token,
+                route,
+                true,
+            );
+        }
         let base = match provider {
             GistProvider::GitHub => "https://api.github.com/gists",
             GistProvider::Gitee => "https://gitee.com/api/v5/gists",

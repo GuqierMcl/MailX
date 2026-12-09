@@ -1396,7 +1396,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       </Dialog>
 
       {/* First-Join Merge Preview Confirmation Dialog */}
-      <Dialog open={mergePreview !== null} onOpenChange={(open) => !open && setMergePreview(null)}>
+      <Dialog
+        open={mergePreview !== null}
+        onOpenChange={(open) => !open && !setupUnlockMutation.isPending && setMergePreview(null)}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.mergePreviewTitle')}</DialogTitle>
@@ -1404,6 +1407,9 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </DialogHeader>
           {mergePreview && (
             <div className="flex flex-col gap-3 text-sm">
+              {actionError != null && (
+                <ErrorNotice message={errorText(actionError)} detail={errorDetail(actionError)} />
+              )}
               <MergePreviewDetails preview={mergePreview} />
               {mergePreview.duplicateAccountEmails.length > 0 && (
                 <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
@@ -1428,7 +1434,12 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setMergePreview(null)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={setupUnlockMutation.isPending}
+              onClick={() => setMergePreview(null)}
+            >
               {t('syncBackup.cancel')}
             </Button>
             <Button
@@ -1441,7 +1452,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 })
               }
             >
-              {t('syncBackup.confirmMergeButton')}
+              {setupUnlockMutation.isPending ? t('syncBackup.phase_syncing') : t('syncBackup.confirmMergeButton')}
             </Button>
           </DialogFooter>
         </DialogContent>
