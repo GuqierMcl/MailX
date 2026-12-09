@@ -44,7 +44,7 @@ import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { isMac, onDesktopShell } from '@/lib/host'
-import { useProfileMenuCommands } from '@/features/app-menu/profile-commands'
+import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
 import { MailRail } from './mail-rail'
@@ -228,7 +228,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const { mutateAsync: saveProfiles, isPending: savingProfiles } = useUpdateProfiles(client)
   const profiles = settingsQuery.data?.settings.profiles?.profiles ?? NO_PROFILES
   const profileSlots = settingsQuery.data?.settings.profiles?.shortcutSlots ?? NO_IDS
-  const nativeProfileKeys = isMac && onDesktopShell()
+  const desktopProfileKeys = onDesktopShell()
   const activeProfile = profiles.find(({ id }) => id === settingsQuery.data?.settings.profiles?.activeProfileId)
   const updateActiveProfile = useCallback(async (id: string | null) => {
     try {
@@ -1717,9 +1717,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const newProfile = () => setProfileEditor({ id: null })
   const manageProfiles = () => setAccountsTarget({ section: 'profiles' })
   const showProfiles = !settingsQuery.isPending && (profiles.length > 0 || remoteAccounts.length > 1)
+  useControlProfileShortcuts(desktopProfileKeys && !isMac && showProfiles && !savingProfiles && !menuBlocked, profileSlots, selectProfile)
   useProfileMenuCommands({
     profiles, activeProfileId, shortcutSlots: profileSlots,
-    enabled: nativeProfileKeys && showProfiles && !savingProfiles && inline.current === null,
+    enabled: desktopProfileKeys && isMac && showProfiles && !savingProfiles && inline.current === null,
     onSelect: selectProfile,
   })
   // A mailbox can become receive-only after it was picked as a profile sender.
@@ -1727,7 +1728,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     profile.defaultSenderAccountId !== null && !remoteAccounts.some((account) => account.id === profile.defaultSenderAccountId && canSend(account))
       ? { ...profile, defaultSenderAccountId: null } : profile)
   const switcher = (collapsed: boolean) => showProfiles ? (
-    <ProfileSwitcher profiles={profiles} activeProfileId={activeProfileId} collapsed={collapsed} disabled={savingProfiles} shortcutSlots={nativeProfileKeys ? profileSlots : undefined}
+    <ProfileSwitcher profiles={profiles} activeProfileId={activeProfileId} collapsed={collapsed} disabled={savingProfiles} shortcutSlots={desktopProfileKeys ? profileSlots : undefined}
       onSelect={selectProfile} onNew={newProfile} onManage={manageProfiles} />
   ) : undefined
 
@@ -1804,7 +1805,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         profile={profiles.find((profile) => profile.id === profileEditor.id) ?? null}
         accounts={remoteAccounts}
         profiles={profiles}
-        shortcutSlots={nativeProfileKeys ? profileSlots : undefined}
+        shortcutSlots={desktopProfileKeys ? profileSlots : undefined}
         onClose={() => setProfileEditor(null)}
         onSave={async (saved, nextShortcutSlots) => {
           const { id } = saved

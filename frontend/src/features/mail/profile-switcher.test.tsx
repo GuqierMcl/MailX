@@ -1,10 +1,15 @@
 import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen, waitFor } from '@/test/render'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfileSwitcher } from './profile-switcher'
 
 const profile = { id: 'work', name: 'Work', color: '#2563eb', accountIds: ['a'], defaultSenderAccountId: null }
+const platform = vi.hoisted(() => ({ isMac: true }))
+vi.mock('@/lib/host', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/host')>()),
+  get isMac() { return platform.isMac },
+}))
 
 describe('ProfileSwitcher', () => {
   it.each([false, true])('provides one named trigger and scoped choices (collapsed=%s)', async (collapsed) => {
@@ -26,6 +31,7 @@ describe('ProfileSwitcher', () => {
 
 describe('profile shortcut labels', () => {
   const profiles = Array.from({ length: 10 }, (_, i) => ({ ...profile, id: `id-${i}`, name: `Client ${i + 1}` }))
+  beforeEach(() => { platform.isMac = true })
   it('labels the assigned ID after reordering and leaves the closed sidebar and All Accounts unnumbered', async () => {
     const { rerender } = render(<ProfileSwitcher profiles={profiles.slice(0, 2)} activeProfileId="id-0"
       shortcutSlots={['id-1', null, 'id-0']} onSelect={vi.fn()} onNew={vi.fn()} onManage={vi.fn()} />)
@@ -112,21 +118,30 @@ describe('profile shortcut labels', () => {
     }
   })
 
-  it.each([2, 10])('uses assigned Command keys only inside the %i-profile picker', async (count) => {
+  it.each([
+    { count: 2, modifier: 'Meta', otherModifier: 'Control', label: '⌘6' },
+    { count: 10, modifier: 'Meta', otherModifier: 'Control', label: '⌘6' },
+    { count: 2, modifier: 'Control', otherModifier: 'Meta', label: 'Ctrl+6' },
+    { count: 10, modifier: 'Control', otherModifier: 'Meta', label: 'Ctrl+6' },
+  ])('uses assigned $modifier keys only inside the $count-profile picker', async ({ count, modifier, otherModifier, label }) => {
+    platform.isMac = modifier === 'Meta'
     const user = userEvent.setup()
     const onSelect = vi.fn()
     render(<ProfileSwitcher profiles={profiles.slice(0, count)} activeProfileId="id-0"
       shortcutSlots={['id-0', null, null, null, null, 'id-1']} onSelect={onSelect} onNew={vi.fn()} onManage={vi.fn()} />)
     const trigger = screen.getByRole('button', { name: /Client 1/ })
     await user.click(trigger)
+    const assigned = await screen.findByRole(count === 2 ? 'menuitemradio' : 'option', { name: 'Client 2' })
+    expect(assigned).toHaveAttribute('aria-keyshortcuts', `${modifier}+6`)
+    expect(assigned.querySelector('kbd')).toHaveTextContent(label)
     if (count === 10) await user.type(await screen.findByRole('combobox'), 'no match')
     else await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 1' })).toHaveFocus())
-    await user.keyboard('{Meta>}4{/Meta}{Control>}6{/Control}')
+    await user.keyboard(`{${modifier}>}4{/${modifier}}{${otherModifier}>}6{/${otherModifier}}`)
     expect(onSelect).not.toHaveBeenCalled()
-    await user.keyboard('{Meta>}6{/Meta}')
+    await user.keyboard(`{${modifier}>}6{/${modifier}}`)
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('id-1')
     await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
-    await user.keyboard('{Meta>}6{/Meta}')
+    await user.keyboard(`{${modifier}>}6{/${modifier}}`)
     expect(onSelect).toHaveBeenCalledTimes(1)
   })
 

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ErrorNotice } from '@/components/error-notice'
+import { profileShortcutPrefix } from '@/features/mail/profile-shortcuts'
 import type { Account, MailProfile } from '@/generated/accounts'
 import { errorText } from '@/i18n/errors'
 import { ACCOUNT_COLORS, nextAccountColor } from './account-color'
@@ -36,6 +37,7 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
   const automaticShortcut = !profile && shortcutSlots && shortcutSlots.length < SHORTCUT_NUMBERS.length
     ? shortcutSlots.length + 1 : assignedShortcut
   const shortcut = shortcutChoice ?? automaticShortcut
+  const shortcutPrefix = profileShortcutPrefix()
   const [deleting, setDeleting] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -169,7 +171,8 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
                   {SHORTCUT_NUMBERS.map((number) => {
                     const id = shortcutSlots[number - 1]
                     const other = id && id !== profile?.id && profiles.find((item) => item.id === id)
-                    return <option key={number} value={number} disabled={!!other}>{other ? `⌘${number} · ${other.name}` : `⌘${number}`}</option>
+                    const label = `${shortcutPrefix}${number}`
+                    return <option key={number} value={number} disabled={!!other}>{other ? `${label} · ${other.name}` : label}</option>
                   })}
                 </select>
                 {shortcutTaken && <span className="text-xs text-destructive">{t('shortcutTaken')}</span>}

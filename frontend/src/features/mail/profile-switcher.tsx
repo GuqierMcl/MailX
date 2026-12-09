@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { MailProfile } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { profileMenuEntries } from './profile-menu-entries'
+import { profileShortcutAriaModifier, profileShortcutNumber, profileShortcutPrefix } from './profile-shortcuts'
 
 type ProfileSwitcherProps = {
   profiles: readonly MailProfile[]
@@ -82,21 +83,25 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     onSelect(id)
   }
   const handleShortcut = (event: KeyboardEvent<HTMLElement>) => {
-    if (!open || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing || !/^[1-6]$/.test(event.key)) return
-    const id = shortcutSlots?.[Number(event.key) - 1]
+    if (!open) return
+    const number = profileShortcutNumber(event.nativeEvent)
+    if (number === null) return
+    const id = shortcutSlots?.[number - 1]
     if (!id) return
     event.preventDefault()
     event.stopPropagation()
     choose(id)
   }
+  const shortcutPrefix = profileShortcutPrefix()
+  const shortcutAriaModifier = profileShortcutAriaModifier()
   const rows = matches.map((choice) => {
-    const keys = choice.shortcut ? `Meta+${choice.shortcut}` : undefined
+    const keys = choice.shortcut ? `${shortcutAriaModifier}+${choice.shortcut}` : undefined
     const label = <>
       <ProfileGlyph profile={choice.profile} />
       <span className="min-w-0 flex-1 break-words">{choice.name}</span>
       {keys && (
         <kbd aria-hidden className="inline-grid shrink-0 grid-cols-[auto_1ch] items-baseline whitespace-nowrap font-sans text-xs tabular-nums text-muted-foreground">
-          <span>⌘</span><span className="text-center">{choice.shortcut}</span>
+          <span>{shortcutPrefix}</span><span className="text-center">{choice.shortcut}</span>
         </kbd>
       )}
     </>

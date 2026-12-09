@@ -229,7 +229,7 @@ describe('selecting messages in the list', () => {
     expect(await screen.findByRole('menu', { name: '邮件菜单' })).toBeInTheDocument()
     await user.keyboard('{Control>}a{/Control}')
     expect(await toolbar().findByText('已选 2 封')).toBeInTheDocument()
-    expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument())
 
     // Esc exits selection mode; pressing Ctrl+A again outside selection mode selects all again.
     await user.keyboard('{Escape}')

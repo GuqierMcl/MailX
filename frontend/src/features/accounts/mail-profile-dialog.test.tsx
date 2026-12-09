@@ -1,7 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@/test/render'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MailProfileDialog } from './mail-profile-dialog'
 import { exampleAccount, examplePop3Account } from './test-fixtures'
+
+const platform = vi.hoisted(() => ({ isMac: true }))
+vi.mock('@/lib/host', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/host')>()),
+  get isMac() { return platform.isMac },
+}))
 
 const company = exampleAccount({ displayName: 'Company' })
 const ops = exampleAccount({
@@ -19,6 +25,8 @@ const profile = {
 }
 
 describe('MailProfileDialog', () => {
+  beforeEach(() => { platform.isMac = true })
+
   it('saves selected accounts and an eligible sender, trimming the name', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
     const onClose = vi.fn()
@@ -40,17 +48,19 @@ describe('MailProfileDialog', () => {
   })
 
   it.each([
-    { choice: 1, expectedSlots: ['new', 'taken'] },
-    { choice: 0, expectedSlots: [null, 'taken'] },
-    { choice: 3, expectedSlots: undefined },
-  ])('shows the next automatic number and can create with shortcut choice $choice', async ({ choice, expectedSlots }) => {
+    { choice: 1, isMac: false, prefix: 'Ctrl+', expectedSlots: ['new', 'taken'] },
+    { choice: 0, isMac: true, prefix: '⌘', expectedSlots: [null, 'taken'] },
+    { choice: 3, isMac: false, prefix: 'Ctrl+', expectedSlots: undefined },
+  ])('shows the next automatic number and can create with shortcut choice $choice', async ({ choice, isMac, prefix, expectedSlots }) => {
+    platform.isMac = isMac
     const taken = { ...profile, id: 'taken' }
     const onSave = vi.fn<React.ComponentProps<typeof MailProfileDialog>['onSave']>().mockResolvedValue(undefined)
     render(<MailProfileDialog profile={null} profiles={[taken]} shortcutSlots={[null, taken.id]}
       accounts={[company]} onSave={onSave} onClose={vi.fn()} />)
     const shortcut = screen.getByRole('combobox', { name: '键盘快捷键' })
     expect(shortcut).toHaveValue('3')
-    expect(screen.getByRole('option', { name: '⌘2 · Work' })).toBeDisabled()
+    expect(screen.getByRole('option', { name: `${prefix}3`, selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: `${prefix}2 · Work` })).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'Company' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Company/ }))
     if (choice !== 3) fireEvent.change(shortcut, { target: { value: String(choice) } })
@@ -76,13 +86,18 @@ describe('MailProfileDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('keeps the shortcut when renaming and disables a number owned by another profile', async () => {
+  it.each([
+    { isMac: true, prefix: '⌘' },
+    { isMac: false, prefix: 'Ctrl+' },
+  ])('keeps the $prefix shortcut when renaming and disables a number owned by another profile', async ({ isMac, prefix }) => {
+    platform.isMac = isMac
     const home = { ...profile, id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Home' }
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(<MailProfileDialog profile={profile} profiles={[home, profile]} shortcutSlots={[profile.id, home.id]}
       accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
     expect(screen.getByRole('combobox', { name: '键盘快捷键' })).toHaveValue('1')
-    expect(screen.getByRole('option', { name: '⌘2 · Home' })).toBeDisabled()
+    expect(screen.getByRole('option', { name: `${prefix}1`, selected: true })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: `${prefix}2 · Home` })).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'New Work' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
