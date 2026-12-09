@@ -426,6 +426,7 @@ impl MailxCore {
     pub fn notify_ai_dirty(&self, connection_id: Option<&str>, removed: bool) {
         use crate::e2ee_sync::model::record_kinds;
         self.notify_e2ee_dirty(record_kinds::PREF_AI, "singleton", false);
+        self.notify_e2ee_dirty(record_kinds::PREF_ASSISTANT, "singleton", false);
         if let Some(id) = connection_id {
             self.notify_e2ee_dirty(record_kinds::SECRET_AI, id, removed);
         }
@@ -529,14 +530,65 @@ impl MailxCore {
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
         let account_id = request.account_id.clone();
-        let record_id = request.id.clone().unwrap_or_else(|| account_id.clone());
+        let req_id = request.id.clone();
+        let req_addr = request.address.trim().to_ascii_lowercase();
+        let sig_touched = request.signature.is_some();
+        let sig_is_follow = matches!(
+            request.signature,
+            Some(crate::identities::IdentitySignature::FollowAccount)
+        );
+        let tmpl_touched = request.template.is_some();
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
-            &record_id,
-            false,
-        );
+        let saved = identities.iter().find(|ident| {
+            ident.account_id == account_id
+                && (req_id
+                    .as_deref()
+                    .is_some_and(|id| ident.id.as_deref() == Some(id))
+                    || (req_id.is_none()
+                        && ident.id.is_some()
+                        && ident.address.eq_ignore_ascii_case(&req_addr)))
+        });
+        if let Some(ident) = saved
+            && let Some(real_id) = ident.id.as_deref()
+        {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                real_id,
+                false,
+            );
+            if sig_touched {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+                    &format!("identity:{real_id}"),
+                    sig_is_follow,
+                );
+            }
+            if tmpl_touched {
+                for kind in [
+                    crate::DraftKind::New,
+                    crate::DraftKind::Reply,
+                    crate::DraftKind::ReplyAll,
+                    crate::DraftKind::Forward,
+                ] {
+                    let kind_str = match kind {
+                        crate::DraftKind::New => "new",
+                        crate::DraftKind::Reply => "reply",
+                        crate::DraftKind::ReplyAll => "replyAll",
+                        crate::DraftKind::Forward => "forward",
+                    };
+                    let has_override = ident.template.iter().any(|t| {
+                        t.kind == kind
+                            && !matches!(t.selection, crate::AccountTemplateMode::FollowDefault)
+                    });
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+                        &format!("identity:{real_id}:{kind_str}"),
+                        !has_override,
+                    );
+                }
+            }
+        }
         Ok(identities)
     }
 
@@ -630,16 +682,34 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        let record_id = request
-            .identity_id
-            .clone()
-            .unwrap_or_else(|| request.account_id.clone());
-        let identities = self.accounts()?.identity_set_default(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
-            &record_id,
-            false,
-        );
+        let account_id = request.account_id.clone();
+        let next_id = request.identity_id.clone();
+        let (prev_default_id, identities) = {
+            let mut accounts = self.accounts()?;
+            let prev = accounts
+                .identities_of(std::slice::from_ref(&account_id))?
+                .into_iter()
+                .find(|ident| ident.is_default)
+                .and_then(|ident| ident.id);
+            let identities = accounts.identity_set_default(request)?;
+            (prev, identities)
+        };
+        if let Some(prev_id) = prev_default_id.as_deref()
+            && Some(prev_id) != next_id.as_deref()
+        {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                prev_id,
+                false,
+            );
+        }
+        if let Some(id) = next_id.as_deref() {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+                id,
+                false,
+            );
+        }
         Ok(identities)
     }
 
@@ -1389,12 +1459,31 @@ impl MailxCore {
         &self,
         request: crate::SaveSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        let state = self.accounts()?.save_signature(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SIGNATURE,
-            "batch",
-            false,
-        );
+        let explicit_id = request.id.clone();
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .signatures_state()?
+                .signatures
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            let state = accounts.save_signature(request)?;
+            (before, state)
+        };
+        if let Some(id) = explicit_id {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::SIGNATURE, &id, false);
+        } else {
+            for sig in &state.signatures {
+                if !before_ids.contains(&sig.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                        &sig.id,
+                        false,
+                    );
+                }
+            }
+        }
         Ok(state)
     }
 
@@ -1408,12 +1497,27 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        let state = self.accounts()?.set_default_signature(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SIGNATURE,
-            "default",
-            false,
-        );
+        let (before_defaults, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .signatures_state()?
+                .signatures
+                .into_iter()
+                .filter(|s| s.is_default)
+                .map(|s| s.id)
+                .collect();
+            let state = accounts.set_default_signature(request)?;
+            (before, state)
+        };
+        for sig in &state.signatures {
+            if sig.is_default != before_defaults.contains(&sig.id) {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                    &sig.id,
+                    false,
+                );
+            }
+        }
         Ok(state)
     }
 
@@ -1422,11 +1526,15 @@ impl MailxCore {
         request: crate::SetAccountSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
         let acct = request.account_id.clone();
+        let deleted = matches!(
+            request.selection,
+            crate::drafts::signatures::AccountSignatureMode::FollowDefault
+        );
         let state = self.accounts()?.set_account_default_signature(request)?;
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
             &format!("account:{acct}"),
-            false,
+            deleted,
         );
         Ok(state)
     }
@@ -1465,12 +1573,31 @@ impl MailxCore {
         &self,
         request: crate::SaveTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        let state = self.accounts()?.save_template(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::TEMPLATE,
-            "batch",
-            false,
-        );
+        let explicit_id = request.id.clone();
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .templates_state()?
+                .templates
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            let state = accounts.save_template(request)?;
+            (before, state)
+        };
+        if let Some(id) = explicit_id {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::TEMPLATE, &id, false);
+        } else {
+            for tmpl in &state.templates {
+                if !before_ids.contains(&tmpl.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::TEMPLATE,
+                        &tmpl.id,
+                        false,
+                    );
+                }
+            }
+        }
         Ok(state)
     }
 
@@ -1478,12 +1605,26 @@ impl MailxCore {
         &self,
         request: crate::SaveTemplateFromDraftRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        let state = self.accounts()?.save_template_from_draft(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::TEMPLATE,
-            "batch",
-            false,
-        );
+        let (before_ids, state) = {
+            let mut accounts = self.accounts()?;
+            let before: std::collections::HashSet<String> = accounts
+                .templates_state()?
+                .templates
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            let state = accounts.save_template_from_draft(request)?;
+            (before, state)
+        };
+        for tmpl in &state.templates {
+            if !before_ids.contains(&tmpl.id) {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::TEMPLATE,
+                    &tmpl.id,
+                    false,
+                );
+            }
+        }
         Ok(state)
     }
 
@@ -1497,11 +1638,18 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
+        let kind_str = match request.kind {
+            crate::DraftKind::New => "new",
+            crate::DraftKind::Reply => "reply",
+            crate::DraftKind::ReplyAll => "replyAll",
+            crate::DraftKind::Forward => "forward",
+        };
+        let deleted = request.template_id.is_none();
         let state = self.accounts()?.set_default_template(request)?;
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
-            "default",
-            false,
+            &format!("default:global:{kind_str}"),
+            deleted,
         );
         Ok(state)
     }
@@ -1510,11 +1658,19 @@ impl MailxCore {
         &self,
         request: crate::SetAccountTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
+        let acct = request.account_id.clone();
+        let kind_str = match request.kind {
+            crate::DraftKind::New => "new",
+            crate::DraftKind::Reply => "reply",
+            crate::DraftKind::ReplyAll => "replyAll",
+            crate::DraftKind::Forward => "forward",
+        };
+        let deleted = matches!(request.selection, crate::AccountTemplateMode::FollowDefault);
         let state = self.accounts()?.set_account_default_template(request)?;
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
-            "account",
-            false,
+            &format!("account:{acct}:{kind_str}"),
+            deleted,
         );
         Ok(state)
     }

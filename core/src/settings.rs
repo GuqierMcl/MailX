@@ -2164,6 +2164,11 @@ impl SettingsStore {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let mut next = state.settings.clone();
         let local_download_dir = state.settings.general.download_directory.clone();
+        let local_close_behavior = state.settings.general.close_behavior;
+        let local_release_ui = state.settings.general.release_ui_in_background;
+        let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
+        let local_hide_dock = state.settings.general.hide_dock_in_background;
+        let local_silent_start = state.settings.general.silent_start;
         let local_layout = state.settings.layout.clone();
         let local_mcp = state.settings.mcp;
         let local_notifications = state.settings.notifications.clone();
@@ -2174,6 +2179,11 @@ impl SettingsStore {
         mutate(&mut next);
 
         next.general.download_directory = local_download_dir;
+        next.general.close_behavior = local_close_behavior;
+        next.general.release_ui_in_background = local_release_ui;
+        next.general.show_menu_bar_icon = local_menu_bar_icon;
+        next.general.hide_dock_in_background = local_hide_dock;
+        next.general.silent_start = local_silent_start;
         next.layout = local_layout;
         next.mcp = local_mcp;
         next.notifications = local_notifications;

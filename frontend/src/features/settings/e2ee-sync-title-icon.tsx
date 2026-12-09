@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { requestSettings } from '@/features/settings/settings-requests'
+import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import { e2eeSyncKeys, invalidateSyncedCaches } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -110,8 +111,8 @@ export function E2eeSyncTitleIcon({ client }: { client: MailxClient }) {
     : isError
       ? {
           kind: 'error',
-          label: status?.lastError?.message
-            ? t('syncBackup.titlebarErrorWithReason', { reason: status.lastError.message })
+          label: status?.lastError
+            ? t('syncBackup.titlebarErrorWithReason', { reason: errorText(status.lastError) })
             : t('syncBackup.titlebarErrorLabel'),
         }
       : isLockedAutoSync

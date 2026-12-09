@@ -131,6 +131,71 @@ impl StoredBackendConfig {
             Self::Gitee { .. } => "gitee".to_owned(),
         }
     }
+
+    /// Full remote vault location identity used to detect when the user points
+    /// sync at a different remote vault (different gist ID, filename, path,
+    /// prefix, bucket, or server) so stale vault IDs, DEKs, ETags, blob caches,
+    /// and tracking rows are cleanly reset.
+    pub(crate) fn vault_location_identity(&self) -> String {
+        match self {
+            Self::Webdav {
+                url,
+                remote_path,
+                username,
+                ..
+            } => format!(
+                "webdav:{}:{}:{}",
+                url.trim(),
+                remote_path.trim().trim_matches('/'),
+                username.trim()
+            ),
+            Self::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                path_style,
+                ..
+            } => format!(
+                "s3:{}:{}:{}:{}:{}",
+                endpoint.trim(),
+                region.trim(),
+                bucket.trim(),
+                prefix.trim().trim_matches('/'),
+                path_style
+            ),
+            Self::GithubGist { gist_id, filename } => {
+                format!("github-gist:{}:{}", gist_id.trim(), filename.trim())
+            }
+            Self::Gitee { gist_id, filename } => {
+                format!("gitee:{}:{}", gist_id.trim(), filename.trim())
+            }
+        }
+    }
+
+    /// Credential boundary identity used to ensure `SecretUpdate::Keep` NEVER
+    /// reuses a stored password/token across a different provider, host, bucket,
+    /// or username/access-key.
+    pub(crate) fn credential_scope_identity(&self) -> String {
+        match self {
+            Self::Webdav { url, username, .. } => {
+                format!("webdav:{}:{}", url.trim(), username.trim())
+            }
+            Self::S3 {
+                endpoint,
+                bucket,
+                access_key_id,
+                ..
+            } => format!(
+                "s3:{}:{}:{}",
+                endpoint.trim(),
+                bucket.trim(),
+                access_key_id.trim()
+            ),
+            Self::GithubGist { .. } => "github-gist".to_owned(),
+            Self::Gitee { .. } => "gitee".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

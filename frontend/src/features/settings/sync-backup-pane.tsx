@@ -350,6 +350,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [mergePreview, setMergePreview] = useState<E2eeMergePreview | null>(null)
   const [mergeStrategy, setMergeStrategy] = useState<E2eeMergeStrategy>('merge')
   const [pendingUnlockPassphrase, setPendingUnlockPassphrase] = useState('')
+  const [mergeError, setMergeError] = useState<unknown>(null)
 
   // Restore from remote confirmation dialog
   const [restoreRemoteOpen, setRestoreRemoteOpen] = useState(false)
@@ -360,17 +361,20 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [currentPass, setCurrentPass] = useState('')
   const [nextPass, setNextPass] = useState('')
   const [nextPassConfirm, setNextPassConfirm] = useState('')
+  const [changePassError, setChangePassError] = useState<unknown>(null)
 
   // Local `.mailxbak` backup dialogs
   const [exportDialogOpen, setExportDialogOpen] = useState(false)
   const [exportPass, setExportPass] = useState('')
   const [exportPassConfirm, setExportPassConfirm] = useState('')
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false)
+  const [exportError, setExportError] = useState<unknown>(null)
   const [pickedBackup, setPickedBackup] = useState<E2eePickedBackup | null>(null)
   const [importPass, setImportPass] = useState('')
   const [importPreview, setImportPreview] = useState<E2eeMergePreview | null>(null)
   const [importStrategy, setImportStrategy] = useState<E2eeMergeStrategy>('merge')
   const [importOutcome, setImportOutcome] = useState<E2eeBackupImportOutcome | null>(null)
+  const [importError, setImportError] = useState<unknown>(null)
 
   const updateCachedStatus = (next: E2eeSyncStatus) => {
     queryClient.setQueryData(e2eeSyncKeys.status(), next)
@@ -457,6 +461,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       if (result.outcome.state === 'needsMergeConfirmation') {
         setPendingUnlockPassphrase(result.passphrase)
         setMergeStrategy('merge')
+        setMergeError(null)
         setMergePreview(result.outcome.preview)
       } else {
         setNoticeText(t('syncBackup.unlockedNotice'))
@@ -475,6 +480,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     onSuccess: (outcome, vars) => {
       setActionError(null)
       setUnlockError(null)
+      setMergeError(null)
       if (outcome.state === 'needsMergeConfirmation') {
         setUnlockDialogOpen(false)
         setUnlockPassphrase('')
@@ -494,6 +500,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     onError: (err) => {
       if (unlockDialogOpen) {
         setUnlockError(err)
+      } else if (mergePreview !== null) {
+        setMergeError(err)
       } else {
         setActionError(err)
       }
@@ -551,6 +559,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         newPassphrase: nextPass,
       }),
     onSuccess: (next) => {
+      setChangePassError(null)
       setActionError(null)
       setChangePassOpen(false)
       setCurrentPass('')
@@ -559,7 +568,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       setNoticeText(t('syncBackup.passphraseChangedNotice'))
       updateCachedStatus(next)
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => setChangePassError(err),
   })
 
   const clearRemoteSecretsMutation = useMutation({
@@ -579,6 +588,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         includeSecrets: exportIncludeSecrets,
       }),
     onSuccess: (outcome) => {
+      setExportError(null)
       setActionError(null)
       if (outcome === 'saved') {
         setExportDialogOpen(false)
@@ -588,7 +598,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         setNoticeText(t('syncBackup.backupExportedNotice'))
       }
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => setExportError(err),
   })
 
   const pickBackupMutation = useMutation({
@@ -601,6 +611,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         setImportPreview(null)
         setImportStrategy('merge')
         setImportOutcome(null)
+        setImportError(null)
       }
     },
     onError: (err) => setActionError(err),
@@ -615,10 +626,11 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       })
     },
     onSuccess: (preview) => {
+      setImportError(null)
       setActionError(null)
       setImportPreview(preview)
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => setImportError(err),
   })
 
   const importBackupMutation = useMutation({
@@ -631,6 +643,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       })
     },
     onSuccess: (outcome) => {
+      setImportError(null)
       setActionError(null)
       setImportOutcome(outcome)
       setPickedBackup(null)
@@ -640,7 +653,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       invalidateSyncedCaches(queryClient)
       void queryClient.invalidateQueries({ queryKey: e2eeSyncKeys.status() })
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => setImportError(err),
   })
 
   if (statusQuery.isError) {
@@ -655,6 +668,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   }
 
   const busy =
+    status.phase === 'syncing' ||
     saveQuickSettingsMutation.isPending ||
     saveProviderMutation.isPending ||
     modalTestMutation.isPending ||
@@ -675,9 +689,32 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const savedDangerousActive = backendHasDangerousOption(status.backend)
 
   // Modal derived flags
-  const isEditingSameUnlockedBackend = Boolean(
-    providerModalKind && status.backend?.kind === providerModalKind && isUnlocked,
-  )
+  const normalizeRelPath = (value: string) => value.trim().replace(/^\/+|\/+$/g, '')
+  const isEditingSameUnlockedBackend = (() => {
+    if (!providerModalKind || !status.backend || status.backend.kind !== providerModalKind || !isUnlocked) {
+      return false
+    }
+    const saved = status.backend
+    if (saved.kind === 'webdav') {
+      return (
+        saved.url.trim() === modalForm.webdavUrl.trim() &&
+        normalizeRelPath(saved.remotePath) === normalizeRelPath(modalForm.webdavRemotePath) &&
+        saved.username.trim() === modalForm.webdavUsername.trim()
+      )
+    }
+    if (saved.kind === 's3') {
+      return (
+        saved.endpoint.trim() === modalForm.s3Endpoint.trim() &&
+        saved.region.trim() === modalForm.s3Region.trim() &&
+        saved.bucket.trim() === modalForm.s3Bucket.trim() &&
+        normalizeRelPath(saved.prefix) === normalizeRelPath(modalForm.s3Prefix) &&
+        saved.pathStyle === modalForm.s3PathStyle
+      )
+    }
+    const savedFilename = saved.filename.trim() || 'mailx-sync.v1.json'
+    const formFilename = modalForm.gistFilename.trim() || 'mailx-sync.v1.json'
+    return saved.gistId.trim() === modalForm.gistId.trim() && savedFilename === formFilename
+  })()
   const modalIsSelfHosted = modalForm.kind === 'webdav' || modalForm.kind === 's3'
   const modalCurrentUrl =
     modalForm.kind === 'webdav' ? modalForm.webdavUrl : modalForm.kind === 's3' ? modalForm.s3Endpoint : ''
@@ -816,7 +853,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 variant="outline"
                 size="sm"
                 disabled={exportBackupMutation.isPending}
-                onClick={() => setExportDialogOpen(true)}
+                onClick={() => {
+                  setExportError(null)
+                  setExportDialogOpen(true)
+                }}
               >
                 {t('syncBackup.exportShortButton')}
               </Button>
@@ -874,7 +914,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       type="button"
                       disabled={busy}
                       className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                      onClick={() => setChangePassOpen(true)}
+                      onClick={() => {
+                        setChangePassError(null)
+                        setChangePassOpen(true)
+                      }}
                     >
                       {t('syncBackup.changePassphrase')}
                     </button>
@@ -1023,7 +1066,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
 
         {status.lastError && (
           <div className="py-2">
-            <ErrorNotice message={status.lastError.message} detail={status.lastError.code} />
+            <ErrorNotice message={errorText(status.lastError)} />
           </div>
         )}
 
@@ -1558,11 +1601,11 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 ) : (
                   <div className="flex flex-col gap-2">
                     <ErrorNotice
-                      message={modalTestResult.error?.message ?? t('syncBackup.testFailed')}
+                      message={modalTestResult.error ? errorText(modalTestResult.error) : t('syncBackup.testFailed')}
                       detail={
                         modalTestResult.certificateRejected
                           ? `SHA-256: ${modalTestResult.certificateRejected.sha256}`
-                          : modalTestResult.error?.code
+                          : undefined
                       }
                     />
                     {modalTestResult.certificateRejected && modalIsSelfHosted && (
@@ -1728,7 +1771,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       {/* First-Join Merge Preview Confirmation Dialog */}
       <Dialog
         open={mergePreview !== null}
-        onOpenChange={(open) => !open && !setupUnlockMutation.isPending && setMergePreview(null)}
+        onOpenChange={(open) => {
+          if (!open && !setupUnlockMutation.isPending) {
+            setMergePreview(null)
+            setPendingUnlockPassphrase('')
+            setMergeError(null)
+          }
+        }}
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -1737,9 +1786,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </DialogHeader>
           {mergePreview && (
             <div className="flex flex-col gap-3 text-sm">
-              {actionError != null && (
-                <ErrorNotice message={errorText(actionError)} detail={errorDetail(actionError)} />
-              )}
+              {mergeError != null && <ErrorNotice message={errorText(mergeError)} />}
               <MergePreviewDetails preview={mergePreview} />
               {mergePreview.duplicateAccountEmails.length > 0 && (
                 <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
@@ -1768,7 +1815,11 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               type="button"
               variant="ghost"
               disabled={setupUnlockMutation.isPending}
-              onClick={() => setMergePreview(null)}
+              onClick={() => {
+                setMergePreview(null)
+                setPendingUnlockPassphrase('')
+                setMergeError(null)
+              }}
             >
               {t('syncBackup.cancel')}
             </Button>
@@ -1837,13 +1888,25 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       </Dialog>
 
       {/* Change Passphrase Dialog */}
-      <Dialog open={changePassOpen} onOpenChange={setChangePassOpen}>
+      <Dialog
+        open={changePassOpen}
+        onOpenChange={(open) => {
+          if (!open && !changePassMutation.isPending) {
+            setChangePassOpen(false)
+            setCurrentPass('')
+            setNextPass('')
+            setNextPassConfirm('')
+            setChangePassError(null)
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.changePassphrase')}</DialogTitle>
             <DialogDescription>{t('syncBackup.changePassphraseDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
+            {changePassError != null && <ErrorNotice message={errorText(changePassError)} />}
             <Input
               type="password"
               value={currentPass}
@@ -1867,7 +1930,18 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             />
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setChangePassOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={changePassMutation.isPending}
+              onClick={() => {
+                setChangePassOpen(false)
+                setCurrentPass('')
+                setNextPass('')
+                setNextPassConfirm('')
+                setChangePassError(null)
+              }}
+            >
               {t('syncBackup.cancel')}
             </Button>
             <Button
@@ -1882,13 +1956,25 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       </Dialog>
 
       {/* Export Local Encrypted Backup Dialog */}
-      <Dialog open={exportDialogOpen} onOpenChange={setExportDialogOpen}>
+      <Dialog
+        open={exportDialogOpen}
+        onOpenChange={(open) => {
+          if (!open && !exportBackupMutation.isPending) {
+            setExportDialogOpen(false)
+            setExportPass('')
+            setExportPassConfirm('')
+            setExportIncludeSecrets(false)
+            setExportError(null)
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.exportBackupLabel')}</DialogTitle>
             <DialogDescription>{t('syncBackup.exportDialogDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
+            {exportError != null && <ErrorNotice message={errorText(exportError)} />}
             <Input
               type="password"
               value={exportPass}
@@ -1914,7 +2000,18 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             </label>
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setExportDialogOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={exportBackupMutation.isPending}
+              onClick={() => {
+                setExportDialogOpen(false)
+                setExportPass('')
+                setExportPassConfirm('')
+                setExportIncludeSecrets(false)
+                setExportError(null)
+              }}
+            >
               {t('syncBackup.cancel')}
             </Button>
             <Button
@@ -1929,7 +2026,17 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       </Dialog>
 
       {/* Import Local Encrypted Backup Dialog */}
-      <Dialog open={pickedBackup !== null} onOpenChange={(open) => !open && setPickedBackup(null)}>
+      <Dialog
+        open={pickedBackup !== null}
+        onOpenChange={(open) => {
+          if (!open && !previewBackupMutation.isPending && !importBackupMutation.isPending) {
+            setPickedBackup(null)
+            setImportPass('')
+            setImportPreview(null)
+            setImportError(null)
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.importBackupLabel')}</DialogTitle>
@@ -1942,6 +2049,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 : ''}
             </DialogDescription>
           </DialogHeader>
+          {importError != null && <ErrorNotice message={errorText(importError)} />}
           {!importPreview ? (
             <div className="flex flex-col gap-3">
               <Input
@@ -1968,7 +2076,17 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             </div>
           )}
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setPickedBackup(null)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={previewBackupMutation.isPending || importBackupMutation.isPending}
+              onClick={() => {
+                setPickedBackup(null)
+                setImportPass('')
+                setImportPreview(null)
+                setImportError(null)
+              }}
+            >
               {t('syncBackup.cancel')}
             </Button>
             {!importPreview ? (

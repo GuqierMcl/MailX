@@ -98,7 +98,7 @@ pub struct MergeOutcome {
     pub clock_drift_warning: bool,
 }
 
-fn compare_hlc(a: &str, b: &str) -> std::cmp::Ordering {
+pub(crate) fn compare_hlc(a: &str, b: &str) -> std::cmp::Ordering {
     match (HlcTimestamp::parse(a), HlcTimestamp::parse(b)) {
         (Some(ha), Some(hb)) => ha.cmp(&hb),
         _ => a.cmp(b),

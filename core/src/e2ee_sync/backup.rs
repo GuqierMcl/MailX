@@ -240,19 +240,179 @@ pub fn import_backup_bytes(
         preferences: true,
     };
 
+    // Snapshot existing Cloud Sync tracking rows so importing an offline backup
+    // (which uses an ephemeral vault_id/DEK) never pollutes Cloud Sync's
+    // `e2ee_sync_records` or `e2ee_sync_pending` tables with ephemeral HMACs.
+    let prior_records = service.storage().list_e2ee_sync_records()?;
+    let prior_pending = service.storage().list_e2ee_pending()?;
+
     let winners: Vec<_> = match strategy {
         E2eeMergeStrategy::PreferLocal => {
-            // Only apply records that do not already exist locally.
-            let local_keys: std::collections::HashSet<String> = service
-                .storage()
-                .list_e2ee_sync_records()?
-                .into_iter()
-                .map(|r| r.record_key)
+            // Check actual live local entities rather than `e2ee_sync_records`
+            // (which is empty on offline-only devices and keyed to a different
+            // vault_id on cloud-synced devices).
+            let local_accounts = service.storage().export_synced_accounts()?;
+            let local_account_ids: std::collections::HashSet<String> =
+                local_accounts.iter().map(|(a, _)| a.id.clone()).collect();
+            let local_account_dedups: std::collections::HashSet<_> = local_accounts
+                .iter()
+                .map(|(a, _)| crate::storage::e2ee_sync::account_dedup_key(a))
                 .collect();
-            doc.records
+            let local_identities = service.storage().export_synced_identities()?;
+            let local_identity_ids: std::collections::HashSet<String> =
+                local_identities.iter().map(|(i, _)| i.id.clone()).collect();
+            let local_identity_addrs: std::collections::HashSet<(String, String)> =
+                local_identities
+                    .iter()
+                    .map(|(i, _)| (i.account_id.clone(), i.address.to_ascii_lowercase()))
+                    .collect();
+            let local_sig_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_signatures()?
                 .into_iter()
-                .filter(|(k, _)| !local_keys.contains(k))
-                .collect()
+                .map(|s| s.id)
+                .collect();
+            let local_tmpl_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_templates()?
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            let local_tags = service.storage().export_synced_mail_tags()?;
+            let local_tag_ids: std::collections::HashSet<String> =
+                local_tags.iter().map(|t| t.id.clone()).collect();
+            let local_tag_names: std::collections::HashSet<String> = local_tags
+                .iter()
+                .map(|t| t.name.trim().to_lowercase())
+                .collect();
+            let local_rule_addrs: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_sender_rules()?
+                .into_iter()
+                .map(|r| r.address.to_ascii_lowercase())
+                .collect();
+            let local_sig_bindings: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_signature_bindings()?
+                .into_iter()
+                .map(|b| format!("{}:{}", b.scope, b.target_id))
+                .collect();
+            let local_tmpl_bindings: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_template_bindings()?
+                .into_iter()
+                .map(|b| {
+                    format!(
+                        "{}:{}:{}",
+                        b.scope,
+                        b.target_id.as_deref().unwrap_or("global"),
+                        b.kind
+                    )
+                })
+                .collect();
+            let has_local_settings = settings.get().is_ok_and(|snap| snap.stored);
+
+            let mut skipped_account_ids = std::collections::HashSet::new();
+            let mut filtered = Vec::new();
+            for (k, env) in doc.records {
+                if env.deleted {
+                    continue;
+                }
+                let plain = super::crypto::decrypt_record(
+                    &dek,
+                    &doc.vault_id,
+                    &k,
+                    &env.kind,
+                    &env.id,
+                    &env.hlc,
+                    env.deleted,
+                    env.schema_version,
+                    &env.nonce_b64,
+                    &env.ciphertext_b64,
+                )
+                .ok();
+                let exists_locally = match env.kind.as_str() {
+                    super::model::record_kinds::ACCOUNT => {
+                        let dup = plain
+                            .as_deref()
+                            .and_then(|p| {
+                                serde_json::from_slice::<
+                                    crate::storage::e2ee_sync::SyncedAccountPayload,
+                                >(p)
+                                .ok()
+                            })
+                            .is_some_and(|a| {
+                                local_account_ids.contains(&a.id)
+                                    || local_account_dedups
+                                        .contains(&crate::storage::e2ee_sync::account_dedup_key(&a))
+                            });
+                        if dup {
+                            skipped_account_ids.insert(env.id.clone());
+                        }
+                        dup
+                    }
+                    super::model::record_kinds::SECRET_ACCOUNT => {
+                        local_account_ids.contains(&env.id) || skipped_account_ids.contains(&env.id)
+                    }
+                    super::model::record_kinds::SENDER_IDENTITY => {
+                        local_identity_ids.contains(&env.id)
+                            || plain
+                                .as_deref()
+                                .and_then(|p| {
+                                    serde_json::from_slice::<
+                                        crate::storage::e2ee_sync::SyncedIdentityPayload,
+                                    >(p)
+                                    .ok()
+                                })
+                                .is_some_and(|i| {
+                                    local_identity_addrs
+                                        .contains(&(i.account_id, i.address.to_ascii_lowercase()))
+                                })
+                    }
+                    super::model::record_kinds::SECRET_IDENTITY_SMTP => {
+                        local_identity_ids.contains(&env.id)
+                    }
+                    super::model::record_kinds::SIGNATURE => local_sig_ids.contains(&env.id),
+                    super::model::record_kinds::TEMPLATE => local_tmpl_ids.contains(&env.id),
+                    super::model::record_kinds::MAIL_TAG => {
+                        local_tag_ids.contains(&env.id)
+                            || plain
+                                .as_deref()
+                                .and_then(|p| {
+                                    serde_json::from_slice::<
+                                        crate::storage::e2ee_sync::SyncedMailTagPayload,
+                                    >(p)
+                                    .ok()
+                                })
+                                .is_some_and(|t| {
+                                    local_tag_names.contains(&t.name.trim().to_lowercase())
+                                })
+                    }
+                    super::model::record_kinds::SENDER_RULE => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedSenderRulePayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|r| {
+                            local_rule_addrs.contains(&r.address.to_ascii_lowercase())
+                        }),
+                    super::model::record_kinds::SIGNATURE_BINDING => {
+                        local_sig_bindings.contains(&env.id)
+                    }
+                    super::model::record_kinds::TEMPLATE_BINDING => {
+                        local_tmpl_bindings.contains(&env.id)
+                    }
+                    kind if kind.starts_with("pref_") => has_local_settings,
+                    _ => false,
+                };
+                if !exists_locally {
+                    filtered.push((k, env));
+                }
+            }
+            filtered
         }
         E2eeMergeStrategy::Merge | E2eeMergeStrategy::PreferRemote => {
             doc.records.into_iter().collect()
@@ -270,8 +430,28 @@ pub fn import_backup_bytes(
         &blobs,
         &categories,
         &no_aliases,
-        strategy == E2eeMergeStrategy::Merge,
+        true,
     )?;
+
+    // Restore Cloud Sync's tracking tables so backup-archive ephemeral keys never
+    // pollute an active Cloud Sync vault; Cloud Sync will naturally hash and push
+    // newly imported entities on its next run.
+    service
+        .storage()
+        .db
+        .execute("DELETE FROM e2ee_sync_records", [])?;
+    service
+        .storage()
+        .db
+        .execute("DELETE FROM e2ee_sync_pending", [])?;
+    for row in &prior_records {
+        service.storage().upsert_e2ee_sync_record(row)?;
+    }
+    for (k, env) in &prior_pending {
+        service
+            .storage()
+            .upsert_e2ee_pending(k, &env.kind, &env.hlc, env)?;
+    }
 
     let (accounts_needing_oauth, accounts_needing_security_confirmation) =
         service.storage().account_attention_lists(secrets)?;
@@ -338,9 +518,15 @@ pub(crate) fn write_local_safety_snapshot_with_vault_slots(
 fn write_safety_snapshot_file(data_dir: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let dir = data_dir.join("sync-backups");
     fs::create_dir_all(&dir).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
-    let path = dir.join(format!("before-merge-{ts}.mailxbak"));
-    fs::write(&path, bytes).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    let final_path = dir.join(format!("before-merge-{ts}-{suffix}.mailxbak"));
+    let tmp_path = dir.join(format!(".before-merge-{ts}-{suffix}.tmp"));
+    fs::write(&tmp_path, bytes).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    if fs::rename(&tmp_path, &final_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
 
     let mut entries: Vec<_> = fs::read_dir(&dir)
         .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?

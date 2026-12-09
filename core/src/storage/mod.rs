@@ -289,8 +289,8 @@ impl Storage {
                 "UPDATE accounts
                  SET revision = ?2, display_name = ?3, color = ?4, sender_name = ?5,
                      use_provider_icon = ?6, sync_window = ?7, email_address = ?8,
-                     provider_id = ?9, reply_to = ?10, bcc = ?11, updated_at = ?12,
-                     mail_backend = ?13, protocol_kind = ?14
+                     provider_id = ?9, mailbox_source_id = ?10, reply_to = ?11, bcc = ?12,
+                     updated_at = ?13, mail_backend = ?14, protocol_kind = ?15
                  WHERE id = ?1",
                 params![
                     id,
@@ -302,6 +302,7 @@ impl Storage {
                     sync_window,
                     email_address,
                     provider_id,
+                    mailbox_source_id,
                     reply_to,
                     bcc_json,
                     now,
