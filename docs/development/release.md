@@ -110,7 +110,7 @@ Linux 构建先运行 `bun scripts/prepare-linux-appimage.mjs --out "$RUNNER_TEM
 
 - **构建失败**：修复走新的 PR。签名失败时会报 `TAURI_SIGNING_PRIVATE_KEY` 之类的错误：检查 `release` 环境的 secrets 是否还在，以及 `…_PASSWORD` 是否与私钥的密码一致。私钥丢失后，已安装用户无法再自动更新，只能发一个内置新公钥的过渡版本。删除标签后在新的 main 提交上重打同名标签：`git push origin :refs/tags/vX.Y.Z && git tag -d vX.Y.Z`，再按第 6 步重新打标签。草稿 Release 会被替换。
 - **想改发布说明并重新生成**：改 `CHANGELOG.md` 走 PR 合并，然后同上删标签重打（版本号未发布前可以这样做）。
-- **已发布的版本有严重问题**：发一个新的补丁版，**不要复用版本号**，也不要移动已发布的标签。必要时把有问题的 Release 改回草稿或删除，让 `latest` 回退到上一个版本。
+- **已发布的版本有严重问题**：发一个新的补丁版，**不要复用版本号**，也不要移动已发布的标签。必要时优先把有问题的 Release 改回 Pre-release（同时会自动触发 CNB 镜像同步并尝试把 CNB 的 `latest` 恢复到上一个合法版本），或改回草稿 / 删除，让 `latest` 回退到上一个版本。
 
 ## 8. 更新器签名
 
@@ -144,7 +144,19 @@ macOS 安装包用 Apple Developer ID 签名并公证：Tauri 在构建时对 `.
 未签名阶段的安装版每次构建都被钥匙串当作新的应用。第一个签名版本仍会让老用户遇到一次钥匙串授权（旧条目由未签名身份创建），选择“始终允许”后，之后的签名版本沿用同一身份，不再询问。发版说明与用户指南要保留这条提示，直到确认老用户都已升级。
 - **验证**：签名与公证只能在真实 macOS 上确认，验证方法与通过标准见[验证指引](validation.md)。
 
-## 10. 尚未覆盖（后续阶段）
+## 10. CNB 镜像同步
+
+GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEEX/MailX`）作为中国大陆下载与更新镜像单向同步，不阻塞主发布，也不会在草稿阶段提前暴露未验证的安装包：
+
+- **凭据隔离**：`CNB_TOKEN` 放在独立的 GitHub **`cnb-mirror` 环境**中（部署策略仅放行 `main` 分支与 `v*` 标签），与持有代码签名和更新器私钥的 `release` 环境完全隔离。两个镜像工作流均校验 `github.repository == 'GuqierMcl/MailX'`，防止 fork 误推。
+- **代码与标签同步**（`.github/workflows/sync-cnb.yml`）：推送 `v*` 标签、删除分支 / 标签、每 6 小时定时以及手动 `Run workflow` 时，强制单向同步全部分支与标签到 CNB。
+- **Release 与产物同步**（`.github/workflows/sync-cnb-release.yml` + `scripts/sync-cnb-release.mjs`）：
+  - 仅在非草稿的 GitHub Release 触发 `published` / `released` / `edited` 事件时自动运行，或通过 Actions 页手动 `Run workflow`（输入 `tag` 与可选 `overwrite`）补同步历史版本、修复偶发上传失败。
+  - 同步前先确保该标签已推到 CNB，核对从 GitHub 下载的所有二进制与 `.sig` 的 SHA-256，按体积从大到小幂等上传（已存在资产默认跳过）。
+  - 为 CNB 重写 `latest.json` 中的各平台下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/`，完整保留版本、更新说明与 minisign 签名，并同步更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
+  - 所有二进制包与 `.sig` 确认入库后，最后上传 `SHA256SUMS.txt` 与 `latest.json`；只有当该版本非 Pre-release 且等于 GitHub 当前 Latest 时，才在最后一步将 CNB Release 标记为 `make_latest`。若将原 Latest 改回 Pre-release 撤回，工作流会同步标记其为 `prerelease` 并尝试把 CNB 上已存在的上一个 GitHub Latest 恢复为 `latest`。
+
+## 11. 尚未覆盖（后续阶段）
 
 - **代码签名**：Windows Authenticode 尚未接入（开源项目可申请 SignPath Foundation 的免费签名，或购买 OV 证书）。macOS 已签名，但已签名安装包上的钥匙串首次授权仍需在真机按上一节确认。
 
