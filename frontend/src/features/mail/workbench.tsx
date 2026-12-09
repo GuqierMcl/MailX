@@ -2088,7 +2088,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           folders={navFolders}
           profileCommands={settingsQuery.isSuccess ? [
             ...[...(showProfiles ? [{ id: null, name: t('profiles:allAccounts') }] : []), ...profiles].map(({ id, name }) => ({
-              id: `profile:${id ?? 'all'}`, title: t('profiles:switchToProfile', { name }), run: () => selectProfile(id),
+              id: `profile:${id ?? 'all'}`, title: t('profiles:switchToProfile', { name }), run: () => selectProfile(id), preferExactMatch: true,
             })),
             { id: 'profile:new', title: t('profiles:newProfile'), run: newProfile },
             { id: 'profile:manage', title: t('profiles:manageProfiles'), run: manageProfiles },

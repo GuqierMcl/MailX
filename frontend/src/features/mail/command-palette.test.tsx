@@ -60,6 +60,43 @@ describe('command palette', () => {
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('路线图')
   })
 
+  it('selects an exact localized switch command over mail search and longer profile names', async () => {
+    const client = createMockClient()
+    const [account] = await client.listAccounts()
+    const profiles = ['QA 10', 'QA 1'].map((name, i) => ({
+      id: `qa-${i}`, name, color: '#1d4ed8', accountIds: [account.id], defaultSenderAccountId: null,
+    }))
+    await client.updateSettings({ profiles: { profiles } })
+    const { input, palette } = await openPalette(client)
+    await userEvent.type(input, 'QA 1')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「QA 1」/)
+    await userEvent.clear(input)
+    await userEvent.type(input, '切换到qa 1')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName('切换到QA 1')
+    expect(within(palette).getByRole('option', { name: '切换到QA 10' })).toBeInTheDocument()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(async () => expect((await client.getSettings()).settings.profiles.activeProfileId).toBe(profiles[1].id))
+  })
+
+  it('returns to mail search when an exact switch command is edited into a partial match', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '切换到全部账号')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName('切换到全部账号')
+    await userEvent.keyboard('{Backspace}')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「切换到全部账」/)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('切换到全部账'))
+  })
+
+  it('lets the user search for the literal switch command instead', async () => {
+    const { input, palette } = await openPalette()
+    await userEvent.type(input, '切换到全部账号')
+    await userEvent.keyboard('{ArrowDown}')
+    expect(within(palette).getByRole('option', { selected: true })).toHaveAccessibleName(/搜索「切换到全部账号」/)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('切换到全部账号'))
+  })
+
   it('opens a previewed message with the search applied', async () => {
     const { input } = await openPalette()
     await userEvent.type(input, '路线图')

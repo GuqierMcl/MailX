@@ -102,7 +102,7 @@ export type CommandPaletteProps = {
   showBlocked?: boolean
   /** Local mail tags shown as jump targets. */
   tags?: MailTag[]
-  profileCommands?: { id: string; title: string; run: () => void }[]
+  profileCommands?: { id: string; title: string; run: () => void; preferExactMatch?: boolean }[]
   syncAccounts?: Account[]
 }
 
@@ -340,11 +340,13 @@ function PaletteBody({
   ]
 
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
-  const shownCommands = [...commands, ...profileCommands.map((profile) => ({ ...profile, icon: SidebarLeftIcon, keywords: 'profile 账号组' }))].filter((entry) => matches(trimmed, entry))
+  const profileEntries = profileCommands.map((profile) => ({ ...profile, icon: SidebarLeftIcon, keywords: 'profile 账号组' }))
+  const exactSwitch = profileEntries.find((entry) => entry.preferExactMatch && entry.title.toLowerCase() === trimmed.toLowerCase())
+  const shownCommands = [...commands, ...profileEntries].filter((entry) => entry !== exactSwitch && matches(trimmed, entry))
   const mails = previewEnabled ? results.data?.items ?? [] : []
   // The search item is always offered, so this only reports that nothing else matched.
   const nothingElse = trimmed !== '' && debounced === trimmed && !results.isFetching &&
-    mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
+    !exactSwitch && mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
 
   const entryItem = (entry: Entry) => (
     <CommandItem key={entry.id} value={entry.id} onSelect={entry.keepOpen ? entry.run : act(entry.run)}>
@@ -375,6 +377,7 @@ function PaletteBody({
         </>}
       />
       <CommandList>
+        {exactSwitch && <CommandGroup>{entryItem(exactSwitch)}</CommandGroup>}
         {!trimmed && draftChanged && <CommandGroup heading={t('mail:search')}>
           <CommandItem value="search:draft" onSelect={act(() => onApplySearch(draft))}>
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
