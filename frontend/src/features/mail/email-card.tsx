@@ -630,11 +630,11 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
-                <span className="truncate">
+                <span className="min-w-0 truncate">
                   {categoryGroup
                     ? categorySendersLine
                       ? previewLines === 'none'
@@ -646,7 +646,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {!categoryGroup && email.hasAttachment && (
                   <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
-                {showOfflineMarker && !isGroup && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="shrink-0" />}
+                {showOfflineMarker && !isGroup && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="ml-auto shrink-0" />}
               </div>
             </div>
             {/* The slot is always reserved, even without a preview, so every row has one height. */}
