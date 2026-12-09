@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
@@ -251,7 +251,7 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   }
 
   // Cmd/Ctrl+J in the body: the menu for a selection, a draft in an empty body, else the menu.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!editor || editor.isDestroyed || !usable) return
     const dom = editor.view.dom
     const onKeyDown = (event: KeyboardEvent) => {

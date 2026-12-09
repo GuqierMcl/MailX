@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, ArrowLeft01Icon, ChatAdd01Icon } from '@hugeicons/core-free-icons'
@@ -170,16 +170,18 @@ export function NowChatShell({ client, chat, usable, service, summary, suggestio
   }, [reduced])
 
   // Esc outside the field: stops a running reply, else goes back to the overview.
-  useEffect(() => {
-    if (!conversation || !chat) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
-      if (chat.busy) chat.stop()
-      else leave()
-    }
+  const canEscape = Boolean(conversation && chat)
+  const handleEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (!chat || event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
+    if (chat.busy) chat.stop()
+    else leave()
+  })
+  useLayoutEffect(() => {
+    if (!canEscape) return
+    const onKeyDown = (event: KeyboardEvent) => handleEscape(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [chat, conversation, leave])
+  }, [canEscape])
 
   // The palette asks to type: a beat after it closes, so its own focus restoring does not win.
   const handled = useRef(0)

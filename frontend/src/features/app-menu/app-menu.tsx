@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -205,12 +205,12 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
   }
 
   const executeRef = useRef(execute)
-  useEffect(() => { executeRef.current = execute })
+  useLayoutEffect(() => { executeRef.current = execute })
   useEffect(() => {
     if (!desktop || !mac) return
     return listenToMenuEvent<string>('mailx://app-menu-action', (id) => executeRef.current(id), () => setSubscribed(true))
   }, [desktop, mac])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (desktop || composer) return
     const onPreviewAction = (event: Event) => {
       const id: unknown = (event as CustomEvent<unknown>).detail
@@ -219,7 +219,7 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
     window.addEventListener(previewAction, onPreviewAction)
     return () => window.removeEventListener(previewAction, onPreviewAction)
   }, [desktop, composer])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!settingsShortcut) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey || event.key !== ',') return

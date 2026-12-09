@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { useAppMenuCommands } from '@/features/app-menu/commands'
 import { Island } from './island'
@@ -100,18 +100,19 @@ export function ShellLayout({ navLabel, nav, rail, navWidth, navCollapsed, menuB
 
   const controls = useMemo(() => ({ navOpen: !folded, toggleNav }), [folded, toggleNav])
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (menuBlocked || resizing || event.defaultPrevented || event.isComposing ||
-        event.altKey || event.shiftKey) return
-      if (event.key.toLowerCase() === 'b' && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault()
-        toggleNav()
-      }
+  const handleToggleNavKey = useEffectEvent((event: KeyboardEvent) => {
+    if (menuBlocked || resizing || event.defaultPrevented || event.isComposing ||
+      event.altKey || event.shiftKey) return
+    if (event.key.toLowerCase() === 'b' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault()
+      toggleNav()
     }
+  })
+  useLayoutEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => handleToggleNavKey(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [menuBlocked, resizing, toggleNav])
+  }, [])
 
   const resize = ({ width: next, folded: nextFolded }: NavSize) => {
     setWidthDraft({ from: navWidth, value: next })

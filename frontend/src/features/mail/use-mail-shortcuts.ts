@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffectEvent, useLayoutEffect } from 'react'
 import { matchShortcut, type SingleKeyShortcutId } from './shortcuts'
 
 /**
@@ -7,15 +7,12 @@ import { matchShortcut, type SingleKeyShortcutId } from './shortcuts'
  * nothing to act on keeps its usual meaning (an arrow still scrolls).
  */
 export function useMailShortcuts(enabled: boolean, run: (id: SingleKeyShortcutId) => boolean) {
-  const latest = useRef(run)
-  useEffect(() => {
-    latest.current = run
-  })
-  useEffect(() => {
+  const onRun = useEffectEvent(run)
+  useLayoutEffect(() => {
     if (!enabled) return
     const onKeyDown = (event: KeyboardEvent) => {
       const id = matchShortcut(event)
-      if (id && latest.current(id)) event.preventDefault()
+      if (id && onRun(id)) event.preventDefault()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

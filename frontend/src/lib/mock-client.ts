@@ -91,6 +91,7 @@ import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
 
 // Browser preview mirrors the desktop command's closed list of help targets.
+const IS_TEST_ENV = import.meta.env.MODE === 'test'
 const NETEASE_HELP = 'https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b'
 const PROVIDER_HELP_URLS = new Map<string, string>([
   ['qq', 'https://help.mail.qq.com/detail/0/1087'],
@@ -450,7 +451,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return connection ? { connectionId: connection.id, baseUrl: connection.baseUrl } : null
   }
   const assistant = createMockAssistant({
-    stepMs: options.assistantStepMs ?? 40,
+    stepMs: options.assistantStepMs ?? (IS_TEST_ENV ? 2 : 40),
     binding: () => assistantBinding(),
     locale: () => settings.effectiveLocale,
     overview() {
@@ -554,7 +555,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     defaultModel: aiDefault, translationModel: aiTranslation, route: aiRoute, proxyPasswordSet: aiProxyPassword !== null,
   })
   const aiFailure = (code: Extract<import('@/generated/accounts').ErrorCode, `ai${string}`>) => new MailxClientError({ code, message: '服务商未响应。', field: null })
-  const aiDelay = () => new Promise((resolve) => setTimeout(resolve, 400))
+  const aiDelay = () => new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 400))
   // Browser preview only: a key containing "bad" is refused, so the failure text can be seen.
   const aiCheckKey = (id: string | null, key: string | null) => {
     if ((key !== null ? key : id ? aiKeys.get(id) ?? '' : '').includes('bad')) throw aiFailure('aiKeyRejected')
@@ -577,7 +578,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const connection = aiTranslationConnection()
     return connection !== null && config.consentedAi?.connectionId === connection.id && config.consentedAi.baseUrl === connection.baseUrl
   }
-  const MOCK_TRANSLATION_MS = 900
+  const MOCK_TRANSLATION_MS = IS_TEST_ENV ? 15 : 900
   // Keys live only in memory, like the real ones live only in the secret store: nothing reads them back out.
   const translationSecrets = new Map<TranslationProviderId, string>()
   let proxyPassword: string | null = null
@@ -1437,7 +1438,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           return { emailId: email.summary.id, preview: email.summary.preview, previewState: 'ready' as const }
         })
         previewListeners.forEach((listener) => listener({ items }))
-      }, 600)
+      }, IS_TEST_ENV ? 15 : 600)
     },
     onEmailPreviews(listener) {
       previewListeners.add(listener)
@@ -2256,7 +2257,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     // Browser preview only: a key containing "bad" is refused, so the failure text can be seen.
     testTranslation: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      await new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 500))
       const { provider, route } = settings.settings.translation
       if (!provider || !providerReady(provider)) throw translationFailure('translationNotConfigured')
       if (provider === 'googleFree' && route.kind === 'direct') throw translationFailure('translationNetwork')
@@ -3141,7 +3142,7 @@ const PERSONAL = '22222222-2222-4222-8222-222222222222'
 
 const OAUTH_PROVIDER_IDS = ['microsoft-personal', 'microsoft-work']
 /** How long the mock "browser sign-in" takes before it comes back. */
-const OAUTH_DELAY_MS = 600
+const OAUTH_DELAY_MS = IS_TEST_ENV ? 15 : 600
 /** Typed mailbox addresses a mock session accepts trying, as in the host. */
 const MOCK_MAILBOX_ATTEMPTS = 5
 

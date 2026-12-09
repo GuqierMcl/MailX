@@ -685,9 +685,6 @@ describe('auto-height body document and feedback guard', () => {
 
     render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
     const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
-    // The window message listener is registered in a passive effect; flushing it
-    // first keeps a busy CI runner from delivering the event before it exists.
-    await act(async () => {})
 
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -777,6 +774,18 @@ describe('auto-height body document and feedback guard', () => {
       })
       fireEvent.click(await screen.findByRole('menuitem', { name: '打开链接' }))
       expect(await screen.findByText('无法打开此链接。')).toBeInTheDocument()
+
+      // Window scroll immediately after the menu commits dismisses it without waiting on passive effects.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: '' },
+        }))
+      })
+      await screen.findByRole('menuitem', { name: '复制链接' })
+      act(() => { window.dispatchEvent(new Event('scroll')) })
+      await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
       else Reflect.deleteProperty(navigator, 'clipboard')
@@ -797,9 +806,6 @@ describe('auto-height body document and feedback guard', () => {
     )
     const frames = await screen.findAllByTitle('邮件 HTML 正文') as HTMLIFrameElement[]
     expect(frames).toHaveLength(2)
-    // Both frames register their window message listener in a passive effect;
-    // flush it before dispatching so a busy runner cannot drop the event.
-    await act(async () => {})
 
     // Open menu in first iframe.
     act(() => {

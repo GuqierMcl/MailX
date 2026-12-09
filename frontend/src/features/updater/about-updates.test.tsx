@@ -13,7 +13,7 @@ function renderAbout(update: UpdateSnapshot) {
   const state: { emit: (next: UpdateSnapshot) => void } = { emit: () => undefined }
   client.onUpdateState.mockImplementation((listener) => { state.emit = listener; return () => undefined })
   render(<><Toaster /><UpdaterProvider client={client}><SettingsDialog client={client} target={{ section: 'about' }} onClose={() => undefined} /></UpdaterProvider></>)
-  return { client, dialog: screen.getByRole('dialog', { name: '设置' }), emit: state.emit }
+  return { client, dialog: screen.getByRole('dialog', { name: '设置' }), emit: (next: UpdateSnapshot) => state.emit(next) }
 }
 
 describe('the About page', () => {

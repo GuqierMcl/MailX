@@ -1,7 +1,7 @@
 import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -321,7 +321,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     setAttempt((value) => value + 1)
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!documentToken) return
     if (effectiveAutoHeight) guardRef.current.reset()
     const source = bodyScriptsEnabled() ? iframeRef.current?.contentWindow : null
@@ -372,7 +372,7 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
 
   const visibleLinkMenu = showing && linkMenu && linkMenu.documentToken === documentToken ? linkMenu : null
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visibleLinkMenu) return
     const dismiss = () => dismissLinkMenu()
     window.addEventListener('scroll', dismiss, true)
