@@ -45,7 +45,7 @@ export function useComposeActions(
   client: MailxClient,
   accounts: Account[],
   contextAccountId: string | null,
-  { mode, inline }: { mode: ComposeOpenMode; inline: InlineComposer },
+  { mode, inline, onChooseSender }: { mode: ComposeOpenMode; inline: InlineComposer; onChooseSender?: (intent?: OpenIntent) => void },
 ) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -81,22 +81,27 @@ export function useComposeActions(
     })
   }, [client, exclusive, inline, place, queryClient])
 
-  const compose = useCallback((intent?: OpenIntent) => run(async () => {
+  const compose = useCallback((intent?: OpenIntent) => {
+    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot send.
     const requested = intent?.accountId ?? contextAccountId
-    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot
-    // send, so a new draft never starts on it; the core picks a sender instead.
     const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null
-    const draft = await client.createDraft({
-      accountId: known,
-      to: intent?.prefill?.to ?? [],
-      cc: intent?.prefill?.cc ?? [],
-      bcc: intent?.prefill?.bcc ?? [],
-      subject: intent?.prefill?.subject ?? '',
-      bodyHtml: intent?.prefill?.bodyHtml ?? '',
-      clientMutationId: crypto.randomUUID(),
-    })
-    return draft.id
-  }, intent), [accounts, client, contextAccountId, run])
+    if (known === null && onChooseSender) {
+      onChooseSender(intent)
+      return Promise.resolve()
+    }
+    return run(async () => {
+      const draft = await client.createDraft({
+        accountId: known,
+        to: intent?.prefill?.to ?? [],
+        cc: intent?.prefill?.cc ?? [],
+        bcc: intent?.prefill?.bcc ?? [],
+        subject: intent?.prefill?.subject ?? '',
+        bodyHtml: intent?.prefill?.bodyHtml ?? '',
+        clientMutationId: crypto.randomUUID(),
+      })
+      return draft.id
+    }, intent)
+  }, [accounts, client, contextAccountId, run, onChooseSender])
 
   const respond = useCallback((emailId: string, kind: Exclude<DraftKind, 'new'>, intent?: OpenIntent) => run(async () => {
     const request = { emailId, kind, clientMutationId: crypto.randomUUID() }
@@ -139,7 +144,7 @@ export function useComposeActions(
  */
 export function useComposeEvents(
   client: MailxClient,
-  onOpenOutbox: (outboxId: string) => void,
+  onOpenOutbox: (outboxId: string, accountId: string) => void,
   /**
    * `onChange` sees every outbox event; `onReopen` opens a draft whose send was undone
    * (where the open-mode setting says; a composer window when absent).
@@ -179,7 +184,7 @@ export function useComposeEvents(
           if (new Date(item.updatedAt).getTime() > new Date(item.firstQueuedAt).getTime()) return
           if (item.scheduledAt !== null) {
             toast.success(t('composer:toast.scheduled', { date: formatFullTime(item.scheduledAt) }), {
-              action: { label: t('composer:action.view'), onClick: () => open.current(item.id) },
+              action: { label: t('composer:action.view'), onClick: () => open.current(item.id, item.accountId) },
             })
             return
           }
@@ -198,9 +203,9 @@ export function useComposeEvents(
       if (change.state === 'sending') toast.info(t('composer:send.sending'), { timeout: 2000 })
       else if (change.state === 'accepted') toast.success(t('composer:toast.sent'))
       else if (change.state === 'failed') {
-        toast.error(t('composer:toast.sendFailed', { reason: reasonText(change.errorReason) }), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
+        toast.error(t('composer:toast.sendFailed', { reason: reasonText(change.errorReason) }), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId, change.accountId) } })
       } else if (change.state === 'unknown') {
-        toast.error(t('composer:toast.unknown'), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId) } })
+        toast.error(t('composer:toast.unknown'), { action: { label: t('composer:action.view'), onClick: () => open.current(change.outboxId, change.accountId) } })
       }
     })
 

@@ -156,6 +156,7 @@ pub struct AcknowledgeSnoozeArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarkScopeReadArgs {
     pub scope: MarkReadScope,
+    pub account_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -474,8 +475,10 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: MarkScopeReadArgs = parse_args(payload)?;
                 to_json(
-                    ctx.run_core(move |core| core.mark_scope_read(args.scope))
-                        .await?,
+                    ctx.run_core(move |core| {
+                        core.mark_scope_read_for_accounts(args.scope, args.account_ids.as_deref())
+                    })
+                    .await?,
                 )
             }
             .await,

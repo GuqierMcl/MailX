@@ -40,6 +40,7 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
       // Layout is shared by account ordering and independent width writers in
       // multiple windows. Let the core merge only the fields actually edited.
       if (section === 'layout') return client.updateSettings({ layout: change as Partial<LayoutSettings> })
+      if (section === 'profiles') return client.updateSettings({ profiles: change as SettingsPatch['profiles'] })
       const current = committedSettings(queryClient)?.[section]
       return client.updateSettings({ [section]: { ...defaults, ...current, ...change } } as SettingsPatch)
     },
@@ -56,6 +57,7 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
 
 export const useUpdateAppearance = (client: MailxClient) => useSettingsSection(client, 'appearance', DEFAULT_APPEARANCE)
 export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', { remoteImages: 'ask', senderAvatars: false })
+export const useUpdateProfiles = (client: MailxClient) => useSettingsSection(client, 'profiles', { profiles: [], activeProfileId: null, shortcutSlots: [] }, false)
 export const useUpdateLayout = (client: MailxClient) => useSettingsSection(client, 'layout', DEFAULT_LAYOUT)
 export const useUpdateNotifications = (client: MailxClient) => useSettingsSection(client, 'notifications', DEFAULT_NOTIFICATIONS)
 export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client, 'badge', DEFAULT_BADGE)

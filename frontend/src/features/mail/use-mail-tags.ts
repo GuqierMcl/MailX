@@ -13,12 +13,12 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys, tagKeys } from '@/lib/query-client'
 
 /** Local user mail tags catalog and mutations shared by sidebar, list, reader and settings. */
-export function useMailTags(client: MailxClient, enabled = true) {
+export function useMailTags(client: MailxClient, enabled = true, accountIds: string[] | null = null) {
   const queryClient = useQueryClient()
 
   const query = useQuery({
-    queryKey: tagKeys.list(),
-    queryFn: () => client.listMailTags(),
+    queryKey: accountIds === null ? tagKeys.list() : [...tagKeys.list(), accountIds],
+    queryFn: () => accountIds === null ? client.listMailTags() : client.listMailTags(accountIds),
     enabled,
   })
 

@@ -24,6 +24,21 @@ function renderDialog(rows: Account[] = [exampleAccount()], target: { accountId?
 }
 
 describe('accounts dialog', () => {
+  it('reorders profiles by identity without requesting any other profile changes', async () => {
+    const company = exampleAccount()
+    const work = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Work', color: '#2563eb', accountIds: [company.id], defaultSenderAccountId: null }
+    const home = { ...work, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Home' }
+    const onReorder = vi.fn().mockResolvedValue(undefined)
+    render(<AccountsDialog client={testClient([company])} target={{ section: 'profiles' }} accounts={[company]} syncStates={{}}
+      onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
+      profiles={{ items: [work, home], busy: false, onNew: vi.fn(), onEdit: vi.fn(), onReorder }} />)
+    expect(screen.getByRole('button', { name: '上移Work' })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(screen.getByRole('button', { name: '上移Work' }))
+    expect(onReorder).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '上移Home' }))
+    expect(onReorder).toHaveBeenCalledExactlyOnceWith([home, work])
+  })
+
   it('keeps unsaved profile input and updates an existing field error when switching language', async () => {
     const { client, dialog } = renderDialog()
     const name = await within(dialog).findByLabelText('账号名称')

@@ -1,0 +1,113 @@
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { withTitleBar } from '@/test/title-bar'
+import { searchFor } from '@/test/search'
+import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import type { Folder, MailProfile } from '@/generated/accounts'
+import { Workbench } from './workbench'
+
+const work = exampleAccount({ id: 'work', displayName: 'Company', emailAddress: 'work@example.com' })
+const team = exampleAccount({ id: 'team', displayName: 'Operations', emailAddress: 'team@example.com' })
+const personal = exampleAccount({ id: 'personal', displayName: 'Personal Mail', emailAddress: 'personal@example.com' })
+const accounts = [work, team, personal]
+const workProfile: MailProfile = { id: 'work-profile', name: 'Work', color: '#1d4ed8', accountIds: [work.id, team.id], defaultSenderAccountId: team.id }
+const personalProfile: MailProfile = { id: 'personal-profile', name: 'Home', color: '#0d9488', accountIds: [personal.id], defaultSenderAccountId: null }
+const inbox = (accountId: string): Folder => ({
+  id: `inbox-${accountId}`, accountId, parentId: null, name: 'INBOX', role: 'inbox', selectable: true,
+  countsKnown: true, unreadCount: 3, totalCount: 3, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
+})
+
+function fixture() {
+  const client = testClient(accounts)
+  client.listFolders.mockResolvedValue(accounts.map(({ id }) => inbox(id)))
+  return client
+}
+
+describe('Workbench Profiles', () => {
+  it('creates a profile, scopes inbox and search, then restores the selection on relaunch', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    const view = render(withTitleBar(<Workbench client={client} />))
+    fireEvent.click(await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '新建邮箱分组…' }))
+    const dialog = await screen.findByRole('dialog', { name: '新建邮箱分组' })
+    await user.type(within(dialog).getByRole('textbox', { name: '名称' }), 'Work')
+    await user.click(within(dialog).getByRole('checkbox', { name: /Company/ }))
+    await user.click(within(dialog).getByRole('checkbox', { name: /Operations/ }))
+    await user.click(within(dialog).getByRole('button', { name: '创建' }))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: ['team', 'work'], folderRole: 'inbox' })))
+    expect(screen.queryByText('Personal Mail')).not.toBeInTheDocument()
+
+    await searchFor('receipt')
+    await waitFor(() => expect(client.listEmails).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ['team', 'work'], text: 'receipt' })))
+
+    view.unmount()
+    client.listEmails.mockClear()
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    await waitFor(() => expect(client.listEmails).toHaveBeenCalled())
+    expect(client.listEmails.mock.calls.every(([query]) => query.accountIds?.join(',') === 'team,work')).toBe(true)
+  })
+
+  it('sends the profile scope with unified mark-all and picks the profile sender', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    await client.updateSettings({ profiles: { profiles: [workProfile, personalProfile], activeProfileId: workProfile.id } })
+    client.markScopeRead.mockResolvedValue({ changedCount: 2 })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    const nav = screen.getByRole('navigation', { name: '邮箱导航' })
+    fireEvent.contextMenu(within(nav).getByText('收件箱'), { clientX: 20, clientY: 40 })
+    await user.click(await screen.findByRole('menuitem', { name: '全部标为已读' }))
+    const confirm = await screen.findByRole('alertdialog')
+    await user.click(within(confirm).getByRole('button', { name: '全部标为已读' }))
+    await waitFor(() => expect(client.markScopeRead).toHaveBeenCalledWith({ kind: 'unifiedRole', role: 'inbox' }, ['team', 'work']))
+
+    await user.click(within(nav).getByRole('button', { name: /写邮件/ }))
+    await waitFor(() => expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: team.id })))
+  })
+
+  it('requires a sender choice when the global default is outside the profile', async () => {
+    const user = userEvent.setup()
+    const client = fixture()
+    const profile = { ...workProfile, defaultSenderAccountId: null }
+    const { settings } = await client.getSettings()
+    await client.updateSettings({
+      profiles: { profiles: [profile], activeProfileId: profile.id },
+      compose: { ...settings.compose, defaultAccountId: personal.id },
+    })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    await user.click(screen.getByRole('button', { name: /写邮件/ }))
+    const picker = await screen.findByRole('dialog', { name: '选择发件账号' })
+    expect(client.createDraft).not.toHaveBeenCalled()
+    const otherAccounts = within(picker).getByText('其他账号').closest('details')
+    expect(otherAccounts).not.toHaveAttribute('open')
+    expect(otherAccounts).toHaveTextContent(personal.emailAddress)
+    await user.click(within(picker).getByRole('button', { name: work.emailAddress }))
+    await waitFor(() => expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: work.id })))
+  })
+
+  it('switches to All Accounts before opening a notification from another profile', async () => {
+    const client = fixture()
+    await client.updateSettings({ profiles: { profiles: [workProfile, personalProfile], activeProfileId: workProfile.id } })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为Work' })
+    const listener = client.onNotificationOpen.mock.calls.at(-1)![0]
+    act(() => listener({ accountId: personal.id, emailId: null }))
+    await screen.findByRole('button', { name: '切换邮箱分组，当前为全部账号' })
+    await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ accountIds: null, folderId: 'inbox-personal' })))
+  })
+
+  it('keeps an empty saved profile empty', async () => {
+    const client = fixture()
+    const empty = { ...workProfile, accountIds: [], defaultSenderAccountId: null }
+    await client.updateSettings({ profiles: { profiles: [empty], activeProfileId: empty.id } })
+    render(withTitleBar(<Workbench client={client} />))
+    expect(await screen.findByText('这个分组没有账号。')).toBeInTheDocument()
+    expect(client.listEmails).toHaveBeenCalledWith(expect.objectContaining({ accountIds: [] }))
+    expect(client.listEmails.mock.calls.every(([query]) => query.accountIds?.length === 0)).toBe(true)
+  })
+})

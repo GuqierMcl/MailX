@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account, AccountSyncState, CodeCandidate, EmailPage, EmailSummary, Folder, MailOverview, OutboxItem, OverviewActivity, OverviewCode, VerificationCodeStatus } from '@/generated/accounts'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
@@ -9,7 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import type { MailxClient } from '@/lib/mailx-client'
 import { useVerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
 import { daySegment, localDay } from './greeting'
-import { ENTRANCE_KEY, LAST_VISIT_KEY } from './visit'
+import { ENTRANCE_KEY, LAST_VISIT_KEY, writeLastVisit } from './visit'
 import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from './ambient-preference'
 import { ATTACHMENTS_OPEN_KEY } from './modules/attachments-view'
 import { dayStarts } from './activity'
@@ -113,6 +113,7 @@ const loaded = async () => {
 const synced = (overrides: Partial<AccountSyncState> = {}) => ({ [account.id]: exampleSyncState({ accountId: account.id, lastSyncedAt: new Date(Date.now() - 2 * 60_000).toISOString(), ...overrides }) })
 
 afterEach(() => {
+  cleanup()
   localStorage.clear()
   vi.restoreAllMocks()
 })
@@ -127,6 +128,39 @@ describe('Now page', () => {
     const start = new Date()
     start.setHours(0, 0, 0, 0)
     expect(client.getMailOverview).toHaveBeenCalledWith({ since: start.toISOString(), dayStarts: dayStarts(new Date()) })
+  })
+
+  it.each([{ ids: [account.id] }, { ids: [] }])('scopes overview and unread requests to $ids', async ({ ids }) => {
+    const { client } = setup({ props: { accountIds: ids } })
+    await loaded()
+    expect(client.getMailOverview).toHaveBeenCalledWith(expect.objectContaining({ accountIds: ids }))
+    expect(client.listEmails.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(client.listEmails.mock.calls.every(([query]) => JSON.stringify(query.accountIds) === JSON.stringify(ids))).toBe(true)
+  })
+
+  it('hides the old overview while the next profile loads', async () => {
+    const client = testClient([account])
+    client.listEmails.mockResolvedValue(page([]))
+    let resolveNext!: (overview: MailOverview) => void
+    const nextOverview = new Promise<MailOverview>((resolve) => { resolveNext = resolve })
+    const existing = [{ email: email('work overview', { hasAttachment: true }), fileNames: ['work.pdf'] }]
+    client.getMailOverview
+      .mockResolvedValueOnce({ ...empty, recentAttachments: existing })
+      .mockReturnValueOnce(nextOverview)
+    const makePage = (accountIds: string[]) => (
+      <TooltipProvider>
+        <NowPage client={client} accounts={[account]} accountIds={accountIds} folders={[]} syncStates={{}}
+          draftCount={0} outbox={[]} verification={stubVerification()}
+          onSelectMailbox={vi.fn()} onOpenUnread={vi.fn()} onOpenContact={vi.fn()} onOpenAccount={vi.fn()} onOpenEmail={vi.fn()} />
+      </TooltipProvider>
+    )
+    const view = render(makePage([account.id]))
+    await loaded()
+    expect(await screen.findByRole('region', { name: '最近的附件' })).toBeInTheDocument()
+    view.rerender(makePage([]))
+    expect(screen.queryByRole('region', { name: '最近的附件' })).not.toBeInTheDocument()
+    await act(async () => resolveNext(empty))
+    expect(screen.queryByRole('region', { name: '最近的附件' })).not.toBeInTheDocument()
   })
 
   it('greets without a name when the sending account has none', async () => {
@@ -605,12 +639,12 @@ describe('Now page', () => {
       expect(onOpenContact).toHaveBeenCalledWith({ address: 'shop@example.com', name: 'Shop' })
     })
 
-    it("marks the sender's unread mail read through the bulk write-back, and undoes it", async () => {
-      const { client } = setup({ overview })
+    it.each([{ scope: "All Accounts", accountIds: null }, { scope: "Work", accountIds: [account.id] }])("marks the sender's mail read in $scope and undoes it", async ({ accountIds }) => {
+      const { client } = setup({ overview, props: { accountIds } })
       client.selectEmails.mockResolvedValue({ items: ['u1', 'u2', 'u3', 'u4'].map(item), truncated: false })
       await userEvent.click(await screen.findByRole('button', { name: '全部标为已读：Shop' }))
       await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(['u1', 'u2', 'u3', 'u4'], 'read', true))
-      expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ folderRole: 'inbox', archive: 'exclude', unread: true, fromAddress: 'shop@example.com' }))
+      expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({ accountIds, folderRole: 'inbox', archive: 'exclude', unread: true, fromAddress: 'shop@example.com' }))
       expect(await screen.findByText('已将 4 封标为已读')).toBeInTheDocument()
       await userEvent.click(screen.getByRole('button', { name: '撤销' }))
       await waitFor(() => expect(client.setFlags).toHaveBeenLastCalledWith(['u1', 'u2', 'u3', 'u4'], 'read', false))
@@ -652,6 +686,7 @@ describe('Now page', () => {
 
   it('plays a lighter entrance on a later visit the same day: a short rise, no count-up, quick bars', async () => {
     localStorage.setItem(ENTRANCE_KEY, localDay(new Date()))
+    writeLastVisit()
     const raf = vi.spyOn(window, 'requestAnimationFrame')
     setup({ overview: { ...empty, newMail: { total: 12, accounts: [], latest: [], senders: [] }, starredUnread: 2, activity: activityOf() } })
     const section = await screen.findByRole('region', { name: '收件箱' })
@@ -720,6 +755,10 @@ describe('Now page', () => {
   })
 
   describe('modules', () => {
+    // Keep the unrelated "While you were away" section out of the ordering
+    // fixtures regardless of the time of day when the tests run.
+    beforeEach(() => writeLastVisit())
+
     /** Names of the module regions, top to bottom. */
     const regions = () => [...document.querySelectorAll('[data-slot="now-content"] > section')].map((section) => section.getAttribute('aria-label') ?? section.querySelector('h2')?.textContent)
     const everything = {

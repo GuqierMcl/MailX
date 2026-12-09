@@ -330,7 +330,7 @@ export interface MailxClient {
   /** Adds and/or removes local tags on up to 500 messages at once. */
   setEmailTags(request: SetEmailTagsRequest, partial?: boolean): Promise<SetEmailTagsOutcome>
   /** Lists all local mail tags in display order with unread and total counts. */
-  listMailTags(): Promise<MailTag[]>
+  listMailTags(accountIds?: string[] | null): Promise<MailTag[]>
   /** Creates a local mail tag. */
   createMailTag(request: CreateMailTagRequest): Promise<MailTag>
   /** Renames and/or recolors a local mail tag. */
@@ -340,7 +340,7 @@ export interface MailxClient {
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
-  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
+  markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** Global priority and blocked sender rules alongside own addresses. */

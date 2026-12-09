@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/i18n/errors'
-import type { CommandId } from './model'
+import { isProfileCommand, type CommandId } from './model'
 
 export const menuModalSelector = '[data-main-interaction][inert], [role="dialog"][data-open], [role="dialog"][aria-modal="true"], [role="alertdialog"][data-open]'
 
@@ -10,6 +10,7 @@ export type AppMenuCommand = {
   enabled?: boolean
   checked?: boolean
   label?: string
+  accelerator?: string
 }
 
 type Commands = Partial<Record<CommandId, AppMenuCommand>>
@@ -19,12 +20,14 @@ let snapshot: Commands = {}
 
 function publish() {
   const current = Object.assign({}, ...registrations.values()) as Commands
+  const profileOrder = (commands: Commands) => Object.keys(commands).filter(isProfileCommand).join(',')
+  const reordered = profileOrder(current) !== profileOrder(snapshot)
   const ids = new Set([...Object.keys(current), ...Object.keys(snapshot)] as CommandId[])
   for (const id of ids) {
     const next = current[id]
     const previous = snapshot[id]
-    if (Boolean(next) !== Boolean(previous) || next?.enabled !== previous?.enabled ||
-        next?.checked !== previous?.checked || next?.label !== previous?.label) {
+    if (reordered || Boolean(next) !== Boolean(previous) || next?.enabled !== previous?.enabled ||
+        next?.checked !== previous?.checked || next?.label !== previous?.label || next?.accelerator !== previous?.accelerator) {
       snapshot = current
       listeners.forEach((listener) => listener())
       return

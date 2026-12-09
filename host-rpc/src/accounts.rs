@@ -49,6 +49,15 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     .run_core(move |core| core.remove_account(args.request))
                     .await?;
                 ctx.on_account_revoked(&removed.account_id);
+                let account_id = removed.account_id.clone();
+                // Deletion already committed. A failed preference write must
+                // not report the account deletion as failed.
+                if let Ok(Some(snapshot)) = ctx
+                    .run_settings(move |store| store.remove_account_from_profiles(&account_id))
+                    .await
+                {
+                    ctx.on_settings_updated(&snapshot, false);
+                }
                 to_json(removed)
             }
             .await,

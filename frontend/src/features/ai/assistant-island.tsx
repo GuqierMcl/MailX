@@ -258,6 +258,7 @@ type IslandProps = {
   onClose: () => void
   onOpenEmail: (email: { id: string; accountId: string }) => void
   onOpenDraft: (draftId: string) => void
+  allAccountScope?: boolean
   accounts: Account[]
   folders: Folder[]
   onSelectMailbox: (mailbox: Mailbox) => void
@@ -267,7 +268,7 @@ type IslandProps = {
   ask?: { message: string; key: number } | null
 }
 
-function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken, ask }: IslandProps) {
+function AssistantIslandView({ client, chat, service, view, width, overlay, onWidthCommit, onClose, onOpenEmail, onOpenDraft, allAccountScope, accounts, folders, onSelectMailbox, focusToken, ask }: IslandProps) {
   useTranslation()
   const reduced = usePrefersReducedMotion()
   const [input, setInput] = useState<HTMLTextAreaElement | null>(null)
@@ -400,6 +401,7 @@ function AssistantIslandView({ client, chat, service, view, width, overlay, onWi
             <HugeiconsIcon icon={Cancel01Icon} aria-hidden strokeWidth={2} />
           </IconButton>
         </div>
+        {allAccountScope && <p className="px-4 pb-2 text-xs text-muted-foreground">{t('profiles:assistantAllAccounts')}</p>}
         <div ref={attach} onScroll={onScroll} onWheel={onWheel} data-slot="chat-scroller" className="relative min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
           {messages.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 px-8 text-center text-sm text-muted-foreground">

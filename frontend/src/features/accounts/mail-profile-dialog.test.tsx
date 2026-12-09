@@ -1,0 +1,93 @@
+import { fireEvent, render, screen, waitFor } from '@/test/render'
+import { describe, expect, it, vi } from 'vitest'
+import { MailProfileDialog } from './mail-profile-dialog'
+import { exampleAccount, examplePop3Account } from './test-fixtures'
+
+const company = exampleAccount({ displayName: 'Company' })
+const ops = exampleAccount({
+  id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  displayName: 'Operations',
+  emailAddress: 'ops@example.com',
+})
+const personal = examplePop3Account({ displayName: 'Personal' })
+const profile = {
+  id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  name: 'Work',
+  color: '#2563eb',
+  accountIds: [company.id, ops.id],
+  defaultSenderAccountId: ops.id,
+}
+
+describe('MailProfileDialog', () => {
+  it('saves selected accounts and an eligible sender, trimming the name', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    render(<MailProfileDialog profile={null} profiles={[]} accounts={[company, ops, personal]} onSave={onSave} onClose={onClose} />)
+    const create = screen.getByRole('button', { name: '创建' })
+    fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: ' Work ' } })
+    expect(create).toBeDisabled()
+    for (const name of ['Company', 'Operations', 'Personal']) {
+      fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(name) }))
+    }
+    const sender = screen.getByRole('combobox', { name: '默认发件账号' })
+    expect(screen.queryByRole('option', { name: /Personal/ })).not.toBeInTheDocument()
+    fireEvent.change(sender, { target: { value: ops.id } })
+    fireEvent.click(create)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      name: 'Work', color: '#2563eb', accountIds: [company.id, ops.id, personal.id], defaultSenderAccountId: ops.id,
+    })
+  })
+
+  it('keeps the editor open after a failed save and clears a removed sender', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error('disk full'))
+    const onClose = vi.fn()
+    render(<MailProfileDialog profile={profile} profiles={[profile]} accounts={[company, ops]} onSave={onSave} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('checkbox', { name: /Operations/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法保存邮箱分组')
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      name: 'Work', color: profile.color, accountIds: [company.id], defaultSenderAccountId: null,
+    })
+    expect(screen.getByRole('textbox', { name: '名称' })).toHaveValue('Work')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('keeps the shortcut when renaming and disables a number owned by another profile', async () => {
+    const home = { ...profile, id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Home' }
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<MailProfileDialog profile={profile} profiles={[home, profile]} shortcutSlots={[profile.id, home.id]}
+      accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
+    expect(screen.getByRole('combobox', { name: '键盘快捷键' })).toHaveValue('1')
+    expect(screen.getByRole('option', { name: '⌘2 · Home' })).toBeDisabled()
+    fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'New Work' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      name: 'New Work', color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
+    }))
+  })
+
+  it.each([[0, [null]], [6, [null, null, null, null, null, profile.id]]])('saves a persistent slot edit to %s without shifting other numbers', async (choice, nextSlots) => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(<MailProfileDialog profile={profile} profiles={[profile]} shortcutSlots={[profile.id]}
+      accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
+    fireEvent.change(screen.getByRole('combobox', { name: '键盘快捷键' }), { target: { value: String(choice) } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
+      name: profile.name, color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
+    }, nextSlots))
+  })
+
+  it('asks before deleting a profile and confirms that mail is kept', async () => {
+    const onDelete = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    render(<MailProfileDialog profile={profile} profiles={[profile]} accounts={[company, ops]} onSave={vi.fn()} onDelete={onDelete} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: '删除邮箱分组' }))
+    expect(screen.getByText('邮箱账号和邮件都会保留。')).toBeInTheDocument()
+    expect(onDelete).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '取消' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: '删除邮箱分组' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(profile.id)
+  })
+})

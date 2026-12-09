@@ -384,8 +384,14 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
 
     // Overview focused_unread returns only the 5 main-list unread messages; category_unread counts the 2 folded ones.
     let code_since = (now - Duration::minutes(15)).to_rfc3339_opts(SecondsFormat::Millis, true);
-    let focused_unread = f.service.overview_focused_unread(&code_since, 6).unwrap();
-    let category_unread = f.service.overview_category_unread(&code_since).unwrap();
+    let focused_unread = f
+        .service
+        .overview_focused_unread(&Default::default(), &code_since, 6)
+        .unwrap();
+    let category_unread = f
+        .service
+        .overview_category_unread(&Default::default(), &code_since)
+        .unwrap();
     assert_eq!(focused_unread.len(), 5);
     assert_eq!(category_unread.notifications, 1);
     assert_eq!(category_unread.newsletters, 1);

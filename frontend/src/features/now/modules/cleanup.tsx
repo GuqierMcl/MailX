@@ -12,7 +12,7 @@ export const cleanupModule: NowModule = {
   score: () => 240,
   signature: ({ unreadSenders }) => unreadSenders.map((sender) => `${sender.address}:${sender.count}`).join('|'),
   hasContent: ({ unreadSenders }) => unreadSenders.length > 0,
-  render: ({ data, client, contactAccountId, actions }) => (
-    <CleanupView client={client} senders={data.unreadSenders} contactAccountId={contactAccountId} onOpenContact={actions.onOpenContact} />
+  render: ({ data, client, accountIds, contactAccountId, actions }) => (
+    <CleanupView client={client} accountIds={accountIds} senders={data.unreadSenders} contactAccountId={contactAccountId} onOpenContact={actions.onOpenContact} />
   ),
 }

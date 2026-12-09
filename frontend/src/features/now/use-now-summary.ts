@@ -42,27 +42,36 @@ export type NowSummary = {
  * refresh (or that retry) starts another, and it asks the host to skip its cache. The finished sentence is kept here, because the run hook
  * clears its text whenever it starts a run.
  */
-export function useNowSummary({ client, ready, since, dayStarts }: { client: MailxClient; ready: boolean; since: string; dayStarts: string[] }): NowSummary {
+export function useNowSummary({ client, enabled = true, ready, since, dayStarts }: { client: MailxClient; enabled?: boolean; ready: boolean; since: string; dayStarts: string[] }): NowSummary {
   const settings = useSettings(client)
   const assistant = settings.data?.settings.assistant
-  const on = assistant?.enabled === true
+  const on = enabled && assistant?.enabled === true
   const ai = useAiState(client, on)
   const target = on ? assistantTarget(ai.data, assistant) : null
   const usable = target !== null
-  const { start, state, text, finishedAt, error } = useAssistantRun(client)
+  const { start, cancel, state, text, finishedAt, error } = useAssistantRun(client)
   const { i18n } = useTranslation()
   // What the page is showing now; a refresh asks about the same period, not a later one.
-  const latest = useRef({ since, dayStarts, language: i18n.language })
-  useEffect(() => { latest.current = { since, dayStarts, language: i18n.language } })
+  const latest = useRef({ since, dayStarts, language: i18n.language, enabled })
+  useEffect(() => { latest.current = { since, dayStarts, language: i18n.language, enabled } })
   const begin = useCallback((fresh: boolean) => {
     const { since, dayStarts, language } = latest.current
     // What today is, by the same rules as the preset line. A closed id the host turns into a fact, never text.
     const found = occasionOn(new Date(), language)
     const occasion = found ? (found.kind === 'holiday' ? found.holiday : found.term) : undefined
-    void start({ type: 'nowSummary', since, dayStarts, fresh, ...(occasion ? { occasion } : {}) })
-  }, [start])
+    void start({ type: 'nowSummary', since, dayStarts, fresh, ...(occasion ? { occasion } : {}) }).then(() => {
+      // A run can receive its ID after the profile switch has already tried to cancel it.
+      if (!latest.current.enabled) cancel()
+    })
+  }, [start, cancel])
   const refresh = useCallback(() => begin(true), [begin])
   const started = useRef(false)
+  useEffect(() => {
+    if (!enabled && started.current) {
+      started.current = false
+      cancel()
+    }
+  }, [enabled, cancel])
   useEffect(() => {
     if (!usable || !ready || started.current) return
     started.current = true
@@ -72,13 +81,13 @@ export function useNowSummary({ client, ready, since, dayStarts }: { client: Mai
   const consented = assistant?.consented ?? null
   const waitingFor = useRef<typeof consented | undefined>(undefined)
   useEffect(() => {
-    if (state !== 'awaitingConsent') { waitingFor.current = undefined; return }
+    if (!enabled || state !== 'awaitingConsent') { waitingFor.current = undefined; return }
     if (waitingFor.current === undefined) { waitingFor.current = consented; return }
     if (consented && consented !== waitingFor.current) {
       waitingFor.current = consented
       begin(false)
     }
-  }, [state, consented, begin])
+  }, [enabled, state, consented, begin])
 
   const live = usable && (state === 'completed' || state === 'running' || state === 'awaitingConfirmation') ? text.trim() : ''
   const running = usable && (state === 'running' || state === 'awaitingConfirmation')

@@ -3,8 +3,8 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
-import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
+import { Add01Icon, ArrowDown01Icon, ArrowRight01Icon, ArrowUp01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
+import type { Account, AccountRemoval, AccountSyncState, MailProfile } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { toast } from '@/components/ui/toast'
@@ -39,7 +39,7 @@ import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
 /** Where the dialog opens; without `accountId` it selects the first account. */
-export type AccountsTarget = { accountId?: string }
+export type AccountsTarget = { accountId?: string; section?: 'profiles' }
 
 type AccountsDialogProps = {
   client: MailxClient
@@ -51,6 +51,13 @@ type AccountsDialogProps = {
   onClose: () => void
   onAccountsChanged: () => void
   onAddAccount: () => void
+  profiles?: {
+    items: readonly MailProfile[]
+    busy: boolean
+    onNew: () => void
+    onEdit: (id: string) => void
+    onReorder: (items: MailProfile[]) => Promise<unknown>
+  }
 }
 
 /**
@@ -58,8 +65,9 @@ type AccountsDialogProps = {
  * the right. The profile saves as it is edited; the connection is shown as a
  * summary and changed in its own dialog.
  */
-export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount }: AccountsDialogProps) {
+export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount, profiles }: AccountsDialogProps) {
   useTranslation()
+  const [showProfiles, setShowProfiles] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [connectionVersion, setConnectionVersion] = useState(0)
@@ -75,6 +83,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
   const [openedFor, setOpenedFor] = useState<AccountsTarget | null>(null)
   if (target !== openedFor) {
     setOpenedFor(target)
+    setShowProfiles(target?.section === 'profiles')
     if (target) setSelectedId(target.accountId ?? null)
   }
 
@@ -102,6 +111,19 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
   }, [orderedAccounts, removedIds, implicitId, onAccountsChanged])
   useEffect(() => client.onAccountRemoved(removed), [client, removed])
 
+  const moveProfile = (index: number, offset: -1 | 1) => {
+    if (!profiles || profiles.busy) return
+    const nextIndex = index + offset
+    if (nextIndex < 0 || nextIndex >= profiles.items.length) return
+    const items = [...profiles.items]
+    const item = items[index]
+    items.splice(index, 1)
+    items.splice(nextIndex, 0, item)
+    void profiles.onReorder(items).catch((cause: unknown) => {
+      toast.error(t('profiles:reorderFailed'), { description: errorText(cause) })
+    })
+  }
+
   return (
     <>
       <Dialog open={target !== null} onOpenChange={(open, details) => {
@@ -125,18 +147,69 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
               <SidebarContent>
                 <SidebarGroup className="py-2 md:p-2">
                   <SidebarGroupContent>
-                    <SortableAccountList accounts={visibleAccounts} activeId={activeId} syncStates={syncStates} disabled={removing}
+                    <SortableAccountList accounts={visibleAccounts} activeId={showProfiles ? null : activeId} syncStates={syncStates} disabled={removing}
                       reorderDisabled={removing || order.isPending || !settings.data}
-                      onSelect={setSelectedId} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
+                      onSelect={(id) => { setShowProfiles(false); setSelectedId(id) }} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
                         toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
                         throw cause
                       })} />
                   </SidebarGroupContent>
                 </SidebarGroup>
+                {profiles && (
+                  <Button type="button" variant="ghost" className="mx-2 mb-2 justify-start"
+                    aria-current={showProfiles ? 'page' : undefined} disabled={removing} onClick={() => setShowProfiles(true)}>
+                    {t('profiles:title')}
+                  </Button>
+                )}
               </SidebarContent>
             </Sidebar>
             <main className="flex min-h-0 flex-1 transform-gpu flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
-              {activeId ? (
+              {showProfiles && profiles ? (
+                <SettingsPage>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold">{t('profiles:title')}</h2>
+                    <Button type="button" variant="outline" size="sm" disabled={profiles.busy || visibleAccounts.length === 0} onClick={profiles.onNew}>
+                      <HugeiconsIcon icon={Add01Icon} aria-hidden />
+                      {t('profiles:newProfile')}
+                    </Button>
+                  </div>
+                  {profiles.items.length ? (
+                    <div className="grid gap-1">
+                      {profiles.items.map((profile, index) => (
+                        <div key={profile.id} className="flex min-w-0 items-center gap-1">
+                          <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start py-2 text-left"
+                            disabled={profiles.busy} onClick={() => profiles.onEdit(profile.id)}>
+                            <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: profile.color }} />
+                            <span className="min-w-0 flex-1 truncate">{profile.name}</span>
+                            <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                              {t('profiles:accountCount', { count: visibleAccounts.filter(({ id }) => profile.accountIds.includes(id)).length })}
+                            </span>
+                            <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className="shrink-0 text-muted-foreground" />
+                          </Button>
+                          {profiles.items.length > 1 && (
+                            <>
+                              <Button type="button" variant="ghost" size="icon-sm"
+                                aria-label={t('profiles:moveUp', { name: profile.name })}
+                                aria-disabled={profiles.busy || index === 0}
+                                className="aria-disabled:opacity-40" onClick={() => moveProfile(index, -1)}>
+                                <HugeiconsIcon icon={ArrowUp01Icon} aria-hidden />
+                              </Button>
+                              <Button type="button" variant="ghost" size="icon-sm"
+                                aria-label={t('profiles:moveDown', { name: profile.name })}
+                                aria-disabled={profiles.busy || index === profiles.items.length - 1}
+                                className="aria-disabled:opacity-40" onClick={() => moveProfile(index, 1)}>
+                                <HugeiconsIcon icon={ArrowDown01Icon} aria-hidden />
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">{t('profiles:emptyList')}</p>
+                  )}
+                </SettingsPage>
+              ) : activeId ? (
                 <AccountDetail
                   key={`${activeId}:${connectionVersion}`}
                   client={client}

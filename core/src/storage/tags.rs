@@ -1230,9 +1230,12 @@ mod tests {
         // Mark all read in tag_a marks id1 read and leaves untagged id3 unread.
         let marked = f
             .service
-            .mark_scope_read(&MarkReadScope::Tag {
-                tag_id: tag_a.id.clone(),
-            })
+            .mark_scope_read(
+                &MarkReadScope::Tag {
+                    tag_id: tag_a.id.clone(),
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(marked.0, 1);
         let listed_after = f.service.list_mail_tags().unwrap();

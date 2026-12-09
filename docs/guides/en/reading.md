@@ -27,6 +27,16 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 
 Swipe across a message with two fingers in any mailbox folder, in Starred or in a contact’s message list. These lists share the same settings. By default, swipe right to toggle read status. Swipe left to archive an inbox message or return a locally archived message to the inbox. A direction is available only when the message supports its assigned action. Local drafts and the Outbox use their own compose actions. The row shows the action as you swipe. A little sideways drift while you scroll vertically leaves the row in place, and the gesture needs a clear horizontal movement. Slide back below the threshold to cancel. You can hold the highlighted action in place and lift your fingers to apply it. Lift-to-apply works on macOS, Windows Precision Touchpads and Linux drivers that report the end of smooth scrolling. If your device reports only scroll movement, swipe to reveal the action, then click it. On Linux, a missing end signal cancels the first preview after a pause. Swipe again to reveal the button. Under **Settings → Mail → Enhancements**, you can assign either direction to read/unread, archive, snooze, delete, star, AI summary or AI translation, or turn it off. AI actions open the message in the reader. For AI translation, select **AI model** in Translation settings.
 
+## Profiles
+
+Create a profile from the switcher at the top of the sidebar, or open **Accounts → Profiles**. Name it and pick the mailboxes to include. An account can belong to several profiles. Choose a default sending account when the group has more than one.
+
+Switch profiles to change which accounts appear in your inbox, search, drafts and Now. Counts and bulk actions follow the selected group. **All Accounts** shows every mailbox, and your last selection is restored when you reopen MailX. Deleting a profile keeps its mailboxes and messages.
+
+On Mac, open the picker or **View → Profiles** to see each assigned shortcut. Press **⌘1** through **⌘6** while browsing mail to switch directly. Each number stays with its profile after a rename, a change in list order, or a restart. Deleting a profile leaves its number free until you assign it in **Accounts → Profiles**. Use the arrow buttons there to change the list order, or edit a profile to change its shortcut. **All Accounts** has no number. For longer lists, type a name in the picker or use **⌘K** to find **Switch to** followed by the profile name. Profile shortcuts are inactive while you compose or enter text.
+
+Local folders can be opened from any profile. Your accounts keep syncing and sending queued mail in the background, and alerts follow your existing notification settings. Opening an alert for another account switches the view to **All Accounts**. In a custom profile, the assistant can still use all accounts you've authorized for it.
+
 ## Focused Inbox and smart categories
 
 MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything.

@@ -933,9 +933,12 @@ fn settle_first_sync(
     if state.policy.mark_history_read_on_first_sync {
         let marked = {
             let mut service = lock_service(service);
-            service.mark_scope_read(&crate::mail::MarkReadScope::Folder {
-                folder_id: state.folder_id.clone(),
-            })
+            service.mark_scope_read(
+                &crate::mail::MarkReadScope::Folder {
+                    folder_id: state.folder_id.clone(),
+                },
+                None,
+            )
         };
         let (_, effects, _) = marked.map_err(|_| Pop3Error::Io)?;
         if effects.changed_count != 0 {

@@ -486,6 +486,10 @@ export type CategoryUnreadCounts = { notifications: number, newsletters: number,
 
 export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
 /**
+ * Omit for all accounts. An empty list matches no accounts.
+ */
+accountIds?: Array<string> | null,
+/**
  * When true, archive only folded items (excluding main-list passthrough items).
  */
 focusedOnly?: boolean, };
@@ -590,7 +594,11 @@ since: string | null,
  * Day `i` runs to the next start, the last day to now. Omitted or `null`
  * asks for no activity section.
  */
-dayStarts?: Array<string>, };
+dayStarts?: Array<string>,
+/**
+ * Omitted or null includes all accounts. An empty selection includes none.
+ */
+accountIds?: Array<string> | null, };
 
 export type AccountMailCount = { accountId: string, count: number, };
 
@@ -1158,9 +1166,27 @@ focusedInbox?: boolean,
  */
 unreadCountsMainListOnly?: boolean, };
 
-export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
+export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 
-export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, };
+export type ProfilesSettings = { profiles: Array<MailProfile>,
+/**
+ * `None` selects the built-in All Accounts view.
+ */
+activeProfileId: string | null,
+/**
+ * Index zero is Command-1. Empty positions keep their number after deletion.
+ */
+shortcutSlots: (string | null)[], };
+
+export type ProfilesSettingsPatch = { profiles?: Array<MailProfile>,
+/**
+ * Omit to preserve the current selection. Send null to select All Accounts.
+ */
+activeProfileId?: string | null, shortcutSlots?: (string | null)[], };
+
+export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, profiles: ProfilesSettings, };
+
+export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, profiles?: ProfilesSettingsPatch, };
 
 export type SettingsSnapshot = { settings: AppSettings,
 /**

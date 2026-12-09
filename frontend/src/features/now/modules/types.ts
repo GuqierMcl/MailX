@@ -61,6 +61,7 @@ export type NowRenderEnv = {
   /** Any account; avatars are looked up by address. */
   contactAccountId: string
   client: MailxClient
+  accountIds?: string[] | null
   folders: Folder[]
   mailActions?: {
     markRead: (email: EmailSummary) => void

@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::timestamp;
+use super::{OverviewScope, timestamp};
 use crate::{AppError, accounts::AccountService, accounts::messages::normalized_time};
 
 /// Day starts a query must send: the previous seven days and the last seven.
@@ -140,16 +140,17 @@ pub(super) fn activity_at(
     service: &AccountService,
     starts: &[String],
     now: DateTime<Utc>,
+    scope: &OverviewScope<'_>,
 ) -> Result<OverviewActivity, AppError> {
     // Stored times have millisecond precision, so `< end` means `<= now`.
     let end = timestamp(now + Duration::milliseconds(1));
     let mut bounds = starts.to_vec();
     bounds.push(end.clone());
-    let received = service.overview_received(&bounds)?;
+    let received = service.overview_received(scope, &bounds)?;
     let sum = |counts: &[u32]| counts.iter().fold(0u32, |sum, n| sum.saturating_add(*n));
     let last_week = &starts[LAST_WEEK];
     let today_start = &starts[ACTIVITY_DAYS - 1];
-    let (today_received, today_unread) = service.overview_inbox_unread(today_start, &end)?;
+    let (today_received, today_unread) = service.overview_inbox_unread(scope, today_start, &end)?;
     let first = DateTime::parse_from_rfc3339(&starts[0])
         .map_err(|_| AppError::validation("dayStarts"))?
         .with_timezone(&Utc);
@@ -165,10 +166,10 @@ pub(super) fn activity_at(
             .collect(),
         received_last_week: sum(&received[LAST_WEEK..]),
         received_previous_week: sum(&received[..LAST_WEEK]),
-        sent_last_week: service.overview_sent(last_week, &end)?,
-        sent_previous_week: service.overview_sent(&starts[0], last_week)?,
-        previous_week_complete: service.overview_history_complete(&window_start_by)?,
-        top_contacts: top_contacts(service, last_week, &end)?,
+        sent_last_week: service.overview_sent(scope, last_week, &end)?,
+        sent_previous_week: service.overview_sent(scope, &starts[0], last_week)?,
+        previous_week_complete: service.overview_history_complete(scope, &window_start_by)?,
+        top_contacts: top_contacts(service, scope, last_week, &end)?,
         today: TodayActivity {
             received: today_received,
             unread: today_unread,
@@ -178,17 +179,18 @@ pub(super) fn activity_at(
 
 fn top_contacts(
     service: &AccountService,
+    scope: &OverviewScope<'_>,
     from: &str,
     to: &str,
 ) -> Result<Vec<OverviewContact>, AppError> {
     let mut tally: HashMap<String, Tally> = HashMap::new();
-    for (address, count, last) in service.overview_senders(from, to)? {
+    for (address, count, last) in service.overview_senders(scope, from, to)? {
         let entry = tally.entry(address).or_default();
         entry.count = entry.count.saturating_add(count);
         entry.seen(&last);
     }
     let mut counted = HashSet::new();
-    for recipient in service.overview_sent_recipients(from, to)? {
+    for recipient in service.overview_sent_recipients(scope, from, to)? {
         // A recipient listed in both To and Cc counts once per message.
         if !counted.insert((recipient.message, recipient.address.clone())) {
             continue;
@@ -209,7 +211,10 @@ fn top_contacts(
         .filter(|(_, entry)| !entry.sent_to)
         .map(|(address, _)| address.clone())
         .collect();
-    let sent_to: HashSet<String> = service.overview_sent_to(&unknown)?.into_iter().collect();
+    let sent_to: HashSet<String> = service
+        .overview_sent_to(scope, &unknown)?
+        .into_iter()
+        .collect();
     let mut ranked: Vec<(String, Tally)> = tally
         .into_iter()
         .filter(|(address, entry)| entry.sent_to || sent_to.contains(address))
@@ -224,7 +229,7 @@ fn top_contacts(
     ranked
         .into_iter()
         .map(|(address, mut entry)| {
-            if let Some((name, at)) = service.overview_sender_name(&address, from, to)? {
+            if let Some((name, at)) = service.overview_sender_name(scope, &address, from, to)? {
                 entry.named(&at, Some(&name));
             }
             Ok(OverviewContact {

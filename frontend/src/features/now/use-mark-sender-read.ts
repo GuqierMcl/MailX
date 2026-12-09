@@ -14,7 +14,7 @@ import { emailQuery } from '@/features/mail/format'
  * it, and a toast offers Undo, which marks the same messages unread again. At most the 500 a
  * selection holds are marked at once; the overview then shows what is left.
  */
-export function useMarkSenderRead(client: MailxClient) {
+export function useMarkSenderRead(client: MailxClient, accountIds?: string[] | null) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const running = useRef(new Set<string>())
@@ -30,7 +30,7 @@ export function useMarkSenderRead(client: MailxClient) {
     running.current.add(sender.address)
     setBusy(new Set(running.current))
     try {
-      const selection = await client.selectEmails(emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, fromAddress: sender.address }))
+      const selection = await client.selectEmails(emailQuery({ accountIds: accountIds ?? null, folderRole: 'inbox', archive: 'exclude', unread: true, fromAddress: sender.address }))
       const ids = selection.items.filter((item) => !item.isRead && !item.localOnly).map((item) => item.id)
       if (ids.length === 0) {
         refresh()
@@ -62,7 +62,7 @@ export function useMarkSenderRead(client: MailxClient) {
       running.current.delete(sender.address)
       setBusy(new Set(running.current))
     }
-  }, [client, refresh])
+  }, [client, refresh, accountIds])
 
   return { markRead, busy }
 }

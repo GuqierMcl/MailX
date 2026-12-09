@@ -343,9 +343,9 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
       call<SetEmailTagsOutcome>('emails_set_tags', { ...request, partial }),
-    markScopeRead: (scope: MarkReadScope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
+    markScopeRead: (scope: MarkReadScope, accountIds?: string[] | null) => call<MarkScopeReadOutcome>('emails_mark_scope_read', accountIds == null ? { scope } : { scope, accountIds }),
     selectEmails: (query: EmailListQuery) => call<EmailSelection>('emails_select', { query }),
-    listMailTags: () => call<MailTag[]>('tags_list'),
+    listMailTags: (accountIds?: string[] | null) => accountIds == null ? call<MailTag[]>('tags_list') : call<MailTag[]>('tags_list', { accountIds }),
     createMailTag: (request: CreateMailTagRequest) => call<MailTag>('tags_create', { request }),
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),

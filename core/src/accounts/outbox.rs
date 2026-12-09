@@ -1091,12 +1091,15 @@ mod tests {
                 ["bcc@example.net"]
             );
             assert_eq!(
-                service.storage.overview_sent_to(&recipients).unwrap(),
+                service
+                    .storage
+                    .overview_sent_to(&Default::default(), &recipients)
+                    .unwrap(),
                 ["bcc@example.net"]
             );
             let overview = service
                 .storage
-                .overview_sent_recipients("2026-01", "2027-01")
+                .overview_sent_recipients(&Default::default(), "2026-01", "2027-01")
                 .unwrap();
             assert_eq!(overview.len(), 3);
             assert!(overview.iter().all(|r| r.address != "archive@example.net"));
