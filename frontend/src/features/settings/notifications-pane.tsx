@@ -24,7 +24,10 @@ import { useSettings, useUpdateBadge, useUpdateNotifications } from './settings-
 /** MailX plays these itself; the others belong to the system or are silent. */
 const OWN_SOUNDS: NotificationSound[] = ['chime', 'ding', 'droplet', 'bubble', 'marimba', 'sparkle', 'knock', 'chord']
 
-export function NotificationsPane({ client }: { client: MailxClient }) {
+export function NotificationsPane({ client, onManageMutedSenders }: {
+  client: MailxClient
+  onManageMutedSenders?: () => void
+}) {
   useTranslation()
   const SOUNDS: Record<NotificationSound, string> = {
     system: t('settings:soundSystem'),
@@ -130,6 +133,18 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
       {supports('systemNotification') && (
         <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
           <TestNotification client={client} disabled={off} />
+        </SettingsRow>
+      )}
+      {onManageMutedSenders && (
+        <SettingsRow
+          label={t('settings:mutedSendersRow')}
+          description={notifications.mutedSenders.length > 0
+            ? t('settings:mutedSendersCount', { count: notifications.mutedSenders.length })
+            : t('settings:mutedSendersEmptyHint')}
+        >
+          <Button variant="outline" size="sm" aria-label={t('settings:manageMutedSendersAria')} onClick={onManageMutedSenders}>
+            {t('settings:manageMutedSenders')}
+          </Button>
         </SettingsRow>
       )}
       <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'sound']} />

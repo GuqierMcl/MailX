@@ -10,12 +10,11 @@ import { cn } from 'cn'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AttachmentDisplay, AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
 import {
   ACCENT_PRESETS,
   DEFAULT_MAIL_FONTS,
@@ -32,27 +31,6 @@ import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 import { FontPicker } from './font-picker'
-
-function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
-  const [open, setOpen] = useState(false)
-  const label = t('mail:showFiles')
-  const files = <div className="flex gap-2">{['report.pdf', 'photo.jpg'].map(name =>
-    <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>)}</div>
-  return <div className="mb-3.5 rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
-    <div className="flex flex-wrap items-center gap-2">
-      <span>{t('mail:attachmentCount', { count: 2 })}</span>
-      {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}
-      {mode === 'compact' && <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? t('mail:hideFiles') : label}
-      </Button>}
-      {mode === 'hover' && <Popover>
-        <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{label}</PopoverTrigger>
-        <PopoverContent className="w-auto" aria-label={label}>{files}</PopoverContent>
-      </Popover>}
-    </div>
-    {(mode === 'full' || open) && <div className="mt-2">{files}</div>}
-  </div>
-}
 
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
@@ -75,10 +53,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
     { value: 'name', label: t('settings:mailboxLabelName') },
     { value: 'bar', label: t('settings:mailboxLabelBar') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
-  ]
-  const THREAD_ORDER_OPTIONS: { value: ThreadOrder; label: string }[] = [
-    { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
-    { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
   ]
   const MAIL_THEME_OPTIONS: { value: MailTheme; label: string }[] = [
     { value: 'follow', label: t('settings:mailThemeFollow') },
@@ -201,28 +175,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         </SettingsRow>
         <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('settings:readingPane')}>
-        <SettingsRow label={t('settings:attachmentDisplay')}>
-          <SettingsSegmentedControl ariaLabel={t('settings:attachmentDisplay')} value={appearance.attachmentDisplay}
-            options={(['full', 'compact', 'hover'] as const).map(value => ({value, label: t(`settings:attachment_${value}`)}))}
-            onChange={attachmentDisplay => change({ attachmentDisplay })} />
-        </SettingsRow>
-        <AttachmentDisplayPreview key={appearance.attachmentDisplay} mode={appearance.attachmentDisplay} />
-        <SettingsSaveError update={update} fields={['attachmentDisplay']} />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('settings:conversation')}>
-        <SettingsRow label={t('settings:threadOrder')}>
-          <SettingsSegmentedControl
-            ariaLabel={t('settings:threadOrder')}
-            value={appearance.threadOrder}
-            options={THREAD_ORDER_OPTIONS}
-            onChange={(threadOrder) => change({ threadOrder })}
-          />
-        </SettingsRow>
-        <SettingsSaveError update={update} fields={['threadOrder']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:interfaceText')}>

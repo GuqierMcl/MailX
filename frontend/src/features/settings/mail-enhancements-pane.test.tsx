@@ -6,23 +6,6 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 
 describe('mail enhancement settings', () => {
-  it('lets desktop users opt in to background inbox downloads', async () => {
-    const client = { ...testClient(), onInboxBodiesCached: () => () => undefined }
-    const { unmount } = render(<MailEnhancementsPane client={client} />)
-    const name = '提前下载近期收件箱邮件'
-    const toggle = screen.getByRole('switch', { name })
-    await waitFor(() => expect(toggle).toBeEnabled())
-    expect(toggle).not.toBeChecked()
-    await userEvent.click(toggle)
-    await waitFor(() => expect(toggle).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, prefetchInboxBodies: true },
-    })
-    unmount()
-    render(<MailEnhancementsPane client={client} />)
-    await waitFor(() => expect(screen.getByRole('switch', { name })).toBeChecked())
-  })
-
   it('saves each swipe direction independently and restores it when settings reopen', async () => {
     const client = testClient()
     const { unmount } = render(<MailEnhancementsPane client={client} />)
@@ -96,76 +79,17 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.trashVerificationMailAfterCopy).toBe(false)
   })
 
-  it('defaults auto-mark-as-read on and persists turning it off across reopens', async () => {
+  it('defaults action items detection on and persists turning it off', async () => {
     const client = testClient()
     const { unmount } = render(<MailEnhancementsPane client={client} />)
-    const toggle = await screen.findByRole('switch', { name: '打开邮件时自动标为已读' })
+    const toggle = await screen.findByRole('switch', { name: '在邮件正文中高亮日期和待办' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toBeChecked()
     await userEvent.click(toggle)
     await waitFor(() => expect(toggle).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, detectActionItems: false } })
     unmount()
     render(<MailEnhancementsPane client={client} />)
-    await waitFor(() => expect(screen.getByRole('switch', { name: '打开邮件时自动标为已读' })).not.toBeChecked())
+    await waitFor(() => expect(screen.getByRole('switch', { name: '在邮件正文中高亮日期和待办' })).not.toBeChecked())
   })
-
-  it('keeps auto-mark-as-read on when saving fails', async () => {
-    const client = testClient()
-    client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
-    render(<MailEnhancementsPane client={client} />)
-    const toggle = await screen.findByRole('switch', { name: '打开邮件时自动标为已读' })
-    await waitFor(() => expect(toggle).not.toBeDisabled())
-    await userEvent.click(toggle)
-    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
-    expect(toggle).toBeChecked()
-    expect((await client.getSettings()).settings.mail.autoMarkAsRead).toBe(true)
-  })
-
-  it('defaults mark-read-on-archive-or-delete off and persists turning it on across reopens', async () => {
-    const client = testClient()
-    const { unmount } = render(<MailEnhancementsPane client={client} />)
-    const toggle = await screen.findByRole('switch', { name: '归档或删除时自动标为已读' })
-    await waitFor(() => expect(toggle).not.toBeDisabled())
-    expect(toggle).not.toBeChecked()
-    await userEvent.click(toggle)
-    await waitFor(() => expect(toggle).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, markReadOnArchiveOrDelete: true } })
-    unmount()
-    render(<MailEnhancementsPane client={client} />)
-    await waitFor(() => expect(screen.getByRole('switch', { name: '归档或删除时自动标为已读' })).toBeChecked())
-  })
-
-  it('keeps mark-read-on-archive-or-delete off when saving fails', async () => {
-    const client = testClient()
-    client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
-    render(<MailEnhancementsPane client={client} />)
-    const toggle = await screen.findByRole('switch', { name: '归档或删除时自动标为已读' })
-    await waitFor(() => expect(toggle).not.toBeDisabled())
-    await userEvent.click(toggle)
-    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
-    expect(toggle).not.toBeChecked()
-    expect((await client.getSettings()).settings.mail.markReadOnArchiveOrDelete).toBe(false)
-  })
-
-  it('defaults focusedInbox on and unreadCountsMainListOnly off and persists changes', async () => {
-    const client = testClient()
-    render(<MailEnhancementsPane client={client} />)
-    const focused = await screen.findByRole('switch', { name: '启用聚焦收件箱' })
-    const mainOnly = screen.getByRole('switch', { name: '未读计数仅统计主列表' })
-    await waitFor(() => expect(focused).not.toBeDisabled())
-    expect(focused).toBeChecked()
-    expect(mainOnly).not.toBeChecked()
-
-    await userEvent.click(focused)
-    await waitFor(() => expect(focused).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false } })
-
-    await userEvent.click(mainOnly)
-    await waitFor(() => expect(mainOnly).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, focusedInbox: false, unreadCountsMainListOnly: true },
-    })
-  })
-
 })

@@ -2183,7 +2183,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   onLoadOlder: singleFolderView ? handleLoadOlder : undefined,
                   onAdjustSyncRange: singleFolderView && selectedAccountId
                     ? () => setAccountsTarget({ accountId: selectedAccountId })
-                    : () => setSettings({ section: 'mailEnhancements' }),
+                    : () => setSettings({ section: 'receiving' }),
                 }
               })()}
             />

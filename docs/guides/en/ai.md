@@ -32,7 +32,7 @@ With the assistant turned on, you can chat with it to find, organize or draft re
 - **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings.
 
 :::note[Safety boundaries]
-- Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read and add custom instructions (such as how to address you).
+- Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read, and add custom instructions (such as how to address you) under **Chat & permissions**.
 - The assistant **cannot delete mail**. When it wants to send an email, it shows a confirmation card with the recipients, subject, text and attachments by default — nothing goes out until you click **Send**.
 :::
 
@@ -44,7 +44,7 @@ Open an email and click **AI summary** (the sparkle icon) in the reading toolbar
 2. Click **Summarize**. The summary appears above the message, where you can copy it, regenerate it, collapse it to one line, or click **Ask more** to continue in the assistant panel.
 3. Summaries are saved locally, so reopening the email shows the summary right away without sending it again.
 
-If you want emails from specific senders — or all longer emails — to summarize automatically when opened, turn that on in the summary panel or under **Settings → Integrations → AI → Assistant** (off by default).
+If you want emails from specific senders — or all longer emails — to summarize automatically when opened, turn that on in the summary panel or under **Settings → Integrations → AI → Email summaries** (off by default).
 
 ## Write and polish with AI
 
