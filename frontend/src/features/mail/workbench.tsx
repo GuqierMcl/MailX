@@ -6,7 +6,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
@@ -450,7 +450,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }), [client, queryClient])
 
   const accountIdentity = JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort())
-  useEffect(() => {
+  useLayoutEffect(() => {
     let active = true
     const currentAccounts = new Map<string, string>(JSON.parse(accountIdentity))
     const apply = (state: AccountSyncState) => {
@@ -639,7 +639,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   if (kept.ids.length > 0 && kept.view !== viewKey) setKept({ view: '', ids: NO_IDS })
   const keptIds = kept.view === viewKey ? kept.ids : NO_IDS
   const keptRef = useRef(keptIds)
-  useEffect(() => { keptRef.current = keptIds }, [keptIds])
+  useLayoutEffect(() => { keptRef.current = keptIds }, [keptIds])
   const hasKept = keptIds.length > 0
   useEffect(() => {
     if (!hasKept) return
@@ -670,7 +670,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // page already shown, so scrolling position and "load more" progress survive.
   // Tracking the last seen revision per viewKey also catches sync updates that
   // landed while this view (e.g. a category sub-view or base Inbox) was inactive.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!mailView || treeLoading) return
     const previous = listedRevisions.current.get(viewKey)
     listedRevisions.current.set(viewKey, scopeRevision)
@@ -782,21 +782,21 @@ export function Workbench({ client }: { client: MailxClient }) {
   // is), several show that account's inbox. Reads the latest tree through a ref
   // so the subscription does not restart on every tree change.
   const latestTree = useRef({ accounts, folders })
-  useEffect(() => { latestTree.current = { accounts, folders } }, [accounts, folders])
+  useLayoutEffect(() => { latestTree.current = { accounts, folders } }, [accounts, folders])
   const [removeError, setRemoveError] = useState<string | null>(null)
   // A message that left the view lets go of the reader. When a keyboard shortcut
   // archived or deleted the opened message, its neighbour in the list opens instead.
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
-  useEffect(() => { openedRef.current = openedState }, [openedState])
+  useLayoutEffect(() => { openedRef.current = openedState }, [openedState])
   const openedSummaryRef = useRef<EmailSummary | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     openedSummaryRef.current = openedState
       ? (body.email?.summary ?? emails.find((item) => item.id === openedState.id) ?? null)
       : null
   }, [body.email?.summary, emails, openedState])
   const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts })
-  useEffect(() => {
+  useLayoutEffect(() => {
     threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts }
   }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
@@ -1168,17 +1168,18 @@ export function Workbench({ client }: { client: MailxClient }) {
     } else if (action === 'settings') setSettings({ section: 'general' })
     else if (action === 'compose') void composeNew()
   }, notificationListenerReady)
-  useEffect(() => {
+  const onComposeKeyDown = useEffectEvent((event: KeyboardEvent) => {
     // Keyboard opens follow the setting; only a Shift-click flips it.
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() === 'n' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        void composeNew()
-      }
+    if (event.key.toLowerCase() === 'n' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      event.preventDefault()
+      void composeNew()
     }
+  })
+  useLayoutEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onComposeKeyDown(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [composeNew])
+  }, [])
 
   const contactRules = useContactAggregation(client)
   const baseTitle = mailboxTitle(activeMailbox, mailTags.tags, activeProfile !== undefined)
@@ -1228,26 +1229,28 @@ export function Workbench({ client }: { client: MailxClient }) {
   // Esc yields to selection mode, to an open message (the reader closes first) and to anything else that uses it.
   const inSubView = contactView !== null || activeCategoryView !== null
   const escapeGoesBack = inSubView && !selecting && !(opened && !readerHidden) && !(singlePane && inlineShown)
-  useEffect(() => {
+  const onSubViewEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
+    event.preventDefault()
+    stepBack()
+  })
+  useLayoutEffect(() => {
     if (!escapeGoesBack) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || escapeBelongsToSomethingElse(event)) return
-      event.preventDefault()
-      stepBack()
-    }
+    const onKeyDown = (event: KeyboardEvent) => onSubViewEscape(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [escapeGoesBack, stepBack])
-  useEffect(() => {
+  }, [escapeGoesBack])
+  const onSubViewMouseUp = useEffectEvent((event: MouseEvent) => {
+    if (event.button !== 3) return
+    event.preventDefault()
+    stepBack()
+  })
+  useLayoutEffect(() => {
     if (!inSubView) return
-    const onMouseUp = (event: MouseEvent) => {
-      if (event.button !== 3) return
-      event.preventDefault()
-      stepBack()
-    }
+    const onMouseUp = (event: MouseEvent) => onSubViewMouseUp(event)
     window.addEventListener('mouseup', onMouseUp)
     return () => window.removeEventListener('mouseup', onMouseUp)
-  }, [inSubView, stepBack])
+  }, [inSubView])
 
   const loadMore = () => {
     if (list.hasNextPage && !list.isFetching) void list.fetchNextPage()
@@ -1286,23 +1289,24 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [accounts.length, nowPageShown, openAssistant, showMailbox])
   const assistantUsable = assistant.usable
   const assistantEnabled = settingsQuery.data?.settings.assistant.enabled ?? true
-  useEffect(() => {
-    if (!assistantUsable && !assistantEnabled) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
-        event.defaultPrevented || event.isComposing) return
-      if (onboarding || accounts.length === 0) return
-      event.preventDefault()
-      if (!assistantUsable) {
-        if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
-        return
-      }
-      if (assistantShown) setAssistantOpen(false)
-      else openAssistant()
+  const onAssistantKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
+      event.defaultPrevented || event.isComposing) return
+    if (onboarding || accounts.length === 0) return
+    event.preventDefault()
+    if (!assistantUsable) {
+      if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
+      return
     }
+    if (assistantShown) setAssistantOpen(false)
+    else openAssistant()
+  })
+  useLayoutEffect(() => {
+    if (!assistantUsable && !assistantEnabled) return
+    const onKeyDown = (event: KeyboardEvent) => onAssistantKeyDown(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [accounts.length, accountsTarget, addingAccount, aiSetupOpen, assistantEnabled, assistantShown, assistantUsable, onboarding, openAssistant, paletteOpen, settings])
+  }, [assistantUsable, assistantEnabled])
 
   // A listed message opened in the Unread view stays in it once read; see `keptIds`.
   const keepListed = useCallback((id: string) => {
@@ -2400,7 +2404,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   onLoadOlder: singleFolderView ? handleLoadOlder : undefined,
                   onAdjustSyncRange: singleFolderView && selectedAccountId
                     ? () => setAccountsTarget({ accountId: selectedAccountId })
-                    : () => setSettings({ section: 'mailEnhancements' }),
+                    : () => setSettings({ section: 'receiving' }),
                 }
               })()}
             />
@@ -2565,7 +2569,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onUnsnooze={body.email?.summary.snoozedUntil ? handleUnsnoozeOne : undefined}
               weekStartsOn={weekStartsOn}
               addressActions={addressActions}
-              onMailto={(url) => handleMailto(url, opened?.accountId)}
+              onMailto={(url) => handleMailto(url, body.email?.summary.accountId ?? opened?.accountId)}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
               tagBusy={mailTags.busy}

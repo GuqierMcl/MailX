@@ -16,6 +16,8 @@ fn connection(protocol: AiProtocol) -> AiConnection {
         provider_id: "custom".into(),
         name: "Example".into(),
         use_proxy: false,
+        header_names: Vec::new(),
+        models: Vec::new(),
     }
 }
 fn model(c: &AiConnection, caps: ThinkingCapabilities) -> AiModelRef {
@@ -153,6 +155,7 @@ async fn a_successful_plain_retry_is_remembered_for_the_next_batch() {
         protocol: c.protocol,
         base_url: &base,
         key: None,
+        extra_headers: &[],
         route: &route,
         thinking: Some(&requested),
     };
@@ -223,6 +226,7 @@ async fn streaming_plain_retry_emits_the_answer_once_and_remembers_the_rejection
         protocol: c.protocol,
         base_url: &base,
         key: None,
+        extra_headers: &[],
         route: &route,
         thinking: Some(&wanted),
     };

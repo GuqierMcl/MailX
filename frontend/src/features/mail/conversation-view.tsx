@@ -69,6 +69,7 @@ import {
 } from './conversation-state'
 import { RemoveLocalCopyDialog } from './email-view'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { UnsubscribeButton } from './unsubscribe-button'
 import { BlockedBannerSlot, PriorityMarkerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
 import { ReceivedAs } from './received-as'
@@ -1059,6 +1060,7 @@ function ExpandedCard({
         data-card-header="true"
         className="flex items-center gap-3 px-4 pt-3 pb-2"
         onClick={(event) => {
+          if (!event.currentTarget.contains(event.target as Node)) return
           if ((event.target as HTMLElement | null)?.closest('button, a, [role="menu"]')) return
           if (window.getSelection()?.toString()) return
           if (!isActive) onActivate()
@@ -1088,6 +1090,19 @@ function ExpandedCard({
               </AddressBoundary>
             </div>
             {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
+            {!mine && !localOnly && (
+              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                <UnsubscribeButton
+                  client={client}
+                  accountId={summary.accountId}
+                  unsubscribe={email?.unsubscribe}
+                  localOnly={localOnly}
+                  isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                  onMailto={onMailto}
+                  className="self-center"
+                />
+              </FailureBoundary>
+            )}
             {localOnly && <LocalOnlyMarker />}
             {recipients && (
               <button
@@ -1400,6 +1415,7 @@ function CardBodyContent({
         <BodyDocument
           client={client}
           emailId={summary.id}
+          senderAddress={summary.from.address}
           hasRemoteImages={body.remoteImagesBlocked > 0}
           forceBlockRemoteImages={forceBlockRemoteImages}
           autoHeight

@@ -41,16 +41,18 @@ const lastAssistantPatch = (client: Awaited<ReturnType<typeof setup>>['client'])
 }
 
 describe('AI settings: assistant', () => {
-  it('shows the group after the model and connection groups', async () => {
+  it('shows the split assistant groups after the model and connection groups', async () => {
     await setup()
     await screen.findByRole('switch', { name: '启用助手' })
     const headings = [...document.querySelectorAll('legend')].map((legend) => legend.textContent)
-    expect(headings).toEqual(['服务商', '默认模型', '模型思考', '助手'])
+    expect(headings).toEqual(['服务商', '模型与思考', '助手', '邮件摘要', '对话与权限'])
   })
 
   it('leaves out the rows only the chat uses when the pane is not given the chat', async () => {
     await setup({ chat: false })
     await screen.findByRole('switch', { name: '启用助手' })
+    const headings = [...document.querySelectorAll('legend')].map((legend) => legend.textContent)
+    expect(headings).toEqual(['服务商', '模型与思考', '助手', '邮件摘要'])
     expect(screen.getByRole('combobox', { name: '对话模型' })).toBeInTheDocument()
     expect(await screen.findByRole('checkbox', { name: '工作邮箱' })).toBeInTheDocument()
     for (const name of ['整理邮件', 'AI 创建的草稿', '发送邮件']) expect(screen.queryByRole('combobox', { name })).not.toBeInTheDocument()
@@ -75,7 +77,7 @@ describe('AI settings: assistant', () => {
 
   it('follows the default model, or saves a preset for a connection', async () => {
     const { client } = await setup()
-    client.aiListModels.mockImplementation(async (_id, source) => source === 'provider' ? MODELS : [{ ...MODELS[0], id: 'preset', name: 'Preset', source: 'catalog' }])
+    client.aiListModels.mockImplementation(async (_id, source) => source === 'catalog' ? [{ ...MODELS[0], id: 'preset', name: 'Preset', source: 'catalog' }] : MODELS)
     const picker = await screen.findByRole('combobox', { name: '对话模型' })
     expect(picker).toHaveTextContent('跟随默认模型（Big Model）')
     await userEvent.click(picker)
@@ -85,6 +87,21 @@ describe('AI settings: assistant', () => {
     await userEvent.click(screen.getByRole('combobox', { name: '对话模型' }))
     await userEvent.click(await screen.findByText('跟随默认模型（Big Model）', { selector: '[cmdk-item]' }))
     await waitFor(() => expect(lastAssistantPatch(client)).toMatchObject({ model: null }))
+  })
+
+  it('allows configuring a separate summary & writing model independently from chat', async () => {
+    const { client } = await setup()
+    client.aiListModels.mockResolvedValue([
+      ...MODELS,
+      { id: 'fast', name: 'Fast Summary', contextLength: 128000, outputLength: 4000, toolCall: true, source: 'local' },
+    ])
+    const picker = await screen.findByRole('combobox', { name: '摘要与写作模型' })
+    expect(picker).toHaveTextContent('跟随对话模型（Big Model）')
+    await userEvent.click(picker)
+    await userEvent.click(await screen.findByRole('option', { name: /Fast Summary/ }))
+    await waitFor(() => expect(lastAssistantPatch(client)).toMatchObject({
+      summaryModel: expect.objectContaining({ connectionId: 'c1', modelId: 'fast' }),
+    }))
   })
 
   it.each([

@@ -179,7 +179,8 @@ describe('the template follows an untouched draft', () => {
     await userEvent.type(await body(), '我写的')
     await pickSender(/me@home\.example/)
     await waitFor(() => expect(client.updateDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: home.id })), { timeout: 3000 })
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    // Sender changes schedule follow at 0 ms and autosave already waited AUTOSAVE_DELAY_MS.
+    await new Promise((resolve) => setTimeout(resolve, 60))
     expect(client.applyDraftTemplate).not.toHaveBeenCalled()
     expect((await body()).value).toContain('我写的')
   })
@@ -197,7 +198,8 @@ describe('the template follows an untouched draft', () => {
     await body()
     await addRecipient('li@x.cn')
     await waitFor(() => expect(client.updateDraft).toHaveBeenCalledWith(expect.objectContaining({ to: [expect.objectContaining({ address: 'li@x.cn' })] })), { timeout: 3000 })
-    await new Promise((resolve) => setTimeout(resolve, 1200))
+    // Recipient follow shares AUTOSAVE_DELAY_MS with the autosave that already fired above.
+    await new Promise((resolve) => setTimeout(resolve, 80))
     expect(client.applyDraftTemplate).not.toHaveBeenCalled()
   })
 })

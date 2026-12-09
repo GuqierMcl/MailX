@@ -180,7 +180,8 @@ pub trait HostRpcContext: Send + Sync {
     /// Called after `accounts_remove` or `accounts_update_connection` succeeds.
     fn on_account_revoked(&self, _account_id: &str) {}
 
-    /// Called after `settings_update` restricts `remote_images` away from `Automatic`.
+    /// Called after `settings_update` narrows remote-image loading permissions
+    /// (tightening `remote_images` or removing a trusted sender/domain).
     fn on_remote_images_revoked(&self) {}
 
     /// Called after `settings_update` persists a new snapshot.
@@ -291,10 +292,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "translation_set_proxy_password",
     "translation_remove_proxy_password",
     "translation_test",
-    // ai (12)
+    // ai (14)
     "ai_state",
     "ai_save_connection",
     "ai_remove_connection",
+    "ai_save_model",
+    "ai_remove_model",
     "ai_set_default_model",
     "ai_set_translation_model",
     "ai_set_route",
@@ -481,6 +484,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         "ai_state"
         | "ai_save_connection"
         | "ai_remove_connection"
+        | "ai_save_model"
+        | "ai_remove_model"
         | "ai_set_default_model"
         | "ai_set_translation_model"
         | "ai_set_route"

@@ -39,13 +39,13 @@ pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
 pub use accounts::types::*;
 pub use ai::{
-    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
-    AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
-    ThinkingLevel,
+    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelConfig, AiModelRef, AiModelSource,
+    AiModelTarget, AiProtocol, AiProviderIcon, AiSettings, AiTestResult, AiThinkingOverride,
+    ModelThinking, ThinkingCapabilities, ThinkingLevel,
 };
 pub use app::{
-    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
-    AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
+    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
+    AiService, AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
     BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks,
     CancelConnectionVerification, CancelDraftVerification, CodeCandidate, ConfirmOAuthMailbox,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
@@ -54,20 +54,20 @@ pub use app::{
     MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
     OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
     OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
-    SnoozeOutcome, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
-    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
-    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
-    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    ProtocolVerification, RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats,
+    TranslationInfo, TranslationKeyState, TranslationProxyPasswordState, TranslationStatus,
+    TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
+    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
-    Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
-    ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
-    ConfirmDraftChange, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, FinishedReason,
-    FlagRestore, Occasion, OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag,
-    RunReasoning, RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary,
-    ToolStatus, ToolUndo,
+    Assistant, AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
+    CachedEmailSummary, ChatContext, ComposeAssistState, ComposeTask, ConfirmAction,
+    ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
+    ConfirmationRequest, FinishedReason, FlagRestore, Occasion, OrganizeChange,
+    PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState,
+    StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
 };
 pub use assistant::{
     ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ConfirmOutcome,

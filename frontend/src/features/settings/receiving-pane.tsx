@@ -1,0 +1,256 @@
+import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { t } from '@/i18n'
+import { errorText } from '@/i18n/errors'
+import type { AttachmentDisplay, SyncWindow, ThreadOrder } from '@/generated/accounts'
+import { ErrorNotice } from '@/components/error-notice'
+import { Button } from '@/components/ui/button'
+import { Delayed } from '@/components/ui/delayed'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
+import { supports } from '@/lib/host'
+import type { MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
+import {
+  useClearDownloadDirectory,
+  usePickDownloadDirectory,
+  useSettings,
+  useUpdateAppearance,
+  useUpdateGeneral,
+  useUpdateMailSettings,
+} from './settings-queries'
+
+const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
+
+function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
+  const [open, setOpen] = useState(false)
+  const label = t('mail:showFiles')
+  const files = (
+    <div className="flex gap-2">
+      {['report.pdf', 'photo.jpg'].map((name) => (
+        <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>
+      ))}
+    </div>
+  )
+  return (
+    <div className="mb-3.5 rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span>{t('mail:attachmentCount', { count: 2 })}</span>
+        {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}
+        {mode === 'compact' && (
+          <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? t('mail:hideFiles') : label}
+          </Button>
+        )}
+        {mode === 'hover' && (
+          <Popover>
+            <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{label}</PopoverTrigger>
+            <PopoverContent className="w-auto" aria-label={label}>{files}</PopoverContent>
+          </Popover>
+        )}
+      </div>
+      {(mode === 'full' || open) && <div className="mt-2">{files}</div>}
+    </div>
+  )
+}
+
+/** Settings → Mail → Receiving: inbox organization, sync/offline caching, reading state, and attachments. */
+export function ReceivingPane({ client }: { client: MailxClient }) {
+  useTranslation(['settings', 'mail'])
+  const queryClient = useQueryClient()
+  const settings = useSettings(client)
+  const updateMail = useUpdateMailSettings(client)
+  const updateAppearance = useUpdateAppearance(client)
+  const updateGeneral = useUpdateGeneral(client)
+  const pickDownloadDirectory = usePickDownloadDirectory(client)
+  const clearDownloadDirectory = useClearDownloadDirectory(client)
+
+  if (settings.isPending) {
+    return (
+      <Delayed>
+        <div className="flex justify-center p-10">
+          <Spinner className="size-5 text-muted-foreground" />
+        </div>
+      </Delayed>
+    )
+  }
+  if (settings.isError) {
+    return (
+      <SettingsLoadError
+        error={settings.error}
+        onRetry={() => void settings.refetch()}
+        disabled={settings.isFetching}
+      />
+    )
+  }
+
+  const syncWindow = settings.data.settings.mail.syncWindow ?? 'days30'
+  const syncWindowItems: Record<SyncWindow, string> = Object.fromEntries(
+    SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)]),
+  ) as Record<SyncWindow, string>
+  const threadOrderOptions: { value: ThreadOrder; label: string }[] = [
+    { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
+    { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
+  ]
+  const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
+  const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
+  const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
+  const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
+  const askDownloadLocation = settings.data?.settings.general.askDownloadLocation ?? true
+  const downloadDirBusy = !settings.data || pickDownloadDirectory.isPending || clearDownloadDirectory.isPending
+
+  return (
+    <SettingsPage>
+      <SettingsGroup title={t('settings:focusedInboxGroup')}>
+        <SettingsRow label={t('settings:focusedInbox')} description={t('settings:focusedInboxHint')} htmlFor="mail.focusedInbox">
+          <Switch
+            id="mail.focusedInbox"
+            checked={settings.data?.settings.mail.focusedInbox ?? true}
+            disabled={!settings.data}
+            onCheckedChange={(focusedInbox) => updateMail.mutate({ focusedInbox })}
+          />
+        </SettingsRow>
+        <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
+          <Switch
+            id="mail.unreadCountsMainListOnly"
+            checked={settings.data?.settings.mail.unreadCountsMainListOnly ?? false}
+            disabled={!settings.data}
+            onCheckedChange={(unreadCountsMainListOnly) => {
+              updateMail.mutate({ unreadCountsMainListOnly }, {
+                onSuccess: () => {
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+                },
+              })
+            }}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={updateMail} fields={['focusedInbox', 'unreadCountsMainListOnly']} />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:syncAndOfflineGroup')}>
+        <SettingsRow label={t('settings:syncWindow')} description={t('settings:syncWindowDescription')} htmlFor="mail.syncWindow">
+          <Select
+            value={syncWindow}
+            items={syncWindowItems}
+            disabled={!settings.data}
+            onValueChange={(value) => { if (value) updateMail.mutate({ syncWindow: value as SyncWindow }) }}
+          >
+            <SelectTrigger id="mail.syncWindow" aria-label={t('settings:syncWindow')} className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SYNC_WINDOWS.map((option) => (
+                <SelectItem key={option} value={option}>{syncWindowItems[option]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        {client.onInboxBodiesCached && (
+          <SettingsRow label={t('settings:prefetchInboxBodies')} description={t('settings:prefetchInboxBodiesHint')} htmlFor="mail.prefetchInboxBodies">
+            <Switch
+              id="mail.prefetchInboxBodies"
+              checked={settings.data?.settings.mail.prefetchInboxBodies ?? false}
+              disabled={!settings.data}
+              onCheckedChange={(prefetchInboxBodies) => updateMail.mutate({ prefetchInboxBodies })}
+            />
+          </SettingsRow>
+        )}
+        <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker">
+          <Switch
+            id="appearance.showOfflineMarker"
+            checked={showOfflineMarker}
+            disabled={!settings.data}
+            onCheckedChange={(next) => updateAppearance.mutate({ showOfflineMarker: next })}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={updateMail} fields={['syncWindow', 'prefetchInboxBodies']} />
+        <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:reading')}>
+        <SettingsRow label={t('settings:autoMarkAsRead')} description={t('settings:autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead">
+          <Switch
+            id="mail.autoMarkAsRead"
+            checked={settings.data?.settings.mail.autoMarkAsRead ?? true}
+            disabled={!settings.data}
+            onCheckedChange={(autoMarkAsRead) => updateMail.mutate({ autoMarkAsRead })}
+          />
+        </SettingsRow>
+        <SettingsRow label={t('settings:markReadOnArchiveOrDelete')} description={t('settings:markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete">
+          <Switch
+            id="mail.markReadOnArchiveOrDelete"
+            checked={settings.data?.settings.mail.markReadOnArchiveOrDelete ?? false}
+            disabled={!settings.data}
+            onCheckedChange={(markReadOnArchiveOrDelete) => updateMail.mutate({ markReadOnArchiveOrDelete })}
+          />
+        </SettingsRow>
+        <SettingsRow label={t('settings:threadOrder')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:threadOrder')}
+            value={threadOrder}
+            options={threadOrderOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ threadOrder: next })}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete']} />
+        <SettingsSaveError update={updateAppearance} fields={['threadOrder']} />
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:attachmentsGroup')}>
+        <SettingsRow label={t('settings:attachmentDisplay')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:attachmentDisplay')}
+            value={attachmentDisplay}
+            options={(['full', 'compact', 'hover'] as const).map((value) => ({ value, label: t(`settings:attachment_${value}`) }))}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ attachmentDisplay: next })}
+          />
+        </SettingsRow>
+        <AttachmentDisplayPreview key={attachmentDisplay} mode={attachmentDisplay} />
+        <SettingsSaveError update={updateAppearance} fields={['attachmentDisplay']} />
+        {supports('downloadDirectory') && (
+          <>
+            <SettingsRow
+              label={t('settings:downloadDirectory')}
+              description={downloadDirectory
+                ? <span className="break-all" title={downloadDirectory}>{downloadDirectory}</span>
+                : t('settings:downloadDirectoryUnset')}
+            >
+              <div className="flex shrink-0 items-center gap-2">
+                {downloadDirectory && (
+                  <Button variant="ghost" size="sm" disabled={downloadDirBusy} onClick={() => clearDownloadDirectory.mutate()}>
+                    {t('settings:clearDownloadDirectory')}
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" disabled={downloadDirBusy} onClick={() => pickDownloadDirectory.mutate()}>
+                  {t('settings:chooseDownloadDirectory')}
+                </Button>
+              </div>
+            </SettingsRow>
+            <SettingsRow
+              label={t('settings:askDownloadLocation')}
+              description={t('settings:askDownloadLocationHint')}
+              htmlFor="general.askDownloadLocation"
+            >
+              <Switch
+                id="general.askDownloadLocation"
+                checked={!downloadDirectory || askDownloadLocation}
+                disabled={downloadDirBusy || !downloadDirectory}
+                onCheckedChange={(next) => updateGeneral.mutate({ askDownloadLocation: next })}
+              />
+            </SettingsRow>
+            {pickDownloadDirectory.isError && <ErrorNotice message={errorText(pickDownloadDirectory.error)} />}
+            {clearDownloadDirectory.isError && <ErrorNotice message={errorText(clearDownloadDirectory.error)} />}
+            <SettingsSaveError update={updateGeneral} fields={['askDownloadLocation']} />
+          </>
+        )}
+      </SettingsGroup>
+    </SettingsPage>
+  )
+}

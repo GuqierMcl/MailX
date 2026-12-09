@@ -10,12 +10,12 @@ AI in MailX is completely optional. If you don't add a provider, AI stays off an
 You can connect AI during the last step of the welcome guide, or anytime later from **Settings → Integrations → AI**, the **Connect AI** strip at the bottom of **Now**, or by pressing `Cmd/Ctrl + J`:
 
 1. Pick a popular cloud provider, choose a local **Ollama / LM Studio / Magpie** service, or search the catalog and **Custom** endpoints.
-2. For preset cloud providers, just paste your API key (local services need no key) and click **Connect**; expand **Customize name & base URL** only if you need to override the defaults.
+2. For preset cloud providers, just paste your API key (local services need no key) and click **Connect**; expand the customization or advanced section if you need to change the name, base URL, protocol, or add custom HTTP headers.
 3. Pick your **Default model**. In the welcome guide or quick setup dialog you can review the disclosure and optionally enable AI translation in one step, or save first and approve consent when you first use AI. In Settings you can also click **Test** to send one short test message (no mail content is sent).
 
-Under **Model reasoning**, choose separate preferences for translation and the assistant. Translation requests **Off** when the model offers it. Chat follows the provider default until you choose a level. The available options come from the selected model. If it was saved in an earlier version, reselect it to refresh those options. Your provider can adjust the requested level.
+In the provider list, click **Fetch models** (the refresh icon) anytime to fetch and cache the latest API models, or click **Models** to open the provider's model manager. There you can add custom models, customize display names, context windows, max output tokens, tool calling and reasoning support, and test individual models inline. The model picker opens immediately from cached and preset models without blocking on unresponsive APIs.
 
-If the assistant asks you to start a new conversation after only a few messages with a model you chose earlier, select the same model again from the provider’s model list to save its current context window. If you chose a separate model for the assistant, reselect it in the assistant settings.
+Under **Models & reasoning**, configure separate models and reasoning levels for **Assistant chat**, **Summaries & writing** (email summaries, Now overview, action items, and writing help), and **Translation**. When a model supports turning reasoning off, summaries/writing and translation request **Off** by default while chat follows the provider default. For custom models whose reasoning capabilities aren't advertised automatically, declare them under the provider's **Models** tab. Your provider can adjust the requested level.
 
 :::tip[Want to keep your mail completely on your own computer?]
 Connect a local model service such as **Ollama** or **LM Studio**. No key is required, and your mail never leaves your machine.
@@ -32,7 +32,7 @@ With the assistant turned on, you can chat with it to find, organize or draft re
 - **History**: chats stay on your computer. Click the clock icon to revisit or continue past conversations, or turn off saving and clear history in Settings.
 
 :::note[Safety boundaries]
-- Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read and add custom instructions (such as how to address you).
+- Under **Settings → Integrations → AI → Assistant**, choose which mailboxes the assistant is allowed to read, and add custom instructions (such as how to address you) under **Chat & permissions**.
 - The assistant **cannot delete mail**. When it wants to send an email, it shows a confirmation card with the recipients, subject, text and attachments by default — nothing goes out until you click **Send**.
 :::
 
@@ -44,7 +44,7 @@ Open an email and click **AI summary** (the sparkle icon) in the reading toolbar
 2. Click **Summarize**. The summary appears above the message, where you can copy it, regenerate it, collapse it to one line, or click **Ask more** to continue in the assistant panel.
 3. Summaries are saved locally, so reopening the email shows the summary right away without sending it again.
 
-If you want emails from specific senders — or all longer emails — to summarize automatically when opened, turn that on in the summary panel or under **Settings → Integrations → AI → Assistant** (off by default).
+If you want emails from specific senders — or all longer emails — to summarize automatically when opened, turn that on in the summary panel or under **Settings → Integrations → AI → Email summaries** (off by default).
 
 ## Write and polish with AI
 

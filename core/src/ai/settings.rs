@@ -8,9 +8,14 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use super::validation::{
-    CUSTOM_PROVIDER_ID, MAX_CONNECTIONS, clean_model_name, normalize_base_url, normalize_name,
-    valid_model_id, valid_provider_id,
+use super::{
+    thinking::AiThinkingOverride,
+    validation::{
+        CUSTOM_PROVIDER_ID, MAX_CONFIGURED_MODELS, MAX_CONNECTIONS, MAX_CONTEXT_LENGTH,
+        MAX_CUSTOM_HEADERS, MAX_OUTPUT_LENGTH, MIN_CONTEXT_LENGTH, MIN_OUTPUT_LENGTH,
+        clean_model_name, normalize_base_url, normalize_header_name, normalize_name,
+        valid_model_id, valid_provider_id,
+    },
 };
 use crate::{AppError, settings::ServiceRoute};
 
@@ -21,6 +26,69 @@ pub enum AiProtocol {
     OpenaiCompatible,
     /// `/models` and `/messages` with `x-api-key`.
     Anthropic,
+}
+
+/// User-added custom model or per-model parameter overrides on a connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelConfig {
+    pub id: String,
+    /// Custom display name; `None` uses the provider/catalog name, else `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Custom context window override in tokens (`1024..=10_000_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_length: Option<u32>,
+    /// Custom max output tokens override (`256..=1_000_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub output_length: Option<u32>,
+    /// Custom tool-calling capability override (`None` = auto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool_call: Option<bool>,
+    /// Custom thinking capability override (`None` = auto).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thinking: Option<AiThinkingOverride>,
+}
+
+impl AiModelConfig {
+    pub(crate) fn normalized(self) -> Option<Self> {
+        let id = self.id.trim().to_owned();
+        if !valid_model_id(&id) {
+            return None;
+        }
+        let name = match self.name {
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => Some(clean_model_name(&raw)?),
+            None => None,
+        };
+        if let Some(context) = self.context_length
+            && !(MIN_CONTEXT_LENGTH..=MAX_CONTEXT_LENGTH).contains(&context)
+        {
+            return None;
+        }
+        if let Some(output) = self.output_length
+            && !(MIN_OUTPUT_LENGTH..=MAX_OUTPUT_LENGTH).contains(&output)
+        {
+            return None;
+        }
+        let thinking = match self.thinking {
+            Some(override_) => Some(override_.normalized()?),
+            None => None,
+        };
+        Some(Self {
+            id,
+            name,
+            context_length: self.context_length,
+            output_length: self.output_length,
+            tool_call: self.tool_call,
+            thinking,
+        })
+    }
 }
 
 /// One provider, one key, one address. The same provider may be connected
@@ -38,6 +106,12 @@ pub struct AiConnection {
     pub base_url: String,
     /// Goes through the AI proxy when one is set; otherwise connects directly.
     pub use_proxy: bool,
+    /// Names of custom HTTP headers whose values are kept in `SecretStore`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub header_names: Vec<String>,
+    /// User-added custom models and per-model parameter overrides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<AiModelConfig>,
 }
 
 /// A model of one connection, as it looked when it was chosen.
@@ -75,6 +149,22 @@ impl AiConnection {
     /// Checks and canonicalizes the fields; `None` for a connection that cannot be kept.
     pub(crate) fn normalized(self) -> Option<Self> {
         Uuid::parse_str(&self.id).ok()?;
+        let mut seen_headers = HashSet::new();
+        let header_names: Vec<String> = self
+            .header_names
+            .into_iter()
+            .filter_map(|name| normalize_header_name(&name))
+            .filter(|name| seen_headers.insert(name.to_ascii_lowercase()))
+            .take(MAX_CUSTOM_HEADERS)
+            .collect();
+        let mut seen_models = HashSet::new();
+        let models: Vec<AiModelConfig> = self
+            .models
+            .into_iter()
+            .filter_map(AiModelConfig::normalized)
+            .filter(|model| seen_models.insert(model.id.clone()))
+            .take(MAX_CONFIGURED_MODELS)
+            .collect();
         Some(Self {
             provider_id: if valid_provider_id(&self.provider_id) {
                 self.provider_id
@@ -83,6 +173,8 @@ impl AiConnection {
             },
             name: normalize_name(&self.name)?,
             base_url: normalize_base_url(&self.base_url)?,
+            header_names,
+            models,
             ..self
         })
     }
@@ -185,6 +277,24 @@ pub(crate) fn repair_ai(value: &mut serde_json::Value) {
         .get_mut("connections")
         .and_then(|v| v.as_array_mut())
     {
+        for entry in connections.iter_mut() {
+            if let Some(obj) = entry.as_object_mut() {
+                if obj.get("headerNames").is_some_and(|v| {
+                    !v.is_array()
+                        || v.as_array()
+                            .is_some_and(|a| !a.iter().all(|s| s.is_string()))
+                }) {
+                    obj.remove("headerNames");
+                }
+                if let Some(models) = obj.get_mut("models") {
+                    if let Some(arr) = models.as_array_mut() {
+                        arr.retain(|m| serde_json::from_value::<AiModelConfig>(m.clone()).is_ok());
+                    } else {
+                        obj.remove("models");
+                    }
+                }
+            }
+        }
         connections.retain(|v| serde_json::from_value::<AiConnection>(v.clone()).is_ok());
     }
 }
@@ -201,6 +311,8 @@ mod tests {
             protocol: AiProtocol::OpenaiCompatible,
             base_url: url.into(),
             use_proxy: false,
+            header_names: Vec::new(),
+            models: Vec::new(),
         }
     }
 

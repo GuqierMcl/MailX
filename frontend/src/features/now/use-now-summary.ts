@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MailxClient } from '@/lib/mailx-client'
-import { assistantTarget } from '@/features/ai/assistant-target'
+import { assistantTarget, summaryTarget } from '@/features/ai/assistant-target'
 import { useAssistantRun } from '@/features/ai/use-assistant-run'
 import { useAiState } from '@/features/settings/ai-queries'
 import { useSettings } from '@/features/settings/settings-queries'
@@ -30,6 +30,8 @@ export type NowSummary = {
   needsConsent: boolean
   /** The connection the mail would go to, for the consent dialog. */
   service: string
+  /** When the summary uses a different connection than chat, grant consent for summary specifically. */
+  separateConsent?: boolean
   /** Asks for a new sentence, skipping the host's cached one. */
   refresh: () => void
 }
@@ -47,7 +49,9 @@ export function useNowSummary({ client, enabled = true, ready, since, dayStarts 
   const assistant = settings.data?.settings.assistant
   const on = enabled && assistant?.enabled === true
   const ai = useAiState(client, on)
-  const target = on ? assistantTarget(ai.data, assistant) : null
+  const chatTarget = on ? assistantTarget(ai.data, assistant) : null
+  const target = on ? summaryTarget(ai.data, assistant) : null
+  const separateConsent = Boolean(target && chatTarget && target.connection.id !== chatTarget.connection.id)
   const usable = target !== null
   const { start, cancel, state, text, finishedAt, error } = useAssistantRun(client)
   const { i18n } = useTranslation()
@@ -78,7 +82,7 @@ export function useNowSummary({ client, enabled = true, ready, since, dayStarts 
     begin(false)
   }, [usable, ready, begin])
   // Consent given elsewhere (the chat, another window) while this line waits for it: try again once.
-  const consented = assistant?.consented ?? null
+  const consented = separateConsent ? (assistant?.summaryConsented ?? assistant?.consented ?? null) : (assistant?.consented ?? null)
   const waitingFor = useRef<typeof consented | undefined>(undefined)
   useEffect(() => {
     if (!enabled || state !== 'awaitingConsent') { waitingFor.current = undefined; return }
@@ -108,6 +112,7 @@ export function useNowSummary({ client, enabled = true, ready, since, dayStarts 
     failed,
     needsConsent: usable && state === 'awaitingConsent',
     service: target?.connection.name ?? '',
+    separateConsent,
     refresh,
   }
 }

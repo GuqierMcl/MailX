@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useAppMenuCommands } from '@/features/app-menu/commands'
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -82,7 +82,7 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
     firstToken.current = resetToken
     revert()
   }, [resetToken, revert])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && stageRef.current === 'confirm') revert() }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('blur', revert)
@@ -122,7 +122,7 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
 
   // Cmd/Ctrl+Enter is the same two presses.
   const pressRef = useRef(press)
-  useEffect(() => { pressRef.current = press })
+  useLayoutEffect(() => { pressRef.current = press })
   useImperativeHandle(controlRef, () => ({
     prepare: (prepare) => {
       if (stageRef.current !== 'idle') return
@@ -130,7 +130,7 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
       void pressRef.current(prepare)
     },
   }), [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && !event.isComposing) {
         event.preventDefault()

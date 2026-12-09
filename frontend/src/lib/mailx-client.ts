@@ -6,6 +6,7 @@ import type {
   AiCatalog,
   AiConsent,
   AssistantEvent,
+  AssistantPurpose,
   CachedEmailActionItems,
   CachedEmailSummary,
   DetectedActionItem,
@@ -22,6 +23,7 @@ import type {
   AiState,
   AiTestResult,
   SaveAiConnection,
+  SaveAiModel,
   SavedAiConnection,
   ServiceRoute,
   Account,
@@ -427,6 +429,10 @@ export interface MailxClient {
   /** Creates (`id` null) or edits a connection; `apiKey` null keeps the key, `""` clears it. With `verify`, nothing is saved unless the provider answers. */
   aiSaveConnection(request: SaveAiConnection): Promise<SavedAiConnection>
   aiRemoveConnection(id: string): Promise<AiState>
+  /** Adds or updates a custom model or per-model parameter overrides on a connection. */
+  aiSaveModel(request: SaveAiModel): Promise<AiState>
+  /** Removes a custom model or clears parameter overrides for `modelId` on a connection. */
+  aiRemoveModel(connectionId: string, modelId: string): Promise<AiState>
   aiSetDefaultModel(model: AiModelRef | null): Promise<AiState>
   aiSetTranslationModel(model: AiModelRef | null): Promise<AiState>
   aiSetRoute(route: ServiceRoute): Promise<AiState>
@@ -675,7 +681,7 @@ export interface MailxClient {
    */
   assistantRespond(runId: string, requestId: string, approved: boolean): Promise<void>
   /** Records the consent to send mail content to the connection the assistant would use now. The only way to set it. */
-  assistantGrantConsent(): Promise<AiConsent>
+  assistantGrantConsent(purpose?: AssistantPurpose): Promise<AiConsent>
   /** Takes the consent back and stops every run that is going. */
   assistantRevokeConsent(): Promise<void>
   /** Run events in `seq` order: state, text, tool activity, confirmation requests, the end. */

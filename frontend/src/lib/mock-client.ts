@@ -34,6 +34,7 @@ import type {
   EmailDetail,
   EmailPreviews,
   EmailSummary,
+  EmailUnsubscribe,
   Folder,
   FolderRole,
   ArchiveInboxCategoryRequest,
@@ -92,6 +93,7 @@ import { effectiveTemplateId } from '@/features/settings/template-defaults'
 import { cachedLanguage, systemLocale } from '@/i18n/locale'
 
 // Browser preview mirrors the desktop command's closed list of help targets.
+const IS_TEST_ENV = import.meta.env.MODE === 'test'
 const NETEASE_HELP = 'https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b'
 const PROVIDER_HELP_URLS = new Map<string, string>([
   ['qq', 'https://help.mail.qq.com/detail/0/1087'],
@@ -195,7 +197,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
       && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -451,7 +453,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return connection ? { connectionId: connection.id, baseUrl: connection.baseUrl } : null
   }
   const assistant = createMockAssistant({
-    stepMs: options.assistantStepMs ?? 40,
+    stepMs: options.assistantStepMs ?? (IS_TEST_ENV ? 2 : 40),
     binding: () => assistantBinding(),
     locale: () => settings.effectiveLocale,
     overview() {
@@ -545,17 +547,27 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     { id: 'legacy', name: 'Legacy', contextLength: null, outputLength: null, toolCall: false, source: 'catalog' },
   ]
   const aiKeys = new Map<string, string>()
-  let aiConnections: Omit<AiConnectionState, 'hasKey'>[] = []
+  const aiCachedModels = new Map<string, { fetchedAt: string; models: import('@/generated/accounts').AiModel[] | null }>()
+  let aiConnections: Omit<AiConnectionState, 'hasKey' | 'cachedModelCount' | 'modelsFetchedAt' | 'modelsUnsupported'>[] = []
   let aiDefault: AiState['defaultModel'] = null
   let aiTranslation: AiState['translationModel'] = null
   let aiRoute: AiState['route'] = { kind: 'direct' }
   let aiProxyPassword: string | null = null
   const aiState = (): AiState => ({
-    connections: aiConnections.map((connection) => ({ ...connection, hasKey: aiKeys.has(connection.id) })),
+    connections: aiConnections.map((connection) => {
+      const cached = aiCachedModels.get(connection.id)
+      return {
+        ...connection,
+        hasKey: aiKeys.has(connection.id),
+        ...(cached?.models ? { cachedModelCount: cached.models.length } : {}),
+        ...(cached?.fetchedAt ? { modelsFetchedAt: cached.fetchedAt } : {}),
+        ...(cached && cached.models === null ? { modelsUnsupported: true } : {}),
+      }
+    }),
     defaultModel: aiDefault, translationModel: aiTranslation, route: aiRoute, proxyPasswordSet: aiProxyPassword !== null,
   })
   const aiFailure = (code: Extract<import('@/generated/accounts').ErrorCode, `ai${string}`>) => new MailxClientError({ code, message: '服务商未响应。', field: null })
-  const aiDelay = () => new Promise((resolve) => setTimeout(resolve, 400))
+  const aiDelay = () => new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 400))
   // Browser preview only: a key containing "bad" is refused, so the failure text can be seen.
   const aiCheckKey = (id: string | null, key: string | null) => {
     if ((key !== null ? key : id ? aiKeys.get(id) ?? '' : '').includes('bad')) throw aiFailure('aiKeyRejected')
@@ -578,7 +590,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const connection = aiTranslationConnection()
     return connection !== null && config.consentedAi?.connectionId === connection.id && config.consentedAi.baseUrl === connection.baseUrl
   }
-  const MOCK_TRANSLATION_MS = 900
+  const MOCK_TRANSLATION_MS = IS_TEST_ENV ? 15 : 900
   // Keys live only in memory, like the real ones live only in the secret store: nothing reads them back out.
   const translationSecrets = new Map<TranslationProviderId, string>()
   let proxyPassword: string | null = null
@@ -1439,7 +1451,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           return { emailId: email.summary.id, preview: email.summary.preview, previewState: 'ready' as const }
         })
         previewListeners.forEach((listener) => listener({ items }))
-      }, 600)
+      }, IS_TEST_ENV ? 15 : 600)
     },
     onEmailPreviews(listener) {
       previewListeners.add(listener)
@@ -2262,7 +2274,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     // Browser preview only: a key containing "bad" is refused, so the failure text can be seen.
     testTranslation: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500))
+      await new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 500))
       const { provider, route } = settings.settings.translation
       if (!provider || !providerReady(provider)) throw translationFailure('translationNotConfigured')
       if (provider === 'googleFree' && route.kind === 'direct') throw translationFailure('translationNetwork')
@@ -2277,17 +2289,47 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (request.id !== null && !aiConnections.some((connection) => connection.id === request.id)) throw aiFailure('aiNotConfigured')
       if (request.verify) { await aiDelay(); aiCheckKey(request.id, request.apiKey) }
       const id = request.id ?? crypto.randomUUID()
-      const saved = { id, providerId: request.providerId, name: request.name.trim(), protocol: request.protocol, baseUrl: request.baseUrl.replace(/\/+$/, ''), useProxy: request.useProxy }
+      const existing = aiConnections.find((connection) => connection.id === id)
+      const headerNames = request.headers !== undefined ? request.headers.map((entry) => entry.name.trim()).filter(Boolean) : existing?.headerNames ?? []
+      const saved = {
+        id,
+        providerId: request.providerId,
+        name: request.name.trim(),
+        protocol: request.protocol,
+        baseUrl: request.baseUrl.replace(/\/+$/, ''),
+        useProxy: request.useProxy,
+        headerNames,
+        models: existing?.models ?? [],
+      }
       aiConnections = request.id === null ? [...aiConnections, saved] : aiConnections.map((connection) => connection.id === id ? saved : connection)
       if (request.apiKey === '') aiKeys.delete(id)
       else if (request.apiKey !== null) aiKeys.set(id, request.apiKey)
+      if (request.verify) aiCachedModels.set(id, { fetchedAt: new Date().toISOString(), models: clone(MOCK_AI_MODELS) })
       return { state: aiState(), connectionId: id, models: request.verify ? clone(MOCK_AI_MODELS) : null }
     },
     aiRemoveConnection: async (id) => {
       aiConnections = aiConnections.filter((connection) => connection.id !== id)
       aiKeys.delete(id)
+      aiCachedModels.delete(id)
       if (aiDefault?.connectionId === id) aiDefault = null
       if (aiTranslation?.connectionId === id) aiTranslation = null
+      return aiState()
+    },
+    aiSaveModel: async (request) => {
+      const idx = aiConnections.findIndex((connection) => connection.id === request.connectionId)
+      if (idx === -1) throw aiFailure('aiNotConfigured')
+      const current = aiConnections[idx]
+      const list = current.models ?? []
+      const models = list.some((m) => m.id === request.model.id)
+        ? list.map((m) => m.id === request.model.id ? request.model : m)
+        : [...list, request.model]
+      aiConnections = aiConnections.map((connection, i) => i === idx ? { ...connection, models } : connection)
+      return aiState()
+    },
+    aiRemoveModel: async (connectionId, modelId) => {
+      const idx = aiConnections.findIndex((connection) => connection.id === connectionId)
+      if (idx === -1) throw aiFailure('aiNotConfigured')
+      aiConnections = aiConnections.map((connection, i) => i === idx ? { ...connection, models: (connection.models ?? []).filter((m) => m.id !== modelId) } : connection)
       return aiState()
     },
     aiSetDefaultModel: async (model) => {
@@ -2311,10 +2353,51 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     aiListModels: async (connectionId, source) => {
       const connection = aiConnections.find(({ id }) => id === connectionId)
       if (!connection) throw aiFailure('aiNotConfigured')
-      if (source === 'catalog') return connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS)
+      const applyOverrides = (base: import('@/generated/accounts').AiModel[], includeCustom: boolean) => {
+        const configured = connection.models ?? []
+        const byId = new Map(configured.map((m) => [m.id, m]))
+        const seen = new Set<string>()
+        const mapped = base.map((entry) => {
+          seen.add(entry.id)
+          const cfg = byId.get(entry.id)
+          if (!cfg) return entry
+          return {
+            ...entry,
+            name: cfg.name ?? entry.name,
+            contextLength: cfg.contextLength ?? entry.contextLength,
+            outputLength: cfg.outputLength ?? entry.outputLength,
+            toolCall: cfg.toolCall ?? entry.toolCall,
+          }
+        })
+        if (!includeCustom) return mapped
+        const custom = configured
+          .filter((cfg) => !seen.has(cfg.id))
+          .map((cfg): import('@/generated/accounts').AiModel => ({
+            id: cfg.id,
+            name: cfg.name ?? cfg.id,
+            contextLength: cfg.contextLength ?? null,
+            outputLength: cfg.outputLength ?? null,
+            toolCall: cfg.toolCall ?? null,
+            source: 'custom',
+          }))
+        return [...custom, ...mapped]
+      }
+      if (source === 'catalog') {
+        const presets = connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS)
+        return applyOverrides(presets, false)
+      }
+      if (source === 'local') {
+        const cached = aiCachedModels.get(connectionId)?.models
+        const base = cached ?? (connection.providerId === 'custom' ? [] : clone(MOCK_AI_PRESETS))
+        return applyOverrides(clone(base), true)
+      }
+      if (source === 'custom') {
+        return applyOverrides([], true)
+      }
       await aiDelay()
       aiCheckKey(connectionId, null)
-      return clone(MOCK_AI_MODELS)
+      aiCachedModels.set(connectionId, { fetchedAt: new Date().toISOString(), models: clone(MOCK_AI_MODELS) })
+      return applyOverrides(clone(MOCK_AI_MODELS), (connection.models ?? []).length > 0)
     },
     aiTest: async (connectionId, modelId) => {
       await aiDelay()
@@ -2997,6 +3080,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'validation', field: 'translation.alwaysTranslate', message: '配置参数无效。' })
       }
       if (next.now) next = { ...next, now: { ...next.now, order: normalizedModuleIds(next.now.order), hidden: normalizedModuleIds(next.now.hidden) } }
+      if (next.security) {
+        const trustedImageSenders = [...new Set((next.security.trustedImageSenders ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean))].sort()
+        const trustedImageDomains = [...new Set((next.security.trustedImageDomains ?? []).map((d) => d.trim().replace(/^@/, '').toLowerCase()).filter(Boolean))].sort()
+        next = { ...next, security: { ...next.security, trustedImageSenders, trustedImageDomains } }
+      }
       if (next.notifications) {
         const scope = next.notifications.scope ?? (next.notifications.priorityOnly ? 'priorityOnly' : 'all')
         next = { ...next, notifications: { ...next.notifications, scope, priorityOnly: scope === 'priorityOnly' } }
@@ -3147,7 +3235,7 @@ const PERSONAL = '22222222-2222-4222-8222-222222222222'
 
 const OAUTH_PROVIDER_IDS = ['microsoft-personal', 'microsoft-work']
 /** How long the mock "browser sign-in" takes before it comes back. */
-const OAUTH_DELAY_MS = 600
+const OAUTH_DELAY_MS = IS_TEST_ENV ? 15 : 600
 /** Typed mailbox addresses a mock session accepts trying, as in the host. */
 const MOCK_MAILBOX_ATTEMPTS = 5
 
@@ -3401,6 +3489,7 @@ export type Seed = {
   to?: MailAddress[]
   read?: boolean
   starred?: boolean
+  unsubscribe?: EmailUnsubscribe
   attachments?: [string, string, number][]
   /** The body has an HTML document, so it can be translated. */
   html?: boolean
@@ -3767,6 +3856,7 @@ function buildEmails({ seeds, me: addresses, htmlFirst, lazyPreviews }: MockData
         size,
         isInline: false,
       })),
+      ...(seed.unsubscribe ? { unsubscribe: seed.unsubscribe } : {}),
     }
   })
 }

@@ -36,6 +36,7 @@ jobs:
   # code (see `PLATFORM` in scripts/lib/change-scope.mjs), when it runs
   # everything everywhere.
   # Orthogonal code scopes narrow multi-host jobs on pull requests:
+  #   - frontend:       false only when every changed code file is backend/host-only (repo guardrails still run; skipped on pushes onto a green main when frontend=false);
   #   - rust:           false only for pure `frontend/` (non-generated) changes;
   #   - desktop_matrix: true when desktop or shared Rust/build files changed;
   #   - mobile_ios:     true when mobile or shared core/host-rpc/platform files changed;
@@ -55,6 +56,7 @@ jobs:
       kind: ${{ steps.filter.outputs.kind }}
       website: ${{ steps.filter.outputs.website }}
       platform: ${{ steps.filter.outputs.platform }}
+      frontend: ${{ steps.filter.outputs.frontend }}
       rust: ${{ steps.filter.outputs.rust }}
       desktop_matrix: ${{ steps.filter.outputs.desktop_matrix }}
       mobile_ios: ${{ steps.filter.outputs.mobile_ios }}
@@ -83,6 +85,7 @@ jobs:
           kind=code
           website=true
           platform=true
+          frontend=true
           rust=true
           desktop_matrix=true
           mobile_ios=true
@@ -99,12 +102,13 @@ jobs:
               matrix_entries+=',{"os":"windows-2025","pr":"none"},{"os":"windows-11-arm","pr":"none"}'
             fi
             local rust_matrix="{\"include\":[${matrix_entries}]}"
-            echo "kind=$kind  website=$website  platform=$platform  rust=$rust  desktop_matrix=$desktop_matrix  mobile_ios=$mobile_ios  server_docker=$server_docker"
+            echo "kind=$kind  website=$website  platform=$platform  frontend=$frontend  rust=$rust  desktop_matrix=$desktop_matrix  mobile_ios=$mobile_ios  server_docker=$server_docker"
             echo "rust_matrix=$rust_matrix"
             {
               echo "kind=$kind"
               echo "website=$website"
               echo "platform=$platform"
+              echo "frontend=$frontend"
               echo "rust=$rust"
               echo "desktop_matrix=$desktop_matrix"
               echo "mobile_ios=$mobile_ios"
@@ -137,6 +141,7 @@ jobs:
             # the checks; an older base without them, or an error, keeps defaults.
             if read_scope "$BASE...$HEAD"; then
               if grep -qx 'platform=false' <<< "$scope"; then platform=false; fi
+              if grep -qx 'frontend=false' <<< "$scope"; then frontend=false; fi
               if grep -qx 'rust=false' <<< "$scope"; then rust=false; fi
               if grep -qx 'desktop_matrix=false' <<< "$scope"; then desktop_matrix=false; fi
               if grep -qx 'mobile_ios=false' <<< "$scope"; then mobile_ios=false; fi
@@ -173,6 +178,9 @@ jobs:
                 | if length > 0 and all(. == "success") then "success" else (join(" ") | if . == "" then "none" else . end) end') || ci=""
             echo "CI result on the previous main $BEFORE: ${ci:-none}"
             if [ "$ci" = "success" ]; then
+              if grep -qx 'frontend=false' <<< "$scope"; then
+                frontend=false
+              fi
               if grep -qx 'server_docker=false' <<< "$scope"; then
                 server_docker=false
               fi
@@ -244,10 +252,28 @@ jobs:
       - run: bun run guardrails:check
       # icons:check is left out: it compares zlib output byte for byte, which
       # differs between zlib builds even when the pixels are identical.
+      - name: Restore TypeScript and ESLint cache
+        if: needs.changes.outputs.frontend == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: frontend/node_modules/.tmp
+          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-
       - run: bun run typecheck
-      - run: bun run lint
+        if: needs.changes.outputs.frontend == 'true'
+      - run: bun run frontend:lint:ci
+        if: needs.changes.outputs.frontend == 'true'
+      - name: Save TypeScript and ESLint cache
+        if: needs.changes.outputs.frontend == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: frontend/node_modules/.tmp
+          key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
       - run: bun run frontend:test
-      - run: bun run build
+        if: needs.changes.outputs.frontend == 'true'
+      - run: bun run frontend:build:bundle
+        if: needs.changes.outputs.frontend == 'true'
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -389,6 +415,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           KIND: ${{ needs.changes.outputs.kind }}
           SITE_NEEDED: ${{ needs.changes.outputs.website }}
+          FRONTEND_NEEDED: ${{ needs.changes.outputs.frontend }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
           DOCKER_NEEDED: ${{ needs.changes.outputs.server_docker }}
           WEBSITE: ${{ needs.website.result }}
@@ -397,7 +424,7 @@ jobs:
           RUST: ${{ needs.rust.result }}
           DOCKER: ${{ needs.docker.result }}
         run: |
-          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED, rust=$RUST_NEEDED, docker=$DOCKER_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  rust: $RUST  docker: $DOCKER"
+          echo "change detection: $CHANGES (kind=$KIND, website=$SITE_NEEDED, frontend=$FRONTEND_NEEDED, rust=$RUST_NEEDED, docker=$DOCKER_NEEDED)  website: $WEBSITE  release: $RELEASE  frontend: $FRONTEND  rust: $RUST  docker: $DOCKER"
           if [ "$CHANGES" != "success" ]; then
             echo "::error::Change detection did not succeed, so nothing can be trusted."
             exit 1

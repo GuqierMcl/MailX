@@ -10,23 +10,18 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
-import { useClearDownloadDirectory, usePickDownloadDirectory, useSettings, useUpdateGeneral } from './settings-queries'
+import { useSettings, useUpdateGeneral } from './settings-queries'
 import { AutostartSettings } from './autostart-settings'
 
 export function GeneralPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
   const settings = useSettings(client)
   const update = useUpdateGeneral(client)
-  const pickDownloadDirectory = usePickDownloadDirectory(client)
-  const clearDownloadDirectory = useClearDownloadDirectory(client)
   const lifecycle = useLifecycle()
   const [quitError, setQuitError] = useState<unknown>(null)
   const [quitPending, setQuitPending] = useState(false)
   const items = { system: t('system'), 'zh-CN': '简体中文', en: 'English' }
   const startupItems: Record<StartupView, string> = { inbox: t('startupInbox'), now: t('startupNow') }
-  const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
-  const askDownloadLocation = settings.data?.settings.general.askDownloadLocation ?? true
-  const downloadDirBusy = !settings.data || pickDownloadDirectory.isPending || clearDownloadDirectory.isPending
   const snapshot = lifecycle?.snapshot
   const closeItems: Record<CloseBehavior, string> = {
     ask: t('ask'),
@@ -62,40 +57,6 @@ export function GeneralPane({ client }: { client: MailxClient }) {
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
       <SettingsSaveError update={update} fields={['language', 'startupView']} />
     </SettingsGroup>
-    {supports('downloadDirectory') && <SettingsGroup title={t('downloads')}>
-      <SettingsRow
-        label={t('downloadDirectory')}
-        description={downloadDirectory
-          ? <span className="break-all" title={downloadDirectory}>{downloadDirectory}</span>
-          : t('downloadDirectoryUnset')}
-      >
-        <div className="flex shrink-0 items-center gap-2">
-          {downloadDirectory && (
-            <Button variant="ghost" size="sm" disabled={downloadDirBusy} onClick={() => clearDownloadDirectory.mutate()}>
-              {t('clearDownloadDirectory')}
-            </Button>
-          )}
-          <Button variant="outline" size="sm" disabled={downloadDirBusy} onClick={() => pickDownloadDirectory.mutate()}>
-            {t('chooseDownloadDirectory')}
-          </Button>
-        </div>
-      </SettingsRow>
-      <SettingsRow
-        label={t('askDownloadLocation')}
-        description={t('askDownloadLocationHint')}
-        htmlFor="general.askDownloadLocation"
-      >
-        <Switch
-          id="general.askDownloadLocation"
-          checked={!downloadDirectory || askDownloadLocation}
-          disabled={downloadDirBusy || !downloadDirectory}
-          onCheckedChange={(next) => update.mutate({ askDownloadLocation: next })}
-        />
-      </SettingsRow>
-      {pickDownloadDirectory.isError && <ErrorNotice message={errorText(pickDownloadDirectory.error)} />}
-      {clearDownloadDirectory.isError && <ErrorNotice message={errorText(clearDownloadDirectory.error)} />}
-      <SettingsSaveError update={update} fields={['askDownloadLocation']} />
-    </SettingsGroup>}
     {supports('autostart') && <AutostartSettings client={client} />}
     {snapshot && <SettingsGroup title={t('windowBehavior')}>
       <SettingsRow label={t('closeBehavior')} description={t('closeBehaviorHint')} htmlFor="general.closeBehavior">

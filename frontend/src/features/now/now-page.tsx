@@ -1,5 +1,4 @@
 import { t } from '@/i18n'
-import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
@@ -22,16 +21,16 @@ import { signInNeeded } from '@/features/accounts/sign-in-state'
 import { emailQuery } from '@/features/mail/format'
 import type { Mailbox } from '@/features/mail/mailbox'
 import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
-import { daySegment, lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
-import { occasionOn } from './calendar'
-import { useNowAmbientMode, useNowAmbientScene } from './ambient-preference'
+import { lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
+import { useAmbientContext } from './ambient/context'
+import { NowAmbient } from './ambient/now-ambient'
+import { useNowAmbientMode, useNowAmbientScene } from './ambient/preference'
 import { useNowMailActions } from './use-now-mail-actions'
 import { nowSuggestions } from './now-suggestions'
-import { useDayClock, useFirstVisitToday, useLastVisit, useMinuteClock } from './visit'
+import { useFirstVisitToday, useLastVisit, useMinuteClock } from './visit'
 import { entranceMode, motionProps } from './motion'
 import { useFreshCodes } from './use-fresh-codes'
 import { GreetingIcon } from './greeting-icon'
-import { NowAmbient } from './now-ambient'
 import { relativeTime } from './relative-time'
 import { dayStarts, syncSummary } from './activity'
 import { SummaryLine } from './summary-line'
@@ -103,9 +102,8 @@ function readAiPromptDismissed(): boolean {
 }
 
 export function NowPage({ client, accounts, accountIds, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
-  const { i18n } = useTranslation()
-  const language = i18n.language
-  const now = useDayClock()
+  const ambientContext = useAmbientContext()
+  const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
   const since = useLastVisit()
   const firstToday = useFirstVisitToday()
@@ -221,8 +219,6 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
   }
   const sync = syncSummary(accounts, syncStates)
 
-  const segment = daySegment(now)
-  const occasion = occasionOn(now, language)
   const [ambientMode] = useNowAmbientMode()
   const [ambientScene] = useNowAmbientScene()
   const [inConversation, setInConversation] = useState(openConversation)
@@ -349,7 +345,7 @@ export function NowPage({ client, accounts, accountIds, folders, syncStates, dra
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">
-      <NowAmbient segment={segment} scene={ambientScene} occasion={occasion} mode={ambientMode} dimmed={inConversation} />
+      <NowAmbient context={ambientContext} scene={ambientScene} mode={ambientMode} dimmed={inConversation} />
       <NowChatShell
         client={client}
         chat={chat}

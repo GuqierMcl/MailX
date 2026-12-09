@@ -1,6 +1,7 @@
+import { useCallback, useState } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorText } from '@/i18n/errors'
-import type { AiConnectionState, AiModel, AiModelRef, AiModelSource, AiState } from '@/generated/accounts'
+import type { AiConnectionState, AiModel, AiModelRef, AiState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys } from '@/lib/query-client'
 
@@ -34,30 +35,86 @@ export function useAiState(client: MailxClient, enabled = true) {
 }
 
 export type ModelPickerConnection = Pick<AiConnectionState, 'id' | 'name' | 'providerId'> & {
+  modelsUnsupported?: boolean
   // The first-connection wizard can reuse the result of its connection check.
   initialModels?: AiModel[] | null
 }
 
-/** Live lists are scoped to an open picker. Presets follow the cached catalog's revision. */
-export function useModelGroups(client: MailxClient, connections: ModelPickerConnection[], source: AiModelSource) {
+export type PickerSource = 'local' | 'catalog'
+
+/**
+ * Instant local model list (`local`: custom models + cached `/models` + catalog fallback;
+ * `catalog`: pure catalog presets) paired with an explicit, non-blocking live `/models` refresh.
+ */
+export function useModelGroups(client: MailxClient, connections: ModelPickerConnection[], source: PickerSource) {
+  const queryClient = useQueryClient()
   const presets = source === 'catalog'
-  const catalog = useAiCatalog(client, presets)
+  const catalog = useAiCatalog(client, true)
+  const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>({})
+  const [refreshErrors, setRefreshErrors] = useState<Record<string, string | null>>({})
+  const [unsupportedIds, setUnsupportedIds] = useState<Record<string, boolean>>({})
+
+  const catalogVersion = catalog.data?.updatedAt ?? null
   const lists = useQueries({
     queries: connections.map((connection) => ({
-      queryKey: aiKeys.models(connection.id, source, presets ? catalog.data?.updatedAt ?? null : null),
+      queryKey: aiKeys.models(connection.id, source, catalogVersion),
       queryFn: () => client.aiListModels(connection.id, source),
       enabled: !presets || !catalog.isPending,
-      initialData: presets ? undefined : connection.initialModels,
+      initialData: !presets && connection.initialModels !== undefined ? connection.initialModels : undefined,
       staleTime: presets || connection.initialModels !== undefined ? Infinity : 0,
       gcTime: 0,
     })),
   })
-  return connections.map((connection, index) => {
+
+  const refreshLive = useCallback(async (targetIds?: string[]) => {
+    const targets = targetIds
+      ? connections.filter((c) => targetIds.includes(c.id))
+      : connections
+    if (targets.length === 0) return
+    setRefreshingIds((prev) => {
+      const next = { ...prev }
+      for (const c of targets) next[c.id] = true
+      return next
+    })
+    setRefreshErrors((prev) => {
+      const next = { ...prev }
+      for (const c of targets) next[c.id] = null
+      return next
+    })
+    await Promise.allSettled(
+      targets.map(async (connection) => {
+        try {
+          const live = await client.aiListModels(connection.id, 'provider')
+          if (live === null) {
+            setUnsupportedIds((prev) => ({ ...prev, [connection.id]: true }))
+          } else {
+            setUnsupportedIds((prev) => ({ ...prev, [connection.id]: false }))
+            queryClient.setQueryData(aiKeys.models(connection.id, 'local', catalogVersion), live)
+          }
+          void queryClient.invalidateQueries({ queryKey: aiKeys.state() })
+        } catch (error: unknown) {
+          setRefreshErrors((prev) => ({ ...prev, [connection.id]: errorText(error) }))
+        } finally {
+          setRefreshingIds((prev) => ({ ...prev, [connection.id]: false }))
+        }
+      }),
+    )
+  }, [catalogVersion, client, connections, queryClient])
+
+  const refreshingAny = Object.values(refreshingIds).some(Boolean)
+
+  const groups = connections.map((connection, index) => {
     const list = lists[index]
+    const liveUnsupported = unsupportedIds[connection.id] ?? connection.modelsUnsupported ?? false
     return {
-      connection, models: list.data,
+      connection,
+      models: list.data,
       loading: list.isPending || (presets && catalog.refreshing && list.data?.length === 0),
-      failure: list.isError ? errorText(list.error) : null,
+      refreshing: Boolean(refreshingIds[connection.id]),
+      failure: refreshErrors[connection.id] ?? (list.isError ? errorText(list.error) : null),
+      unsupported: liveUnsupported,
     }
   })
+
+  return { groups, refreshLive, refreshingAny }
 }

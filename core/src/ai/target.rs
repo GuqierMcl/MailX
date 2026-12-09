@@ -23,6 +23,8 @@ pub struct AiModelTarget {
     pub(crate) tool_call: Option<bool>,
     /// Empty for a connection without a key (local servers).
     pub(crate) key: SecretValue,
+    /// Custom HTTP request headers stored in `SecretStore`.
+    pub(crate) headers: Vec<(String, SecretValue)>,
     pub(crate) route: NetRoute,
 }
 
@@ -34,6 +36,7 @@ impl fmt::Debug for AiModelTarget {
             .field("protocol", &self.protocol)
             .field("model_id", &self.model_id)
             .field("output_length", &self.output_length)
+            .field("header_count", &self.headers.len())
             .finish_non_exhaustive()
     }
 }
@@ -57,6 +60,18 @@ impl AiModelTarget {
         self
     }
 
+    pub(crate) fn with_headers(mut self, headers: Vec<(String, SecretValue)>) -> Self {
+        self.headers = headers;
+        self
+    }
+
+    pub(crate) fn exposed_headers(&self) -> Vec<(String, String)> {
+        self.headers
+            .iter()
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+            .collect()
+    }
+
     pub(crate) fn new(
         binding: AiConsent,
         provider_id: String,
@@ -76,6 +91,7 @@ impl AiModelTarget {
             thinking: None,
             tool_call: None,
             key: SecretValue::new(key),
+            headers: Vec::new(),
             route,
         }
     }

@@ -1,0 +1,14 @@
+# CNB (https://cnb.cool/NIEEX/MailX) native pipeline for mirroring published
+# GitHub Releases into CNB Releases from inside CNB's network.
+#
+# Triggered by `.github/workflows/sync-cnb-release.yml` via CNB OpenAPI
+# (`POST /NIEEX/MailX/-/build/start`, event `api_trigger_mirror_release`).
+# Arguments are read from process.env (`MAILX_*`) inside Node/Bun to avoid any
+# shell or CNB YAML `${...}` template interpolation edge cases.
+main:
+  api_trigger_mirror_release:
+    - docker:
+        image: oven/bun:1.3.12
+      stages:
+        - name: Mirror GitHub release to CNB
+          script: bun scripts/sync-cnb-release.mjs --from-env

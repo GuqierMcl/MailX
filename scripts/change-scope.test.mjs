@@ -57,116 +57,121 @@ describe("platformScope", () => {
 
 describe("hostScopes", () => {
   const cases = [
-    ["frontend-only", ["frontend/src/App.tsx"], { rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false }],
+    ["frontend-only", ["frontend/src/App.tsx"], { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false }],
     [
       "frontend plus docs and website",
       ["frontend/src/features/mail/view.tsx", "docs/architecture/ui-design.md", "website/src/pages/en/index.astro"],
-      { rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
+      { frontend: true, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
     ],
     [
       "frontend/src/generated",
       ["frontend/src/generated/accounts.ts"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
     ],
     [
       "locales",
       ["locales/en/notifications.json"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: true },
+    ],
+    [
+      "branding",
+      ["branding/logo.svg"],
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
     ],
     [
       "desktop-only",
       ["desktop/src/main.rs"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
     ],
     [
       "mcp-server and mcp-bridge",
       ["mcp-server/src/handler.rs", "mcp-bridge/src/main.rs"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
     ],
     [
       "server-only",
       ["server/src/main.rs"],
-      { rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
     ],
     [
       "Dockerfile, .dockerignore and compose.example.yaml",
       ["Dockerfile", ".dockerignore", "compose.example.yaml", "docs/architecture/web-server.md"],
-      { rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
     ],
     [
       "server plus frontend",
       ["server/src/routes.rs", "frontend/src/App.tsx"],
-      { rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: false, mobileIos: false, serverDocker: true },
     ],
     [
       "mobile-ffi-only",
       ["mobile-ffi/src/lib.rs"],
-      { rust: true, desktopMatrix: false, mobileIos: true, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, serverDocker: false },
     ],
     [
       "mobile-only",
       ["mobile/modules/mailx-core/ios/MailxCoreModule.swift", "docs/architecture/mobile.md"],
-      { rust: true, desktopMatrix: false, mobileIos: true, serverDocker: false },
+      { frontend: false, rust: true, desktopMatrix: false, mobileIos: true, serverDocker: false },
     ],
     [
       "core shared crate",
       ["core/src/lib.rs"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "host-rpc shared crate",
       ["host-rpc/src/accounts.rs"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "CI workflow",
       [".github/workflows/ci.yml"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "Cargo.lock and rust-toolchain.toml",
       ["Cargo.lock", "rust-toolchain.toml"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "package.json",
       ["package.json"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "bun.lock",
       ["bun.lock"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: true },
     ],
     [
       "Cargo.toml",
       ["Cargo.toml"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: false, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
     [
       "non-platform script",
       ["scripts/check-change-scope.mjs"],
-      { rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: false, serverDocker: false },
     ],
     [
       "unknown root code file",
       ["custom-crate/src/lib.rs"],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: false },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: false },
     ],
     [
       "docs-only",
       ["README.md", "docs/architecture/overview.md"],
-      { rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
+      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
     ],
     [
       "site-only",
       ["website/src/pages/en/index.astro", "docs/guides/en/index.md"],
-      { rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
+      { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false },
     ],
     [
       "no files (fail-safe)",
       [],
-      { rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
+      { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true },
     ],
   ];
   for (const [name, files, expected] of cases) {
@@ -211,7 +216,7 @@ describe("check-change-scope", () => {
     const far = commit();
     const farOut = run(`${near}...${far}`).stdout.toString();
     expect(farOut).toContain("platform=false\n");
-    expect(farOut).toContain("rust=true\ndesktop_matrix=true\nmobile_ios=true\nserver_docker=true\n");
+    expect(farOut).toContain("frontend=false\nrust=true\ndesktop_matrix=true\nmobile_ios=true\nserver_docker=true\n");
   });
 
   test("CLI emits narrowed host scopes for frontend-only and server-only commits", () => {
@@ -222,12 +227,12 @@ describe("check-change-scope", () => {
     writeFileSync(join(dir, "frontend/src/App.tsx"), "export const a = 2;\n");
     const c2 = commit();
     expect(run(`${c1}...${c2}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nserver_docker=false\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=true\nrust=false\ndesktop_matrix=false\nmobile_ios=false\nserver_docker=false\n",
     );
     writeFileSync(join(dir, "server/src/main.rs"), "fn main() {}\n");
     const c3 = commit();
     expect(run(`${c2}...${c3}`).stdout.toString()).toContain(
-      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nserver_docker=true\n",
+      "scope=code\nwebsite=false\nsite-only=false\nplatform=false\nfrontend=false\nrust=true\ndesktop_matrix=false\nmobile_ios=false\nserver_docker=true\n",
     );
   });
 

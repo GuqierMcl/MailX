@@ -69,7 +69,7 @@
   "aiNotConfigured": "This provider was removed",
   "aiKeyRejected": "The key was rejected",
   "aiQuotaExceeded": "Out of credit or quota",
-  "aiModelNotFound": "Model not found",
+  "aiModelNotFound": "Model not found. Check the model ID or base URL path (such as /v1).",
   "aiRateLimited": "Too many requests, try again later",
   "aiRequestRejected": "The provider refused the request",
   "aiUnavailable": "The provider is unavailable",

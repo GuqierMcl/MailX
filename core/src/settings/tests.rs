@@ -840,7 +840,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },
-                "security": { "remoteImages": "ask", "senderAvatars": false },
+                "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
@@ -920,6 +920,7 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
             security: Some(SecuritySettings {
                 remote_images: RemoteImagePolicy::Automatic,
                 sender_avatars: true,
+                ..Default::default()
             }),
             ..Default::default()
         })
@@ -1040,6 +1041,11 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
     assert!(!default.contains("anywhere"));
+    assert!(default.contains(".mailx-blocked-pixel{display:none!important}"));
+    assert!(default.contains(".mailx-blocked-spacer{"));
+    assert!(default.contains(".mailx-blocked-image{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__icon{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__alt{"));
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),
@@ -3264,6 +3270,8 @@ fn ai_connection(name: &str) -> crate::ai::AiConnection {
         protocol: crate::ai::AiProtocol::OpenaiCompatible,
         base_url: "https://api.example.com/v1".into(),
         use_proxy: false,
+        header_names: Vec::new(),
+        models: Vec::new(),
     }
 }
 
@@ -3720,4 +3728,196 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
     assert_eq!(recovered.settings.general.language, "en");
     assert_eq!(recovered.settings.general.download_directory, None);
     assert!(recovered.settings.general.ask_download_location);
+}
+
+#[test]
+fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Valid senders and domains normalize (lowercased, deduplicated, sorted, optional leading @ stripped).
+    let updated = store
+        .patch(SettingsPatch {
+            security: Some(SecuritySettings {
+                remote_images: RemoteImagePolicy::Ask,
+                sender_avatars: false,
+                trusted_image_senders: vec![
+                    " Bob@Example.COM ".into(),
+                    "alice@example.com".into(),
+                    "bob@example.com".into(),
+                ],
+                trusted_image_domains: vec![
+                    "@News.Example.com".into(),
+                    "example.org".into(),
+                    "news.example.com".into(),
+                ],
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        updated.settings.security.trusted_image_senders,
+        vec!["alice@example.com", "bob@example.com"]
+    );
+    assert_eq!(
+        updated.settings.security.trusted_image_domains,
+        vec!["example.org", "news.example.com"]
+    );
+
+    // Invalid sender / domain entries are rejected with field-level validation errors.
+    let bad_sender = store
+        .patch(SettingsPatch {
+            security: Some(SecuritySettings {
+                trusted_image_senders: vec!["not-an-email".into()],
+                ..SecuritySettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap_err();
+    assert_eq!(bad_sender.code, ErrorCode::Validation);
+    assert_eq!(
+        bad_sender.field.as_deref(),
+        Some("security.trustedImageSenders")
+    );
+
+    for invalid_domain in [
+        "",
+        "@",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "user@example.com",
+        "https://example.com",
+        ".example.com",
+        "example.com.",
+        "exa mple.com",
+        "-bad.example.com",
+    ] {
+        let err = store
+            .patch(SettingsPatch {
+                security: Some(SecuritySettings {
+                    trusted_image_domains: vec![invalid_domain.into()],
+                    ..SecuritySettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation, "input: {invalid_domain}");
+        assert_eq!(
+            err.field.as_deref(),
+            Some("security.trustedImageDomains"),
+            "input: {invalid_domain}"
+        );
+    }
+
+    // Over-limit lists are rejected.
+    let too_many_senders: Vec<String> = (0..=MAX_TRUSTED_IMAGE_SENDERS)
+        .map(|i| format!("user{i}@example.com"))
+        .collect();
+    assert_eq!(
+        store
+            .patch(SettingsPatch {
+                security: Some(SecuritySettings {
+                    trusted_image_senders: too_many_senders,
+                    ..SecuritySettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("security.trustedImageSenders")
+    );
+
+    // Restriction detection distinguishes narrowing from expanding permissions.
+    let ask_empty = SecuritySettings::default();
+    let ask_one_sender = SecuritySettings {
+        trusted_image_senders: vec!["alice@example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let ask_two_senders = SecuritySettings {
+        trusted_image_senders: vec!["alice@example.com".into(), "bob@example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let ask_with_domain = SecuritySettings {
+        trusted_image_domains: vec!["example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let automatic = SecuritySettings {
+        remote_images: RemoteImagePolicy::Automatic,
+        ..SecuritySettings::default()
+    };
+    let never = SecuritySettings {
+        remote_images: RemoteImagePolicy::Never,
+        ..SecuritySettings::default()
+    };
+    assert!(!ask_empty.remote_images_restricted_by(&ask_one_sender));
+    assert!(!ask_one_sender.remote_images_restricted_by(&ask_two_senders));
+    assert!(!ask_empty.remote_images_restricted_by(&ask_with_domain));
+    assert!(!ask_empty.remote_images_restricted_by(&automatic));
+    assert!(ask_two_senders.remote_images_restricted_by(&ask_one_sender));
+    assert!(ask_with_domain.remote_images_restricted_by(&ask_empty));
+    assert!(automatic.remote_images_restricted_by(&ask_empty));
+    assert!(ask_empty.remote_images_restricted_by(&never));
+
+    // Hand-edited settings.json recovers per-field and drops invalid entries.
+    let hand_edited = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask",
+                "senderAvatars": true,
+                "trustedImageSenders": ["Good@Example.com", "invalid"],
+                "trustedImageDomains": ["@Sub.Example.com", "127.0.0.1", "bad"]
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        hand_edited.to_string(),
+    )
+    .unwrap();
+    let loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!loaded.recovered);
+    assert!(loaded.settings.security.sender_avatars);
+    assert_eq!(
+        loaded.settings.security.trusted_image_senders,
+        vec!["good@example.com"]
+    );
+    assert_eq!(
+        loaded.settings.security.trusted_image_domains,
+        vec!["sub.example.com"]
+    );
+
+    // Wrong JSON type for trustedImageDomains drops only that field.
+    let wrong_type = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask",
+                "senderAvatars": true,
+                "trustedImageSenders": ["ok@example.com"],
+                "trustedImageDomains": "not-an-array"
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        wrong_type.to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert!(repaired.settings.security.sender_avatars);
+    assert_eq!(
+        repaired.settings.security.trusted_image_senders,
+        vec!["ok@example.com"]
+    );
+    assert!(repaired.settings.security.trusted_image_domains.is_empty());
 }

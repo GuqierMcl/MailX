@@ -35,6 +35,7 @@ pub(crate) struct MessageRecord {
     pub has_attachment: bool,
     pub detected_category: MailCategory,
     pub is_code_candidate: bool,
+    pub list_unsubscribe: Option<String>,
 }
 
 /// Malformed or absent fields degrade independently; no message rejects a batch.
@@ -66,6 +67,9 @@ pub(crate) fn parse_header(
     let in_reply_to = parsed
         .as_ref()
         .and_then(|message| thread_ids(message.in_reply_to()).into_iter().next());
+    let list_unsubscribe_stored = parsed
+        .as_ref()
+        .and_then(crate::mail::unsubscribe::extract_list_unsubscribe);
     let list_unsubscribe = parsed
         .as_ref()
         .and_then(|message| header_text(message, "List-Unsubscribe"));
@@ -128,6 +132,7 @@ pub(crate) fn parse_header(
         has_attachment: parsed.as_ref().is_some_and(looks_like_attachment),
         detected_category,
         is_code_candidate,
+        list_unsubscribe: list_unsubscribe_stored,
     }
 }
 

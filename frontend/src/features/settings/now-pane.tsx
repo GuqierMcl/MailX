@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createElement, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DragDropProvider } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
@@ -22,9 +22,10 @@ import { fixedOrder } from '@/features/now/modules/arrange'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { HIDEABLE_MODULES, moduleById } from '@/features/now/modules/registry'
 import type { NowModuleId } from '@/features/now/modules/types'
-import { AMBIENT_SCENES, resolveAmbientScene, useNowAmbientMode, useNowAmbientScene, type NowAmbientMode, type NowAmbientScene, type NowConcreteScene } from '@/features/now/ambient-preference'
-import { AmbientSceneArt } from '@/features/now/ambient-scenes'
-import { daySegment, type DaySegment } from '@/features/now/greeting'
+import { useAmbientContext } from '@/features/now/ambient/context'
+import { useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient/preference'
+import { AMBIENT_GROUPS, scenesInGroup } from '@/features/now/ambient/registry'
+import type { AmbientMode } from '@/features/now/ambient/types'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNow } from './settings-queries'
 
@@ -49,20 +50,12 @@ export function NowPane({ client }: { client: MailxClient }) {
   )
 }
 
-const PREVIEW_SEGMENTS: Record<NowConcreteScene, DaySegment> = {
-  peaks: 'earlyMorning',
-  window: 'afternoon',
-  sea: 'evening',
-  orbit: 'night',
-}
-
 function AmbientGroup() {
-  useTranslation()
+  const context = useAmbientContext()
   const [mode, setMode] = useNowAmbientMode()
   const [scene, setScene] = useNowAmbientScene()
   const sceneLabelId = useId()
-  const currentSegment = daySegment(new Date())
-  const options: { value: NowAmbientMode; label: string }[] = [
+  const options: { value: AmbientMode; label: string }[] = [
     { value: 'full', label: t('settings:nowAmbientFull') },
     { value: 'static', label: t('settings:nowAmbientStatic') },
     { value: 'off', label: t('settings:nowAmbientOff') },
@@ -70,7 +63,7 @@ function AmbientGroup() {
   return (
     <SettingsGroup title={t('settings:nowAmbientGroup')}>
       <SettingsRow label={t('settings:nowAmbient')} description={t('settings:nowAmbientDescription')}>
-        <RadioGroup aria-label={t('settings:nowAmbient')} value={mode} onValueChange={(next) => setMode(next as NowAmbientMode)}
+        <RadioGroup aria-label={t('settings:nowAmbient')} value={mode} onValueChange={(next) => setMode(next as AmbientMode)}
           className="inline-flex rounded-lg bg-muted p-0.5">
           {options.map((option) => (
             <Radio.Root key={option.value} value={option.value}
@@ -89,32 +82,39 @@ function AmbientGroup() {
           <RadioGroup
             aria-label={t('settings:nowAmbientScene')}
             value={scene}
-            onValueChange={(next) => setScene(next as NowAmbientScene)}
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
+            onValueChange={(next) => setScene(String(next))}
+            className="flex flex-col gap-3"
           >
-            {AMBIENT_SCENES.map((item) => {
-              const concrete = resolveAmbientScene(item, currentSegment)
-              const previewSegment = item === 'auto' ? currentSegment : PREVIEW_SEGMENTS[concrete]
-              return (
-                <Radio.Root
-                  key={item}
-                  value={item}
-                  className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
-                >
-                  <div className="relative h-16 w-full overflow-hidden rounded-lg bg-(--settings-card)">
-                    <AmbientSceneArt scene={concrete} segment={previewSegment} animate={false} preview />
-                    {item === 'auto' && (
-                      <span className="absolute top-1.5 left-1.5 rounded-full bg-background/85 px-1.5 py-px text-[10px] font-medium text-foreground">
-                        {t('settings:nowAmbientSceneAutoBadge')}
-                      </span>
-                    )}
-                  </div>
-                  <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/scene:text-foreground">
-                    {t(`settings:nowAmbientScenes.${item}`)}
-                  </span>
-                </Radio.Root>
-              )
-            })}
+            {AMBIENT_GROUPS.map((group) => (
+              <div key={group.id} className="flex flex-col gap-1.5">
+                <p className="text-xs font-medium text-muted-foreground">{group.label()}</p>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  {scenesInGroup(group.id).map((item) => {
+                    const previewContext = item.previewContext ? item.previewContext(context) : context
+                    const badge = item.badge?.(context) ?? null
+                    return (
+                      <Radio.Root
+                        key={item.id}
+                        value={item.id}
+                        className="group/scene flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
+                      >
+                        <div className="relative h-16 w-full overflow-hidden rounded-lg bg-(--settings-card)">
+                          {createElement(item.render, { context: previewContext, animate: false, preview: true })}
+                          {badge && (
+                            <span className="absolute top-1.5 left-1.5 rounded-full bg-background/85 px-1.5 py-px text-[10px] font-medium text-foreground">
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/scene:text-foreground">
+                          {item.label()}
+                        </span>
+                      </Radio.Root>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
           </RadioGroup>
         </div>
       )}

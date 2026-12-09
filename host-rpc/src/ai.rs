@@ -2,7 +2,9 @@
 
 use mailx_core::secrets::SecretValue;
 use mailx_core::settings::ServiceRoute;
-use mailx_core::{AiModelRef, AiModelSource, AppError, SaveAiConnection};
+use mailx_core::{
+    AiModelRef, AiModelSource, AppError, RemoveAiModel, SaveAiConnection, SaveAiModel,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -76,6 +78,24 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: IdArgs = parse_args(payload)?;
                 to_json(ctx.ai()?.remove_connection(&args.id).await?)
+            }
+            .await,
+        ),
+        "ai_save_model" => Some(
+            async {
+                let args: WriteArgs<SaveAiModel> = parse_args(payload)?;
+                to_json(ctx.ai()?.save_model(args.request).await?)
+            }
+            .await,
+        ),
+        "ai_remove_model" => Some(
+            async {
+                let args: RemoveAiModel = parse_args(payload)?;
+                to_json(
+                    ctx.ai()?
+                        .remove_model(&args.connection_id, &args.model_id)
+                        .await?,
+                )
             }
             .await,
         ),

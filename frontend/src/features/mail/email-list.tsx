@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
@@ -246,6 +246,7 @@ export function EmailList(props: EmailListProps) {
   }, [])
 
   const selecting = Boolean(selection?.active && selectionActions)
+  const hasAccountSubtitle = Boolean(account || accountName)
   const showPriorityFilter = !sentView && !blockedView && !categoryHeading && !activeTag
   const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
   const canEnterSelection = Boolean(selection && selectionActions)
@@ -275,14 +276,17 @@ export function EmailList(props: EmailListProps) {
             ) : categoryHeading ? (
               <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
             ) : (
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 {focusedInboxControl ? (
-                  <h1 className="-ml-1.5 flex min-w-0 text-base font-semibold">
+                  <h1 className="-ml-1.5 flex min-w-0 text-base leading-tight font-semibold">
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         data-slot="inbox-mode-trigger"
                         aria-label={t('mail:inboxViewModeMenu')}
-                        className="flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-base font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className={cn(
+                          'flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-base leading-tight font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          hasAccountSubtitle ? 'py-0.5' : 'py-1',
+                        )}
                       >
                         <span className="min-w-0 truncate" title={title}>{title}</span>
                         <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -308,16 +312,27 @@ export function EmailList(props: EmailListProps) {
                 ) : activeTag ? (
                   <div className="flex min-w-0 items-center gap-2">
                     <TagDot color={activeTag.color} className="size-2.5" />
-                    <h1 className="min-w-0 truncate text-base font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
+                    <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
                     <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{activeTag.totalCount}</span>
                   </div>
                 ) : (
-                  <h1 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h1>
+                  <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
                 )}
                 {account ? (
-                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
+                  <AccountTag
+                    name={account.displayName}
+                    color={account.color}
+                    title={account.emailAddress}
+                    variant="inline"
+                    showFallbackBar={false}
+                    className="max-w-full self-start text-[11px] leading-tight"
+                  />
                 ) : (
-                  accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+                  accountName && (
+                    <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+                      {accountName}
+                    </span>
+                  )
                 )}
               </div>
             )}
@@ -439,22 +454,37 @@ function CategoryTitle({
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
       </IconButton>
-      <HugeiconsIcon
-        icon={icon}
-        aria-hidden
-        className={cn(
-          'size-4 shrink-0',
-          heading.category === 'notifications'
-            ? 'text-blue-600 dark:text-blue-400'
-            : 'text-emerald-700 dark:text-emerald-400',
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={icon}
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0',
+              heading.category === 'notifications'
+                ? 'text-blue-600 dark:text-blue-400'
+                : 'text-emerald-700 dark:text-emerald-400',
+            )}
+          />
+          <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={heading.title}>{heading.title}</h1>
+        </div>
+        {account ? (
+          <AccountTag
+            name={account.displayName}
+            color={account.color}
+            title={account.emailAddress}
+            variant="inline"
+            showFallbackBar={false}
+            className="max-w-full self-start text-[11px] leading-tight"
+          />
+        ) : (
+          accountName && (
+            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+              {accountName}
+            </span>
+          )
         )}
-      />
-      <h1 className="min-w-0 truncate text-base font-semibold" title={heading.title}>{heading.title}</h1>
-      {account ? (
-        <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
-      ) : (
-        accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
-      )}
+      </div>
     </div>
   )
 }
@@ -489,7 +519,8 @@ function useSelectionKeys(
   const active = Boolean(selection?.active)
   const exit = selection?.exit
   const selectAll = actions?.onSelectAll
-  useEffect(() => {
+  const enabled = Boolean(exit && selectAll)
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!exit || !selectAll) return
     const inEditableOrAssistant = (el: Element | null) =>
       Boolean(el?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="assistant-island"]'))
@@ -497,39 +528,41 @@ function useSelectionKeys(
       const el = node instanceof Element ? node : node?.parentElement ?? null
       return Boolean(el?.closest('[data-slot="workbench-reader"]'))
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return
-      if (containerRef.current?.closest('[inert]')) return
-      if (event.key === 'Escape') {
-        if (!active || escapeBelongsToSomethingElse(event)) return
-        event.preventDefault()
-        exit()
-        return
-      }
-      if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
-        return
-      }
-      const target = event.target instanceof Element ? event.target : null
-      const focused = document.activeElement
-      if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
-      if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
-        return
-      }
-      const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
-      if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
-        return
-      }
-      if (!active) {
-        const domSelection = window.getSelection()
-        const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
-        if (inReader(target) || inReader(focused) || hasReaderSelection) return
-      }
+    if (event.defaultPrevented || event.isComposing) return
+    if (containerRef.current?.closest('[inert]')) return
+    if (event.key === 'Escape') {
+      if (!active || escapeBelongsToSomethingElse(event)) return
       event.preventDefault()
-      if (active || hasSelectableEmails) selectAll()
+      exit()
+      return
     }
+    if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+      return
+    }
+    const target = event.target instanceof Element ? event.target : null
+    const focused = document.activeElement
+    if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
+    if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
+      return
+    }
+    const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
+    if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
+      return
+    }
+    if (!active) {
+      const domSelection = window.getSelection()
+      const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
+      if (inReader(target) || inReader(focused) || hasReaderSelection) return
+    }
+    event.preventDefault()
+    if (active || hasSelectableEmails) selectAll()
+  })
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [containerRef, active, exit, selectAll, hasSelectableEmails])
+  }, [enabled])
 }
 
 function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
@@ -916,17 +949,20 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
 
   // Report the scroll offset so the caller can come back to it later.
-  useEffect(() => {
+  const reportScrollOffset = useEffectEvent((offset: number) => {
+    onScrollOffset?.(offset)
+  })
+  useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
     const onScroll = () => {
-      onScrollOffset?.(viewport.scrollTop)
+      reportScrollOffset(viewport.scrollTop)
       const hovered = hoveredRowRef.current
       if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
     return () => viewport.removeEventListener('scroll', onScroll)
-  }, [onScrollOffset])
+  }, [])
 
   // Row heights follow density, preview setting and root font size (rem), so a change
   // to any of them drops the cached sizes.

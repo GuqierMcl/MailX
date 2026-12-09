@@ -11,6 +11,7 @@ use hyper::{
     Method,
     header::{self, HeaderName, HeaderValue},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -23,7 +24,7 @@ use crate::{
     },
 };
 
-pub(crate) const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const CHAT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -41,6 +42,8 @@ pub(crate) struct Endpoint<'a> {
     pub base_url: &'a str,
     /// `None` or empty sends no credentials (local servers).
     pub key: Option<&'a str>,
+    /// Optional user-configured HTTP headers; values are redacted in Debug.
+    pub extra_headers: &'a [(String, String)],
     pub route: &'a NetRoute,
 }
 
@@ -50,16 +53,22 @@ impl fmt::Debug for Endpoint<'_> {
             .field("protocol", &self.protocol)
             .field("base_url", &self.base_url)
             .field("key", &self.key.map(|_| "[REDACTED]"))
+            .field("extra_headers_count", &self.extra_headers.len())
             .finish_non_exhaustive()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ProviderModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<super::ThinkingCapabilities>,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_length: Option<u32>,
 }
 
@@ -108,6 +117,12 @@ fn auth_headers(endpoint: &Endpoint<'_>) -> Result<Vec<(HeaderName, HeaderValue)
             ));
         }
     }
+    for (name, value) in endpoint.extra_headers {
+        let header_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(|_| ErrorCode::AiRequestRejected)?;
+        let header_value = http::sensitive_header(value).ok_or(ErrorCode::AiRequestRejected)?;
+        headers.push((header_name, header_value));
+    }
     Ok(headers)
 }
 
@@ -115,17 +130,26 @@ fn url(endpoint: &Endpoint<'_>, suffix: &str) -> Result<Url, ErrorCode> {
     Url::parse(&format!("{}{suffix}", endpoint.base_url)).map_err(|_| ErrorCode::AiNetwork)
 }
 
-async fn request(
+/// When `base_url` has no path segment (bare origin such as `https://api.example.com`),
+/// builds `{base_url}/v1{suffix}` for a single 404 fallback probe.
+pub(crate) fn bare_origin_v1_url(base_url: &str, suffix: &str) -> Option<Url> {
+    let parsed = Url::parse(base_url).ok()?;
+    if parsed.path() != "/" {
+        return None;
+    }
+    Url::parse(&format!("{base_url}/v1{suffix}")).ok()
+}
+
+async fn request_url(
     endpoint: &Endpoint<'_>,
     method: Method,
-    suffix: &str,
+    url: &Url,
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<HttpReply, ErrorCode> {
-    let url = url(endpoint, suffix)?;
     http::send(HttpRequest {
         method,
-        url: &url,
+        url,
         route: endpoint.route,
         headers: auth_headers(endpoint)?,
         body: body.map(|body| serde_json::to_vec(body).unwrap_or_default()),
@@ -136,6 +160,17 @@ async fn request(
     .map_err(http_error)
 }
 
+async fn request(
+    endpoint: &Endpoint<'_>,
+    method: Method,
+    suffix: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<HttpReply, ErrorCode> {
+    let primary = url(endpoint, suffix)?;
+    request_url(endpoint, method, &primary, body, timeout).await
+}
+
 /// `Ok(None)` when the provider has no model list (404 or 405).
 pub(crate) async fn list_models(
     endpoint: &Endpoint<'_>,
@@ -144,7 +179,12 @@ pub(crate) async fn list_models(
         AiProtocol::OpenaiCompatible => "/models",
         AiProtocol::Anthropic => "/models?limit=1000",
     };
-    let reply = request(endpoint, Method::GET, suffix, None, LIST_TIMEOUT).await?;
+    let mut reply = request(endpoint, Method::GET, suffix, None, LIST_TIMEOUT).await?;
+    if reply.status == 404
+        && let Some(fallback) = bare_origin_v1_url(endpoint.base_url, suffix)
+    {
+        reply = request_url(endpoint, Method::GET, &fallback, None, LIST_TIMEOUT).await?;
+    }
     match reply.status {
         200 => parse_models(&reply.body).map(Some),
         404 | 405 => Ok(None),
@@ -239,17 +279,31 @@ async fn chat(
     let proposed = endpoint
         .thinking
         .and_then(|thinking| thinking.body(endpoint.protocol, &body));
-    let mut reply = request(
+    let mut target_url = url(endpoint, suffix)?;
+    let mut reply = request_url(
         endpoint,
         Method::POST,
-        suffix,
+        &target_url,
         Some(proposed.as_ref().unwrap_or(&body)),
         timeout,
     )
     .await?;
+    if reply.status == 404
+        && let Some(fallback) = bare_origin_v1_url(endpoint.base_url, suffix)
+    {
+        target_url = fallback;
+        reply = request_url(
+            endpoint,
+            Method::POST,
+            &target_url,
+            Some(proposed.as_ref().unwrap_or(&body)),
+            timeout,
+        )
+        .await?;
+    }
     let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
     if retry_plain {
-        reply = request(endpoint, Method::POST, suffix, Some(&body), timeout).await?;
+        reply = request_url(endpoint, Method::POST, &target_url, Some(&body), timeout).await?;
     }
     if reply.status != 200 {
         return Err(status_error(reply.status, true));

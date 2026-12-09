@@ -13,7 +13,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { buildFolderTree, type FolderNode } from '@/features/mail/folder-tree'
 import { folderLabel } from '@/features/mail/mailbox'
 import { LocalFolderDialog } from '@/features/mail/local-folder-dialog'
@@ -23,8 +22,7 @@ import { exportLocalFolder, importIntoLocalFolder } from '@/features/mail/local-
 import type { Folder } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
-import { useSettings, useUpdateAppearance } from './settings-queries'
+import { SettingsGroup, SettingsLoadError, SettingsPage } from './settings-layout'
 
 type Listed = { folder: Folder; depth: number }
 
@@ -40,9 +38,6 @@ function listFolders(nodes: FolderNode[], depth = 0): Listed[] {
 export function LocalFoldersPane({ client }: { client: MailxClient }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
-  const settings = useSettings(client)
-  const updateAppearance = useUpdateAppearance(client)
-  const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState<Folder | null>(null)
   const [removing, setRemoving] = useState<Folder | null>(null)
@@ -179,27 +174,6 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
           </>
         )}
         {problem != null && <ErrorNotice message={t('mail:localFolderFailed')} detail={errorText(problem)} />}
-      </SettingsGroup>
-
-      <SettingsGroup title={t('settings:offlineMarkerGroup')}>
-        <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker">
-          <Switch
-            id="appearance.showOfflineMarker"
-            checked={showOfflineMarker}
-            disabled={!settings.data}
-            onCheckedChange={(showOfflineMarker) => updateAppearance.mutate({ showOfflineMarker })}
-          />
-        </SettingsRow>
-        {settings.isError && (
-          <ErrorNotice
-            message={t('settings:readFailed')}
-            detail={errorText(settings.error)}
-            actionLabel={t('settings:retry')}
-            onAction={() => void settings.refetch()}
-            actionDisabled={settings.isFetching}
-          />
-        )}
-        <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
       </SettingsGroup>
 
       {creating && (
