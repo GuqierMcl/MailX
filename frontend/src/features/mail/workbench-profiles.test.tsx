@@ -25,7 +25,7 @@ function fixture() {
 }
 
 describe('Workbench Profiles', () => {
-  it('creates a profile, scopes inbox and search, then restores the selection on relaunch', async () => {
+  it('creates a profile, scopes inbox and search, then restores the selection when the workbench remounts', async () => {
     const user = userEvent.setup()
     const client = fixture()
     const view = render(withTitleBar(<Workbench client={client} />))
@@ -83,7 +83,13 @@ describe('Workbench Profiles', () => {
     await user.type(name, 'Office')
     await user.click(editor.getByRole('button', { name: '保存' }))
     await screen.findByRole('button', { name: '编辑Office' })
+    expect(screen.queryByRole('button', { name: '上移Office' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '调整顺序' }))
+    const moveFirstUp = screen.getByRole('button', { name: '上移Home' })
+    expect(moveFirstUp).toHaveAttribute('aria-disabled', 'true')
+    client.updateSettings.mockClear()
+    fireEvent.click(moveFirstUp)
+    expect(client.updateSettings).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '上移Office' }))
     await waitFor(async () => expect((await client.getSettings()).settings.profiles).toEqual({
       profiles: [{ ...workProfile, name: 'Office' }, personalProfile], activeProfileId: personalProfile.id, shortcutSlots: slots,

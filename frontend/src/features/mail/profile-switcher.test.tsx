@@ -12,10 +12,10 @@ vi.mock('@/lib/host', async (importOriginal) => ({
 }))
 
 describe('ProfileSwitcher', () => {
-  it.each([false, true])('provides one named trigger and scoped choices (collapsed=%s)', async (collapsed) => {
+  it('switches accounts and opens management from the collapsed sidebar', async () => {
     const onSelect = vi.fn()
     const onManage = vi.fn()
-    render(<ProfileSwitcher profiles={[profile]} activeProfileId={profile.id} collapsed={collapsed}
+    render(<ProfileSwitcher profiles={[profile]} activeProfileId={profile.id} collapsed
       onSelect={onSelect} onNew={vi.fn()} onManage={onManage} />)
     const trigger = screen.getByRole('button', { name: '切换邮箱分组，当前为Work' })
     fireEvent.click(trigger)
@@ -32,19 +32,6 @@ describe('ProfileSwitcher', () => {
 describe('profile shortcut labels', () => {
   const profiles = Array.from({ length: 10 }, (_, i) => ({ ...profile, id: `id-${i}`, name: `Client ${i + 1}` }))
   beforeEach(() => { platform.isMac = true })
-  it('labels the assigned ID after reordering and leaves the closed sidebar and All Accounts unnumbered', async () => {
-    const { rerender } = render(<ProfileSwitcher profiles={profiles.slice(0, 2)} activeProfileId="id-0"
-      shortcutSlots={['id-1', null, 'id-0']} onSelect={vi.fn()} onNew={vi.fn()} onManage={vi.fn()} />)
-    expect(screen.getByRole('button', { name: /Client 1/ }).querySelector('kbd')).toBeNull()
-    rerender(<ProfileSwitcher profiles={profiles.slice(0, 2).reverse()} activeProfileId="id-0"
-      shortcutSlots={['id-1', null, 'id-0']} onSelect={vi.fn()} onNew={vi.fn()} onManage={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: /Client 1/ }))
-    expect(await screen.findByRole('menuitemradio', { name: 'Client 1', checked: true })).toHaveAttribute('aria-keyshortcuts', 'Meta+3')
-    expect(screen.getByRole('menuitemradio', { name: 'Client 2' })).toHaveTextContent('⌘1')
-    expect(screen.getByRole('menuitemradio', { name: '全部账号' })).not.toHaveAttribute('aria-keyshortcuts')
-    expect(Array.from(screen.getByRole('menu').querySelectorAll('kbd'), (key) => key.textContent)).toEqual(['⌘1', '⌘3'])
-  })
-
   it.each([3, 10])('keeps All Accounts first and other rows in shortcut order after switching (%i profiles)', async (count) => {
     const user = userEvent.setup()
     const saved = profiles.slice(0, count)
@@ -58,8 +45,12 @@ describe('profile shortcut labels', () => {
     }
     render(<Picker />)
     const role = count === 3 ? 'menuitemradio' : 'option'
-    await user.click(screen.getByRole('button', { name: /Client 1$/ }))
+    const trigger = screen.getByRole('button', { name: /Client 1$/ })
+    expect(trigger.querySelector('kbd')).toBeNull()
+    await user.click(trigger)
     expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(screen.getByRole(role, { name: '全部账号' })).not.toHaveAttribute('aria-keyshortcuts')
+    expect(screen.getByRole(role, { name: 'Client 1' })).toHaveAttribute('aria-keyshortcuts', count === 3 ? 'Meta+3' : 'Meta+4')
     if (count === 10) {
       const input = screen.getByRole('combobox')
       await user.type(input, 'Client 1')

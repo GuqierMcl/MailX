@@ -24,25 +24,6 @@ function renderDialog(rows: Account[] = [exampleAccount()], target: { accountId?
 }
 
 describe('accounts dialog', () => {
-  it('reorders profiles by identity without requesting any other profile changes', async () => {
-    const company = exampleAccount()
-    const work = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Work', color: '#2563eb', accountIds: [company.id], defaultSenderAccountId: null }
-    const home = { ...work, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Home' }
-    const onReorder = vi.fn().mockResolvedValue(undefined)
-    render(<AccountsDialog client={testClient([company])} target={{ section: 'profiles' }} accounts={[company]} syncStates={{}}
-      onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
-      profiles={{ items: [work, home], shortcutSlots: [null, home.id, work.id], busy: false, onNew: vi.fn(), onEdit: vi.fn(), onReorder }} />)
-    const editHome = screen.getByRole('button', { name: '编辑Home' })
-    expect(editHome).toHaveAccessibleDescription(new RegExp(company.displayName + '.*2'))
-    expect(screen.queryByRole('button', { name: '上移Home' })).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '调整顺序' }))
-    expect(screen.getByRole('button', { name: '上移Work' })).toHaveAttribute('aria-disabled', 'true')
-    fireEvent.click(screen.getByRole('button', { name: '上移Work' }))
-    expect(onReorder).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('button', { name: '上移Home' }))
-    expect(onReorder).toHaveBeenCalledExactlyOnceWith([home, work])
-  })
-
   it('distinguishes mailboxes with the same display name and identifies profiles without members or a desktop shortcut', () => {
     const mailboxes = [exampleAccount({ displayName: 'Inbox' }), { ...second, displayName: 'Inbox' }]
     const shared = { id: 'shared', name: 'Shared', accountIds: mailboxes.map(a => a.id), color: '#2563eb', defaultSenderAccountId: null }
@@ -50,9 +31,10 @@ describe('accounts dialog', () => {
     const onEdit = vi.fn()
     render(<AccountsDialog client={testClient(mailboxes)} target={{ section: 'profiles' }} accounts={mailboxes} syncStates={{}}
       onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
-      profiles={{ items: [shared, empty], shortcutSlots: [shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
+      profiles={{ items: [shared, empty], shortcutSlots: [null, shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
     const row = screen.getByRole('button', { name: '编辑Shared' })
     for (const account of mailboxes) expect(row).toHaveAccessibleDescription(expect.stringContaining(account.emailAddress))
+    expect(row).toHaveAccessibleDescription(/键盘快捷键.*2/)
     expect(screen.getByRole('button', { name: '编辑Empty' })).toHaveAccessibleDescription(/无账号.*键盘快捷键.*无/)
     fireEvent.click(row)
     expect(onEdit).toHaveBeenCalledExactlyOnceWith('shared')

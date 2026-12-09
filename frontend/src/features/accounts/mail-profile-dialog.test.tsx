@@ -87,33 +87,23 @@ describe('MailProfileDialog', () => {
   })
 
   it.each([
-    { isMac: true, prefix: '⌘' },
-    { isMac: false, prefix: 'Ctrl+' },
-  ])('keeps the $prefix shortcut when renaming and disables a number owned by another profile', async ({ isMac, prefix }) => {
+    { choice: 1, isMac: true, prefix: '⌘', slots: undefined },
+    { choice: 0, isMac: false, prefix: 'Ctrl+', slots: [null, 'home'] },
+    { choice: 6, isMac: true, prefix: '⌘', slots: [null, 'home', null, null, null, profile.id] },
+  ])('submits a rename with shortcut choice $choice and leaves the other profile in slot 2', async ({ choice, isMac, prefix, slots }) => {
     platform.isMac = isMac
-    const home = { ...profile, id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', name: 'Home' }
+    const home = { ...profile, id: 'home', name: 'Home' }
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(<MailProfileDialog profile={profile} profiles={[home, profile]} shortcutSlots={[profile.id, home.id]}
       accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
-    expect(screen.getByRole('combobox', { name: '键盘快捷键' })).toHaveValue('1')
+    const shortcut = screen.getByRole('combobox', { name: '键盘快捷键' })
     expect(screen.getByRole('option', { name: `${prefix}1`, selected: true })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: `${prefix}2 · Home` })).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'New Work' } })
+    if (choice !== 1) fireEvent.change(shortcut, { target: { value: String(choice) } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      id: profile.id, name: 'New Work', color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
-    }))
-  })
-
-  it.each([[0, [null]], [6, [null, null, null, null, null, profile.id]]])('saves a persistent slot edit to %s without shifting other numbers', async (choice, nextSlots) => {
-    const onSave = vi.fn().mockResolvedValue(undefined)
-    render(<MailProfileDialog profile={profile} profiles={[profile]} shortcutSlots={[profile.id]}
-      accounts={[company, ops]} onSave={onSave} onClose={vi.fn()} />)
-    fireEvent.change(screen.getByRole('combobox', { name: '键盘快捷键' }), { target: { value: String(choice) } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith({
-      id: profile.id, name: profile.name, color: profile.color, accountIds: profile.accountIds, defaultSenderAccountId: ops.id,
-    }, nextSlots))
+    const renamed = { ...profile, name: 'New Work' }
+    await waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith(renamed, ...(slots ? [slots] : [])))
   })
 
   it('asks before deleting a profile and confirms that mail is kept', async () => {
