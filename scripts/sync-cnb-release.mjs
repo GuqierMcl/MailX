@@ -50,6 +50,8 @@ export const DEFAULT_DOWNLOAD_CONCURRENCY = 4;
 export const DEFAULT_MAX_ATTEMPTS = 4;
 export const DEFAULT_POLL_INTERVAL_MS = 5000;
 export const DEFAULT_BUILD_TIMEOUT_MS = 20 * 60 * 1000;
+export const DEFAULT_API_TIMEOUT_MS = 30_000;
+export const DEFAULT_TRANSFER_TIMEOUT_MS = 180_000;
 
 const MANIFEST_NAME = "latest.json";
 const CHECKSUMS_NAME = "SHA256SUMS.txt";
@@ -64,6 +66,7 @@ export function parseArgs(argv, env = process.env) {
     repository: env.CNB_REPO || DEFAULT_REPOSITORY,
     concurrency: Number.parseInt(env.CNB_UPLOAD_CONCURRENCY || `${DEFAULT_CONCURRENCY}`, 10),
     downloadConcurrency: Number.parseInt(env.CNB_DOWNLOAD_CONCURRENCY || `${DEFAULT_DOWNLOAD_CONCURRENCY}`, 10),
+    transferTimeoutMs: Number.parseInt(env.CNB_TRANSFER_TIMEOUT_MS || `${DEFAULT_TRANSFER_TIMEOUT_MS}`, 10),
     triggerBuild: false,
     triggerEvent: env.CNB_TRIGGER_EVENT || DEFAULT_TRIGGER_EVENT,
     triggerBranch: env.CNB_TRIGGER_BRANCH || DEFAULT_TRIGGER_BRANCH,
@@ -271,11 +274,20 @@ export function updateAndVerifyChecksums(
 }
 
 export class CnbClient {
-  constructor({ apiBase, repository, token, fetchImpl = fetch }) {
+  constructor({
+    apiBase,
+    repository,
+    token,
+    fetchImpl = fetch,
+    apiTimeoutMs = DEFAULT_API_TIMEOUT_MS,
+    transferTimeoutMs = DEFAULT_TRANSFER_TIMEOUT_MS,
+  }) {
     this.apiBase = apiBase.replace(/\/+$/, "");
     this.repository = repository;
     this.token = token;
     this.fetchImpl = fetchImpl;
+    this.apiTimeoutMs = apiTimeoutMs;
+    this.transferTimeoutMs = transferTimeoutMs;
   }
 
   async getReleaseByTag(tag) {
@@ -362,6 +374,7 @@ export class CnbClient {
         "Content-Length": `${size}`,
       },
       body,
+      signal: AbortSignal.timeout(this.transferTimeoutMs),
       ...(typeof Bun === "undefined" ? { duplex: "half" } : {}),
     };
     const upload = await this.fetchImpl(target.upload_url, uploadInit);
@@ -372,6 +385,7 @@ export class CnbClient {
     const verify = await this.fetchImpl(decodeURIComponent(target.verify_url), {
       method: "POST",
       headers: this.headers(),
+      signal: AbortSignal.timeout(this.apiTimeoutMs),
     });
     if (!verify.ok) {
       throw new Error(`CNB upload confirmation failed with ${verify.status}: ${await verify.text()}`);
@@ -383,6 +397,7 @@ export class CnbClient {
       method,
       headers: this.headers(body !== null),
       body: body === null ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(this.apiTimeoutMs),
     });
     if (allow404 && response.status === 404) return null;
     if (!response.ok) {
@@ -409,10 +424,12 @@ export class CnbClient {
 
 async function withRetry(label, fn, { maxAttempts = DEFAULT_MAX_ATTEMPTS, retryDelayMs = (attempt) => 2 ** (attempt - 1) * 5000 } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const startedAt = Date.now();
     try {
       console.log(`${label}: starting (attempt ${attempt}/${maxAttempts})`);
       const result = await fn();
-      console.log(`${label}: done`);
+      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+      console.log(`${label}: done (${elapsed}s)`);
       return result;
     } catch (error) {
       if (attempt === maxAttempts) throw error;
@@ -489,10 +506,11 @@ async function fetchGithubRelease(githubApiBase, githubRepo, tag, githubToken, f
   };
 }
 
-async function downloadAsset(asset, destPath, fetchImpl = fetch) {
+async function downloadAsset(asset, destPath, fetchImpl = fetch, timeoutMs = DEFAULT_TRANSFER_TIMEOUT_MS) {
   const response = await fetchImpl(asset.url, {
     headers: { "User-Agent": "MailX-CNB-Mirror" },
     redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`download failed with ${response.status}`);
@@ -593,6 +611,7 @@ export async function syncReleaseToCnb(args, options = {}) {
     repository: args.repository,
     token: args.token,
     fetchImpl,
+    transferTimeoutMs: args.transferTimeoutMs,
   });
 
   let githubRelease;
@@ -600,6 +619,11 @@ export async function syncReleaseToCnb(args, options = {}) {
   let tempDir = null;
   let release = null;
   let mirrored = new Set();
+
+  const heartbeat = setInterval(() => {
+    console.log("CNB mirror still running...");
+  }, 60_000);
+  heartbeat.unref?.();
 
   const remotePull = Boolean(args.releasePayloadB64 || args.githubRepo);
   try {
@@ -651,7 +675,7 @@ export async function syncReleaseToCnb(args, options = {}) {
         }
         await withRetry(
           `download ${asset.name}`,
-          () => downloadAsset(asset, join(assetsDir, asset.name), fetchImpl),
+          () => downloadAsset(asset, join(assetsDir, asset.name), fetchImpl, args.transferTimeoutMs),
           options.retryOptions,
         );
       });
@@ -741,6 +765,7 @@ export async function syncReleaseToCnb(args, options = {}) {
       }
     }
   } finally {
+    clearInterval(heartbeat);
     if (tempDir) {
       rmSync(tempDir, { recursive: true, force: true });
     }
