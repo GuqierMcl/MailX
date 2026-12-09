@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
-import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from '@/features/now/ambient-preference'
+import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from '@/features/now/ambient/preference'
 import type { NowSettings } from '@/generated/accounts'
 import { SettingsDialog } from './settings-dialog'
 

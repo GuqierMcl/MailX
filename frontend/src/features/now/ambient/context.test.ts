@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { seasonForDate } from './ambient-preference'
-import { ambientOccasionKey, ambientOccasionOn, regionFromTimeZone } from './ambient-occasions'
+import { buildAmbientContext } from './context'
+import {
+  ambientOccasionKey,
+  ambientOccasionOn,
+  hemisphereForTimeZone,
+  regionFromTimeZone,
+  seasonForDate,
+} from './occasions'
 
 describe('regionFromTimeZone', () => {
   it('maps major IANA time zones to expected holiday regions', () => {
@@ -21,10 +27,12 @@ describe('regionFromTimeZone', () => {
   })
 })
 
-describe('seasonForDate', () => {
+describe('seasonForDate & hemisphereForTimeZone', () => {
   it('flips seasons between northern and southern hemispheres', () => {
     const january = new Date('2026-01-20T12:00:00Z')
     const july = new Date('2026-07-15T12:00:00Z')
+    expect(hemisphereForTimeZone('Asia/Shanghai')).toBe('north')
+    expect(hemisphereForTimeZone('Australia/Sydney')).toBe('south')
     expect(seasonForDate(january, 'Asia/Shanghai')).toBe('winter')
     expect(seasonForDate(july, 'Asia/Shanghai')).toBe('summer')
     expect(seasonForDate(january, 'Australia/Sydney')).toBe('summer')
@@ -105,5 +113,50 @@ describe('ambientOccasionOn (time-zone aware)', () => {
     })
     expect(ambientOccasionKey({ kind: 'solarTerm', term: 'dahan' })).toBe('solarTerm:dahan')
     expect(ambientOccasionKey({ kind: 'holiday', holiday: 'thanksgivingUS' })).toBe('holiday:thanksgivingUS')
+  })
+})
+
+describe('buildAmbientContext', () => {
+  it('produces a complete, timezone-consistent snapshot for any scene to consume', () => {
+    // 2026-01-19T18:00:00Z -> 2026-01-20 02:00 (Tuesday) in Asia/Shanghai; 2026-01-19 10:00 (Monday) in America/Los_Angeles
+    const instant = new Date('2026-01-19T18:00:00Z')
+
+    const shanghai = buildAmbientContext(instant, 'zh-CN', 'Asia/Shanghai')
+    expect(shanghai).toMatchObject({
+      dayKey: '2026-01-20',
+      hour: 2,
+      weekday: 2,
+      timeZone: 'Asia/Shanghai',
+      hemisphere: 'north',
+      region: 'CN',
+      segment: 'night',
+      season: 'winter',
+      occasion: { kind: 'solarTerm', term: 'dahan' },
+      occasionKey: 'solarTerm:dahan',
+      language: 'zh-CN',
+    })
+
+    const losAngeles = buildAmbientContext(instant, 'en', 'America/Los_Angeles')
+    expect(losAngeles).toMatchObject({
+      dayKey: '2026-01-19',
+      hour: 10,
+      weekday: 1,
+      timeZone: 'America/Los_Angeles',
+      hemisphere: 'north',
+      region: 'US',
+      segment: 'morning',
+      season: 'winter',
+      occasion: null,
+      occasionKey: null,
+      language: 'en',
+    })
+
+    const sydney = buildAmbientContext(instant, 'en', 'Australia/Sydney')
+    expect(sydney).toMatchObject({
+      dayKey: '2026-01-20',
+      hemisphere: 'south',
+      region: 'AU',
+      season: 'summer',
+    })
   })
 })

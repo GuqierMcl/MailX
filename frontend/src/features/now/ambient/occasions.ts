@@ -1,43 +1,5 @@
-import { localTimeZone } from './ambient-preference'
-import { lunarDate, solarTermOn, type Holiday, type SolarTerm } from './calendar'
-
-export type AmbientRegion =
-  | 'CN'
-  | 'US'
-  | 'CA'
-  | 'GB'
-  | 'FR'
-  | 'DE'
-  | 'EU'
-  | 'JP'
-  | 'KR'
-  | 'SG'
-  | 'AU'
-  | 'IN'
-  | 'GLOBAL'
-
-export type RegionalHoliday =
-  | Holiday
-  | 'springFestivalEve'
-  | 'doubleNinth'
-  | 'nationalDayCN'
-  | 'laborDay'
-  | 'valentine'
-  | 'easter'
-  | 'earthDay'
-  | 'childrenDayJP'
-  | 'canadaDay'
-  | 'independenceDayUS'
-  | 'bastilleDay'
-  | 'germanUnityDay'
-  | 'thanksgivingCA'
-  | 'thanksgivingUS'
-  | 'halloween'
-  | 'christmas'
-  | 'newYearEve'
-  | 'australiaDay'
-  | 'singaporeNationalDay'
-  | 'indiaIndependenceDay'
+import { lunarDate, solarTermForYmd, type SolarTerm } from '../calendar'
+import type { AmbientHemisphere, AmbientOccasion, AmbientRegion, AmbientSeason, RegionalHoliday } from './types'
 
 export const REGIONAL_HOLIDAYS: readonly RegionalHoliday[] = [
   'newYear',
@@ -75,9 +37,17 @@ export const SOLAR_TERMS: readonly SolarTerm[] = [
   'hanlu', 'shuangjiang', 'lidong', 'xiaoxue', 'daxue', 'dongzhi',
 ]
 
-export type AmbientOccasion =
-  | { kind: 'holiday'; holiday: RegionalHoliday }
-  | { kind: 'solarTerm'; term: SolarTerm }
+const SOUTHERN_HEMISPHERE_PREFIXES = [
+  'Australia/',
+  'Pacific/Auckland',
+  'Pacific/Fiji',
+  'America/Sao_Paulo',
+  'America/Argentina/',
+  'America/Santiago',
+  'America/Montevideo',
+  'Africa/Johannesburg',
+  'Antarctica/',
+]
 
 const CN_TIMEZONES = new Set([
   'Asia/Shanghai',
@@ -110,6 +80,37 @@ const CA_TIMEZONES = new Set([
   'America/St_Johns',
 ])
 
+const ASTRONOMICAL_TERMS = new Set<SolarTerm>(['chunfen', 'xiazhi', 'qiufen', 'dongzhi'])
+
+export type ZonedDateParts = {
+  year: number
+  month: number
+  day: number
+  hour: number
+  weekday: number
+}
+
+/** Reads the device's IANA time zone when available, or null if the runtime cannot report one. */
+export function detectedLocalTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null
+  } catch {
+    return null
+  }
+}
+
+/** Reads the device's IANA time zone safely, falling back to `'UTC'`. */
+export function localTimeZone(): string {
+  return detectedLocalTimeZone() ?? 'UTC'
+}
+
+/** Infers northern vs. southern hemisphere from an IANA time zone. */
+export function hemisphereForTimeZone(timeZone: string): AmbientHemisphere {
+  return SOUTHERN_HEMISPHERE_PREFIXES.some((prefix) => timeZone === prefix || timeZone.startsWith(prefix))
+    ? 'south'
+    : 'north'
+}
+
 /** Maps an IANA time zone to a broad cultural/holiday region, locally without network calls. */
 export function regionFromTimeZone(timeZone: string): AmbientRegion {
   if (CN_TIMEZONES.has(timeZone)) return 'CN'
@@ -127,31 +128,68 @@ export function regionFromTimeZone(timeZone: string): AmbientRegion {
   return 'GLOBAL'
 }
 
-/** Extracts calendar year/month/day for `date` in `timeZone` and constructs a noon local Date. */
-function datePartsInTimeZone(date: Date, timeZone: string): { year: number; month: number; day: number; localNoon: Date } {
+/** Extracts calendar parts from the runtime's local clock without time-zone re-projection. */
+export function localDateParts(date: Date): ZonedDateParts {
+  return {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    hour: date.getHours(),
+    weekday: date.getDay(),
+  }
+}
+
+/** Extracts calendar year, month (1–12), day (1–31), hour (0–23), and weekday (0–6) in `timeZone`. */
+export function zonedDateParts(date: Date, timeZone: string): ZonedDateParts {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone,
       year: 'numeric',
       month: 'numeric',
       day: 'numeric',
+      hour: 'numeric',
+      hourCycle: 'h23',
     }).formatToParts(date)
     const year = Number(parts.find((part) => part.type === 'year')?.value)
     const month = Number(parts.find((part) => part.type === 'month')?.value)
     const day = Number(parts.find((part) => part.type === 'day')?.value)
-    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)) {
-      return { year, month, day, localNoon: new Date(year, month - 1, day, 12, 0, 0) }
+    const rawHour = Number(parts.find((part) => part.type === 'hour')?.value)
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day) && Number.isFinite(rawHour)) {
+      const hour = rawHour === 24 ? 0 : rawHour
+      const weekday = new Date(Date.UTC(year, month - 1, day, 12, 0, 0)).getUTCDay()
+      return { year, month, day, hour, weekday }
     }
   } catch {
     // Fall back to the runtime's local calendar parts if the time zone is unsupported.
   }
-  const year = date.getFullYear()
-  const month = date.getMonth() + 1
-  const day = date.getDate()
-  return { year, month, day, localNoon: new Date(year, month - 1, day, 12, 0, 0) }
+  return localDateParts(date)
 }
 
-/** Anonymous Gregorian algorithm for Western Easter Sunday (month 1-12, day 1-31). */
+/** Resolves the meteorological season for a month (1–12) in `hemisphere`. */
+export function seasonForMonth(month: number, hemisphere: AmbientHemisphere): AmbientSeason {
+  const northern: AmbientSeason = month >= 3 && month <= 5
+    ? 'spring'
+    : month >= 6 && month <= 8
+      ? 'summer'
+      : month >= 9 && month <= 11
+        ? 'autumn'
+        : 'winter'
+  if (hemisphere === 'north') return northern
+  switch (northern) {
+    case 'spring': return 'autumn'
+    case 'summer': return 'winter'
+    case 'autumn': return 'spring'
+    case 'winter': return 'summer'
+  }
+}
+
+/** Resolves the meteorological season for `date` in `timeZone`, flipping for the southern hemisphere. */
+export function seasonForDate(date: Date, timeZone = localTimeZone()): AmbientSeason {
+  const { month } = zonedDateParts(date, timeZone)
+  return seasonForMonth(month, hemisphereForTimeZone(timeZone))
+}
+
+/** Anonymous Gregorian algorithm for Western Easter Sunday (month 1–12, day 1–31). */
 function easterDate(year: number): { month: number; day: number } {
   const a = year % 19
   const b = Math.floor(year / 100)
@@ -170,15 +208,19 @@ function easterDate(year: number): { month: number; day: number } {
   return { month, day }
 }
 
-/** Returns the day-of-month (1-31) of the nth occurrence of `weekday` (0=Sun..6=Sat) in `month` (1-12). */
+/** Returns the day-of-month (1–31) of the nth occurrence of `weekday` (0=Sun..6=Sat) in `month` (1–12). */
 function nthWeekdayOfMonth(year: number, month: number, weekday: number, nth: number): number {
-  const firstWeekday = new Date(year, month - 1, 1, 12, 0, 0).getDay()
+  const firstWeekday = new Date(Date.UTC(year, month - 1, 1, 12, 0, 0)).getUTCDay()
   const offset = (weekday - firstWeekday + 7) % 7
   return 1 + offset + (nth - 1) * 7
 }
 
-function chineseTraditionalHoliday(localNoon: Date): RegionalHoliday | null {
-  const lunar = lunarDate(localNoon)
+function lunarForYmd(year: number, month: number, day: number) {
+  return lunarDate(new Date(Date.UTC(year, month - 1, day, 12, 0, 0)), 'UTC')
+}
+
+function chineseTraditionalHoliday(year: number, month: number, day: number): RegionalHoliday | null {
+  const lunar = lunarForYmd(year, month, day)
   if (!lunar || lunar.leap) return null
   if (lunar.month === 1 && lunar.day === 1) return 'springFestival'
   if (lunar.month === 1 && lunar.day === 15) return 'lantern'
@@ -187,8 +229,7 @@ function chineseTraditionalHoliday(localNoon: Date): RegionalHoliday | null {
   if (lunar.month === 8 && lunar.day === 15) return 'midAutumn'
   if (lunar.month === 9 && lunar.day === 9) return 'doubleNinth'
 
-  const nextDay = new Date(localNoon.getFullYear(), localNoon.getMonth(), localNoon.getDate() + 1, 12, 0, 0)
-  const nextLunar = lunarDate(nextDay)
+  const nextLunar = lunarForYmd(year, month, day + 1)
   if (nextLunar && !nextLunar.leap && nextLunar.month === 1 && nextLunar.day === 1) {
     return 'springFestivalEve'
   }
@@ -199,7 +240,6 @@ function regionalHolidayOn(
   year: number,
   month: number,
   day: number,
-  localNoon: Date,
   region: AmbientRegion,
   timeZone: string,
 ): RegionalHoliday | null {
@@ -207,13 +247,12 @@ function regionalHolidayOn(
   if (month === 4 && day === 22) return 'earthDay'
   if (month === 12 && day === 31) return 'newYearEve'
 
-  const lunar = lunarDate(localNoon)
   const easter = easterDate(year)
   const isEaster = month === easter.month && day === easter.day
 
   switch (region) {
     case 'CN': {
-      const chinese = chineseTraditionalHoliday(localNoon)
+      const chinese = chineseTraditionalHoliday(year, month, day)
       if (chinese) return chinese
       if (month === 5 && day === 1) return 'laborDay'
       if (month === 10 && day === 1) return 'nationalDayCN'
@@ -262,24 +301,30 @@ function regionalHolidayOn(
       if (month === 10 && day === 31) return 'halloween'
       if (month === 12 && day === 25) return 'christmas'
       return null
-    case 'JP':
+    case 'JP': {
+      const lunar = lunarForYmd(year, month, day)
       if (month === 5 && day === 5) return 'childrenDayJP'
       if (month === 7 && day === 7) return 'qixi'
       if (lunar && !lunar.leap && lunar.month === 8 && lunar.day === 15) return 'midAutumn'
       if (month === 12 && day === 25) return 'christmas'
       return null
-    case 'KR':
+    }
+    case 'KR': {
+      const lunar = lunarForYmd(year, month, day)
       if (lunar && !lunar.leap && lunar.month === 1 && lunar.day === 1) return 'springFestival'
       if (lunar && !lunar.leap && lunar.month === 8 && lunar.day === 15) return 'midAutumn'
       if (month === 12 && day === 25) return 'christmas'
       return null
-    case 'SG':
+    }
+    case 'SG': {
+      const lunar = lunarForYmd(year, month, day)
       if (lunar && !lunar.leap && lunar.month === 1 && lunar.day === 1) return 'springFestival'
       if (lunar && !lunar.leap && lunar.month === 5 && lunar.day === 5) return 'dragonBoat'
       if (month === 8 && day === 9) return 'singaporeNationalDay'
       if (lunar && !lunar.leap && lunar.month === 8 && lunar.day === 15) return 'midAutumn'
       if (month === 12 && day === 25) return 'christmas'
       return null
+    }
     case 'AU':
       if (timeZone.startsWith('Australia/') && month === 1 && day === 26) return 'australiaDay'
       if (isEaster) return 'easter'
@@ -297,11 +342,38 @@ function regionalHolidayOn(
   }
 }
 
-const ASTRONOMICAL_TERMS = new Set<SolarTerm>(['chunfen', 'xiazhi', 'qiufen', 'dongzhi'])
+/**
+ * Resolves the holiday or solar term for a calendar date in `timeZone`,
+ * combining the time-zone's regional holidays with Chinese solar terms and festivals.
+ */
+export function ambientOccasionForParts(
+  parts: Pick<ZonedDateParts, 'year' | 'month' | 'day'>,
+  language: string,
+  region: AmbientRegion,
+  timeZone: string,
+): AmbientOccasion | null {
+  const { year, month, day } = parts
+
+  const regional = regionalHolidayOn(year, month, day, region, timeZone)
+  if (regional) return { kind: 'holiday', holiday: regional }
+
+  const isChinese = language.startsWith('zh')
+  if (isChinese && region !== 'CN') {
+    const chinese = chineseTraditionalHoliday(year, month, day)
+    if (chinese) return { kind: 'holiday', holiday: chinese }
+  }
+
+  const term = solarTermForYmd(year, month, day)
+  if (!term) return null
+
+  if (region === 'CN' || isChinese || ASTRONOMICAL_TERMS.has(term)) {
+    return { kind: 'solarTerm', term }
+  }
+  return null
+}
 
 /**
- * Resolves the holiday or solar term for the Now page's ambient backdrop, combining
- * the user's current time-zone region with Chinese solar terms and festivals.
+ * Resolves the holiday or solar term for `date` in `timeZone`, locally without network calls.
  */
 export function ambientOccasionOn(
   date: Date,
@@ -309,24 +381,8 @@ export function ambientOccasionOn(
   timeZone = localTimeZone(),
 ): AmbientOccasion | null {
   const region = regionFromTimeZone(timeZone)
-  const { year, month, day, localNoon } = datePartsInTimeZone(date, timeZone)
-
-  const regional = regionalHolidayOn(year, month, day, localNoon, region, timeZone)
-  if (regional) return { kind: 'holiday', holiday: regional }
-
-  const isChinese = language.startsWith('zh')
-  if (isChinese && region !== 'CN') {
-    const chinese = chineseTraditionalHoliday(localNoon)
-    if (chinese) return { kind: 'holiday', holiday: chinese }
-  }
-
-  const term = solarTermOn(localNoon)
-  if (!term) return null
-
-  if (region === 'CN' || isChinese || ASTRONOMICAL_TERMS.has(term)) {
-    return { kind: 'solarTerm', term }
-  }
-  return null
+  const parts = zonedDateParts(date, timeZone)
+  return ambientOccasionForParts(parts, language, region, timeZone)
 }
 
 /** Stable identifier used in `data-occasion` and scene cross-fade keys. */

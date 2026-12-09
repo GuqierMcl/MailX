@@ -27,11 +27,15 @@ export const SEGMENT_ICONS: Record<DaySegment, IconSvgElement> = {
   night: MoonStarIcon,
 }
 
-export function daySegment(date: Date): DaySegment {
-  const hour = date.getHours()
+/** Maps a local hour (0–23) to its day segment. */
+export function daySegmentForHour(hour: number): DaySegment {
   let segment: DaySegment = 'night'
   for (const [start, name] of SEGMENT_STARTS) if (hour >= start) segment = name
   return segment
+}
+
+export function daySegment(date: Date): DaySegment {
+  return daySegmentForHour(date.getHours())
 }
 
 /** The next moment the greeting may change: a segment boundary or midnight (the date and line). */

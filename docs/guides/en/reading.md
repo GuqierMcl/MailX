@@ -11,7 +11,7 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 
 - Click any item to jump straight to that email or draft; hover over an unread row to star, mark read or archive in place, or use the per-account unread pills to jump directly into an account's inbox. When Focused Inbox is enabled, unread rows prioritize main-list mail alongside clickable **Notifications** and **Newsletters** unread pills.
 - Click **···** at the right of a section's title to **Hide for today** (it comes back automatically when there is something new) or **Don't show again**.
-- Under **Settings → Now**, choose or preview the backdrop's ambient scene (automatic by time of day or any of the four fine-line scenes), turn hidden sections back on, or switch the order from Automatic to Fixed and drag sections into the order you prefer.
+- Under **Settings → Now**, choose or preview the backdrop's ambient scene (Classic fine-line scenes that follow the time of day, or Seasonal minimalist scenes that adapt locally to your time zone's holidays, solar terms, and seasons, with static-only and off options), turn hidden sections back on, or switch the order from Automatic to Fixed and drag sections into the order you prefer.
 - Prefer to open straight into your inbox? Change it under **Settings → General → Open at startup**.
 
 ## Unified inbox and account folders

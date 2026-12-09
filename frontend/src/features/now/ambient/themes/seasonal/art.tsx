@@ -1,16 +1,13 @@
 import { useId } from 'react'
 import { cn } from '@/lib/utils'
-import type { AmbientOccasion } from './ambient-occasions'
-import { isClassicConcreteScene, type NowConcreteScene, type NowSeason } from './ambient-preference'
-import { ClassicAmbientSceneArt } from './classic-ambient-scenes'
-import type { DaySegment } from './greeting'
-import { OccasionDoodleArt } from './occasion-doodles'
+import type { DaySegment } from '../../../greeting'
+import type { AmbientSeason } from '../../types'
 
 type SeasonPalette = {
   varsClass: string
 }
 
-const SEASON_PALETTES: Record<NowSeason, SeasonPalette> = {
+const SEASON_PALETTES: Record<AmbientSeason, SeasonPalette> = {
   spring: {
     varsClass:
       '[--scene-a:var(--color-emerald-600)] [--scene-b:var(--color-sky-600)] [--scene-accent:var(--color-rose-400)] [--scene-glow:var(--color-emerald-200)] dark:[--scene-a:var(--color-emerald-300)] dark:[--scene-b:var(--color-sky-300)] dark:[--scene-accent:var(--color-rose-300)] dark:[--scene-glow:var(--color-emerald-500)]',
@@ -44,51 +41,15 @@ const MINIMAL_PALETTES: Record<DaySegment, string> = {
     '[--sky-a:var(--color-indigo-300)] [--sky-b:var(--color-violet-300)] dark:[--sky-a:var(--color-indigo-500)] dark:[--sky-b:var(--color-violet-500)]',
 }
 
-export type SceneProps = {
-  scene: NowConcreteScene
-  segment: DaySegment
-  season?: NowSeason
-  occasion?: AmbientOccasion | null
-  animate: boolean
-  /** Compact thumbnail mode used inside Settings → Now. */
-  preview?: boolean
-}
-
-/**
- * Minimalist Google-Doodle style SVG scenes for the Now page:
- * - On holidays and Chinese solar terms in automatic mode, renders dedicated seasonal artwork.
- * - Otherwise renders a restrained seasonal or pure sky accent in the upper-right whitespace.
- */
-export function AmbientSceneArt({
-  scene,
+export function MinimalSkyArt({
   segment,
-  season = 'spring',
-  occasion = null,
   animate,
   preview = false,
-}: SceneProps) {
-  if (isClassicConcreteScene(scene)) {
-    return <ClassicAmbientSceneArt scene={scene} segment={segment} animate={animate} preview={preview} />
-  }
-  if (scene === 'seasonal' && occasion) {
-    return <OccasionDoodleArt occasion={occasion} segment={segment} animate={animate} preview={preview} />
-  }
-  if (scene === 'minimal') {
-    return <MinimalSkyArt segment={segment} animate={animate} preview={preview} />
-  }
-  const effectiveSeason: NowSeason = scene === 'seasonal' ? season : scene
-  return (
-    <SeasonalMinimalArt
-      scene={scene}
-      season={effectiveSeason}
-      segment={segment}
-      animate={animate}
-      preview={preview}
-    />
-  )
-}
-
-function MinimalSkyArt({ segment, animate, preview }: { segment: DaySegment; animate: boolean; preview: boolean }) {
+}: {
+  segment: DaySegment
+  animate: boolean
+  preview?: boolean
+}) {
   const uid = useId().replace(/:/g, '')
   const varsClass = MINIMAL_PALETTES[segment]
   return (
@@ -152,7 +113,7 @@ function CelestialBadge({ segment, animate }: { segment: DaySegment; animate: bo
   )
 }
 
-function SeasonMotif({ season, animate }: { season: NowSeason; animate: boolean }) {
+function SeasonMotif({ season, animate }: { season: AmbientSeason; animate: boolean }) {
   switch (season) {
     case 'spring':
       return (
@@ -195,18 +156,18 @@ function SeasonMotif({ season, animate }: { season: NowSeason; animate: boolean 
   }
 }
 
-function SeasonalMinimalArt({
+export function SeasonalMinimalArt({
   scene,
   season,
   segment,
   animate,
-  preview,
+  preview = false,
 }: {
-  scene: NowConcreteScene
-  season: NowSeason
+  scene: string
+  season: AmbientSeason
   segment: DaySegment
   animate: boolean
-  preview: boolean
+  preview?: boolean
 }) {
   const uid = useId().replace(/:/g, '')
   const palette = SEASON_PALETTES[season]

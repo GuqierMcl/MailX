@@ -1,7 +1,8 @@
 import { useId } from 'react'
 import { cn } from '@/lib/utils'
-import type { NowClassicScene } from './ambient-preference'
-import type { DaySegment } from './greeting'
+import type { DaySegment } from '../../../greeting'
+
+export type ClassicSceneId = 'peaks' | 'window' | 'sea' | 'orbit'
 
 type LinePalette = {
   /** Theme-adaptive CSS custom property classes applied on `<svg>` so SVG gradients adapt to light/dark modes. */
@@ -55,7 +56,7 @@ const PALETTES: Record<DaySegment, LinePalette> = {
 }
 
 export type ClassicSceneProps = {
-  scene: NowClassicScene
+  scene: ClassicSceneId
   segment: DaySegment
   animate: boolean
   /** Compact thumbnail mode used inside Settings → Now. */

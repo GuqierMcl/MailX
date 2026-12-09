@@ -1,8 +1,9 @@
 import { render } from '@/test/render'
 import { describe, expect, it } from 'vitest'
-import { REGIONAL_HOLIDAYS, SOLAR_TERMS, type AmbientOccasion } from './ambient-occasions'
-import { resolveOccasionSpec } from './occasion-doodle-specs'
-import { OccasionDoodleArt } from './occasion-doodles'
+import { REGIONAL_HOLIDAYS, SOLAR_TERMS } from '../../occasions'
+import type { AmbientOccasion } from '../../types'
+import { resolveOccasionSpec } from './doodle-specs'
+import { OccasionDoodleArt } from './doodles'
 
 describe('occasion doodles', () => {
   it('provides a dedicated minimalist doodle spec for all 24 solar terms and all regional holidays', () => {

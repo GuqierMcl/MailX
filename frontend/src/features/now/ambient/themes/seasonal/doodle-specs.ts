@@ -1,5 +1,6 @@
-import { ambientOccasionKey, type AmbientOccasion, type RegionalHoliday } from './ambient-occasions'
-import type { SolarTerm } from './calendar'
+import type { SolarTerm } from '../../../calendar'
+import { ambientOccasionKey } from '../../occasions'
+import type { AmbientOccasion, RegionalHoliday } from '../../types'
 
 export type OccasionMotif =
   | 'plumSnow'

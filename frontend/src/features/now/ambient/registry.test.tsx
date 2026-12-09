@@ -1,0 +1,149 @@
+import { act, render } from '@/test/render'
+import { useId } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildAmbientContext } from './context'
+import { NowAmbient } from './now-ambient'
+import { NOW_AMBIENT_SCENE_KEY, readNowAmbientScene, writeNowAmbientScene } from './preference'
+import {
+  AMBIENT_GROUPS,
+  AMBIENT_SCENES,
+  DEFAULT_AMBIENT_SCENE_ID,
+  getAmbientScene,
+  resolveOnboardingScene,
+  scenesInGroup,
+} from './registry'
+import { resolveClassicScene } from './themes/classic'
+import type { AmbientSceneDefinition } from './types'
+
+afterEach(() => {
+  localStorage.clear()
+  vi.useRealTimers()
+})
+
+describe('ambient registry & preferences', () => {
+  it('registers unique scene ids and valid group memberships', () => {
+    const groupIds = new Set(AMBIENT_GROUPS.map((group) => group.id))
+    const sceneIds = AMBIENT_SCENES.map((scene) => scene.id)
+    expect(new Set(sceneIds).size).toBe(sceneIds.length)
+    for (const scene of AMBIENT_SCENES) {
+      expect(groupIds.has(scene.group)).toBe(true)
+    }
+    for (const group of AMBIENT_GROUPS) {
+      expect(scenesInGroup(group.id).length).toBeGreaterThan(0)
+    }
+  })
+
+  it('preserves every registered scene preference and falls back on unknown ids', () => {
+    for (const scene of AMBIENT_SCENES) {
+      writeNowAmbientScene(scene.id)
+      expect(readNowAmbientScene()).toBe(scene.id)
+    }
+
+    localStorage.setItem(NOW_AMBIENT_SCENE_KEY, 'unknown-future-scene')
+    expect(readNowAmbientScene()).toBe(DEFAULT_AMBIENT_SCENE_ID)
+    expect(getAmbientScene('unknown-future-scene').id).toBe(DEFAULT_AMBIENT_SCENE_ID)
+  })
+
+  it('resolves classic auto scene by day segment while keeping explicit scenes intact', () => {
+    expect(resolveClassicScene('earlyMorning')).toBe('peaks')
+    expect(resolveClassicScene('morning')).toBe('window')
+    expect(resolveClassicScene('evening')).toBe('sea')
+    expect(resolveClassicScene('night')).toBe('orbit')
+
+    const nightCtx = buildAmbientContext(new Date('2026-01-20T14:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    expect(getAmbientScene('auto').resolveSceneId?.(nightCtx)).toBe('orbit')
+    expect(getAmbientScene('peaks').resolveSceneId).toBeUndefined()
+    expect(getAmbientScene('seasonal').resolveSceneId).toBeUndefined()
+  })
+
+  it('uses scene capabilities to decide onboarding eligibility instead of hardcoded lists', () => {
+    for (const scene of scenesInGroup('classic')) {
+      expect(resolveOnboardingScene(scene.id).id).toBe(scene.id)
+    }
+    for (const scene of scenesInGroup('seasonal')) {
+      expect(resolveOnboardingScene(scene.id).id).toBe(DEFAULT_AMBIENT_SCENE_ID)
+    }
+  })
+
+  it('mounts custom scenes as real React components so hooks inside render work safely across transitions', () => {
+    const HookedScene: AmbientSceneDefinition['render'] = ({ context, animate }) => {
+      const uid = useId()
+      return (
+        <div
+          data-testid="custom-ink-art"
+          data-uid={uid}
+          data-region={context.region}
+          data-season={context.season}
+          data-hemisphere={context.hemisphere}
+          data-animate={String(animate)}
+        />
+      )
+    }
+
+    const customScene: AmbientSceneDefinition = {
+      id: 'custom-ink',
+      group: 'custom',
+      label: () => 'Custom Ink',
+      activeOccasionKey: (ctx) => ctx.occasionKey,
+      transitionKey: (ctx) => `${ctx.season}:${ctx.segment}`,
+      render: HookedScene,
+    }
+
+    const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    const { getByTestId, container, rerender } = render(
+      <NowAmbient context={ctx} scene={customScene} mode="full" />,
+    )
+
+    const host = container.querySelector('[data-slot="now-ambient"]')
+    expect(host).toHaveAttribute('data-scene', 'custom-ink')
+    expect(host).toHaveAttribute('data-occasion', 'solarTerm:dahan')
+    expect(getByTestId('custom-ink-art')).toHaveAttribute('data-region', 'CN')
+    expect(getByTestId('custom-ink-art')).toHaveAttribute('data-season', 'winter')
+    expect(getByTestId('custom-ink-art')).toHaveAttribute('data-hemisphere', 'north')
+
+    // Switching from a hook-using custom scene to a built-in scene must not trigger hook-count errors.
+    rerender(<NowAmbient context={ctx} scene="seasonal" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-scene', 'seasonal')
+  })
+})
+
+describe('NowAmbient lifecycle', () => {
+  it('avoids a redundant cross-fade when switching between auto and its active classic scene', () => {
+    const nightCtx = buildAmbientContext(new Date('2026-01-20T14:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    const { container, rerender } = render(<NowAmbient context={nightCtx} scene="auto" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-scene', 'orbit')
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+
+    rerender(<NowAmbient context={nightCtx} scene="orbit" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+  })
+
+  it('cross-fades on scene change, cleans up after 1200ms, and suppresses cross-fades while off', () => {
+    vi.useFakeTimers()
+    const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    const { container, rerender } = render(<NowAmbient context={ctx} scene="peaks" mode="full" />)
+
+    rerender(<NowAmbient context={ctx} scene="seasonal" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).not.toBeNull()
+
+    act(() => { vi.advanceTimersByTime(1200) })
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+
+    // Changing scene while mode="off" must not produce a ghost cross-fade when turned back on.
+    rerender(<NowAmbient context={ctx} scene="seasonal" mode="off" />)
+    rerender(<NowAmbient context={ctx} scene="sea" mode="off" />)
+    rerender(<NowAmbient context={ctx} scene="sea" mode="full" />)
+    expect(container.querySelector('[data-slot="now-ambient-outgoing"]')).toBeNull()
+  })
+
+  it('pauses animations when dimmed or static', () => {
+    const ctx = buildAmbientContext(new Date('2026-01-20T04:00:00Z'), 'zh-CN', 'Asia/Shanghai')
+    const { container, rerender } = render(<NowAmbient context={ctx} scene="peaks" mode="full" dimmed />)
+    const host = container.querySelector('[data-slot="now-ambient"]')
+    expect(host).toHaveAttribute('data-dimmed', 'true')
+    expect(host).toHaveAttribute('data-paused', 'true')
+
+    rerender(<NowAmbient context={ctx} scene="peaks" mode="static" dimmed={false} />)
+    expect(container.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-paused', 'true')
+  })
+})

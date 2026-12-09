@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
-import type { AmbientOccasion } from './ambient-occasions'
-import type { DaySegment } from './greeting'
-import { resolveOccasionSpec, type OccasionAccent, type OccasionMotif } from './occasion-doodle-specs'
+import type { DaySegment } from '../../../greeting'
+import type { AmbientOccasion } from '../../types'
+import { resolveOccasionSpec, type OccasionAccent, type OccasionMotif } from './doodle-specs'
 
 const SNOW_DOTS = [
   { cx: 812, cy: 84, r: 3.1 },
