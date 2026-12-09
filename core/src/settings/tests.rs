@@ -2998,6 +2998,8 @@ fn ai_connection(name: &str) -> crate::ai::AiConnection {
         protocol: crate::ai::AiProtocol::OpenaiCompatible,
         base_url: "https://api.example.com/v1".into(),
         use_proxy: false,
+        header_names: Vec::new(),
+        models: Vec::new(),
     }
 }
 

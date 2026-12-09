@@ -291,10 +291,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "translation_set_proxy_password",
     "translation_remove_proxy_password",
     "translation_test",
-    // ai (12)
+    // ai (14)
     "ai_state",
     "ai_save_connection",
     "ai_remove_connection",
+    "ai_save_model",
+    "ai_remove_model",
     "ai_set_default_model",
     "ai_set_translation_model",
     "ai_set_route",
@@ -481,6 +483,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         "ai_state"
         | "ai_save_connection"
         | "ai_remove_connection"
+        | "ai_save_model"
+        | "ai_remove_model"
         | "ai_set_default_model"
         | "ai_set_translation_model"
         | "ai_set_route"

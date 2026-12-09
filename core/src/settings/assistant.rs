@@ -183,12 +183,25 @@ pub struct AssistantSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reasoning: Option<std::collections::BTreeMap<String, crate::ai::ThinkingLevel>>,
+    /// Per-model thinking level for summaries, action items and compose assist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_reasoning: Option<std::collections::BTreeMap<String, crate::ai::ThinkingLevel>>,
     /// Off: no run starts, whatever asks for it.
     pub enabled: bool,
     /// `None` follows `ai.defaultModel`.
     pub model: Option<AiModelRef>,
+    /// Model for summaries, Now summary, action items and compose assist;
+    /// `None` follows `assistant.model`, else `ai.defaultModel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_model: Option<AiModelRef>,
     /// The connection and base URL the user agreed to send mail content to.
     pub consented: Option<AiConsent>,
+    /// Consent for `summary_model` when it uses a different connection from `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary_consented: Option<AiConsent>,
     /// Account ids the assistant cannot see.
     pub excluded_accounts: Vec<String>,
     /// Flags, archive and refresh.
@@ -216,9 +229,12 @@ impl Default for AssistantSettings {
     fn default() -> Self {
         Self {
             reasoning: None,
+            summary_reasoning: None,
             enabled: true,
             model: None,
+            summary_model: None,
             consented: None,
+            summary_consented: None,
             excluded_accounts: Vec::new(),
             organize: AssistantMode::Direct,
             ai_drafts: AssistantMode::Direct,
@@ -255,11 +271,27 @@ impl AssistantSettings {
             ),
             None => None,
         };
+        let summary_model = match self.summary_model {
+            Some(model) => Some(
+                model
+                    .normalized()
+                    .ok_or_else(|| AppError::validation("assistant.summaryModel"))?,
+            ),
+            None => None,
+        };
         let consented = match self.consented {
             Some(consent) => Some(
                 consent
                     .normalized()
                     .ok_or_else(|| AppError::validation("assistant.consented"))?,
+            ),
+            None => None,
+        };
+        let summary_consented = match self.summary_consented {
+            Some(consent) => Some(
+                consent
+                    .normalized()
+                    .ok_or_else(|| AppError::validation("assistant.summaryConsented"))?,
             ),
             None => None,
         };
@@ -272,7 +304,9 @@ impl AssistantSettings {
         let summary = self.summary.normalized()?;
         Ok(Self {
             model,
+            summary_model,
             consented,
+            summary_consented,
             excluded_accounts,
             instructions,
             summary,
@@ -293,7 +327,9 @@ impl AssistantSettings {
             .collect();
         Self {
             model: self.model.and_then(AiModelRef::normalized),
+            summary_model: self.summary_model.and_then(AiModelRef::normalized),
             consented: self.consented.and_then(AiConsent::normalized),
+            summary_consented: self.summary_consented.and_then(AiConsent::normalized),
             excluded_accounts,
             instructions: self
                 .instructions
@@ -316,13 +352,20 @@ pub(super) fn repair_assistant(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "reasoning" => serde_json::from_value::<
-            std::collections::BTreeMap<String, crate::ai::ThinkingLevel>,
-        >(v.clone())
-        .is_ok(),
+        "reasoning" | "summaryReasoning" => {
+            v.is_null()
+                || serde_json::from_value::<
+                    std::collections::BTreeMap<String, crate::ai::ThinkingLevel>,
+                >(v.clone())
+                .is_ok()
+        }
         "enabled" | "saveHistory" | "readHtml" => v.is_boolean(),
-        "model" => v.is_null() || serde_json::from_value::<AiModelRef>(v.clone()).is_ok(),
-        "consented" => v.is_null() || serde_json::from_value::<AiConsent>(v.clone()).is_ok(),
+        "model" | "summaryModel" => {
+            v.is_null() || serde_json::from_value::<AiModelRef>(v.clone()).is_ok()
+        }
+        "consented" | "summaryConsented" => {
+            v.is_null() || serde_json::from_value::<AiConsent>(v.clone()).is_ok()
+        }
         "excludedAccounts" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),

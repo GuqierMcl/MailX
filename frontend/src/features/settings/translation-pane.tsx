@@ -19,6 +19,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, translationKeys } from '@/lib/query-client'
 import { ModelList } from './ai-model-picker'
 import { translationTarget, useAiState } from './ai-queries'
+import { TranslationThinkingRow } from './thinking-settings'
 import { ProxyPasswordFields, ProxyRows, StoredSecretRow } from './proxy-rows'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateTranslation } from './settings-queries'
@@ -81,7 +82,10 @@ function ServiceGroup({ client, translation, update, onNavigate }: { client: Mai
         </SelectContent>
       </Select>
     </SettingsRow>
-    {usesAi && ai.data && <ModelRow client={client} ai={ai.data} onNavigate={onNavigate} />}
+    {usesAi && ai.data && <>
+      <ModelRow client={client} ai={ai.data} onNavigate={onNavigate} />
+      {translationTarget(ai.data) && <TranslationThinkingRow client={client} ai={ai.data} />}
+    </>}
     {provider && !keyless && <>
       <KeyRow key={provider} client={client} provider={provider} configured={configured} />
       {provider === 'microsoft' && <RegionRow region={translation.microsoftRegion} update={update} />}

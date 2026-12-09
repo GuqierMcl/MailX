@@ -18,6 +18,7 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   AssistantEvent,
+  AssistantPurpose,
   AttachmentPolicy,
   AvatarImage,
   BackfillControlAction,
@@ -75,6 +76,7 @@ import type {
   ResolveUnknownRequest,
   RunSnapshot,
   SaveAiConnection,
+  SaveAiModel,
   SaveIdentityRequest,
   SaveIdentitySmtpRequest,
   SavePrimaryIdentityRequest,
@@ -407,6 +409,9 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     aiState: () => call<AiState>('ai_state'),
     aiSaveConnection: (request: SaveAiConnection) => call<SavedAiConnection>('ai_save_connection', { request }),
     aiRemoveConnection: (id: string) => call<AiState>('ai_remove_connection', { id }),
+    aiSaveModel: (request: SaveAiModel) => call<AiState>('ai_save_model', { request }),
+    aiRemoveModel: (connectionId: string, modelId: string) =>
+      call<AiState>('ai_remove_model', { connectionId, modelId }),
     aiSetDefaultModel: (model: AiModelRef | null) => call<AiState>('ai_set_default_model', { model }),
     aiSetTranslationModel: (model: AiModelRef | null) => call<AiState>('ai_set_translation_model', { model }),
     aiSetRoute: (route: ServiceRoute) => call<AiState>('ai_set_route', { route }),
@@ -525,7 +530,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     assistantSnapshot: (runId: string) => call<RunSnapshot>('assistant_snapshot', { runId }),
     assistantRespond: (runId: string, requestId: string, approved: boolean) =>
       call<void>('assistant_respond', { runId, requestId, approved }),
-    assistantGrantConsent: () => call<AiConsent>('assistant_grant_consent'),
+    assistantGrantConsent: (purpose?: AssistantPurpose) =>
+      purpose
+        ? call<AiConsent>('assistant_grant_consent', { purpose })
+        : call<AiConsent>('assistant_grant_consent'),
     assistantRevokeConsent: () => call<void>('assistant_revoke_consent'),
     onAssistantEvent: (listener: (event: AssistantEvent) => void) =>
       subscribe<AssistantEvent>(HOST_EVENTS.assistant, listener),

@@ -67,7 +67,10 @@ pub use oauth::{
 mod verification;
 mod verification_codes;
 pub use crate::sync::cadence::Activity;
-pub use ai::{AiConnectionState, AiService, AiState, SaveAiConnection, SavedAiConnection};
+pub use ai::{
+    AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection,
+};
 pub use attachments::{AttachmentFile, AttachmentInfo};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};

@@ -133,6 +133,8 @@ desktop_rpc_commands!(
     ai_state,
     ai_save_connection,
     ai_remove_connection,
+    ai_save_model,
+    ai_remove_model,
     ai_set_default_model,
     ai_set_translation_model,
     ai_set_route,

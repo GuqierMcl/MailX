@@ -1770,6 +1770,7 @@ impl SettingsStore {
                 // own commands; whatever a patch carries for it is ignored.
                 Some(assistant) => AssistantSettings {
                     consented: state.settings.assistant.consented.clone(),
+                    summary_consented: state.settings.assistant.summary_consented.clone(),
                     ..assistant
                 },
                 None => state.settings.assistant.clone(),
@@ -1912,6 +1913,32 @@ impl SettingsStore {
         Ok(result)
     }
 
+    /// Changes `ai` and `assistant` together under the store lock so active
+    /// model snapshots stay consistent with connection/model edits in one write.
+    pub fn update_ai_and_assistant<R>(
+        &self,
+        change: impl FnOnce(&mut AiSettings, &mut AssistantSettings) -> Result<R, AppError>,
+    ) -> Result<R, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut ai = state.settings.ai.clone();
+        let mut assistant = state.settings.assistant.clone();
+        let result = change(&mut ai, &mut assistant)?;
+        let settings = AppSettings {
+            ai,
+            assistant,
+            ..state.settings.clone()
+        }
+        .normalized()?;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(result)
+    }
+
     /// Changes only the `assistant` section under the store lock; used by the
     /// assistant service to record or revoke consent without replacing a
     /// section captured earlier by another settings edit.
@@ -1951,6 +1978,7 @@ impl SettingsStore {
             ai: state.settings.ai.clone(),
             assistant: AssistantSettings {
                 consented: state.settings.assistant.consented.clone(),
+                summary_consented: state.settings.assistant.summary_consented.clone(),
                 ..settings.assistant.clone()
             },
             ..settings

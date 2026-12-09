@@ -33,6 +33,132 @@ pub struct ThinkingCapabilities {
     pub max_budget: Option<u32>,
 }
 
+/// User-declared thinking capabilities for a custom or overridden model.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum AiThinkingOverride {
+    /// Explicitly disables thinking controls for this model.
+    Unsupported,
+    /// Open/close switch (`thinking` or `enable_thinking`).
+    Toggle,
+    /// Discrete effort levels (`none`, `low`, `medium`, `high`, `max`, ...).
+    Effort {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        levels: Vec<ThinkingLevel>,
+    },
+    /// Token budget (Anthropic `budget_tokens`, at least 1024).
+    Budget {
+        #[serde(rename = "minBudget")]
+        min_budget: u32,
+        #[serde(default, rename = "maxBudget", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        max_budget: Option<u32>,
+    },
+}
+
+fn default_effort_levels() -> Vec<ThinkingLevel> {
+    vec![
+        ThinkingLevel::None,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ]
+}
+
+fn is_valid_effort(level: ThinkingLevel) -> bool {
+    matches!(
+        level,
+        ThinkingLevel::None
+            | ThinkingLevel::Minimal
+            | ThinkingLevel::Low
+            | ThinkingLevel::Medium
+            | ThinkingLevel::High
+            | ThinkingLevel::Xhigh
+            | ThinkingLevel::Max
+            | ThinkingLevel::Ultra
+    )
+}
+
+impl AiThinkingOverride {
+    pub(crate) fn normalized(self) -> Option<Self> {
+        match self {
+            Self::Unsupported => Some(Self::Unsupported),
+            Self::Toggle => Some(Self::Toggle),
+            Self::Effort { levels } => {
+                let mut clean = Vec::new();
+                for level in levels {
+                    if !is_valid_effort(level) {
+                        return None;
+                    }
+                    if !clean.contains(&level) {
+                        clean.push(level);
+                    }
+                }
+                if clean.is_empty() {
+                    clean = default_effort_levels();
+                }
+                Some(Self::Effort { levels: clean })
+            }
+            Self::Budget {
+                min_budget,
+                max_budget,
+            } => {
+                if min_budget < 1024 {
+                    return None;
+                }
+                if let Some(max) = max_budget
+                    && max < min_budget
+                {
+                    return None;
+                }
+                Some(Self::Budget {
+                    min_budget,
+                    max_budget,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn to_capabilities(&self, protocol: AiProtocol) -> ThinkingCapabilities {
+        match self {
+            Self::Unsupported => ThinkingCapabilities::default(),
+            Self::Toggle => ThinkingCapabilities {
+                toggle: true,
+                efforts: Vec::new(),
+                min_budget: (protocol == AiProtocol::Anthropic).then_some(1024),
+                max_budget: None,
+            },
+            Self::Effort { levels } => {
+                let efforts: Vec<ThinkingLevel> = levels
+                    .iter()
+                    .copied()
+                    .filter(|level| is_valid_effort(*level))
+                    .collect();
+                ThinkingCapabilities {
+                    toggle: false,
+                    efforts: if efforts.is_empty() {
+                        default_effort_levels()
+                    } else {
+                        efforts
+                    },
+                    min_budget: None,
+                    max_budget: None,
+                }
+            }
+            Self::Budget {
+                min_budget,
+                max_budget,
+            } => ThinkingCapabilities {
+                toggle: protocol != AiProtocol::Anthropic,
+                efforts: Vec::new(),
+                min_budget: Some((*min_budget).max(1024)),
+                max_budget: *max_budget,
+            },
+        }
+    }
+}
+
 fn integer(v: Option<&Value>) -> Option<u32> {
     u32::try_from(v?.as_u64()?).ok().filter(|n| *n > 0)
 }

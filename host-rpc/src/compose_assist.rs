@@ -1,6 +1,6 @@
 //! Composer writing-assist commands with draft-scoped run ownership checks.
 
-use mailx_core::{AppError, ComposeTask, ErrorCode, RunKind, StartRun};
+use mailx_core::{AppError, AssistantPurpose, ComposeTask, ErrorCode, RunKind, StartRun};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -46,7 +46,10 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "compose_assist_grant_consent" => Some(
             async {
                 let _: EmptyArgs = parse_args(payload)?;
-                let consent = ctx.assistant()?.grant_consent().await?;
+                let consent = ctx
+                    .assistant()?
+                    .grant_consent_for(AssistantPurpose::Summary)
+                    .await?;
                 ctx.on_assistant_consent_changed();
                 to_json(consent)
             }

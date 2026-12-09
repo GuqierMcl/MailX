@@ -1,6 +1,6 @@
 //! Built-in assistant run, consent, conversation history, and email summary commands.
 
-use mailx_core::{AppError, ErrorCode, StartRun};
+use mailx_core::{AppError, AssistantPurpose, ErrorCode, StartRun};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -27,6 +27,13 @@ pub struct AssistantListArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssistantGrantConsentArgs {
+    #[serde(default)]
+    pub purpose: Option<AssistantPurpose>,
 }
 
 #[derive(Deserialize)]
@@ -74,8 +81,15 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "assistant_grant_consent" => Some(
             async {
-                let _: EmptyArgs = parse_args(payload)?;
-                let consent = ctx.assistant()?.grant_consent().await?;
+                let args: AssistantGrantConsentArgs = if payload.is_null() {
+                    AssistantGrantConsentArgs::default()
+                } else {
+                    parse_args(payload)?
+                };
+                let consent = ctx
+                    .assistant()?
+                    .grant_consent_for(args.purpose.unwrap_or_default())
+                    .await?;
                 ctx.on_assistant_consent_changed();
                 to_json(consent)
             }
@@ -90,6 +104,7 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                         ctx.run_settings(|store| {
                             store.update_assistant(|assistant| {
                                 assistant.consented = None;
+                                assistant.summary_consented = None;
                                 Ok(())
                             })
                         })

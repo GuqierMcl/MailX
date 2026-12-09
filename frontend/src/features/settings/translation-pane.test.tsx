@@ -506,6 +506,7 @@ describe('translation settings: AI model', () => {
     expect(screen.queryByLabelText('区域')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^高级/ })).not.toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '翻译成' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '翻译' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '测试' })).toBeEnabled()
   })
 })
