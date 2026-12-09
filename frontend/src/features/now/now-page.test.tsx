@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account, AccountSyncState, CodeCandidate, EmailPage, EmailSummary, Folder, MailOverview, OutboxItem, OverviewActivity, OverviewCode, VerificationCodeStatus } from '@/generated/accounts'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
@@ -652,6 +652,7 @@ describe('Now page', () => {
 
   it('plays a lighter entrance on a later visit the same day: a short rise, no count-up, quick bars', async () => {
     localStorage.setItem(ENTRANCE_KEY, localDay(new Date()))
+    localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString())
     const raf = vi.spyOn(window, 'requestAnimationFrame')
     setup({ overview: { ...empty, newMail: { total: 12, accounts: [], latest: [], senders: [] }, starredUnread: 2, activity: activityOf() } })
     const section = await screen.findByRole('region', { name: '收件箱' })
@@ -720,6 +721,8 @@ describe('Now page', () => {
   })
 
   describe('modules', () => {
+    beforeEach(() => localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString()))
+
     /** Names of the module regions, top to bottom. */
     const regions = () => [...document.querySelectorAll('[data-slot="now-content"] > section')].map((section) => section.getAttribute('aria-label') ?? section.querySelector('h2')?.textContent)
     const everything = {

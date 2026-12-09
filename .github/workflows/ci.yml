@@ -254,7 +254,7 @@ jobs:
       # differs between zlib builds even when the pixels are identical.
       - name: Restore TypeScript and ESLint cache
         if: needs.changes.outputs.frontend == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: frontend/node_modules/.tmp
           key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
@@ -266,7 +266,7 @@ jobs:
         if: needs.changes.outputs.frontend == 'true'
       - name: Save TypeScript and ESLint cache
         if: needs.changes.outputs.frontend == 'true' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: frontend/node_modules/.tmp
           key: frontend-checks-${{ runner.os }}-${{ hashFiles('bun.lock', 'frontend/tsconfig*.json', 'frontend/eslint.config.js') }}-${{ github.sha }}
