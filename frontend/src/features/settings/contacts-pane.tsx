@@ -23,20 +23,28 @@ import { contactKeys, mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateNotifications } from './settings-queries'
 
-type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
+export type ContactsTab = 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
 /** Contact preferences: priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
-export function ContactsPane({ client, onViewContact }: {
+export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   client: MailxClient
+  initialTabRequest?: { tab: ContactsTab; nonce: number }
   onViewContact?: (person: { address: string; name: string | null }) => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<ContactsTab>('priority')
+  const [tab, setTab] = useState<ContactsTab>(initialTabRequest?.tab ?? 'priority')
+  const [appliedRequestNonce, setAppliedRequestNonce] = useState<number | undefined>(initialTabRequest?.nonce)
   const [newCategory, setNewCategory] = useState<MailCategory>('notifications')
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  if (initialTabRequest && initialTabRequest.nonce !== appliedRequestNonce) {
+    setAppliedRequestNonce(initialTabRequest.nonce)
+    setTab(initialTabRequest.tab)
+    setInputError(null)
+    setSuggestionsOpen(false)
+  }
 
   const senderRules = useSenderRules(client)
   const aggregations = useQuery({

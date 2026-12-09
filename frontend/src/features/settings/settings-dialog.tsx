@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -23,10 +23,11 @@ import { AppearancePane } from './appearance-pane'
 import { NotificationsPane } from './notifications-pane'
 import { NowPane } from './now-pane'
 import { ComposePane } from './compose-pane'
-import { ContactsPane } from './contacts-pane'
+import { ContactsPane, type ContactsTab } from './contacts-pane'
 import { GeneralPane } from './general-pane'
 import { MailEnhancementsPane } from './mail-enhancements-pane'
 import { LocalFoldersPane } from './local-folders-pane'
+import { ReceivingPane } from './receiving-pane'
 import { TagsPane } from './tags-pane'
 import { McpPane } from './mcp-pane'
 import { AboutPane } from './about-pane'
@@ -34,9 +35,9 @@ import { ShortcutsPane } from './shortcuts-pane'
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
+export type SettingsSection = 'general' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'tags' | 'security' | 'translation' | 'ai' | 'mcp' | 'about'
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection }
+export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab }
 
 
 
@@ -68,13 +69,14 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
       id: 'mail',
       heading: t('settings:groupMail'),
       items: [
+        { id: 'receiving', name: t('settings:receiving'), icon: InboxIcon },
         { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
-        { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
-        { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: InboxIcon },
-        { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
-        { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
-        { id: 'security', name: t('settings:security'), icon: Shield01Icon },
+        { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: MagicWand01Icon },
         { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
+        { id: 'contacts', name: t('settings:contacts'), icon: UserMultiple02Icon },
+        { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
+        { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
+        { id: 'security', name: t('settings:security'), icon: Shield01Icon },
       ],
     },
     { id: 'integrations', heading: t('settings:groupIntegrations'), items: [
@@ -83,12 +85,22 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
     ] },
   ]
   const [section, setSection] = useState<SettingsSection>('general')
+  const [contactsTabRequest, setContactsTabRequest] = useState<{ tab: ContactsTab; nonce: number } | undefined>(undefined)
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
   if (target !== openedFor) {
     setOpenedFor(target)
-    if (target) setSection(target.section)
+    if (target) {
+      setSection(target.section)
+      setContactsTabRequest((prev) => (
+        target.contactsTab ? { tab: target.contactsTab, nonce: (prev?.nonce ?? 0) + 1 } : undefined
+      ))
+    }
+  }
+  const selectSection = (next: SettingsSection) => {
+    setSection(next)
+    setContactsTabRequest(undefined)
   }
 
   const sectionName = section === 'about' ? t('settings:about') : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
@@ -139,7 +151,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
                   <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2.5 md:pt-2.5 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
                     {/* The strip in narrow windows has no room for headings. */}
                     <SidebarGroupLabel className="hidden md:flex">{group.heading}</SidebarGroupLabel>
-                    <NavMenu items={group.items} section={section} onSelect={setSection} />
+                    <NavMenu items={group.items} section={section} onSelect={selectSection} />
                   </SidebarGroup>
                 ))}
               </div>
@@ -154,14 +166,23 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               {section === 'appearance' && <AppearancePane client={client} />}
               {section === 'now' && <NowPane client={client} />}
               {section === 'shortcuts' && <ShortcutsPane client={client} />}
-              {section === 'notifications' && <NotificationsPane client={client} />}
+              {section === 'notifications' && (
+                <NotificationsPane
+                  client={client}
+                  onManageMutedSenders={() => {
+                    setContactsTabRequest((prev) => ({ tab: 'muted', nonce: (prev?.nonce ?? 0) + 1 }))
+                    setSection('contacts')
+                  }}
+                />
+              )}
+              {section === 'receiving' && <ReceivingPane client={client} />}
               {section === 'compose' && <ComposePane client={client} />}
-              {section === 'contacts' && <ContactsPane client={client} onViewContact={onViewContact} />}
+              {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
               {section === 'localFolders' && <LocalFoldersPane client={client} />}
               {section === 'tags' && <TagsPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
-              {section === 'translation' && <TranslationPane client={client} onNavigate={setSection} />}
+              {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat />}
               {section === 'mcp' && <McpPane client={client} />}
               {section === 'about' && <AboutPane client={client} onReplayOnboarding={onReplayOnboarding} />}
@@ -172,7 +193,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
               type="button"
               aria-label={t('settings:about')}
               aria-current={section === 'about' ? 'page' : undefined}
-              onClick={() => setSection('about')}
+              onClick={() => selectSection('about')}
               className={cn(
                 'group/about flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring',
                 section === 'about' && 'bg-primary text-primary-foreground hover:bg-primary/90',

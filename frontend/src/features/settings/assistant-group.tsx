@@ -43,31 +43,37 @@ export function AssistantGroup({ client, ai, chat = false }: { client: MailxClie
   const assistant = settings.data?.settings.assistant
   if (!assistant) return null
   const off = !assistant.enabled
-  return <SettingsGroup title={t('settings:assistant')}>
-    <SettingsRow label={t('settings:assistantEnabled')} description={t('settings:assistantEnabledDescription')} htmlFor="assistant.enabled">
-      <Switch id="assistant.enabled" checked={assistant.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
-    </SettingsRow>
-    <SettingsSaveError update={update} fields={['enabled']} />
-    <ConsentRow client={client} ai={ai} assistant={assistant} off={off} />
-    <AccountsRow client={client} assistant={assistant} off={off} update={update} />
-    <SettingsSaveError update={update} fields={['excludedAccounts']} />
-    <SummaryRows client={client} assistant={assistant} off={off} update={update} />
-    <SettingsSaveError update={update} fields={['summary']} />
+  return <>
+    <SettingsGroup title={t('settings:assistant')}>
+      <SettingsRow label={t('settings:assistantEnabled')} description={t('settings:assistantEnabledDescription')} htmlFor="assistant.enabled">
+        <Switch id="assistant.enabled" checked={assistant.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['enabled']} />
+      <ConsentRow client={client} ai={ai} assistant={assistant} off={off} />
+      <AccountsRow client={client} assistant={assistant} off={off} update={update} />
+      <SettingsSaveError update={update} fields={['excludedAccounts']} />
+    </SettingsGroup>
+    <SettingsGroup title={t('settings:assistantSummaryGroup')}>
+      <SummaryRows client={client} assistant={assistant} off={off} update={update} />
+      <SettingsSaveError update={update} fields={['summary']} />
+    </SettingsGroup>
     {/* Only the chat uses these. */}
-    {chat && <>
-      <ModeRow id="assistant.organize" label={t('settings:assistantOrganize')} description={t('settings:assistantOrganizeDescription')}
-        value={assistant.organize} off={off} onChange={(organize) => update.mutate({ organize })} />
-      <ModeRow id="assistant.aiDrafts" label={t('settings:assistantAiDrafts')} description={t('settings:assistantAiDraftsDescription')}
-        value={assistant.aiDrafts} off={off} onChange={(aiDrafts) => update.mutate({ aiDrafts })} />
-      <SettingsSaveError update={update} fields={['organize', 'aiDrafts']} />
-      <SendRow assistant={assistant} off={off} update={update} />
-      <SettingsSaveError update={update} fields={['send']} />
-      <InstructionsRow key={assistant.instructions} assistant={assistant} off={off} update={update} />
-      <SettingsSaveError update={update} fields={['instructions']} />
-      <HistoryRow client={client} assistant={assistant} off={off} update={update} />
-    </>}
-    <SettingsSaveError update={update} fields={['saveHistory', 'readHtml']} />
-  </SettingsGroup>
+    {chat && (
+      <SettingsGroup title={t('settings:assistantChatAndPermissions')}>
+        <ModeRow id="assistant.organize" label={t('settings:assistantOrganize')} description={t('settings:assistantOrganizeDescription')}
+          value={assistant.organize} off={off} onChange={(organize) => update.mutate({ organize })} />
+        <ModeRow id="assistant.aiDrafts" label={t('settings:assistantAiDrafts')} description={t('settings:assistantAiDraftsDescription')}
+          value={assistant.aiDrafts} off={off} onChange={(aiDrafts) => update.mutate({ aiDrafts })} />
+        <SettingsSaveError update={update} fields={['organize', 'aiDrafts']} />
+        <SendRow assistant={assistant} off={off} update={update} />
+        <SettingsSaveError update={update} fields={['send']} />
+        <InstructionsRow key={assistant.instructions} assistant={assistant} off={off} update={update} />
+        <SettingsSaveError update={update} fields={['instructions']} />
+        <HistoryRow client={client} assistant={assistant} off={off} update={update} />
+        <SettingsSaveError update={update} fields={['saveHistory', 'readHtml']} />
+      </SettingsGroup>
+    )}
+  </>
 }
 
 /** Consent is asked where it is first needed; here it can only be taken back. */

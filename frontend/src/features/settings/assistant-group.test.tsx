@@ -41,16 +41,18 @@ const lastAssistantPatch = (client: Awaited<ReturnType<typeof setup>>['client'])
 }
 
 describe('AI settings: assistant', () => {
-  it('shows the group after the model and connection groups', async () => {
+  it('shows the split assistant groups after the model and connection groups', async () => {
     await setup()
     await screen.findByRole('switch', { name: '启用助手' })
     const headings = [...document.querySelectorAll('legend')].map((legend) => legend.textContent)
-    expect(headings).toEqual(['服务商', '模型与思考', '助手'])
+    expect(headings).toEqual(['服务商', '模型与思考', '助手', '邮件摘要', '对话与权限'])
   })
 
   it('leaves out the rows only the chat uses when the pane is not given the chat', async () => {
     await setup({ chat: false })
     await screen.findByRole('switch', { name: '启用助手' })
+    const headings = [...document.querySelectorAll('legend')].map((legend) => legend.textContent)
+    expect(headings).toEqual(['服务商', '模型与思考', '助手', '邮件摘要'])
     expect(screen.getByRole('combobox', { name: '对话模型' })).toBeInTheDocument()
     expect(await screen.findByRole('checkbox', { name: '工作邮箱' })).toBeInTheDocument()
     for (const name of ['整理邮件', 'AI 创建的草稿', '发送邮件']) expect(screen.queryByRole('combobox', { name })).not.toBeInTheDocument()
