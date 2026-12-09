@@ -2,6 +2,23 @@
 // Mirrors a published GitHub Release and its assets to CNB Releases
 // (https://cnb.cool/NIEEX/MailX) as a mainland China download & updater mirror.
 //
+// Three modes are supported:
+//   1. Trigger CNB native build (used by GitHub Actions so large binaries are
+//      fetched and uploaded from inside CNB's network instead of over slow
+//      cross-border uplinks):
+//        bun scripts/sync-cnb-release.mjs --trigger-build --tag v0.7.1 \
+//          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing]
+//
+//   2. Remote pull + mirror (used inside `.cnb.yml` with CNB's built-in
+//      `$CNB_TOKEN`; only downloads assets missing on CNB plus checksums and
+//      `latest.json`):
+//        bun scripts/sync-cnb-release.mjs --github-repo GuqierMcl/MailX --tag v0.7.1 \
+//          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing]
+//
+//   3. Local directory mirror (offline/repair fallback):
+//        bun scripts/sync-cnb-release.mjs --github-release release.json --assets-dir dist \
+//          [--make-latest] [--promote-latest-tag v0.7.0] [--overwrite-existing]
+//
 // GitHub stays the source of record:
 //   - Draft releases are always refused.
 //   - `latest.json` is rewritten so every platform URL points to CNB while
@@ -13,33 +30,24 @@
 //     by `SHA256SUMS.txt` and `latest.json`, and finally `make_latest: "true"`
 //     so CNB's `/releases/latest/download/latest.json` never points at missing
 //     binaries.
-//
-// Usage:
-//   bun scripts/sync-cnb-release.mjs \
-//     --github-release release.json \
-//     --assets-dir dist \
-//     [--make-latest] \
-//     [--promote-latest-tag v0.7.0] \
-//     [--overwrite-existing] \
-//     [--repo NIEEX/MailX]
-//
-// Environment:
-//   CNB_TOKEN              Required access token with write access to the repo.
-//   CNB_API_BASE           Overrides https://api.cnb.cool (used by tests).
-//   CNB_WEB_BASE           Overrides https://cnb.cool (used by tests).
-//   CNB_REPO               Overrides NIEEX/MailX.
-//   CNB_UPLOAD_CONCURRENCY Positive integer upload concurrency (default 3).
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const DEFAULT_API_BASE = "https://api.cnb.cool";
 export const DEFAULT_WEB_BASE = "https://cnb.cool";
+export const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
 export const DEFAULT_REPOSITORY = "NIEEX/MailX";
-export const DEFAULT_CONCURRENCY = 3;
+export const DEFAULT_TRIGGER_EVENT = "api_trigger_mirror_release";
+export const DEFAULT_TRIGGER_BRANCH = "main";
+export const DEFAULT_CONCURRENCY = 6;
+export const DEFAULT_DOWNLOAD_CONCURRENCY = 4;
 export const DEFAULT_MAX_ATTEMPTS = 4;
+export const DEFAULT_POLL_INTERVAL_MS = 5000;
+export const DEFAULT_BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 
 const MANIFEST_NAME = "latest.json";
 const CHECKSUMS_NAME = "SHA256SUMS.txt";
@@ -47,10 +55,18 @@ const CHECKSUMS_NAME = "SHA256SUMS.txt";
 export function parseArgs(argv, env = process.env) {
   const args = {
     token: env.CNB_TOKEN || "",
+    githubToken: env.GH_TOKEN || env.GITHUB_TOKEN || "",
     apiBase: env.CNB_API_BASE || DEFAULT_API_BASE,
     webBase: env.CNB_WEB_BASE || DEFAULT_WEB_BASE,
+    githubApiBase: env.GITHUB_API_BASE || DEFAULT_GITHUB_API_BASE,
     repository: env.CNB_REPO || DEFAULT_REPOSITORY,
     concurrency: Number.parseInt(env.CNB_UPLOAD_CONCURRENCY || `${DEFAULT_CONCURRENCY}`, 10),
+    downloadConcurrency: Number.parseInt(env.CNB_DOWNLOAD_CONCURRENCY || `${DEFAULT_DOWNLOAD_CONCURRENCY}`, 10),
+    triggerBuild: false,
+    triggerEvent: env.CNB_TRIGGER_EVENT || DEFAULT_TRIGGER_EVENT,
+    triggerBranch: env.CNB_TRIGGER_BRANCH || DEFAULT_TRIGGER_BRANCH,
+    githubRepo: "",
+    tag: "",
     githubRelease: "",
     assetsDir: "",
     makeLatest: false,
@@ -61,25 +77,48 @@ export function parseArgs(argv, env = process.env) {
     const arg = argv[index];
     if (arg === "--github-release") args.githubRelease = argv[++index] ?? "";
     else if (arg === "--assets-dir") args.assetsDir = argv[++index] ?? "";
+    else if (arg === "--github-repo") args.githubRepo = argv[++index] ?? "";
+    else if (arg === "--tag") args.tag = argv[++index] ?? "";
     else if (arg === "--repo") args.repository = argv[++index] ?? "";
     else if (arg === "--api-base") args.apiBase = argv[++index] ?? "";
     else if (arg === "--web-base") args.webBase = argv[++index] ?? "";
+    else if (arg === "--github-api-base") args.githubApiBase = argv[++index] ?? "";
+    else if (arg === "--trigger-build") args.triggerBuild = true;
+    else if (arg === "--trigger-event") args.triggerEvent = argv[++index] ?? "";
+    else if (arg === "--trigger-branch") args.triggerBranch = argv[++index] ?? "";
     else if (arg === "--promote-latest-tag") args.promoteLatestTag = argv[++index] ?? "";
     else if (arg === "--make-latest") args.makeLatest = true;
     else if (arg === "--overwrite-existing") args.overwrite = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (!args.token) throw new Error("CNB_TOKEN is required");
-  if (!args.githubRelease || !args.assetsDir) {
-    throw new Error(
-      "Usage: sync-cnb-release.mjs --github-release release.json --assets-dir DIR [--make-latest] [--promote-latest-tag TAG] [--overwrite-existing] [--repo ORG/REPO]",
-    );
-  }
   if (!args.repository || !/^[^/\s]+\/[^/\s]+$/.test(args.repository)) {
     throw new Error(`Invalid CNB repository path: ${args.repository}`);
   }
   if (!Number.isInteger(args.concurrency) || args.concurrency < 1) {
     throw new Error("CNB_UPLOAD_CONCURRENCY must be a positive integer");
+  }
+  if (!Number.isInteger(args.downloadConcurrency) || args.downloadConcurrency < 1) {
+    throw new Error("CNB_DOWNLOAD_CONCURRENCY must be a positive integer");
+  }
+
+  const hasLocal = Boolean(args.githubRelease || args.assetsDir);
+  const hasRemote = Boolean(args.githubRepo);
+  if (args.triggerBuild) {
+    if (!args.tag) throw new Error("--trigger-build requires --tag TAG");
+  } else if (hasRemote) {
+    if (!/^[^/\s]+\/[^/\s]+$/.test(args.githubRepo)) {
+      throw new Error(`Invalid GitHub repository path: ${args.githubRepo}`);
+    }
+    if (!args.tag) throw new Error("--github-repo requires --tag TAG");
+  } else if (hasLocal) {
+    if (!args.githubRelease || !args.assetsDir) {
+      throw new Error("Local mode requires both --github-release FILE and --assets-dir DIR");
+    }
+  } else {
+    throw new Error(
+      "Usage: sync-cnb-release.mjs (--trigger-build --tag TAG | --github-repo OWNER/REPO --tag TAG | --github-release FILE --assets-dir DIR) [--make-latest] [--promote-latest-tag TAG] [--overwrite-existing]",
+    );
   }
   return args;
 }
@@ -89,9 +128,6 @@ export function cnbDownloadBaseUrl(webBase, repository, tag) {
   return `${base}/${repository}/-/releases/download/${encodeURIComponent(tag)}`;
 }
 
-/**
- * Extracts and validates the asset filename from a manifest platform URL.
- */
 function assetNameFromUrl(rawUrl) {
   let parsed;
   try {
@@ -113,7 +149,7 @@ function assetNameFromUrl(rawUrl) {
 /**
  * Rewrites a Tauri updater manifest so every platform download URL points to
  * CNB while preserving version, notes, pub_date, signatures and verifying that
- * every referenced asset exists in `presentFiles`.
+ * every referenced asset is present (either locally or already on CNB).
  */
 export function rewriteManifestForCnb(manifest, { webBase, repository, tag, presentFiles }) {
   if (!manifest || typeof manifest !== "object") {
@@ -136,7 +172,13 @@ export function rewriteManifestForCnb(manifest, { webBase, repository, tag, pres
   const missing = [];
 
   for (const [key, entry] of entries) {
-    if (!entry || typeof entry !== "object" || typeof entry.url !== "string" || typeof entry.signature !== "string" || !entry.signature.trim()) {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.url !== "string" ||
+      typeof entry.signature !== "string" ||
+      !entry.signature.trim()
+    ) {
       throw new Error(`${MANIFEST_NAME} platform "${key}" is missing url or signature`);
     }
     const assetName = assetNameFromUrl(entry.url);
@@ -167,10 +209,17 @@ export function sha256File(filePath) {
 }
 
 /**
- * Verifies every downloaded non-manifest file listed in `SHA256SUMS.txt` and
- * updates the `latest.json` digest line (if present) to `manifestSha256`.
+ * Verifies every locally downloaded non-manifest file listed in
+ * `SHA256SUMS.txt` and updates the `latest.json` digest line (if present) to
+ * `manifestSha256`. Files already mirrored on CNB (`alreadyMirrored`) may be
+ * omitted from `assetsDir` in incremental remote-pull runs.
  */
-export function updateAndVerifyChecksums(checksumsText, assetsDir, manifestSha256) {
+export function updateAndVerifyChecksums(
+  checksumsText,
+  assetsDir,
+  manifestSha256,
+  alreadyMirrored = new Set(),
+) {
   const lines = checksumsText.split(/\r?\n/);
   const updated = [];
   for (const line of lines) {
@@ -193,6 +242,10 @@ export function updateAndVerifyChecksums(checksumsText, assetsDir, manifestSha25
     }
     const fullPath = join(assetsDir, fileName);
     if (!existsSync(fullPath)) {
+      if (alreadyMirrored.has(fileName)) {
+        updated.push(line);
+        continue;
+      }
       throw new Error(`${CHECKSUMS_NAME} lists missing file: ${fileName}`);
     }
     const actualDigest = sha256File(fullPath);
@@ -250,6 +303,20 @@ export class CnbClient {
     });
   }
 
+  async startBuild({ branch, event, title, env }) {
+    return this.request("POST", `/${this.repository}/-/build/start`, {
+      branch,
+      event,
+      title,
+      sync: "false",
+      env,
+    });
+  }
+
+  async getBuildStatus(sn) {
+    return this.request("GET", `/${this.repository}/-/build/status/${encodeURIComponent(sn)}`);
+  }
+
   async uploadAsset(releaseId, filePath, overwrite) {
     const size = statSync(filePath).size;
     const target = await this.request(
@@ -297,7 +364,12 @@ export class CnbClient {
     });
     if (allow404 && response.status === 404) return null;
     if (!response.ok) {
-      throw new Error(`CNB API ${method} ${path} failed with ${response.status}: ${await response.text()}`);
+      const responseText = await response.text();
+      const hint =
+        (response.status === 401 || response.status === 403) && path.includes("/-/build/")
+          ? " (check that CNB_TOKEN includes the repo-cnb-trigger:rw permission)"
+          : "";
+      throw new Error(`CNB API ${method} ${path} failed with ${response.status}: ${responseText}${hint}`);
     }
     const text = await response.text();
     if (!text.trim()) return null;
@@ -313,18 +385,17 @@ export class CnbClient {
   }
 }
 
-async function uploadWithRetry(client, releaseId, filePath, overwrite, { maxAttempts = DEFAULT_MAX_ATTEMPTS, retryDelayMs = (attempt) => 2 ** (attempt - 1) * 5000 } = {}) {
-  const name = basename(filePath);
+async function withRetry(label, fn, { maxAttempts = DEFAULT_MAX_ATTEMPTS, retryDelayMs = (attempt) => 2 ** (attempt - 1) * 5000 } = {}) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      console.log(`${name}: uploading (attempt ${attempt}/${maxAttempts})`);
-      await client.uploadAsset(releaseId, filePath, overwrite);
-      console.log(`${name}: uploaded`);
-      return;
+      console.log(`${label}: starting (attempt ${attempt}/${maxAttempts})`);
+      const result = await fn();
+      console.log(`${label}: done`);
+      return result;
     } catch (error) {
       if (attempt === maxAttempts) throw error;
       const delay = retryDelayMs(attempt);
-      console.warn(`${name}: ${error.message}; retrying in ${delay / 1000}s`);
+      console.warn(`${label}: ${error.message}; retrying in ${delay / 1000}s`);
       await new Promise((resolveDelay) => setTimeout(resolveDelay, delay));
     }
   }
@@ -348,89 +419,254 @@ async function mapWithConcurrency(items, concurrency, worker) {
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
 }
 
-export async function syncReleaseToCnb(args, options = {}) {
-  const githubRelease = JSON.parse(readFileSync(resolve(args.githubRelease), "utf8"));
-  const tag = githubRelease.tagName;
-  if (!tag) throw new Error("GitHub release JSON has no tagName");
-  if (githubRelease.isDraft) {
-    throw new Error(`Refusing to mirror draft release ${tag} to CNB`);
+async function fetchGithubRelease(githubApiBase, githubRepo, tag, githubToken, fetchImpl = fetch) {
+  const base = githubApiBase.replace(/\/+$/, "");
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "MailX-CNB-Mirror",
+    ...(githubToken ? { Authorization: `Bearer ${githubToken}` } : {}),
+  };
+  const response = await fetchImpl(`${base}/repos/${githubRepo}/releases/tags/${encodeURIComponent(tag)}`, { headers });
+  if (!response.ok) {
+    throw new Error(`GitHub API failed with ${response.status} for ${githubRepo}@${tag}: ${await response.text()}`);
   }
-  if (args.makeLatest && githubRelease.isPrerelease) {
-    throw new Error(`Refusing to mark prerelease ${tag} as CNB latest`);
+  const data = await response.json();
+  return {
+    tagName: data.tag_name,
+    name: data.name || data.tag_name,
+    body: data.body || "",
+    targetCommitish: data.target_commitish || "",
+    isDraft: Boolean(data.draft),
+    isPrerelease: Boolean(data.prerelease),
+    assets: (data.assets || []).map((asset) => ({
+      name: asset.name,
+      size: asset.size || 0,
+      url: asset.browser_download_url,
+    })),
+  };
+}
+
+async function downloadAsset(asset, destPath, fetchImpl = fetch) {
+  const response = await fetchImpl(asset.url, {
+    headers: { "User-Agent": "MailX-CNB-Mirror" },
+    redirect: "follow",
+  });
+  if (!response.ok) {
+    throw new Error(`download failed with ${response.status}`);
   }
-
-  const assetsDir = resolve(args.assetsDir);
-  const allFiles = listFilesLargestFirst(assetsDir);
-  const fileNames = allFiles.map((filePath) => basename(filePath));
-
-  // Rewrite latest.json (when present) to point at CNB, and verify/update SHA256SUMS.txt.
-  const manifestPath = join(assetsDir, MANIFEST_NAME);
-  let manifestSha256 = null;
-  if (existsSync(manifestPath)) {
-    const rawManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    const rewritten = rewriteManifestForCnb(rawManifest, {
-      webBase: args.webBase,
-      repository: args.repository,
-      tag,
-      presentFiles: fileNames,
-    });
-    const manifestJson = `${JSON.stringify(rewritten, null, 2)}\n`;
-    writeFileSync(manifestPath, manifestJson);
-    manifestSha256 = createHash("sha256").update(manifestJson).digest("hex");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (asset.size > 0 && bytes.byteLength !== asset.size) {
+    throw new Error(`downloaded ${bytes.byteLength} bytes, expected ${asset.size}`);
   }
+  writeFileSync(destPath, bytes);
+}
 
-  const checksumsPath = join(assetsDir, CHECKSUMS_NAME);
-  if (existsSync(checksumsPath)) {
-    const updatedChecksums = updateAndVerifyChecksums(
-      readFileSync(checksumsPath, "utf8"),
-      assetsDir,
-      manifestSha256,
-    );
-    writeFileSync(checksumsPath, updatedChecksums);
-  }
-
+export async function triggerCnbMirrorBuild(args, options = {}) {
   const client = options.client ?? new CnbClient({
     apiBase: args.apiBase,
     repository: args.repository,
     token: args.token,
   });
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS;
 
-  const release = await client.ensureRelease(tag, githubRelease);
-  const mirrored = new Set((release.assets || []).map((asset) => asset.name));
-
-  // 1. Upload all installers, signatures, and other binary assets first.
-  const primaryAssets = allFiles.filter((filePath) => {
-    const name = basename(filePath);
-    if (name === MANIFEST_NAME || name === CHECKSUMS_NAME) return false;
-    return args.overwrite || !mirrored.has(name);
+  const env = {
+    MAILX_TAG: args.tag,
+    MAILX_MAKE_LATEST: args.makeLatest ? "true" : "false",
+    MAILX_PROMOTE_LATEST_TAG: args.promoteLatestTag || "",
+    MAILX_OVERWRITE: args.overwrite ? "true" : "false",
+  };
+  const started = await client.startBuild({
+    branch: args.triggerBranch,
+    event: args.triggerEvent,
+    title: `Mirror release ${args.tag}`,
+    env,
   });
-  console.log(`CNB release ${tag}: ${mirrored.size} asset(s) already present, ${primaryAssets.length} primary asset(s) to upload.`);
-  await mapWithConcurrency(primaryAssets, args.concurrency, (filePath) =>
-    uploadWithRetry(client, release.id, filePath, args.overwrite, options.retryOptions),
-  );
-
-  // 2. Upload SHA256SUMS.txt, then latest.json last so clients never fetch a
-  //    manifest pointing at binaries that are not on CNB yet.
-  if (existsSync(checksumsPath)) {
-    const shouldOverwrite = args.overwrite || mirrored.has(CHECKSUMS_NAME);
-    await uploadWithRetry(client, release.id, checksumsPath, shouldOverwrite, options.retryOptions);
+  if (!started?.success || !started?.sn) {
+    throw new Error(`CNB build trigger did not start: ${JSON.stringify(started)}`);
   }
-  if (existsSync(manifestPath)) {
-    const shouldOverwrite = args.overwrite || mirrored.has(MANIFEST_NAME);
-    await uploadWithRetry(client, release.id, manifestPath, shouldOverwrite, options.retryOptions);
+  console.log(`CNB build started: sn=${started.sn}`);
+  if (started.buildLogUrl) {
+    console.log(`CNB build logs: ${started.buildLogUrl}`);
   }
 
-  // 3. Flip CNB's latest alias only after every file is confirmed.
-  if (args.makeLatest) {
-    await client.markLatest(release.id);
-    console.log(`CNB release ${tag}: marked as latest.`);
-  } else if (args.promoteLatestTag && args.promoteLatestTag !== tag) {
-    const fallback = await client.getReleaseByTag(args.promoteLatestTag);
-    if (fallback && !fallback.prerelease) {
-      await client.markLatest(fallback.id);
-      console.log(`CNB release ${args.promoteLatestTag}: restored as latest.`);
+  const deadline = Date.now() + timeoutMs;
+  let lastLoggedAt = 0;
+  while (Date.now() < deadline) {
+    const result = await client.getBuildStatus(started.sn);
+    const status = String(result?.status || "").toLowerCase();
+    if (status === "success" || status === "succeeded") {
+      console.log(`CNB build ${started.sn} succeeded.`);
+      return { sn: started.sn, buildLogUrl: started.buildLogUrl || "", status };
+    }
+    if (status === "error" || status === "failed" || status === "fail" || status === "cancel" || status === "cancelled" || status === "timeout") {
+      const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
+      throw new Error(`CNB build ${started.sn} ended with status "${status}"${detail}`);
+    }
+    if (Date.now() - lastLoggedAt >= 30_000) {
+      console.log(`CNB build ${started.sn} status: ${status || "pending"}...`);
+      lastLoggedAt = Date.now();
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, pollIntervalMs));
+  }
+  const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
+  throw new Error(`Timed out waiting for CNB build ${started.sn}${detail}`);
+}
+
+export async function syncReleaseToCnb(args, options = {}) {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const client = options.client ?? new CnbClient({
+    apiBase: args.apiBase,
+    repository: args.repository,
+    token: args.token,
+    fetchImpl,
+  });
+
+  let githubRelease;
+  let assetsDir;
+  let tempDir = null;
+  let release = null;
+  let mirrored = new Set();
+
+  try {
+    if (args.githubRepo) {
+      githubRelease = await fetchGithubRelease(
+        args.githubApiBase,
+        args.githubRepo,
+        args.tag,
+        args.githubToken,
+        fetchImpl,
+      );
     } else {
-      console.log(`CNB release ${args.promoteLatestTag}: not present as a normal release on CNB, skipping latest restore.`);
+      githubRelease = JSON.parse(readFileSync(resolve(args.githubRelease), "utf8"));
+    }
+
+    const tag = githubRelease.tagName;
+    if (!tag) throw new Error("GitHub release JSON has no tagName");
+    if (githubRelease.isDraft) {
+      throw new Error(`Refusing to mirror draft release ${tag} to CNB`);
+    }
+    if (args.makeLatest && githubRelease.isPrerelease) {
+      throw new Error(`Refusing to mark prerelease ${tag} as CNB latest`);
+    }
+
+    release = await client.ensureRelease(tag, githubRelease);
+    mirrored = new Set((release.assets || []).map((asset) => asset.name));
+
+    if (args.githubRepo) {
+      tempDir = mkdtempSync(join(tmpdir(), "mailx-cnb-mirror-"));
+      assetsDir = tempDir;
+
+      // Only download binaries not yet mirrored on CNB (plus always latest.json and SHA256SUMS.txt).
+      const toDownload = (githubRelease.assets || [])
+        .filter((asset) => {
+          if (args.overwrite) return true;
+          if (asset.name === MANIFEST_NAME || asset.name === CHECKSUMS_NAME) return true;
+          return !mirrored.has(asset.name);
+        })
+        .sort((left, right) => (right.size || 0) - (left.size || 0) || left.name.localeCompare(right.name));
+
+      console.log(
+        `GitHub release ${tag}: ${(githubRelease.assets || []).length} total asset(s), ${mirrored.size} already on CNB, ${toDownload.length} to download.`,
+      );
+      await mapWithConcurrency(toDownload, args.downloadConcurrency, async (asset) => {
+        if (/[\\/]/.test(asset.name) || asset.name === "." || asset.name === "..") {
+          throw new Error(`Unsafe asset filename from GitHub release: ${asset.name}`);
+        }
+        await withRetry(
+          `download ${asset.name}`,
+          () => downloadAsset(asset, join(assetsDir, asset.name), fetchImpl),
+          options.retryOptions,
+        );
+      });
+    } else {
+      assetsDir = resolve(args.assetsDir);
+    }
+
+    const allFiles = listFilesLargestFirst(assetsDir);
+    const localFileNames = allFiles.map((filePath) => basename(filePath));
+    const availableFileNames = new Set([...localFileNames, ...mirrored]);
+
+    const manifestPath = join(assetsDir, MANIFEST_NAME);
+    let manifestSha256 = null;
+    if (existsSync(manifestPath)) {
+      const rawManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const rewritten = rewriteManifestForCnb(rawManifest, {
+        webBase: args.webBase,
+        repository: args.repository,
+        tag,
+        presentFiles: availableFileNames,
+      });
+      const manifestJson = `${JSON.stringify(rewritten, null, 2)}\n`;
+      writeFileSync(manifestPath, manifestJson);
+      manifestSha256 = createHash("sha256").update(manifestJson).digest("hex");
+    }
+
+    const checksumsPath = join(assetsDir, CHECKSUMS_NAME);
+    if (existsSync(checksumsPath)) {
+      const updatedChecksums = updateAndVerifyChecksums(
+        readFileSync(checksumsPath, "utf8"),
+        assetsDir,
+        manifestSha256,
+        args.githubRepo && !args.overwrite ? mirrored : new Set(),
+      );
+      writeFileSync(checksumsPath, updatedChecksums);
+    }
+
+    // 1. Upload all installers, signatures, and other binary assets first.
+    const primaryAssets = allFiles.filter((filePath) => {
+      const name = basename(filePath);
+      if (name === MANIFEST_NAME || name === CHECKSUMS_NAME) return false;
+      return args.overwrite || !mirrored.has(name);
+    });
+    console.log(
+      `CNB release ${tag}: ${mirrored.size} asset(s) already present, ${primaryAssets.length} primary asset(s) to upload.`,
+    );
+    await mapWithConcurrency(primaryAssets, args.concurrency, (filePath) =>
+      withRetry(
+        `upload ${basename(filePath)}`,
+        () => client.uploadAsset(release.id, filePath, args.overwrite),
+        options.retryOptions,
+      ),
+    );
+
+    // 2. Upload SHA256SUMS.txt, then latest.json last so clients never fetch a
+    //    manifest pointing at binaries that are not on CNB yet.
+    if (existsSync(checksumsPath)) {
+      const shouldOverwrite = args.overwrite || mirrored.has(CHECKSUMS_NAME);
+      await withRetry(
+        `upload ${CHECKSUMS_NAME}`,
+        () => client.uploadAsset(release.id, checksumsPath, shouldOverwrite),
+        options.retryOptions,
+      );
+    }
+    if (existsSync(manifestPath)) {
+      const shouldOverwrite = args.overwrite || mirrored.has(MANIFEST_NAME);
+      await withRetry(
+        `upload ${MANIFEST_NAME}`,
+        () => client.uploadAsset(release.id, manifestPath, shouldOverwrite),
+        options.retryOptions,
+      );
+    }
+
+    // 3. Flip CNB's latest alias only after every file is confirmed.
+    if (args.makeLatest) {
+      await client.markLatest(release.id);
+      console.log(`CNB release ${tag}: marked as latest.`);
+    } else if (args.promoteLatestTag && args.promoteLatestTag !== tag) {
+      const fallback = await client.getReleaseByTag(args.promoteLatestTag);
+      if (fallback && !fallback.prerelease) {
+        await client.markLatest(fallback.id);
+        console.log(`CNB release ${args.promoteLatestTag}: restored as latest.`);
+      } else {
+        console.log(
+          `CNB release ${args.promoteLatestTag}: not present as a normal release on CNB, skipping latest restore.`,
+        );
+      }
+    }
+  } finally {
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   }
 }
@@ -438,7 +674,11 @@ export async function syncReleaseToCnb(args, options = {}) {
 if (import.meta.main || (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)) {
   try {
     const args = parseArgs(process.argv.slice(2));
-    await syncReleaseToCnb(args);
+    if (args.triggerBuild) {
+      await triggerCnbMirrorBuild(args);
+    } else {
+      await syncReleaseToCnb(args);
+    }
   } catch (error) {
     console.error(error?.message || error);
     process.exit(1);

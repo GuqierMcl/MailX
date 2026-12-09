@@ -1,14 +1,13 @@
-# Mirrors a published GitHub Release and its assets to CNB Releases
-# (https://cnb.cool/NIEEX/MailX), rewriting `latest.json` so every updater
-# artifact URL points to CNB while keeping the exact minisign signatures.
+# Triggers CNB's native `.cnb.yml` pipeline to mirror a published GitHub Release
+# and its assets to CNB Releases (https://cnb.cool/NIEEX/MailX).
 #
-# GitHub remains the source of record and keeps MailX's "draft smoke-test ->
-# manual publish" workflow intact: draft releases are never mirrored. Publishing
-# or editing a non-draft GitHub Release triggers this workflow automatically,
-# and `workflow_dispatch` provides a safe repair / backfill path for any tag.
+# Running the asset transfer inside CNB avoids slow cross-border uplinks from
+# GitHub Actions runners to CNB object storage while keeping GitHub as the sole
+# source of record and preserving MailX's "draft smoke-test -> manual publish"
+# workflow: draft releases are never mirrored.
 #
 # Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main` and `v*`
-# tags) with write access to NIEEX/MailX.
+# tags) with write access to NIEEX/MailX plus `repo-cnb-trigger:rw`.
 name: Mirror release to CNB
 
 on:
@@ -41,10 +40,10 @@ jobs:
       (github.event_name == 'workflow_dispatch' || github.event.release.draft == false)
     runs-on: ubuntu-24.04
     environment: cnb-mirror
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
-      # Always run the latest sync script from main, even when an older release
-      # tag is edited or backfilled.
+      # Always run the latest trigger script and `.cnb.yml` from main, even when
+      # an older release tag is edited or backfilled.
       - uses: actions/checkout@v7
         with:
           ref: main
@@ -54,13 +53,12 @@ jobs:
         with:
           bun-version-file: package.json
 
-      - name: Mirror release and assets to CNB
+      - name: Sync refs and trigger CNB release mirror
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
           OVERWRITE: ${{ inputs.overwrite || 'false' }}
-          CNB_UPLOAD_CONCURRENCY: "3"
         run: |
           set -euo pipefail
           if [ -z "${CNB_TOKEN}" ]; then
@@ -72,24 +70,23 @@ jobs:
             exit 1
           fi
 
-          # Ensure the tag exists on CNB before creating/updating its Release.
-          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          git push "https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git" --force "refs/tags/${TAG}:refs/tags/${TAG}"
-
-          dir="$RUNNER_TEMP/cnb"
-          mkdir -p "$dir/assets"
+          release_json="$RUNNER_TEMP/release.json"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --json tagName,name,body,targetCommitish,isDraft,isPrerelease > "$dir/release.json"
+            --json tagName,isDraft,isPrerelease > "$release_json"
 
-          is_draft=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isDraft))' "$dir/release.json")
+          is_draft=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isDraft))' "$release_json")
           if [ "$is_draft" = "true" ]; then
             echo "::error::Release $TAG is still a draft; refusing to mirror it to CNB."
             exit 1
           fi
 
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir/assets"
+          # Ensure CNB has the latest main (`.cnb.yml` + sync script) and the target tag.
+          cnb_remote="https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git"
+          git push "$cnb_remote" --force HEAD:refs/heads/main
+          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git push "$cnb_remote" --force "refs/tags/${TAG}:refs/tags/${TAG}"
 
-          is_prerelease=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isPrerelease))' "$dir/release.json")
+          is_prerelease=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isPrerelease))' "$release_json")
           github_latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
 
           extra=()
@@ -103,6 +100,6 @@ jobs:
           fi
 
           bun scripts/sync-cnb-release.mjs \
-            --github-release "$dir/release.json" \
-            --assets-dir "$dir/assets" \
+            --trigger-build \
+            --tag "$TAG" \
             "${extra[@]}"
