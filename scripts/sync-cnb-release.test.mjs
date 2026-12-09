@@ -177,7 +177,27 @@ function createFakeCnbServer({
       if (pathname === "/NIEEX/MailX/-/build/status/cnb-sn-001" && request.method === "GET") {
         const status = buildStatuses[Math.min(buildPollIndex++, buildStatuses.length - 1)];
         events.push({ type: "build_status", status });
-        return Response.json({ status });
+        return Response.json({
+          status,
+          pipelinesStatus: {
+            "cnb-sn-001-001": {
+              id: "cnb-sn-001-001",
+              status,
+              stages: [{ id: "stage-0", name: "Mirror GitHub release to CNB", status }],
+            },
+          },
+        });
+      }
+
+      if (pathname === "/NIEEX/MailX/-/build/logs/stage/cnb-sn-001/cnb-sn-001-001/stage-0" && request.method === "GET") {
+        events.push({ type: "build_stage_log", stageId: "stage-0" });
+        return Response.json({
+          id: "stage-0",
+          name: "Mirror GitHub release to CNB",
+          status: buildStatuses.at(-1),
+          content: ["line 1 from CNB", "line 2 from CNB"],
+          error: buildStatuses.at(-1) === "error" ? "boom" : "",
+        });
       }
 
       return new Response(`unexpected ${request.method} ${pathname}`, { status: 400 });
@@ -554,6 +574,18 @@ describe("triggerCnbMirrorBuild", () => {
     const result = await triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000 });
     expect(result.status).toBe("success");
     expect(result.sn).toBe("cnb-sn-001");
+    expect(server.events.some((event) => event.type === "build_stage_log")).toBe(true);
+
+    const envParsed = parseArgs(["--from-env"], {
+      CNB_TOKEN: "secret-token",
+      MAILX_TAG: "v0.7.1",
+      MAILX_MAKE_LATEST: "true",
+      MAILX_OVERWRITE: "false",
+    });
+    expect(envParsed.githubRepo).toBe("GuqierMcl/MailX");
+    expect(envParsed.tag).toBe("v0.7.1");
+    expect(envParsed.makeLatest).toBe(true);
+    expect(envParsed.overwrite).toBe(false);
 
     const startEvent = server.events.find((event) => event.type === "build_start");
     expect(startEvent.payload).toEqual({

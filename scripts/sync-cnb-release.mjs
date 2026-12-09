@@ -40,6 +40,7 @@ import { pathToFileURL } from "node:url";
 export const DEFAULT_API_BASE = "https://api.cnb.cool";
 export const DEFAULT_WEB_BASE = "https://cnb.cool";
 export const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
+export const DEFAULT_GITHUB_REPOSITORY = "GuqierMcl/MailX";
 export const DEFAULT_REPOSITORY = "NIEEX/MailX";
 export const DEFAULT_TRIGGER_EVENT = "api_trigger_mirror_release";
 export const DEFAULT_TRIGGER_BRANCH = "main";
@@ -69,6 +70,7 @@ export function parseArgs(argv, env = process.env) {
     tag: "",
     githubRelease: "",
     assetsDir: "",
+    fromEnv: false,
     makeLatest: false,
     promoteLatestTag: "",
     overwrite: false,
@@ -79,6 +81,7 @@ export function parseArgs(argv, env = process.env) {
     else if (arg === "--assets-dir") args.assetsDir = argv[++index] ?? "";
     else if (arg === "--github-repo") args.githubRepo = argv[++index] ?? "";
     else if (arg === "--tag") args.tag = argv[++index] ?? "";
+    else if (arg === "--from-env") args.fromEnv = true;
     else if (arg === "--repo") args.repository = argv[++index] ?? "";
     else if (arg === "--api-base") args.apiBase = argv[++index] ?? "";
     else if (arg === "--web-base") args.webBase = argv[++index] ?? "";
@@ -90,6 +93,13 @@ export function parseArgs(argv, env = process.env) {
     else if (arg === "--make-latest") args.makeLatest = true;
     else if (arg === "--overwrite-existing") args.overwrite = true;
     else throw new Error(`Unknown argument: ${arg}`);
+  }
+  if (args.fromEnv) {
+    args.githubRepo = args.githubRepo || env.MAILX_GITHUB_REPO || DEFAULT_GITHUB_REPOSITORY;
+    args.tag = args.tag || env.MAILX_TAG || "";
+    args.makeLatest = args.makeLatest || env.MAILX_MAKE_LATEST === "true";
+    args.promoteLatestTag = args.promoteLatestTag || env.MAILX_PROMOTE_LATEST_TAG || "";
+    args.overwrite = args.overwrite || env.MAILX_OVERWRITE === "true";
   }
   if (!args.token) throw new Error("CNB_TOKEN is required");
   if (!args.repository || !/^[^/\s]+\/[^/\s]+$/.test(args.repository)) {
@@ -317,6 +327,15 @@ export class CnbClient {
     return this.request("GET", `/${this.repository}/-/build/status/${encodeURIComponent(sn)}`);
   }
 
+  async getBuildStageLog(sn, pipelineId, stageId) {
+    return this.request(
+      "GET",
+      `/${this.repository}/-/build/logs/stage/${encodeURIComponent(sn)}/${encodeURIComponent(pipelineId)}/${encodeURIComponent(stageId)}`,
+      null,
+      true,
+    );
+  }
+
   async uploadAsset(releaseId, filePath, overwrite) {
     const size = statSync(filePath).size;
     const target = await this.request(
@@ -461,6 +480,30 @@ async function downloadAsset(asset, destPath, fetchImpl = fetch) {
   writeFileSync(destPath, bytes);
 }
 
+async function printBuildStageLogs(client, sn, statusResult) {
+  const pipelines = statusResult?.pipelinesStatus;
+  if (!pipelines || typeof pipelines !== "object") return;
+  for (const [pipelineKey, pipeline] of Object.entries(pipelines)) {
+    const pipelineId = pipeline?.id || pipelineKey;
+    for (const stage of pipeline?.stages || []) {
+      if (!stage?.id) continue;
+      try {
+        const detail = await client.getBuildStageLog(sn, pipelineId, stage.id);
+        if (!detail) continue;
+        console.log(`--- CNB stage [${stage.name || stage.id}] (${detail.status || stage.status || "unknown"}) ---`);
+        for (const line of detail.content || []) {
+          console.log(line);
+        }
+        if (detail.error) {
+          console.error(`CNB stage error: ${detail.error}`);
+        }
+      } catch (error) {
+        console.warn(`Could not fetch CNB stage log (${pipelineId}/${stage.id}): ${error.message}`);
+      }
+    }
+  }
+}
+
 export async function triggerCnbMirrorBuild(args, options = {}) {
   const client = options.client ?? new CnbClient({
     apiBase: args.apiBase,
@@ -496,10 +539,12 @@ export async function triggerCnbMirrorBuild(args, options = {}) {
     const result = await client.getBuildStatus(started.sn);
     const status = String(result?.status || "").toLowerCase();
     if (status === "success" || status === "succeeded") {
+      await printBuildStageLogs(client, started.sn, result);
       console.log(`CNB build ${started.sn} succeeded.`);
       return { sn: started.sn, buildLogUrl: started.buildLogUrl || "", status };
     }
     if (status === "error" || status === "failed" || status === "fail" || status === "cancel" || status === "cancelled" || status === "timeout") {
+      await printBuildStageLogs(client, started.sn, result);
       const detail = started.buildLogUrl ? ` (logs: ${started.buildLogUrl})` : "";
       throw new Error(`CNB build ${started.sn} ended with status "${status}"${detail}`);
     }
