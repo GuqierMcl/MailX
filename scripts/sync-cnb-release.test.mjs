@@ -9,6 +9,7 @@ import {
   parseArgs,
   rewriteManifestForCnb,
   syncReleaseToCnb,
+  triggerCnbMirrorBuild,
   updateAndVerifyChecksums,
 } from "./sync-cnb-release.mjs";
 
@@ -37,10 +38,16 @@ function sampleManifest(version = "0.7.1") {
   };
 }
 
-function createFakeCnbServer({ initialReleases = {}, failFirstUploadFor = new Set() } = {}) {
+function createFakeCnbServer({
+  initialReleases = {},
+  failFirstUploadFor = new Set(),
+  buildStatuses = ["pending", "running", "success"],
+  rejectBuildStartStatus = 0,
+} = {}) {
   const releasesByTag = new Map();
   const releasesById = new Map();
   let nextId = 100;
+  let buildPollIndex = 0;
   for (const [tag, data] of Object.entries(initialReleases)) {
     const record = {
       id: data.id ?? `${nextId++}`,
@@ -152,6 +159,25 @@ function createFakeCnbServer({ initialReleases = {}, failFirstUploadFor = new Se
           upload_url: `${origin}/upload/${token}`,
           verify_url: encodeURIComponent(`${origin}/verify/${token}`),
         });
+      }
+
+      if (pathname === "/NIEEX/MailX/-/build/start" && request.method === "POST") {
+        const payload = await request.json();
+        events.push({ type: "build_start", payload });
+        if (rejectBuildStartStatus) {
+          return new Response("forbidden", { status: rejectBuildStartStatus });
+        }
+        return Response.json({
+          sn: "cnb-sn-001",
+          success: true,
+          buildLogUrl: "https://cnb.cool/NIEEX/MailX/-/build/logs/cnb-sn-001",
+        });
+      }
+
+      if (pathname === "/NIEEX/MailX/-/build/status/cnb-sn-001" && request.method === "GET") {
+        const status = buildStatuses[Math.min(buildPollIndex++, buildStatuses.length - 1)];
+        events.push({ type: "build_status", status });
+        return Response.json({ status });
       }
 
       return new Response(`unexpected ${request.method} ${pathname}`, { status: 400 });
@@ -423,5 +449,145 @@ describe("syncReleaseToCnb end-to-end", () => {
     expect(server.releasesByTag.get("v0.7.1").prerelease).toBe(true);
     expect(server.releasesByTag.get("v0.7.0").make_latest).toBe("true");
     expect(readFileSync(join(assetsDir, "latest.json"), "utf8")).toContain("https://cnb.cool/NIEEX/MailX");
+  });
+
+  test("remote pull mode downloads only missing binaries plus checksums and manifest", async () => {
+    const version = "0.7.1";
+    const files = {
+      [`MailX_${version}_macos-arm64.app.tar.gz`]: "A".repeat(400),
+      [`MailX_${version}_windows-x64-setup.exe`]: "B".repeat(200),
+      [`MailX_${version}_linux-x64.AppImage`]: "C".repeat(300),
+    };
+    const manifestJson = `${JSON.stringify(sampleManifest(version), null, 2)}\n`;
+    const checksumsText = `${[
+      ...Object.entries(files).map(([name, content]) => `${sha256(content)}  ${name}`),
+      `${sha256(manifestJson)}  latest.json`,
+    ].join("\n")}\n`;
+    const allRemoteFiles = {
+      ...files,
+      "latest.json": manifestJson,
+      "SHA256SUMS.txt": checksumsText,
+    };
+
+    const downloadedNames = [];
+    const ghServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/repos/GuqierMcl/MailX/releases/tags/v0.7.1") {
+          const origin = `http://127.0.0.1:${ghServer.port}`;
+          return Response.json({
+            tag_name: "v0.7.1",
+            name: "MailX 0.7.1",
+            body: "Notes",
+            target_commitish: "main",
+            draft: false,
+            prerelease: false,
+            assets: Object.entries(allRemoteFiles).map(([name, content]) => ({
+              name,
+              size: Buffer.byteLength(content),
+              browser_download_url: `${origin}/dl/${encodeURIComponent(name)}`,
+            })),
+          });
+        }
+        if (pathname.startsWith("/dl/")) {
+          const name = decodeURIComponent(pathname.slice("/dl/".length));
+          downloadedNames.push(name);
+          return new Response(allRemoteFiles[name], { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    try {
+      server = createFakeCnbServer({
+        initialReleases: {
+          "v0.7.1": {
+            assets: [{ name: "MailX_0.7.1_macos-arm64.app.tar.gz" }],
+          },
+        },
+      });
+      const args = parseArgs(["--github-repo", "GuqierMcl/MailX", "--tag", "v0.7.1", "--make-latest"], {
+        CNB_TOKEN: "secret-token",
+        CNB_API_BASE: server.baseUrl,
+        GITHUB_API_BASE: `http://127.0.0.1:${ghServer.port}`,
+        CNB_UPLOAD_CONCURRENCY: "2",
+        CNB_DOWNLOAD_CONCURRENCY: "2",
+      });
+
+      await syncReleaseToCnb(args);
+
+      // Already-mirrored macOS archive was neither re-downloaded nor re-uploaded.
+      expect(downloadedNames).not.toContain("MailX_0.7.1_macos-arm64.app.tar.gz");
+      expect(downloadedNames.sort()).toEqual([
+        "MailX_0.7.1_linux-x64.AppImage",
+        "MailX_0.7.1_windows-x64-setup.exe",
+        "SHA256SUMS.txt",
+        "latest.json",
+      ]);
+      expect(server.releasesByTag.get("v0.7.1").make_latest).toBe("true");
+      const uploadedManifest = JSON.parse(server.uploadedBodies.get("v0.7.1:latest.json"));
+      expect(uploadedManifest.platforms["darwin-aarch64"].url).toBe(
+        "https://cnb.cool/NIEEX/MailX/-/releases/download/v0.7.1/MailX_0.7.1_macos-arm64.app.tar.gz",
+      );
+    } finally {
+      ghServer.stop(true);
+    }
+  });
+});
+
+describe("triggerCnbMirrorBuild", () => {
+  let server;
+  afterEach(() => {
+    if (server) {
+      server.stop();
+      server = null;
+    }
+  });
+
+  test("triggers CNB build with env variables and polls until success", async () => {
+    server = createFakeCnbServer({ buildStatuses: ["pending", "running", "success"] });
+    const args = parseArgs(["--trigger-build", "--tag", "v0.7.1", "--make-latest"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    const result = await triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000 });
+    expect(result.status).toBe("success");
+    expect(result.sn).toBe("cnb-sn-001");
+
+    const startEvent = server.events.find((event) => event.type === "build_start");
+    expect(startEvent.payload).toEqual({
+      branch: "main",
+      event: "api_trigger_mirror_release",
+      title: "Mirror release v0.7.1",
+      sync: "false",
+      env: {
+        MAILX_TAG: "v0.7.1",
+        MAILX_MAKE_LATEST: "true",
+        MAILX_PROMOTE_LATEST_TAG: "",
+        MAILX_OVERWRITE: "false",
+      },
+    });
+  });
+
+  test("reports build failure and includes permission hint on 403", async () => {
+    server = createFakeCnbServer({ buildStatuses: ["running", "error"] });
+    const args = parseArgs(["--trigger-build", "--tag", "v0.7.1"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    await expect(triggerCnbMirrorBuild(args, { pollIntervalMs: 1, timeoutMs: 5000 })).rejects.toThrow(
+      /ended with status "error"/,
+    );
+
+    server.stop();
+    server = createFakeCnbServer({ rejectBuildStartStatus: 403 });
+    const forbiddenArgs = parseArgs(["--trigger-build", "--tag", "v0.7.1"], {
+      CNB_TOKEN: "secret-token",
+      CNB_API_BASE: server.baseUrl,
+    });
+    await expect(triggerCnbMirrorBuild(forbiddenArgs, { pollIntervalMs: 1 })).rejects.toThrow(
+      /repo-cnb-trigger:rw/,
+    );
   });
 });

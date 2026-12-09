@@ -148,12 +148,12 @@ macOS 安装包用 Apple Developer ID 签名并公证：Tauri 在构建时对 `.
 
 GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEEX/MailX`）作为中国大陆下载与更新镜像单向同步，不阻塞主发布，也不会在草稿阶段提前暴露未验证的安装包：
 
-- **凭据隔离**：`CNB_TOKEN` 放在独立的 GitHub **`cnb-mirror` 环境**中（部署策略仅放行 `main` 分支与 `v*` 标签），与持有代码签名和更新器私钥的 `release` 环境完全隔离。两个镜像工作流均校验 `github.repository == 'GuqierMcl/MailX'`，防止 fork 误推。
+- **凭据隔离**：`CNB_TOKEN` 放在独立的 GitHub **`cnb-mirror` 环境**中（部署策略仅放行 `main` 分支与 `v*` 标签，需包含仓库代码读写与触发构建权限 `repo-cnb-trigger:rw`），与持有代码签名和更新器私钥的 `release` 环境完全隔离。两个镜像工作流均校验 `github.repository == 'GuqierMcl/MailX'`，防止 fork 误推。
 - **代码与标签同步**（`.github/workflows/sync-cnb.yml`）：推送 `v*` 标签、删除分支 / 标签、每 6 小时定时以及手动 `Run workflow` 时，强制单向同步全部分支与标签到 CNB。
-- **Release 与产物同步**（`.github/workflows/sync-cnb-release.yml` + `scripts/sync-cnb-release.mjs`）：
+- **Release 与产物同步**（`.github/workflows/sync-cnb-release.yml` + `.cnb.yml` + `scripts/sync-cnb-release.mjs`）：
   - 仅在非草稿的 GitHub Release 触发 `published` / `released` / `edited` 事件时自动运行，或通过 Actions 页手动 `Run workflow`（输入 `tag` 与可选 `overwrite`）补同步历史版本、修复偶发上传失败。
-  - 同步前先确保该标签已推到 CNB，核对从 GitHub 下载的所有二进制与 `.sig` 的 SHA-256，按体积从大到小幂等上传（已存在资产默认跳过）。
-  - 为 CNB 重写 `latest.json` 中的各平台下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/`，完整保留版本、更新说明与 minisign 签名，并同步更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
+  - GitHub Actions 先把最新 `main` 与目标标签推到 CNB，再调用 CNB OpenAPI 触发 `.cnb.yml` 中的 `api_trigger_mirror_release` 流水线并轮询等待完成；大文件传输完全在 CNB 构建机内网侧执行（使用 CNB 临时注入的 `$CNB_TOKEN`），避免跨境上传限速。
+  - CNB 侧增量拉取 CNB 尚未缓存的二进制包与 `.sig`（以及 `SHA256SUMS.txt`、`latest.json`），核对本地 SHA-256，重写 `latest.json` 下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/` 并保留原 minisign 签名，同时更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
   - 所有二进制包与 `.sig` 确认入库后，最后上传 `SHA256SUMS.txt` 与 `latest.json`；只有当该版本非 Pre-release 且等于 GitHub 当前 Latest 时，才在最后一步将 CNB Release 标记为 `make_latest`。若将原 Latest 改回 Pre-release 撤回，工作流会同步标记其为 `prerelease` 并尝试把 CNB 上已存在的上一个 GitHub Latest 恢复为 `latest`。
 
 ## 11. 尚未覆盖（后续阶段）
