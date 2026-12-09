@@ -36,6 +36,7 @@ import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 export const DEFAULT_API_BASE = "https://api.cnb.cool";
 export const DEFAULT_WEB_BASE = "https://cnb.cool";
@@ -70,6 +71,7 @@ export function parseArgs(argv, env = process.env) {
     tag: "",
     githubRelease: "",
     assetsDir: "",
+    releasePayloadB64: "",
     fromEnv: false,
     makeLatest: false,
     promoteLatestTag: "",
@@ -97,6 +99,7 @@ export function parseArgs(argv, env = process.env) {
   if (args.fromEnv) {
     args.githubRepo = args.githubRepo || env.MAILX_GITHUB_REPO || DEFAULT_GITHUB_REPOSITORY;
     args.tag = args.tag || env.MAILX_TAG || "";
+    args.releasePayloadB64 = env.MAILX_RELEASE_B64 || "";
     args.makeLatest = args.makeLatest || env.MAILX_MAKE_LATEST === "true";
     args.promoteLatestTag = args.promoteLatestTag || env.MAILX_PROMOTE_LATEST_TAG || "";
     args.overwrite = args.overwrite || env.MAILX_OVERWRITE === "true";
@@ -438,6 +441,27 @@ async function mapWithConcurrency(items, concurrency, worker) {
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, run));
 }
 
+export function encodeReleasePayload(release) {
+  const compact = {
+    tagName: release.tagName || release.tag_name,
+    name: release.name || release.tagName || release.tag_name,
+    body: release.body || "",
+    targetCommitish: release.targetCommitish || release.target_commitish || "",
+    isDraft: Boolean(release.isDraft ?? release.draft),
+    isPrerelease: Boolean(release.isPrerelease ?? release.prerelease),
+    assets: (release.assets || []).map((asset) => ({
+      name: asset.name,
+      size: asset.size || 0,
+      url: asset.url || asset.browser_download_url,
+    })),
+  };
+  return gzipSync(Buffer.from(JSON.stringify(compact), "utf8")).toString("base64");
+}
+
+export function decodeReleasePayload(encoded) {
+  return JSON.parse(gunzipSync(Buffer.from(encoded, "base64")).toString("utf8"));
+}
+
 async function fetchGithubRelease(githubApiBase, githubRepo, tag, githubToken, fetchImpl = fetch) {
   const base = githubApiBase.replace(/\/+$/, "");
   const headers = {
@@ -519,6 +543,10 @@ export async function triggerCnbMirrorBuild(args, options = {}) {
     MAILX_PROMOTE_LATEST_TAG: args.promoteLatestTag || "",
     MAILX_OVERWRITE: args.overwrite ? "true" : "false",
   };
+  if (args.githubRelease) {
+    const releaseData = JSON.parse(readFileSync(resolve(args.githubRelease), "utf8"));
+    env.MAILX_RELEASE_B64 = encodeReleasePayload(releaseData);
+  }
   const started = await client.startBuild({
     branch: args.triggerBranch,
     event: args.triggerEvent,
@@ -573,8 +601,11 @@ export async function syncReleaseToCnb(args, options = {}) {
   let release = null;
   let mirrored = new Set();
 
+  const remotePull = Boolean(args.releasePayloadB64 || args.githubRepo);
   try {
-    if (args.githubRepo) {
+    if (args.releasePayloadB64) {
+      githubRelease = decodeReleasePayload(args.releasePayloadB64);
+    } else if (args.githubRepo) {
       githubRelease = await fetchGithubRelease(
         args.githubApiBase,
         args.githubRepo,
@@ -598,7 +629,7 @@ export async function syncReleaseToCnb(args, options = {}) {
     release = await client.ensureRelease(tag, githubRelease);
     mirrored = new Set((release.assets || []).map((asset) => asset.name));
 
-    if (args.githubRepo) {
+    if (remotePull) {
       tempDir = mkdtempSync(join(tmpdir(), "mailx-cnb-mirror-"));
       assetsDir = tempDir;
 
@@ -653,7 +684,7 @@ export async function syncReleaseToCnb(args, options = {}) {
         readFileSync(checksumsPath, "utf8"),
         assetsDir,
         manifestSha256,
-        args.githubRepo && !args.overwrite ? mirrored : new Set(),
+        remotePull && !args.overwrite ? mirrored : new Set(),
       );
       writeFileSync(checksumsPath, updatedChecksums);
     }

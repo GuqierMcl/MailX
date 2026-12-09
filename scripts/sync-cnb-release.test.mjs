@@ -6,6 +6,8 @@ import { join } from "node:path";
 import {
   DEFAULT_REPOSITORY,
   cnbDownloadBaseUrl,
+  decodeReleasePayload,
+  encodeReleasePayload,
   parseArgs,
   rewriteManifestForCnb,
   syncReleaseToCnb,
@@ -550,6 +552,34 @@ describe("syncReleaseToCnb end-to-end", () => {
       expect(uploadedManifest.platforms["darwin-aarch64"].url).toBe(
         "https://cnb.cool/NIEEX/MailX/-/releases/download/v0.7.1/MailX_0.7.1_macos-arm64.app.tar.gz",
       );
+      // Also verify MAILX_RELEASE_B64 handoff mode (zero api.github.com calls).
+      const payloadB64 = encodeReleasePayload({
+        tagName: "v0.7.1",
+        name: "MailX 0.7.1",
+        body: "Notes",
+        targetCommitish: "main",
+        isDraft: false,
+        isPrerelease: false,
+        assets: Object.entries(allRemoteFiles).map(([name, content]) => ({
+          name,
+          size: Buffer.byteLength(content),
+          url: `http://127.0.0.1:${ghServer.port}/dl/${encodeURIComponent(name)}`,
+        })),
+      });
+      expect(decodeReleasePayload(payloadB64).tagName).toBe("v0.7.1");
+
+      server.stop();
+      server = createFakeCnbServer();
+      const handoffArgs = parseArgs(["--from-env"], {
+        CNB_TOKEN: "secret-token",
+        CNB_API_BASE: server.baseUrl,
+        GITHUB_API_BASE: "http://127.0.0.1:1", // unreachable on purpose: must not call api.github.com
+        MAILX_TAG: "v0.7.1",
+        MAILX_MAKE_LATEST: "true",
+        MAILX_RELEASE_B64: payloadB64,
+      });
+      await syncReleaseToCnb(handoffArgs);
+      expect(server.releasesByTag.get("v0.7.1").make_latest).toBe("true");
     } finally {
       ghServer.stop(true);
     }

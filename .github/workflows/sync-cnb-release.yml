@@ -72,7 +72,7 @@ jobs:
 
           release_json="$RUNNER_TEMP/release.json"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --json tagName,isDraft,isPrerelease > "$release_json"
+            --json tagName,name,body,targetCommitish,isDraft,isPrerelease,assets > "$release_json"
 
           is_draft=$(bun -e 'console.log(Boolean(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).isDraft))' "$release_json")
           if [ "$is_draft" = "true" ]; then
@@ -102,4 +102,5 @@ jobs:
           bun scripts/sync-cnb-release.mjs \
             --trigger-build \
             --tag "$TAG" \
+            --github-release "$release_json" \
             "${extra[@]}"
