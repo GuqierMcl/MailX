@@ -38,6 +38,8 @@ type AccountTagProps = {
   count?: number
   title?: string
   variant?: 'inline' | 'pill'
+  /** Render a neutral vertical bar in the inline variant when the account has no custom color. */
+  showFallbackBar?: boolean
   className?: string
 }
 
@@ -45,7 +47,7 @@ type AccountTagProps = {
  * Compact account ownership label: either an inline vertical bar + tinted name
  * or a softly tinted pill with an inner vertical bar.
  */
-export function AccountTag({ name, color, detail, count, title, variant = 'inline', className }: AccountTagProps) {
+export function AccountTag({ name, color, detail, count, title, variant = 'inline', showFallbackBar = true, className }: AccountTagProps) {
   if (variant === 'pill') {
     return (
       <span
@@ -73,7 +75,7 @@ export function AccountTag({ name, color, detail, count, title, variant = 'inlin
       style={accountColorStyle(color)}
       className={cn('inline-flex min-w-0 items-center gap-1.5 text-xs', className)}
     >
-      <AccountBar color={color} fallback className="h-3 w-[2px]" />
+      <AccountBar color={color} fallback={showFallbackBar} className="h-3 w-[2px]" />
       <span className={cn('truncate', color ? 'account-tag-text' : 'text-muted-foreground')}>{name}</span>
       {detail && <span className="truncate text-muted-foreground">· {detail}</span>}
       {count !== undefined && <span className="shrink-0 tabular-nums text-muted-foreground">{count}</span>}

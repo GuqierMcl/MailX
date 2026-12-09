@@ -322,6 +322,81 @@ describe('which mailbox a message belongs to', () => {
     expect(within(header).getByText('工作邮箱')).toBeInTheDocument()
   })
 
+  it('stacks the folder title above a muted account subtitle in single-account folder and category views', () => {
+    const outlook = {
+      displayName: 'very.long.account.address@outlook.com',
+      emailAddress: 'very.long.account.address@outlook.com',
+      color: null,
+    }
+    const { rerender } = render(
+      <EmailList
+        title="收件箱"
+        account={outlook}
+        focusedInboxControl={{ enabled: true, onChange: vi.fn() }}
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const heading = screen.getByRole('heading', { level: 1 })
+    const stack = heading.parentElement!
+    expect(stack).toHaveClass('flex-col')
+    expect(within(heading).getByText('收件箱')).toBeInTheDocument()
+    const subtitle = stack.querySelector('[data-slot="account-tag"]')!
+    expect(subtitle).toHaveTextContent('very.long.account.address@outlook.com')
+    expect(subtitle).not.toHaveClass('bg-muted/70')
+    expect(subtitle.querySelector('[data-slot="account-bar"]')).toBeNull()
+
+    rerender(
+      <EmailList
+        title="通知"
+        account={outlook}
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 1,
+          onBack: vi.fn(),
+        }}
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const categoryHeading = screen.getByRole('heading', { level: 1, name: '通知' })
+    const categoryStack = categoryHeading.parentElement!.parentElement!
+    expect(categoryStack).toHaveClass('flex-col')
+    expect(categoryStack.querySelector('[data-slot="account-tag"]')).toHaveTextContent('very.long.account.address@outlook.com')
+  })
+
   it('names the right account for each message', () => {
     const rows = renderList([email('a'), email('b', { accountId: home.id })], [work, home])
     expect(within(rows[0]).getByText('工作邮箱')).toBeInTheDocument()

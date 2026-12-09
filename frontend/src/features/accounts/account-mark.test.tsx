@@ -47,6 +47,16 @@ describe('AccountTag', () => {
     expect(getByText('个人邮箱')).toHaveClass('text-muted-foreground')
   })
 
+  it('omits the fallback bar in inline variant when showFallbackBar is false and color is null', () => {
+    const { container, rerender } = render(<AccountTag name="long.user@outlook.com" color={null} showFallbackBar={false} />)
+    let tag = container.querySelector('[data-slot="account-tag"]')!
+    expect(tag.querySelector('[data-slot="account-bar"]')).toBeNull()
+
+    rerender(<AccountTag name="工作邮箱" color="#2563eb" showFallbackBar={false} />)
+    tag = container.querySelector('[data-slot="account-tag"]')!
+    expect(tag.querySelector('[data-slot="account-bar"]')).toHaveClass('account-bar')
+  })
+
   it('renders pill variant with tinted background and omits bar when color is null', () => {
     const { container, rerender } = render(<AccountTag variant="pill" name="工作邮箱" color="#7c3aed" count={5} />)
     let tag = container.querySelector('[data-slot="account-tag"]')!

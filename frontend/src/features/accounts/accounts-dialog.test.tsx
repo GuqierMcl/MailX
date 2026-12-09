@@ -646,3 +646,17 @@ it('saves a per-account sync window override without touching the connection', a
   }))
   expect(client.updateConnection).not.toHaveBeenCalled()
 })
+
+it('scrolls the detail pane inside an inner container below the close-button clearance', async () => {
+  const { dialog } = renderDialog()
+  await within(dialog).findByLabelText('账号名称')
+  const main = within(dialog).getByRole('main')
+  expect(main).toHaveClass('overflow-hidden')
+  expect(main).not.toHaveClass('overflow-y-auto')
+  const scroller = main.querySelector('[data-slot="accounts-detail-scroll"]')!
+  expect(scroller).toHaveClass('overflow-y-auto')
+  expect(main.firstElementChild).toHaveClass('h-11', 'shrink-0')
+  expect(main.firstElementChild).not.toBe(scroller)
+  const closeButton = within(dialog).getByRole('button', { name: '关闭' })
+  expect(closeButton).toHaveClass('z-10')
+})
