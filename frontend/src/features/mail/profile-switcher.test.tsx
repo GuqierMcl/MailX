@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen, waitFor } from '@/test/render'
 import { describe, expect, it, vi } from 'vitest'
@@ -36,6 +37,34 @@ describe('profile shortcut labels', () => {
     expect(screen.getByRole('menuitemradio', { name: 'Client 2' })).toHaveTextContent('⌘1')
     expect(screen.getByRole('menuitemradio', { name: '全部账号' })).not.toHaveAttribute('aria-keyshortcuts')
     expect(screen.queryByText('⌘2')).not.toBeInTheDocument()
+  })
+
+  it.each([3, 10])('keeps rows in shortcut order after choosing an unassigned profile (%i profiles)', async (count) => {
+    const user = userEvent.setup()
+    const saved = profiles.slice(0, count)
+    const slots = count === 3 ? ['id-2', null, 'id-0'] : ['id-5', 'id-3', 'id-9', 'id-0', 'id-4', 'id-2']
+    const expected = count === 3
+      ? ['Client 3⌘1', 'Client 1⌘3', '全部账号', 'Client 2']
+      : ['Client 6⌘1', 'Client 4⌘2', 'Client 10⌘3', 'Client 1⌘4', 'Client 5⌘5', 'Client 3⌘6', '全部账号', 'Client 2', 'Client 7', 'Client 8', 'Client 9']
+    function Picker() {
+      const [active, select] = useState<string | null>(saved[0].id)
+      return <ProfileSwitcher profiles={saved} activeProfileId={active} shortcutSlots={slots} onSelect={select} onNew={vi.fn()} onManage={vi.fn()} />
+    }
+    render(<Picker />)
+    const role = count === 3 ? 'menuitemradio' : 'option'
+    await user.click(screen.getByRole('button', { name: /Client 1$/ }))
+    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    if (count === 10) {
+      const input = screen.getByRole('combobox')
+      await user.type(input, 'Client 1')
+      expect(screen.getAllByRole(role).map((item) => item.textContent)).toEqual(['Client 10⌘3', 'Client 1⌘4'])
+      await user.clear(input)
+      expect(screen.getAllByRole(role).map((item) => item.textContent)).toEqual(expected)
+    }
+    await user.click(screen.getByRole(role, { name: 'Client 2' }))
+    await user.click(await screen.findByRole('button', { name: /Client 2$/ }))
+    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(screen.getByRole(role, { name: 'Client 2' })).toHaveAttribute(count === 3 ? 'aria-checked' : 'aria-current', 'true')
   })
 
   it('can filter ten profiles, cancel, or choose a result without a fixed shortcut', async () => {

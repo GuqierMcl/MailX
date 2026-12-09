@@ -16,7 +16,7 @@ afterEach(() => vi.restoreAllMocks())
 const work: MailProfile = { id: 'work', name: 'Work', accountIds: ['a'], color: '#2563eb', defaultSenderAccountId: null }
 const home: MailProfile = { ...work, id: 'home', name: 'Home' }
 
-it('publishes native options in display order and preserves the shortcut attached to each profile', async () => {
+it('publishes native options in shortcut order and only moves the checkmark on selection', async () => {
   vi.mocked(tauri.isTauri).mockReturnValue(true)
   vi.mocked(desktop.listMenuWindows).mockResolvedValue([])
   vi.mocked(desktop.currentMenuWindow).mockReturnValue('main')
@@ -30,8 +30,8 @@ it('publishes native options in display order and preserves the shortcut attache
     return () => undefined
   })
   const switchTo = vi.fn()
-  function Menu({ profiles, draft = false, picker = false }: { profiles: MailProfile[]; draft?: boolean; picker?: boolean }) {
-    useProfileMenuCommands({ profiles, activeProfileId: work.id, shortcutSlots: [work.id, home.id], enabled: !draft, onSelect: switchTo })
+  function Menu({ profiles, active = work.id, draft = false, picker = false }: { profiles: MailProfile[]; active?: string; draft?: boolean; picker?: boolean }) {
+    useProfileMenuCommands({ profiles, activeProfileId: active, shortcutSlots: [work.id, home.id], enabled: !draft, onSelect: switchTo })
     return <>
       <button data-profile-picker aria-expanded={picker}>Profile picker</button>
       <input aria-label="Mail subject" />
@@ -39,17 +39,21 @@ it('publishes native options in display order and preserves the shortcut attache
         state: { focused: true, fullscreen: false, maximized: false } }} />
     </>
   }
-  const { rerender } = render(<Menu profiles={[work, home]} />)
+  const travel = { ...home, id: 'travel', name: 'Travel' }
+  const { rerender } = render(<Menu profiles={[travel, home, work]} />)
   const profileMenu = () => (update.mock.lastCall?.[0] as MenuGroup[] | undefined)?.find(({ id }) => id === 'view')
     ?.items.find(({ id }) => id === 'profiles')
   await waitFor(() => expect(profileMenu()?.items).toEqual([
-    expect.objectContaining({ id: 'switchProfile:all', checked: false }),
     expect.objectContaining({ label: 'Work', checked: true, accelerator: 'Cmd+1' }),
     expect.objectContaining({ label: 'Home', checked: false, accelerator: 'Cmd+2' }),
+    expect.objectContaining({ id: 'switchProfile:all', checked: false }),
+    expect.objectContaining({ label: 'Travel', checked: false }),
   ]))
-  expect(profileMenu()?.items?.[0]?.accelerator).toBeUndefined()
-  rerender(<Menu profiles={[home, work]} />)
-  await waitFor(() => expect(profileMenu()?.items?.[1]).toMatchObject({ label: 'Home', accelerator: 'Cmd+2' }))
+  expect(profileMenu()?.items?.slice(2).map(({ accelerator }) => accelerator)).toEqual([undefined, undefined])
+  rerender(<Menu profiles={[work, travel, home]} active={travel.id} />)
+  await waitFor(() => expect(profileMenu()?.items?.map(({ id, checked }) => [id, checked])).toEqual([
+    ['switchProfile:work', false], ['switchProfile:home', false], ['switchProfile:all', false], ['switchProfile:travel', true],
+  ]))
   const renamed = { ...home, name: 'Personal' }
   rerender(<Menu profiles={[renamed, work]} />)
   await waitFor(() => expect(profileMenu()?.items?.[1]).toMatchObject({ label: 'Personal', accelerator: 'Cmd+2' }))

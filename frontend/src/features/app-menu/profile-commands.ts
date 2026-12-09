@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { profileMenuEntries } from '@/features/mail/profile-menu-entries'
 import type { MailProfile } from '@/generated/accounts'
 import { menuModalSelector, useAppMenuCommands, type AppMenuCommand } from './commands'
 import type { ProfileCommandId } from './model'
@@ -20,17 +21,13 @@ export function useProfileMenuCommands({ profiles, activeProfileId, shortcutSlot
   const { t } = useTranslation('profiles')
   const commands: Partial<Record<ProfileCommandId, AppMenuCommand>> = {}
   if (profiles.length > 0) {
-    commands['switchProfile:all'] = {
-      label: t('allAccounts'), enabled, checked: activeProfileId === null, run: () => onSelect(null),
-    }
-    for (const profile of profiles) {
-      const slot = shortcutSlots.indexOf(profile.id) + 1
-      commands[`switchProfile:${profile.id}`] = {
-        label: profile.name,
+    for (const { id, name, shortcut } of profileMenuEntries(profiles, shortcutSlots, t('allAccounts'))) {
+      commands[`switchProfile:${id ?? 'all'}`] = {
+        label: name,
         enabled,
-        checked: profile.id === activeProfileId,
-        accelerator: slot > 0 && slot <= 6 ? `Cmd+${slot}` : undefined,
-        run: () => onSelect(profile.id),
+        checked: id === activeProfileId,
+        accelerator: shortcut ? `Cmd+${shortcut}` : undefined,
+        run: () => onSelect(id),
       }
     }
   }
