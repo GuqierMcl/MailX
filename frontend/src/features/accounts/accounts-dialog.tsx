@@ -135,38 +135,41 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                 </SidebarGroup>
               </SidebarContent>
             </Sidebar>
-            <main className="flex min-h-0 flex-1 transform-gpu flex-col overflow-y-auto bg-(--settings-canvas) pt-4 md:pt-11">
-              {activeId ? (
-                <AccountDetail
-                  key={`${activeId}:${connectionVersion}`}
-                  client={client}
-                  accountId={activeId}
-                  sync={syncStates[activeId]}
-                  onSaved={onAccountsChanged}
-                  onEditConnection={() => setEditingConnection(activeId)}
-                  onRemoved={removed}
-                  onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
-                />
-              ) : (
-                <SettingsPage>
-                  <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <HugeiconsIcon icon={Mail01Icon} />
-                      </EmptyMedia>
-                      <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
-                      <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
-                    </EmptyHeader>
-                    <EmptyContent>
-                      <Button onClick={onAddAccount}>
-                        <HugeiconsIcon icon={Add01Icon} />
+            <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
+              <div aria-hidden className="hidden h-11 shrink-0 md:block" />
+              <div data-slot="accounts-detail-scroll" className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
+                {activeId ? (
+                  <AccountDetail
+                    key={`${activeId}:${connectionVersion}`}
+                    client={client}
+                    accountId={activeId}
+                    sync={syncStates[activeId]}
+                    onSaved={onAccountsChanged}
+                    onEditConnection={() => setEditingConnection(activeId)}
+                    onRemoved={removed}
+                    onRemovingChange={(busy) => setRemovingId((current) => busy ? activeId : current === activeId ? null : current)}
+                  />
+                ) : (
+                  <SettingsPage>
+                    <Empty className="rounded-xl bg-(--settings-card) ring-1 ring-foreground/[0.06] shadow-[0_1px_2px_rgb(0_0_0/0.03)] dark:ring-white/[0.07] dark:shadow-none">
+                      <EmptyHeader>
+                        <EmptyMedia variant="icon">
+                          <HugeiconsIcon icon={Mail01Icon} />
+                        </EmptyMedia>
+                        <EmptyTitle>{t('accounts:startWithAccount')}</EmptyTitle>
+                        <EmptyDescription>{t('accounts:accountStorageHint')}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>
+                        <Button onClick={onAddAccount}>
+                          <HugeiconsIcon icon={Add01Icon} />
 
-                        {t('accounts:addFirstAccount')}
-                      </Button>
-                    </EmptyContent>
-                  </Empty>
-                </SettingsPage>
-              )}
+                          {t('accounts:addFirstAccount')}
+                        </Button>
+                      </EmptyContent>
+                    </Empty>
+                  </SettingsPage>
+                )}
+              </div>
             </main>
           </SidebarProvider>
         </DialogContent>

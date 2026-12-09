@@ -245,6 +245,7 @@ export function EmailList(props: EmailListProps) {
   }, [])
 
   const selecting = Boolean(selection?.active && selectionActions)
+  const hasAccountSubtitle = Boolean(account || accountName)
   const showPriorityFilter = !sentView && !blockedView && !categoryHeading && !activeTag
   const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
   const canEnterSelection = Boolean(selection && selectionActions)
@@ -274,14 +275,17 @@ export function EmailList(props: EmailListProps) {
             ) : categoryHeading ? (
               <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
             ) : (
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 {focusedInboxControl ? (
-                  <h1 className="-ml-1.5 flex min-w-0 text-base font-semibold">
+                  <h1 className="-ml-1.5 flex min-w-0 text-base leading-tight font-semibold">
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         data-slot="inbox-mode-trigger"
                         aria-label={t('mail:inboxViewModeMenu')}
-                        className="flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-base font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        className={cn(
+                          'flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-base leading-tight font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          hasAccountSubtitle ? 'py-0.5' : 'py-1',
+                        )}
                       >
                         <span className="min-w-0 truncate" title={title}>{title}</span>
                         <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -307,16 +311,27 @@ export function EmailList(props: EmailListProps) {
                 ) : activeTag ? (
                   <div className="flex min-w-0 items-center gap-2">
                     <TagDot color={activeTag.color} className="size-2.5" />
-                    <h1 className="min-w-0 truncate text-base font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
+                    <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
                     <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{activeTag.totalCount}</span>
                   </div>
                 ) : (
-                  <h1 className="min-w-0 truncate text-base font-semibold" title={title}>{title}</h1>
+                  <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
                 )}
                 {account ? (
-                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
+                  <AccountTag
+                    name={account.displayName}
+                    color={account.color}
+                    title={account.emailAddress}
+                    variant="inline"
+                    showFallbackBar={false}
+                    className="max-w-full self-start text-[11px] leading-tight"
+                  />
                 ) : (
-                  accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+                  accountName && (
+                    <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+                      {accountName}
+                    </span>
+                  )
                 )}
               </div>
             )}
@@ -438,22 +453,37 @@ function CategoryTitle({
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
       </IconButton>
-      <HugeiconsIcon
-        icon={icon}
-        aria-hidden
-        className={cn(
-          'size-4 shrink-0',
-          heading.category === 'notifications'
-            ? 'text-blue-600 dark:text-blue-400'
-            : 'text-emerald-700 dark:text-emerald-400',
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={icon}
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0',
+              heading.category === 'notifications'
+                ? 'text-blue-600 dark:text-blue-400'
+                : 'text-emerald-700 dark:text-emerald-400',
+            )}
+          />
+          <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={heading.title}>{heading.title}</h1>
+        </div>
+        {account ? (
+          <AccountTag
+            name={account.displayName}
+            color={account.color}
+            title={account.emailAddress}
+            variant="inline"
+            showFallbackBar={false}
+            className="max-w-full self-start text-[11px] leading-tight"
+          />
+        ) : (
+          accountName && (
+            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+              {accountName}
+            </span>
+          )
         )}
-      />
-      <h1 className="min-w-0 truncate text-base font-semibold" title={heading.title}>{heading.title}</h1>
-      {account ? (
-        <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink-[8]" />
-      ) : (
-        accountName && <span className="min-w-0 shrink-[8] truncate text-xs font-normal text-muted-foreground">{accountName}</span>
-      )}
+      </div>
     </div>
   )
 }

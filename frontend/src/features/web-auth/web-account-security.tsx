@@ -597,13 +597,13 @@ export function WebAccountButton({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+          <DialogHeader className="shrink-0 px-4 pt-4 pb-2 pr-10">
             <DialogTitle>{t('webAccountTitle')}</DialogTitle>
             <DialogDescription>{user.email}</DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-4 py-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pt-2 pb-4">
             <div className="flex items-center justify-between rounded-lg border border-border/70 p-3 text-xs">
               <div className="flex flex-col gap-0.5">
                 <span className="font-medium">{user.displayName}</span>

@@ -346,12 +346,12 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
 
   return (
     <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[460px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[460px]">
+        <DialogHeader className="shrink-0 px-4 pt-4 pb-3 pr-10">
           <DialogTitle>{primary ? t('accounts:senderPrimaryEdit') : editing ? t('accounts:senderDialogEdit') : t('accounts:senderDialogNew')}</DialogTitle>
           <DialogDescription>{primary ? t('accounts:senderPrimaryHint', { address: account.emailAddress }) : t('accounts:senderDialogDescription')}</DialogDescription>
         </DialogHeader>
-        <form noValidate className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <form noValidate className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pt-1 pb-4" onSubmit={(event) => { event.preventDefault(); void submit() }}>
           {!primary && <>
             <Field data-invalid={fieldError('address') ? true : undefined}>
               <FieldLabel htmlFor="identity.address">{t('accounts:senderAddressLabel')}</FieldLabel>
