@@ -10,7 +10,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { useVerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
 import { daySegment, localDay } from './greeting'
 import { ENTRANCE_KEY, LAST_VISIT_KEY } from './visit'
-import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from './ambient-preference'
+import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from './ambient/preference'
 import { ATTACHMENTS_OPEN_KEY } from './modules/attachments-view'
 import { dayStarts } from './activity'
 import { NowPage, type NowPageProps } from './now-page'
@@ -843,6 +843,22 @@ describe('Now page', () => {
       await loaded()
       expect(document.querySelector('[data-slot="now-ambient"]')).toHaveAttribute('data-scene', 'orbit')
       expect(document.querySelector('[data-slot="now-ambient-svg"]')).toHaveAttribute('data-scene', 'orbit')
+    })
+
+    it('renders the dedicated solar-term doodle illustration in seasonal mode on Dahan', async () => {
+      vi.useFakeTimers({ now: new Date(2026, 0, 20, 10, 0, 0), toFake: ['Date'] })
+      try {
+        localStorage.setItem(NOW_AMBIENT_SCENE_KEY, 'seasonal')
+        setup()
+        await loaded()
+        const ambient = document.querySelector('[data-slot="now-ambient"]')
+        const svg = document.querySelector('[data-slot="now-ambient-svg"]')
+        expect(ambient).toHaveAttribute('data-scene', 'seasonal')
+        expect(ambient).toHaveAttribute('data-occasion', 'solarTerm:dahan')
+        expect(svg).toHaveAttribute('data-motif', 'plumSnow')
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('runs mark-read, star and archive inline on unread rows without opening the message', async () => {

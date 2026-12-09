@@ -1,7 +1,8 @@
 import { useId } from 'react'
 import { cn } from '@/lib/utils'
-import type { NowConcreteScene } from './ambient-preference'
-import type { DaySegment } from './greeting'
+import type { DaySegment } from '../../../greeting'
+
+export type ClassicSceneId = 'peaks' | 'window' | 'sea' | 'orbit'
 
 type LinePalette = {
   /** Theme-adaptive CSS custom property classes applied on `<svg>` so SVG gradients adapt to light/dark modes. */
@@ -54,8 +55,8 @@ const PALETTES: Record<DaySegment, LinePalette> = {
   },
 }
 
-export type SceneProps = {
-  scene: NowConcreteScene
+export type ClassicSceneProps = {
+  scene: ClassicSceneId
   segment: DaySegment
   animate: boolean
   /** Compact thumbnail mode used inside Settings → Now. */
@@ -66,7 +67,7 @@ export type SceneProps = {
  * Four pre-composed fine-line vector scenes. Built from stroke gradients and
  * precision geometry (zero SVG filters or CSS backdrop-filter) for 60fps resize.
  */
-export function AmbientSceneArt({ scene, segment, animate, preview = false }: SceneProps) {
+export function ClassicAmbientSceneArt({ scene, segment, animate, preview = false }: ClassicSceneProps) {
   const uid = useId().replace(/:/g, '')
   const palette = PALETTES[segment]
   const night = segment === 'night'

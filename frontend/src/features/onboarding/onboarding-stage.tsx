@@ -21,11 +21,10 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AddAccountFlow, type AddAccountPreviewState } from '@/features/accounts/add-account-flow'
 import { AiMark } from '@/features/ai/ai-mark'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
-import { useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient-preference'
-import { occasionOn } from '@/features/now/calendar'
-import { daySegment } from '@/features/now/greeting'
-import { NowAmbient } from '@/features/now/now-ambient'
-import { useDayClock } from '@/features/now/visit'
+import { useAmbientContext } from '@/features/now/ambient/context'
+import { NowAmbient } from '@/features/now/ambient/now-ambient'
+import { useNowAmbientMode, useNowAmbientScene } from '@/features/now/ambient/preference'
+import { resolveOnboardingScene } from '@/features/now/ambient/registry'
 import { AiConnectFlow, type AiConnectCompleteInfo } from '@/features/settings/ai-connect-flow'
 import { useAiState } from '@/features/settings/ai-queries'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
@@ -85,11 +84,11 @@ export function OnboardingStage({
 }: OnboardingStageProps) {
   const { i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const now = useDayClock()
-  const segment = daySegment(now)
-  const occasion = occasionOn(now, i18n.language)
+  const ambientContext = useAmbientContext()
+  const { segment } = ambientContext
   const [ambientScene] = useNowAmbientScene()
   const [ambientMode] = useNowAmbientMode()
+  const onboardingScene = resolveOnboardingScene(ambientScene)
   const settings = useSettings(client)
   const updateGeneral = useUpdateGeneral(client)
   const aiState = useAiState(client)
@@ -172,7 +171,7 @@ export function OnboardingStage({
     >
       <Island className="relative flex min-h-0 flex-1 flex-col">
         <div className="pointer-events-none absolute inset-0 overflow-hidden onboarding-ambient-enter motion-reduce:animate-none">
-          <NowAmbient segment={segment} scene={ambientScene} occasion={occasion} mode={ambientMode} />
+          <NowAmbient context={ambientContext} scene={onboardingScene} mode={ambientMode} />
         </div>
 
         {/* Top bar: brand (acts 2–3), 3-act pill indicator, language + settings (+ exit in replay) */}

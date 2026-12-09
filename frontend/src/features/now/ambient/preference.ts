@@ -1,39 +1,21 @@
 import { useSyncExternalStore } from 'react'
-import type { DaySegment } from './greeting'
-
-export type NowAmbientMode = 'full' | 'static' | 'off'
-export type NowConcreteScene = 'peaks' | 'sea' | 'window' | 'orbit'
-export type NowAmbientScene = 'auto' | NowConcreteScene
+import { DEFAULT_AMBIENT_SCENE_ID, isRegisteredAmbientScene } from './registry'
+import type { AmbientMode } from './types'
 
 export const NOW_AMBIENT_KEY = 'mailx.now.ambient'
 export const NOW_AMBIENT_SCENE_KEY = 'mailx.now.ambientScene'
 const MODE_EVENT = 'mailx:now-ambient-change'
 const SCENE_EVENT = 'mailx:now-ambient-scene-change'
 
-export const AMBIENT_SCENES: readonly NowAmbientScene[] = ['auto', 'peaks', 'window', 'sea', 'orbit']
-
-/** Maps each part of the day to its natural matching scene in automatic mode. */
-export function resolveAmbientScene(scene: NowAmbientScene, segment: DaySegment): NowConcreteScene {
-  if (scene !== 'auto') return scene
-  switch (segment) {
-    case 'earlyMorning': return 'peaks'
-    case 'morning':
-    case 'noon':
-    case 'afternoon': return 'window'
-    case 'evening': return 'sea'
-    case 'night': return 'orbit'
-  }
-}
-
-function parseMode(raw: string | null): NowAmbientMode {
+function parseMode(raw: string | null): AmbientMode {
   return raw === 'static' || raw === 'off' ? raw : 'full'
 }
 
-function parseScene(raw: string | null): NowAmbientScene {
-  return raw === 'peaks' || raw === 'sea' || raw === 'window' || raw === 'orbit' ? raw : 'auto'
+function parseScene(raw: string | null): string {
+  return raw !== null && isRegisteredAmbientScene(raw) ? raw : DEFAULT_AMBIENT_SCENE_ID
 }
 
-export function readNowAmbient(): NowAmbientMode {
+export function readNowAmbient(): AmbientMode {
   try {
     return parseMode(globalThis.localStorage?.getItem(NOW_AMBIENT_KEY) ?? null)
   } catch {
@@ -41,7 +23,7 @@ export function readNowAmbient(): NowAmbientMode {
   }
 }
 
-export function writeNowAmbient(mode: NowAmbientMode) {
+export function writeNowAmbient(mode: AmbientMode) {
   try {
     globalThis.localStorage?.setItem(NOW_AMBIENT_KEY, mode)
   } catch {
@@ -50,15 +32,15 @@ export function writeNowAmbient(mode: NowAmbientMode) {
   globalThis.dispatchEvent?.(new Event(MODE_EVENT))
 }
 
-export function readNowAmbientScene(): NowAmbientScene {
+export function readNowAmbientScene(): string {
   try {
     return parseScene(globalThis.localStorage?.getItem(NOW_AMBIENT_SCENE_KEY) ?? null)
   } catch {
-    return 'auto'
+    return DEFAULT_AMBIENT_SCENE_ID
   }
 }
 
-export function writeNowAmbientScene(scene: NowAmbientScene) {
+export function writeNowAmbientScene(scene: string) {
   try {
     globalThis.localStorage?.setItem(NOW_AMBIENT_SCENE_KEY, scene)
   } catch {
@@ -86,13 +68,13 @@ const subscribeMode = subscribe(NOW_AMBIENT_KEY, MODE_EVENT)
 const subscribeScene = subscribe(NOW_AMBIENT_SCENE_KEY, SCENE_EVENT)
 
 /** Reactive device-local preference for the Now page's backdrop mode. */
-export function useNowAmbientMode(): [NowAmbientMode, (mode: NowAmbientMode) => void] {
-  const mode = useSyncExternalStore<NowAmbientMode>(subscribeMode, readNowAmbient, () => 'full')
+export function useNowAmbientMode(): [AmbientMode, (mode: AmbientMode) => void] {
+  const mode = useSyncExternalStore<AmbientMode>(subscribeMode, readNowAmbient, () => 'full')
   return [mode, writeNowAmbient]
 }
 
-/** Reactive device-local preference for which preset SVG scene the Now page displays. */
-export function useNowAmbientScene(): [NowAmbientScene, (scene: NowAmbientScene) => void] {
-  const scene = useSyncExternalStore<NowAmbientScene>(subscribeScene, readNowAmbientScene, () => 'auto')
+/** Reactive device-local preference for which registered ambient scene the Now page displays. */
+export function useNowAmbientScene(): [string, (scene: string) => void] {
+  const scene = useSyncExternalStore<string>(subscribeScene, readNowAmbientScene, () => DEFAULT_AMBIENT_SCENE_ID)
   return [scene, writeNowAmbientScene]
 }

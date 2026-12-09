@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
-import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from '@/features/now/ambient-preference'
+import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from '@/features/now/ambient/preference'
 import type { NowSettings } from '@/generated/accounts'
 import { SettingsDialog } from './settings-dialog'
 
@@ -104,9 +104,15 @@ describe('Now settings', () => {
     const backdrop = within(dialog).getByRole('group', { name: '背景' })
     expect(within(backdrop).getByRole('radio', { name: '开启' })).toBeChecked()
     const sceneGroup = within(backdrop).getByRole('radiogroup', { name: '场景风格' })
+    expect(within(sceneGroup).getByText('经典')).toBeInTheDocument()
+    expect(within(sceneGroup).getByText('时令')).toBeInTheDocument()
     expect(within(sceneGroup).getByRole('radio', { name: /自动切换/ })).toBeChecked()
     await userEvent.click(within(sceneGroup).getByRole('radio', { name: '海面天光' }))
     expect(localStorage.getItem(NOW_AMBIENT_SCENE_KEY)).toBe('sea')
+    await userEvent.click(within(sceneGroup).getByRole('radio', { name: /时令节气/ }))
+    expect(localStorage.getItem(NOW_AMBIENT_SCENE_KEY)).toBe('seasonal')
+    await userEvent.click(within(sceneGroup).getByRole('radio', { name: '冬日梅雪' }))
+    expect(localStorage.getItem(NOW_AMBIENT_SCENE_KEY)).toBe('winter')
     await userEvent.click(within(backdrop).getByRole('radio', { name: '仅静态' }))
     expect(localStorage.getItem(NOW_AMBIENT_KEY)).toBe('static')
     await userEvent.click(within(backdrop).getByRole('radio', { name: '关闭' }))
