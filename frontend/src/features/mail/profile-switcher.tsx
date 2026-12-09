@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import { defaultFilter } from 'cmdk'
 import { Add01Icon, ArrowDown01Icon, Layers01Icon, Settings01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -30,6 +30,8 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
   const { t } = useTranslation('profiles')
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
+  const [highlight, setHighlight] = useState('')
+  const focusCurrentOnOpen = useRef(false)
   const filterInput = useRef<HTMLInputElement>(null)
   const active = profiles.find(({ id }) => id === activeProfileId)
   const name = active?.name ?? t('allAccounts')
@@ -58,7 +60,35 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     { name: t('newProfile'), icon: Add01Icon, run: onNew },
     { name: t('manageProfiles'), icon: Settings01Icon, run: onManage },
   ]
-  const matches = searchable && search ? choices.filter(({ name }) => defaultFilter(name, search) > 0) : choices
+  const matching = (query: string) => query ? choices.filter(({ name }) => defaultFilter(name, query) > 0) : choices
+  const matches = matching(search.trim())
+  const changeSearch = (value: string) => {
+    setSearch(value)
+    const query = value.trim()
+    const results = matching(query)
+    const exact = results.find((item) => item.name.toLowerCase() === query.toLowerCase())
+    setHighlight(query ? exact?.name ?? results[0]?.name ?? '' : name)
+  }
+  const togglePicker = (next: boolean) => {
+    if (next) {
+      setSearch('')
+      setHighlight(name)
+      focusCurrentOnOpen.current = true
+    }
+    setOpen(next)
+  }
+  const choose = (id: string | null) => {
+    setOpen(false)
+    onSelect(id)
+  }
+  const handleShortcut = (event: KeyboardEvent<HTMLElement>) => {
+    if (!open || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing || !/^[1-6]$/.test(event.key)) return
+    const id = shortcutSlots?.[Number(event.key) - 1]
+    if (!id) return
+    event.preventDefault()
+    event.stopPropagation()
+    choose(id)
+  }
   const rows = matches.map((choice) => {
     const keys = choice.shortcut ? `Meta+${choice.shortcut}` : undefined
     const label = <>
@@ -73,7 +103,7 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     return searchable ? (
       <CommandItem key={choice.id ?? 'all'} value={choice.name} aria-keyshortcuts={keys}
         aria-current={choice.id === activeProfileId || undefined}
-        onSelect={() => { setOpen(false); onSelect(choice.id) }}>
+        onSelect={() => choose(choice.id)}>
         <span className="w-3 shrink-0">{choice.id === activeProfileId && <HugeiconsIcon icon={Tick02Icon} aria-hidden className="size-3" />}</span>
         {label}
       </CommandItem>
@@ -84,15 +114,15 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     )
   })
   if (searchable) return (
-    <Popover open={open} onOpenChange={(next) => {
-      if (next) setSearch('')
-      setOpen(next)
-    }}>
+    <Popover open={open} onOpenChange={togglePicker}>
       {anchor}
-      <PopoverContent side={side} align="start" initialFocus={filterInput} aria-label={t('title')}
+      <PopoverContent side={side} align="start" initialFocus={filterInput} onKeyDownCapture={handleShortcut} aria-label={t('title')}
         className="max-h-(--available-height) w-72 max-w-(--available-width) gap-0 overflow-hidden p-1">
-        <Command label={t('title')} defaultValue={name} shouldFilter={false} className="h-auto min-h-0 rounded-md">
-          <CommandInput ref={filterInput} value={search} onValueChange={setSearch} placeholder={t('searchProfiles')} aria-label={t('searchProfiles')} />
+        <Command label={t('title')} value={highlight} onValueChange={setHighlight} shouldFilter={false} className="h-auto min-h-0 rounded-md">
+          {/* The picker owns filtering. Passing the query into cmdk would move focus to its first match. */}
+          <CommandInput ref={filterInput} asChild value="" onValueChange={changeSearch}>
+            <input value={search} placeholder={t('searchProfiles')} aria-label={t('searchProfiles')} />
+          </CommandInput>
           <CommandList className="p-1">
             <CommandEmpty>{t('noMatchingProfiles')}</CommandEmpty>
             {rows}
@@ -109,9 +139,16 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     </Popover>
   )
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={togglePicker}>
       {anchor}
-      <DropdownMenuContent side={side} align="start" className="w-64 max-w-(--available-width)">
+      <DropdownMenuContent side={side} align="start" onKeyDownCapture={handleShortcut}
+        onFocus={(event) => {
+          if (!focusCurrentOnOpen.current) return
+          focusCurrentOnOpen.current = false
+          const checked = event.currentTarget.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+          if (checked && event.target !== checked) checked.focus()
+        }}
+        className="w-64 max-w-(--available-width)">
         <DropdownMenuRadioGroup value={active?.id ?? ''} onValueChange={(value) => onSelect(value || null)}>
           {rows}
         </DropdownMenuRadioGroup>

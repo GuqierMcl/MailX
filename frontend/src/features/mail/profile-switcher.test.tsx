@@ -72,6 +72,64 @@ describe('profile shortcut labels', () => {
     expect(screen.getByRole(role, { name: '全部账号' })).toHaveAttribute(checked, 'true')
   })
 
+  it.each([2, 10])('opens on the current profile and keeps it on Return with %i profiles', async (count) => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<ProfileSwitcher profiles={profiles.slice(0, count)} activeProfileId="id-1"
+      shortcutSlots={['id-0', 'id-1']} onSelect={onSelect} onNew={vi.fn()} onManage={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /Client 2/ })
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    if (count === 2) await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 2' })).toHaveFocus())
+    else expect(await screen.findByRole('option', { name: 'Client 2' })).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+    expect(onSelect.mock.calls.filter(([id]) => id !== 'id-1')).toEqual([])
+    trigger.focus()
+    await user.keyboard('{Enter}')
+    if (count === 2) await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 2' })).toHaveFocus())
+    else await screen.findByRole('combobox')
+    await user.keyboard('{ArrowUp}{Enter}')
+    expect(onSelect).toHaveBeenLastCalledWith('id-0')
+  })
+
+  it('highlights the exact name, keeps the row order and allows an arrow-key override', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<ProfileSwitcher profiles={profiles} activeProfileId="id-5" shortcutSlots={['id-9', 'id-0']}
+      onSelect={onSelect} onNew={vi.fn()} onManage={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /Client 6/ })
+    for (const moveUp of [false, true]) {
+      await user.click(trigger)
+      await user.type(await screen.findByRole('combobox'), 'client 1')
+      const [prefix, exact] = screen.getAllByRole('option')
+      expect(prefix).toHaveTextContent('Client 10')
+      expect(exact).toHaveTextContent('Client 1⌘2')
+      expect(exact).toHaveAttribute('aria-selected', 'true')
+      if (moveUp) await user.keyboard('{ArrowUp}')
+      await user.keyboard('{Enter}')
+      expect(onSelect).toHaveBeenLastCalledWith(moveUp ? 'id-9' : 'id-0')
+    }
+  })
+
+  it.each([2, 10])('uses assigned Command keys only inside the %i-profile picker', async (count) => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    render(<ProfileSwitcher profiles={profiles.slice(0, count)} activeProfileId="id-0"
+      shortcutSlots={['id-0', null, null, null, null, 'id-1']} onSelect={onSelect} onNew={vi.fn()} onManage={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: /Client 1/ })
+    await user.click(trigger)
+    if (count === 10) await user.type(await screen.findByRole('combobox'), 'no match')
+    else await waitFor(() => expect(screen.getByRole('menuitemradio', { name: 'Client 1' })).toHaveFocus())
+    await user.keyboard('{Meta>}4{/Meta}{Control>}6{/Control}')
+    expect(onSelect).not.toHaveBeenCalled()
+    await user.keyboard('{Meta>}6{/Meta}')
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('id-1')
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+    await user.keyboard('{Meta>}6{/Meta}')
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
   it('can filter ten profiles, cancel, or choose a result without a fixed shortcut', async () => {
     const onSelect = vi.fn()
     const user = userEvent.setup()
