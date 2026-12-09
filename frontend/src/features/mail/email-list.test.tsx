@@ -857,6 +857,17 @@ describe('offline ready marker', () => {
     ], null)
     expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
   })
+
+  it('pins the offline-ready check to the right end of the subject line while keeping attachments beside the subject', () => {
+    const [row] = renderList([
+      email('attached', { subject: '短主题', hasAttachment: true, offlineState: 'offlineReady' }),
+    ], null)
+    const attachment = within(row).getByLabelText('有附件')
+    const offline = within(row).getByRole('img', { name: '已完整保存在本机' })
+    expect(attachment).not.toHaveClass('ml-auto')
+    expect(offline).toHaveClass('ml-auto')
+    expect(attachment.compareDocumentPosition(offline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })
 
 describe('local folder empty states', () => {
