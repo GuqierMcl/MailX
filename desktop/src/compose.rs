@@ -793,7 +793,11 @@ pub(crate) fn request_quit(app: &AppHandle) {
             {
                 if let Some(core) = &core {
                     // This coordinator runs on a dedicated OS thread. Keep
-                    // the async runtime alive until OAuth refresh writes settle.
+                    // the async runtime alive until pending E2EE sync and OAuth
+                    // refresh writes settle.
+                    tauri::async_runtime::block_on(
+                        core.flush_e2ee_sync_on_exit(Duration::from_secs(3)),
+                    );
                     if tauri::async_runtime::block_on(core.settle_oauth_authorizations()).is_err() {
                         eprintln!("OAuth credential persistence did not settle before exit.");
                     }

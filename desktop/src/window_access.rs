@@ -303,6 +303,19 @@ const MAIN_ONLY: &[&str] = &[
     "mcp_agent_setup",
     "mcp_agent_remove",
     "mcp_diagnose",
+    "e2ee_sync_status",
+    "e2ee_sync_save_config",
+    "e2ee_sync_test_connection",
+    "e2ee_sync_setup_or_unlock",
+    "e2ee_sync_run_now",
+    "e2ee_sync_lock",
+    "e2ee_sync_disconnect",
+    "e2ee_sync_change_passphrase",
+    "e2ee_sync_clear_remote_secrets",
+    "e2ee_backup_export",
+    "e2ee_backup_pick",
+    "e2ee_backup_preview",
+    "e2ee_backup_import",
 ];
 
 /// Commands both kinds may call.
@@ -845,6 +858,19 @@ mod tests {
             ("updater_restart", true, false),
             ("links_open_external", true, true),
             ("diagnostics_report_ui_failure", true, false),
+            ("e2ee_sync_status", true, false),
+            ("e2ee_sync_save_config", true, false),
+            ("e2ee_sync_test_connection", true, false),
+            ("e2ee_sync_setup_or_unlock", true, false),
+            ("e2ee_sync_run_now", true, false),
+            ("e2ee_sync_lock", true, false),
+            ("e2ee_sync_disconnect", true, false),
+            ("e2ee_sync_change_passphrase", true, false),
+            ("e2ee_sync_clear_remote_secrets", true, false),
+            ("e2ee_backup_export", true, false),
+            ("e2ee_backup_pick", true, false),
+            ("e2ee_backup_preview", true, false),
+            ("e2ee_backup_import", true, false),
         ];
         for (command, by_main, by_composer) in table {
             assert_eq!(command_allowed(main, command), by_main, "main {command}");

@@ -13,9 +13,17 @@ publish.workspace = true
 [dependencies]
 zip = { version = "9", default-features = false }
 ammonia = "4"
+argon2.workspace = true
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 base64 = "0.22"
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
 oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
+percent-encoding.workspace = true
+subtle.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10"
 cssparser = "0.37"

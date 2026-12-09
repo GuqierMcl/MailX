@@ -200,6 +200,7 @@ pub enum UiArea {
     ProviderHelp,
     Assistant,
     ContactCard,
+    E2eeSync,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

@@ -132,6 +132,8 @@ pub struct MailxCore {
     snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
+    settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
+    e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
@@ -153,6 +155,7 @@ struct Closing {
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
     snooze: Arc<snooze::SnoozeManager>,
+    e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     /// Where the background tasks run.
     runtime: Handle,
 }
@@ -182,6 +185,7 @@ impl Drop for Closing {
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
         stopped.extend(self.snooze.shutdown());
+        stopped.extend(self.e2ee_sync.shutdown());
         if !self.can_wait() {
             return;
         }
@@ -223,7 +227,9 @@ impl MailxCore {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let mut service = AccountService::open(path, secrets)?;
+        let shared_settings =
+            Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
+        let mut service = AccountService::open(path, secrets.clone())?;
         service.set_diagnostics(events.diagnostics());
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
@@ -252,9 +258,10 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
-        let initial_mail = SettingsStore::open(path)
+        let initial_mail = shared_settings
+            .read()
             .ok()
-            .and_then(|store| store.get().ok())
+            .and_then(|s| s.get().ok())
             .map(|snap| snap.settings.mail)
             .unwrap_or_default();
         sync.set_global_sync_window(initial_mail.sync_window);
@@ -295,6 +302,31 @@ impl MailxCore {
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
         }
+        let reconcile_service = service.clone();
+        let reconcile_sync = sync.clone();
+        let reconcile_pop3 = pop3.clone();
+        let reconcile_outbox = outbox.clone();
+        let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
+            path,
+            service.clone(),
+            shared_settings.clone(),
+            secrets,
+            events.clone(),
+            runtime.clone(),
+            Arc::new(move |affected_ids| {
+                let svc = crate::accounts::lock_service(&reconcile_service);
+                for id in affected_ids {
+                    if let Ok(account) = svc.get(id) {
+                        Self::start_workers(
+                            &reconcile_sync,
+                            &reconcile_pop3,
+                            &reconcile_outbox,
+                            &account,
+                        );
+                    }
+                }
+            }),
+        );
         Ok(Self {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
@@ -306,6 +338,7 @@ impl MailxCore {
                 bodies: bodies.clone(),
                 previews: previews.clone(),
                 snooze: snooze.clone(),
+                e2ee_sync: e2ee_sync.clone(),
                 runtime: runtime.clone(),
             }),
             service,
@@ -325,10 +358,73 @@ impl MailxCore {
             snooze,
             oauth_sessions: Arc::default(),
             translation,
+            settings: shared_settings,
+            e2ee_sync,
             notification_codes: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
         })
+    }
+
+    /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
+    /// in-memory snapshot and monotonic revision counter.
+    pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
+        if let Ok(mut guard) = self.settings.write() {
+            *guard = store;
+        }
+    }
+
+    /// Accessor for the E2EE sync & backup manager.
+    pub fn e2ee_sync(&self) -> Arc<crate::e2ee_sync::CloudSyncManager> {
+        self.e2ee_sync.clone()
+    }
+
+    /// Marks one Layer 1 record dirty and triggers the debounced sync scheduler.
+    pub fn notify_e2ee_dirty(&self, kind: &str, record_id: &str, deleted: bool) {
+        self.e2ee_sync.notify_local_dirty(kind, record_id, deleted);
+    }
+
+    /// Marks the preference groups touched by a `SettingsPatch` dirty.
+    pub fn notify_settings_patch_dirty(&self, patch: &crate::SettingsPatch) {
+        use crate::e2ee_sync::model::record_kinds;
+        if patch.general.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_GENERAL, "singleton", false);
+        }
+        if patch.appearance.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_APPEARANCE, "singleton", false);
+        }
+        if patch.mail.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_MAIL, "singleton", false);
+        }
+        if patch.security.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_SECURITY, "singleton", false);
+        }
+        if patch.compose.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_COMPOSE, "singleton", false);
+        }
+        if patch.translation.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_TRANSLATION, "singleton", false);
+        }
+        if patch.assistant.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_ASSISTANT, "singleton", false);
+        }
+        if patch.now.is_some() {
+            self.notify_e2ee_dirty(record_kinds::PREF_NOW, "singleton", false);
+        }
+    }
+
+    /// Marks AI settings (and optionally one connection's secret) dirty.
+    pub fn notify_ai_dirty(&self, connection_id: Option<&str>, removed: bool) {
+        use crate::e2ee_sync::model::record_kinds;
+        self.notify_e2ee_dirty(record_kinds::PREF_AI, "singleton", false);
+        if let Some(id) = connection_id {
+            self.notify_e2ee_dirty(record_kinds::SECRET_AI, id, removed);
+        }
+    }
+
+    /// Best-effort bounded flush of pending debounced E2EE changes before app exit.
+    pub async fn flush_e2ee_sync_on_exit(&self, budget: std::time::Duration) {
+        self.e2ee_sync.flush_on_exit(budget).await;
     }
 
     #[cfg(test)]
@@ -390,8 +486,15 @@ impl MailxCore {
         account_id: &str,
         address: &str,
     ) -> Result<Vec<crate::IdentitySuggestion>, AppError> {
-        self.accounts()?
-            .identities_dismiss_suggestion(account_id, address)
+        let out = self
+            .accounts()?
+            .identities_dismiss_suggestion(account_id, address)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::IDENTITY_DISMISSAL,
+            &format!("{account_id}:{}", address.trim().to_ascii_lowercase()),
+            false,
+        );
+        Ok(out)
     }
 
     /// The one account among `account_ids` that has `address`.
@@ -417,8 +520,14 @@ impl MailxCore {
         request: crate::SaveIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
         let account_id = request.account_id.clone();
+        let record_id = request.id.clone().unwrap_or_else(|| account_id.clone());
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &record_id,
+            false,
+        );
         Ok(identities)
     }
 
@@ -426,7 +535,14 @@ impl MailxCore {
         &self,
         request: crate::SavePrimaryIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_save_primary(request)
+        let account_id = request.account_id.clone();
+        let identities = self.accounts()?.identity_save_primary(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT,
+            &account_id,
+            false,
+        );
+        Ok(identities)
     }
 
     pub fn identity_delete(&self, id: &str) -> Result<Vec<crate::SenderIdentity>, AppError> {
@@ -444,6 +560,16 @@ impl MailxCore {
         if let Some(account_id) = account_id {
             self.outbox.wake(&account_id);
         }
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            id,
+            true,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            id,
+            true,
+        );
         Ok(identities)
     }
 
@@ -456,6 +582,16 @@ impl MailxCore {
         let identities = self.accounts()?.identity_save_smtp(request)?;
         self.verification.invalidate_identity(&identity_id);
         self.outbox.wake(&account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &identity_id,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            &identity_id,
+            false,
+        );
         Ok(identities)
     }
 
@@ -468,6 +604,16 @@ impl MailxCore {
         let identities = self.accounts()?.identity_remove_smtp(target)?;
         self.verification.invalidate_identity(&identity_id);
         self.outbox.wake(&account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &identity_id,
+            false,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_IDENTITY_SMTP,
+            &identity_id,
+            true,
+        );
         Ok(identities)
     }
 
@@ -475,7 +621,17 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultIdentityRequest,
     ) -> Result<Vec<crate::SenderIdentity>, AppError> {
-        self.accounts()?.identity_set_default(request)
+        let record_id = request
+            .identity_id
+            .clone()
+            .unwrap_or_else(|| request.account_id.clone());
+        let identities = self.accounts()?.identity_set_default(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SENDER_IDENTITY,
+            &record_id,
+            false,
+        );
+        Ok(identities)
     }
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
@@ -540,6 +696,18 @@ impl MailxCore {
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         Ok(account)
     }
 
@@ -562,6 +730,11 @@ impl MailxCore {
         };
         self.retire_workers(&removed.account_id);
         self.verification.invalidate(&removed.account_id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT,
+            &removed.account_id,
+            true,
+        );
         self.events
             .emit(&CoreEvent::AccountRemoved(removed.clone()));
         // Saved assistant conversations that dealt with the account went with
@@ -602,6 +775,18 @@ impl MailxCore {
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         body_restart?;
         Ok(account)
     }
@@ -713,6 +898,11 @@ impl MailxCore {
     ) -> Result<SenderRuleState, AppError> {
         let previous = self.accounts()?.set_sender_rule(address, state)?;
         if previous != state {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SENDER_RULE,
+                &address.trim().to_ascii_lowercase(),
+                state == SenderRuleState::default(),
+            );
             self.events.emit(&CoreEvent::MailStateChanged(
                 crate::events::MailStateChanged {
                     account_ids: Vec::new(),
@@ -1178,25 +1368,46 @@ impl MailxCore {
         &self,
         request: crate::SaveSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.save_signature(request)
+        let state = self.accounts()?.save_signature(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SIGNATURE,
+            "batch",
+            false,
+        );
+        Ok(state)
     }
 
     pub fn delete_signature(&self, id: &str) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.delete_signature(id)
+        let state = self.accounts()?.delete_signature(id)?;
+        self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::SIGNATURE, id, true);
+        Ok(state)
     }
 
     pub fn set_default_signature(
         &self,
         request: crate::SetDefaultSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.set_default_signature(request)
+        let state = self.accounts()?.set_default_signature(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SIGNATURE,
+            "default",
+            false,
+        );
+        Ok(state)
     }
 
     pub fn set_account_default_signature(
         &self,
         request: crate::SetAccountSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
-        self.accounts()?.set_account_default_signature(request)
+        let acct = request.account_id.clone();
+        let state = self.accounts()?.set_account_default_signature(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+            &format!("account:{acct}"),
+            false,
+        );
+        Ok(state)
     }
 
     pub fn prepare_signature_image(
@@ -1233,32 +1444,58 @@ impl MailxCore {
         &self,
         request: crate::SaveTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.save_template(request)
+        let state = self.accounts()?.save_template(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE,
+            "batch",
+            false,
+        );
+        Ok(state)
     }
 
     pub fn save_template_from_draft(
         &self,
         request: crate::SaveTemplateFromDraftRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.save_template_from_draft(request)
+        let state = self.accounts()?.save_template_from_draft(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE,
+            "batch",
+            false,
+        );
+        Ok(state)
     }
 
     pub fn delete_template(&self, id: &str) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.delete_template(id)
+        let state = self.accounts()?.delete_template(id)?;
+        self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::TEMPLATE, id, true);
+        Ok(state)
     }
 
     pub fn set_default_template(
         &self,
         request: crate::SetDefaultTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.set_default_template(request)
+        let state = self.accounts()?.set_default_template(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+            "default",
+            false,
+        );
+        Ok(state)
     }
 
     pub fn set_account_default_template(
         &self,
         request: crate::SetAccountTemplateRequest,
     ) -> Result<crate::TemplatesState, AppError> {
-        self.accounts()?.set_account_default_template(request)
+        let state = self.accounts()?.set_account_default_template(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::TEMPLATE_BINDING,
+            "account",
+            false,
+        );
+        Ok(state)
     }
 
     /// Stores a file picked for a template (read by the host).
@@ -1642,6 +1879,7 @@ impl MailxCore {
     pub fn set_activity(&self, activity: Activity) {
         self.sync.set_activity(activity);
         self.pop3.follow_activity(activity);
+        self.e2ee_sync.set_activity(activity);
     }
 
     /// What the sync workers were last told about how the app is used.

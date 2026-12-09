@@ -2154,6 +2154,44 @@ impl SettingsStore {
         Ok(result)
     }
 
+    /// Applies cross-device synced preference groups while keeping strictly
+    /// device-local settings (`layout`, `mcp`, `notifications`, `badge`,
+    /// `general.download_directory`, `translation.route`, `ai.route`) untouched.
+    pub(crate) fn apply_synced_settings(
+        &self,
+        mutate: impl FnOnce(&mut AppSettings),
+    ) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut next = state.settings.clone();
+        let local_download_dir = state.settings.general.download_directory.clone();
+        let local_layout = state.settings.layout.clone();
+        let local_mcp = state.settings.mcp;
+        let local_notifications = state.settings.notifications.clone();
+        let local_badge = state.settings.badge.clone();
+        let local_translation_route = state.settings.translation.route.clone();
+        let local_ai_route = state.settings.ai.route.clone();
+
+        mutate(&mut next);
+
+        next.general.download_directory = local_download_dir;
+        next.layout = local_layout;
+        next.mcp = local_mcp;
+        next.notifications = local_notifications;
+        next.badge = local_badge;
+        next.translation.route = local_translation_route;
+        next.ai.route = local_ai_route;
+
+        let normalized = next.normalized()?;
+        write_file(&self.directory, &normalized)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings: normalized,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
+    }
+
     /// Changes only the `assistant` section under the store lock; used by the
     /// assistant service to record or revoke consent without replacing a
     /// section captured earlier by another settings edit.

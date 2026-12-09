@@ -49,6 +49,15 @@ A few things to know about source signatures:
 - Pictures embedded directly in the code are turned into the signature's inline images when you save. Pictures that point to a web address are not kept; download them and add them to the signature instead.
 - Scripts, hidden content and floating positioning, which are unsafe or could cover the message, are removed automatically.
 
+## Sync and backup
+
+Under **Settings → Sync & Backup**, you can keep your MailX configuration in sync across devices or save offline encrypted backup files (`.mailxbak`):
+
+- **Bring your own storage**: connect your own storage service—WebDAV (such as Nutstore or Nextcloud), S3-compatible object storage, GitHub Gist, or Gitee Gist—and protect your data with a sync passphrase encrypted on your device before anything leaves your computer. You can also export and restore local `.mailxbak` encrypted backups without connecting any cloud storage.
+- **What syncs**: mailbox account settings, sender aliases, signatures with inline images, email templates, local tags, contact and sender rules, and app preferences. Mail messages, drafts, and OAuth sign-in tokens are never uploaded; OAuth accounts sync their mailbox profile and simply ask you to sign in again on a new device.
+- **Passwords and custom-connection safeguards**: non-OAuth mailbox passwords and AI or translation keys are **not** synced by default—you can opt in anytime and clear remote secrets whenever you like. Custom unencrypted connections or self-signed certificates imported onto a new device require your confirmation again before connecting.
+- **Quiet background sync and restore preview**: changes sync automatically after a short pause, and a highlighted status icon appears in the top-right corner of the main window while a sync task is running. Joining an existing sync vault or restoring a `.mailxbak` file always shows a preview first, and restoring automatically saves a local safety backup beforehand.
+
 ## Keyboard shortcuts
 
 When you are not typing in a text box in the main window, press `?` anytime to see every shortcut:

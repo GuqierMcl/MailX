@@ -481,7 +481,7 @@ describe('settings navigation', () => {
   it('lists AI in the integrations group, before MCP', async () => {
     render(<SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={() => undefined} />)
     const group = await screen.findByTestId('settings-nav-group-integrations')
-    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['AI', 'MCP'])
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['AI', 'MCP', '同步与备份'])
   })
 })
 
