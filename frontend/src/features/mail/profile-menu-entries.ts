@@ -7,15 +7,20 @@ type ProfileMenuEntry = {
   shortcut?: number
 }
 
-/** Both switching menus use the same order, independent of the active profile. */
-export function profileMenuEntries(profiles: readonly MailProfile[], slots: readonly (string | null)[], allAccounts: string): ProfileMenuEntry[] {
+/** Saved profiles keep the same shortcut order in both menus. */
+export function profileMenuEntries(
+  profiles: readonly MailProfile[], slots: readonly (string | null)[], allAccounts: string,
+  allAccountsPosition: 'first' | 'after-shortcuts',
+): ProfileMenuEntry[] {
   const assigned: (ProfileMenuEntry & { shortcut: number })[] = []
-  const unassigned: ProfileMenuEntry[] = [{ id: null, name: allAccounts }]
+  const unassigned: ProfileMenuEntry[] = []
   for (const profile of profiles) {
     const shortcut = slots.indexOf(profile.id) + 1
     const entry = { id: profile.id, name: profile.name, profile }
     if (shortcut) assigned.push({ ...entry, shortcut })
     else unassigned.push(entry)
   }
-  return [...assigned.sort((a, b) => a.shortcut - b.shortcut), ...unassigned]
+  assigned.sort((a, b) => a.shortcut - b.shortcut)
+  const all = { id: null, name: allAccounts }
+  return allAccountsPosition === 'first' ? [all, ...assigned, ...unassigned] : [...assigned, all, ...unassigned]
 }

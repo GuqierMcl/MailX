@@ -21,7 +21,7 @@ export function useProfileMenuCommands({ profiles, activeProfileId, shortcutSlot
   const { t } = useTranslation('profiles')
   const commands: Partial<Record<ProfileCommandId, AppMenuCommand>> = {}
   if (profiles.length > 0) {
-    for (const { id, name, shortcut } of profileMenuEntries(profiles, shortcutSlots, t('allAccounts'))) {
+    for (const { id, name, shortcut } of profileMenuEntries(profiles, shortcutSlots, t('allAccounts'), 'after-shortcuts')) {
       commands[`switchProfile:${id ?? 'all'}`] = {
         label: name,
         enabled,

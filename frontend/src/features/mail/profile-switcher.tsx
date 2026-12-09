@@ -53,7 +53,7 @@ export function ProfileSwitcher({ profiles, activeProfileId, shortcutSlots, coll
     <Tooltip><TooltipTrigger render={trigger} /><TooltipContent side="right">{name}</TooltipContent></Tooltip>
   ) : trigger
   const side = collapsed ? 'right' : 'bottom'
-  const choices = profileMenuEntries(profiles, shortcutSlots ?? [], t('allAccounts'))
+  const choices = profileMenuEntries(profiles, shortcutSlots ?? [], t('allAccounts'), 'first')
   const actions = [
     { name: t('newProfile'), icon: Add01Icon, run: onNew },
     { name: t('manageProfiles'), icon: Settings01Icon, run: onManage },

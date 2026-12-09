@@ -39,13 +39,13 @@ describe('profile shortcut labels', () => {
     expect(screen.queryByText('⌘2')).not.toBeInTheDocument()
   })
 
-  it.each([3, 10])('keeps rows in shortcut order after choosing an unassigned profile (%i profiles)', async (count) => {
+  it.each([3, 10])('keeps All Accounts first and other rows in shortcut order after switching (%i profiles)', async (count) => {
     const user = userEvent.setup()
     const saved = profiles.slice(0, count)
     const slots = count === 3 ? ['id-2', null, 'id-0'] : ['id-5', 'id-3', 'id-9', 'id-0', 'id-4', 'id-2']
     const expected = count === 3
-      ? ['Client 3⌘1', 'Client 1⌘3', '全部账号', 'Client 2']
-      : ['Client 6⌘1', 'Client 4⌘2', 'Client 10⌘3', 'Client 1⌘4', 'Client 5⌘5', 'Client 3⌘6', '全部账号', 'Client 2', 'Client 7', 'Client 8', 'Client 9']
+      ? ['全部账号', 'Client 3⌘1', 'Client 1⌘3', 'Client 2']
+      : ['全部账号', 'Client 6⌘1', 'Client 4⌘2', 'Client 10⌘3', 'Client 1⌘4', 'Client 5⌘5', 'Client 3⌘6', 'Client 2', 'Client 7', 'Client 8', 'Client 9']
     function Picker() {
       const [active, select] = useState<string | null>(saved[0].id)
       return <ProfileSwitcher profiles={saved} activeProfileId={active} shortcutSlots={slots} onSelect={select} onNew={vi.fn()} onManage={vi.fn()} />
@@ -64,7 +64,12 @@ describe('profile shortcut labels', () => {
     await user.click(screen.getByRole(role, { name: 'Client 2' }))
     await user.click(await screen.findByRole('button', { name: /Client 2$/ }))
     expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
-    expect(screen.getByRole(role, { name: 'Client 2' })).toHaveAttribute(count === 3 ? 'aria-checked' : 'aria-current', 'true')
+    const checked = count === 3 ? 'aria-checked' : 'aria-current'
+    expect(screen.getByRole(role, { name: 'Client 2' })).toHaveAttribute(checked, 'true')
+    await user.click(screen.getByRole(role, { name: '全部账号' }))
+    await user.click(await screen.findByRole('button', { name: /当前为全部账号$/ }))
+    expect((await screen.findAllByRole(role)).map((item) => item.textContent)).toEqual(expected)
+    expect(screen.getByRole(role, { name: '全部账号' })).toHaveAttribute(checked, 'true')
   })
 
   it('can filter ten profiles, cancel, or choose a result without a fixed shortcut', async () => {
