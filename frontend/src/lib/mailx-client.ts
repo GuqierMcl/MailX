@@ -780,6 +780,7 @@ export interface MailxClient {
   e2eeSyncTestConnection(request: E2eeConnectionTestInput): Promise<E2eeConnectionTestResult>
   e2eeSyncSetupOrUnlock(request: E2eeSetupOrUnlockRequest): Promise<E2eeSetupOrUnlockOutcome>
   e2eeSyncRunNow(): Promise<E2eeSyncStatus>
+  e2eeSyncRestoreFromRemote(): Promise<E2eeSyncStatus>
   e2eeSyncLock(): Promise<E2eeSyncStatus>
   e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
   e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>

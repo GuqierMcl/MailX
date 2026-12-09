@@ -437,6 +437,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     e2eeSyncTestConnection: vi.fn<MailxClient['e2eeSyncTestConnection']>(),
     e2eeSyncSetupOrUnlock: vi.fn<MailxClient['e2eeSyncSetupOrUnlock']>(),
     e2eeSyncRunNow: vi.fn<MailxClient['e2eeSyncRunNow']>(),
+    e2eeSyncRestoreFromRemote: vi.fn<MailxClient['e2eeSyncRestoreFromRemote']>(),
     e2eeSyncLock: vi.fn<MailxClient['e2eeSyncLock']>(),
     e2eeSyncDisconnect: vi.fn<MailxClient['e2eeSyncDisconnect']>(),
     e2eeSyncChangePassphrase: vi.fn<MailxClient['e2eeSyncChangePassphrase']>(),

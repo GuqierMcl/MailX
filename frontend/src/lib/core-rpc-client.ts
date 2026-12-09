@@ -579,6 +579,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     e2eeSyncSetupOrUnlock: (request: E2eeSetupOrUnlockRequest) =>
       call<E2eeSetupOrUnlockOutcome>('e2ee_sync_setup_or_unlock', { request }),
     e2eeSyncRunNow: () => call<E2eeSyncStatus>('e2ee_sync_run_now'),
+    e2eeSyncRestoreFromRemote: () => call<E2eeSyncStatus>('e2ee_sync_restore_from_remote'),
     e2eeSyncLock: () => call<E2eeSyncStatus>('e2ee_sync_lock'),
     e2eeSyncDisconnect: () => call<E2eeSyncStatus>('e2ee_sync_disconnect'),
     e2eeSyncChangePassphrase: (request: E2eeChangePassphraseRequest) =>

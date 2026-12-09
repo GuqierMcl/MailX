@@ -272,6 +272,7 @@ fn main() {
             "e2ee_sync_test_connection",
             "e2ee_sync_setup_or_unlock",
             "e2ee_sync_run_now",
+            "e2ee_sync_restore_from_remote",
             "e2ee_sync_lock",
             "e2ee_sync_disconnect",
             "e2ee_sync_change_passphrase",

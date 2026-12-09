@@ -17,7 +17,7 @@ use crate::settings::SettingsStore;
 
 use super::collector::{apply_remote_winners, collect_local_records, preview_remote_document};
 use super::crypto::{
-    KdfParams, SUPPORTED_FORMAT_VERSION, VaultDek, decrypt_blob, encrypt_blob,
+    KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, decrypt_blob, encrypt_blob,
     unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
 };
 use super::hlc::{HlcTimestamp, now_utc_ms};
@@ -60,6 +60,30 @@ pub fn export_backup_bytes(
     )
     .map_err(|_| AppError::new(ErrorCode::Internal))?;
 
+    let bytes = export_backup_bytes_with_vault(
+        service,
+        settings,
+        secrets,
+        &vault_id,
+        &dek,
+        vec![slot],
+        include_secrets,
+        source_kind,
+    )?;
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_backup_bytes_with_vault(
+    service: &AccountService,
+    settings: &SettingsStore,
+    secrets: &dyn SecretStore,
+    vault_id: &str,
+    dek: &VaultDek,
+    key_slots: Vec<KeySlot>,
+    include_secrets: bool,
+    source_kind: E2eeDocumentSource,
+) -> Result<Vec<u8>, AppError> {
     let categories = E2eeSyncCategories {
         accounts: true,
         secrets: include_secrets,
@@ -73,8 +97,8 @@ pub fn export_backup_bytes(
         service,
         settings,
         secrets,
-        &dek,
-        &vault_id,
+        dek,
+        vault_id,
         &categories,
         &no_aliases,
         now_ms,
@@ -83,14 +107,14 @@ pub fn export_backup_bytes(
 
     let device_id = service.storage().ensure_e2ee_sync_state()?.device_id;
     let doc = finalize_document(
-        &dek,
-        vault_id.clone(),
+        dek,
+        vault_id.to_owned(),
         HlcTimestamp::zero().encode(),
         Some(now_ms),
         now_ms,
         device_id,
         source_kind,
-        vec![slot],
+        key_slots,
         collected.records,
         BTreeMap::new(),
     )?;
@@ -109,7 +133,7 @@ pub fn export_backup_bytes(
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
 
         for (blob_id, raw) in &collected.blobs {
-            let encrypted = encrypt_blob(&dek, &vault_id, blob_id, raw)
+            let encrypted = encrypt_blob(dek, vault_id, blob_id, raw)
                 .map_err(|_| AppError::new(ErrorCode::Internal))?;
             writer
                 .start_file(format!("blobs/{blob_id}.enc"), options)
@@ -273,8 +297,6 @@ pub fn write_local_safety_snapshot(
     data_dir: &Path,
     passphrase_or_key: &str,
 ) -> Result<(), AppError> {
-    let dir = data_dir.join("sync-backups");
-    fs::create_dir_all(&dir).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
     let bytes = export_backup_bytes(
         service,
         settings,
@@ -284,6 +306,38 @@ pub fn write_local_safety_snapshot(
         E2eeDocumentSource::SafetySnapshot,
         None,
     )?;
+    write_safety_snapshot_file(data_dir, &bytes)
+}
+
+/// Writes a pre-restore safety snapshot encrypted using the unlocked vault's
+/// existing DEK and passphrase-wrapped `key_slots`, so the file is immediately
+/// restorable with the user's sync passphrase without re-running Argon2id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_local_safety_snapshot_with_vault_slots(
+    service: &AccountService,
+    settings: &SettingsStore,
+    secrets: &dyn SecretStore,
+    data_dir: &Path,
+    vault_id: &str,
+    dek: &VaultDek,
+    key_slots: Vec<KeySlot>,
+) -> Result<(), AppError> {
+    let bytes = export_backup_bytes_with_vault(
+        service,
+        settings,
+        secrets,
+        vault_id,
+        dek,
+        key_slots,
+        false,
+        E2eeDocumentSource::SafetySnapshot,
+    )?;
+    write_safety_snapshot_file(data_dir, &bytes)
+}
+
+fn write_safety_snapshot_file(data_dir: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    let dir = data_dir.join("sync-backups");
+    fs::create_dir_all(&dir).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
     let path = dir.join(format!("before-merge-{ts}.mailxbak"));
     fs::write(&path, bytes).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;

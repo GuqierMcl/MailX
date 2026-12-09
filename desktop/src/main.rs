@@ -603,6 +603,7 @@ fn main() {
             commands::e2ee_sync_test_connection,
             commands::e2ee_sync_setup_or_unlock,
             commands::e2ee_sync_run_now,
+            commands::e2ee_sync_restore_from_remote,
             commands::e2ee_sync_lock,
             commands::e2ee_sync_disconnect,
             commands::e2ee_sync_change_passphrase,

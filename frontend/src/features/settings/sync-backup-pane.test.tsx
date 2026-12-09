@@ -1,32 +1,37 @@
 import { render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { SyncBackupPane } from './sync-backup-pane'
 
 describe('SyncBackupPane', () => {
-  it('renders status, defaults secrets sync to off, and switches backends cleanly', async () => {
+  it('renders 3 motty-style sections, defaults secrets sync to off, and opens provider modals cleanly', async () => {
     const client = createMockClient()
     render(<SyncBackupPane client={client} />)
 
     expect(await screen.findByTestId('e2ee-sync-phase-badge')).toHaveTextContent('未配置')
+    expect(screen.getByText('备份文件')).toBeInTheDocument()
+    expect(screen.getByText('云同步')).toBeInTheDocument()
+    expect(screen.getByText('同步内容')).toBeInTheDocument()
 
     // Sensitive credentials switch MUST default to off.
     const secretsSwitch = screen.getByRole('switch', { name: /同步敏感凭据/ })
     expect(secretsSwitch).toHaveAttribute('aria-checked', 'false')
 
-    // WebDAV shows Server URL; switching to GitHub Gist hides WebDAV HTTP/cert options.
-    expect(screen.getByLabelText('服务器地址')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('radio', { name: 'GitHub Gist' }))
-    expect(screen.queryByLabelText('服务器地址')).not.toBeInTheDocument()
+    // Opening GitHub modal shows GitHub Gist fields without WebDAV HTTP/cert options.
+    await userEvent.click(screen.getByRole('button', { name: 'GitHub' }))
+    expect(await screen.findByText('GitHub Gist 代码片段')).toBeInTheDocument()
     expect(screen.getByLabelText('访问令牌（Token）')).toBeInTheDocument()
+    expect(screen.getByLabelText('同步密码')).toBeInTheDocument()
+    expect(screen.queryByLabelText('服务器地址')).not.toBeInTheDocument()
     expect(screen.queryByText('信任指定服务器证书')).not.toBeInTheDocument()
   })
 
-  it('requires explicit confirmation before enabling unencrypted HTTP on self-hosted WebDAV', async () => {
+  it('requires explicit confirmation before enabling unencrypted HTTP inside WebDAV setup modal', async () => {
     const client = createMockClient()
     render(<SyncBackupPane client={client} />)
 
+    await userEvent.click(await screen.findByRole('button', { name: 'WebDAV' }))
     const urlInput = await screen.findByLabelText('服务器地址')
     await userEvent.type(urlInput, 'http://192.168.1.5/dav/')
 
@@ -43,36 +48,41 @@ describe('SyncBackupPane', () => {
     expect(screen.getByTestId('e2ee-dangerous-badge')).toBeInTheDocument()
   })
 
-  it('saves config, unlocks vault, and runs local encrypted backup export/import flows', async () => {
+  it('completes one-step provider setup, runs sync now and restore from remote, and handles local .mailxbak backup', async () => {
     const client = createMockClient()
+    const restoreSpy = vi.spyOn(client, 'e2eeSyncRestoreFromRemote')
     render(<SyncBackupPane client={client} />)
 
-    await userEvent.type(await screen.findByLabelText('服务器地址'), 'https://dav.example.com/dav/')
-    await userEvent.click(screen.getByRole('button', { name: '保存配置' }))
-    await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('待解锁'))
-
-    // Initialize vault with passphrase
+    // One-step GitHub Gist setup: token + passphrase -> Save chains saveConfig + setupOrUnlock.
+    await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+    await userEvent.type(await screen.findByLabelText('访问令牌（Token）'), 'ghp_test_token')
     await userEvent.type(screen.getByLabelText('同步密码'), 'my-strong-passphrase')
-    await userEvent.type(screen.getByLabelText('确认同步密码'), 'my-strong-passphrase')
-    await userEvent.click(screen.getByRole('button', { name: '启用加密同步' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
 
     // Run immediate sync
     await userEvent.click(screen.getByRole('button', { name: '立即同步' }))
     expect(await screen.findByText('已完成加密同步。')).toBeInTheDocument()
 
-    // Local `.mailxbak` export dialog
-    await userEvent.click(screen.getByRole('button', { name: '导出备份…' }))
+    // Restore from remote requires destructive confirmation modal before invoking RPC.
+    await userEvent.click(screen.getByRole('button', { name: '从远端恢复' }))
+    expect(await screen.findByText(/会用服务器上的备份替换本机选定的同步内容/)).toBeInTheDocument()
+    const confirmButtons = screen.getAllByRole('button', { name: '恢复' })
+    await userEvent.click(confirmButtons[confirmButtons.length - 1])
+    await waitFor(() => expect(restoreSpy).toHaveBeenCalledOnce())
+    expect(await screen.findByText(/已从云端同步库恢复本机配置/)).toBeInTheDocument()
+
+    // Top-card local `.mailxbak` export dialog
+    await userEvent.click(screen.getByRole('button', { name: '导出' }))
     const passInput = await screen.findByPlaceholderText('输入备份加密密码')
     const confirmInput = screen.getByPlaceholderText('再次输入以确认')
     await userEvent.type(passInput, 'backup-secret-1')
     await userEvent.type(confirmInput, 'backup-secret-1')
-    const exportButtons = screen.getAllByRole('button', { name: '导出备份…' })
-    await userEvent.click(exportButtons[exportButtons.length - 1])
+    await userEvent.click(screen.getByRole('button', { name: '导出备份…' }))
     expect(await screen.findByText('加密备份文件已导出。')).toBeInTheDocument()
 
-    // Local `.mailxbak` restore dialog shows decoupled source appVersion, source kind & device ID
-    await userEvent.click(screen.getByRole('button', { name: '选择备份文件…' }))
+    // Top-card local `.mailxbak` restore dialog shows decoupled source appVersion, source kind & device ID
+    await userEvent.click(screen.getByRole('button', { name: '恢复' }))
     const restorePass = await screen.findByPlaceholderText('输入备份加密密码')
     await userEvent.type(restorePass, 'backup-secret-1')
     await userEvent.click(screen.getByRole('button', { name: '解密并预览' }))

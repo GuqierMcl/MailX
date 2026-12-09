@@ -3208,6 +3208,32 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       emitE2eeSync(0)
       return structuredClone(e2eeSyncStatusState)
     },
+    async e2eeSyncRestoreFromRemote() {
+      if (!e2eeSyncStatusState.backend) {
+        throw new MailxClientError({ code: 'syncNotConfigured', message: '尚未配置云端同步。', field: null })
+      }
+      if (e2eeSyncStatusState.phase === 'locked') {
+        throw new MailxClientError({ code: 'syncLocked', message: '请先输入同步密码解锁。', field: null })
+      }
+      e2eeSyncStatusState = { ...e2eeSyncStatusState, phase: 'syncing', lastError: null }
+      emitE2eeSync(0)
+      if (!IS_TEST_ENV) {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+      }
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        phase: 'idle',
+        pendingChanges: 0,
+        remoteAppVersion: e2eeSyncStatusState.remoteAppVersion ?? '0.8.0',
+        remoteUpdatedByDevice: e2eeSyncStatusState.remoteUpdatedByDevice ?? e2eeSyncStatusState.deviceId,
+        remoteUpdatedAtMs: e2eeSyncStatusState.remoteUpdatedAtMs ?? nowMs,
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
+      emitE2eeSync(2)
+      return structuredClone(e2eeSyncStatusState)
+    },
     async e2eeSyncLock() {
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,

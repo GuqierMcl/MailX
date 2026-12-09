@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@/test/render'
+import { act, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -8,7 +8,10 @@ import type { E2eeSyncChanged, E2eeSyncPhase, E2eeSyncStatus } from '@/generated
 import { withTitleBar } from '@/test/title-bar'
 import { E2eeSyncTitleIcon } from './e2ee-sync-title-icon'
 
-function makeStatus(phase: E2eeSyncPhase): E2eeSyncStatus {
+function makeStatus(
+  phase: E2eeSyncPhase,
+  overrides: Partial<E2eeSyncStatus> = {},
+): E2eeSyncStatus {
   return {
     phase,
     autoSync: true,
@@ -34,14 +37,22 @@ function makeStatus(phase: E2eeSyncPhase): E2eeSyncStatus {
     accountsNeedingOauth: [],
     accountsNeedingSecurityConfirmation: [],
     skippedAttachmentsCount: 0,
+    ...overrides,
   }
 }
 
 describe('E2eeSyncTitleIcon', () => {
-  it('stays hidden when unconfigured, idle, locked, or error', async () => {
-    for (const phase of ['unconfigured', 'idle', 'locked', 'debouncing', 'error'] as const) {
+  it('stays hidden when unconfigured, idle, debouncing, or locked with autoSync off', async () => {
+    const cases: E2eeSyncStatus[] = [
+      makeStatus('unconfigured'),
+      makeStatus('idle', { autoSync: true }),
+      makeStatus('idle', { autoSync: false }),
+      makeStatus('debouncing'),
+      makeStatus('locked', { autoSync: false }),
+    ]
+    for (const status of cases) {
       const client = testClient()
-      client.e2eeSyncStatus.mockResolvedValue(makeStatus(phase))
+      client.e2eeSyncStatus.mockResolvedValue(status)
       const { unmount } = render(withTitleBar(<E2eeSyncTitleIcon client={client} />))
       await waitFor(() => expect(client.e2eeSyncStatus).toHaveBeenCalled())
       expect(screen.queryByTestId('e2ee-sync-title-icon')).not.toBeInTheDocument()
@@ -49,31 +60,81 @@ describe('E2eeSyncTitleIcon', () => {
     }
   })
 
-  it('shows a highlighted spinning icon during active sync and opens syncBackup settings on click', async () => {
-    const client = testClient()
-    client.e2eeSyncStatus.mockResolvedValue(makeStatus('idle'))
-    let push: (changed: E2eeSyncChanged) => void = () => undefined
-    client.onE2eeSync.mockImplementation((listener) => {
-      push = listener
-      return () => undefined
-    })
+  it('shows a borderless cloud sync icon during active sync, holds for min dwell, and fades out', async () => {
+    vi.useFakeTimers()
+    try {
+      const client = testClient()
+      client.e2eeSyncStatus.mockResolvedValue(makeStatus('idle'))
+      let push: (changed: E2eeSyncChanged) => void = () => undefined
+      client.onE2eeSync.mockImplementation((listener) => {
+        push = listener
+        return () => undefined
+      })
 
+      render(withTitleBar(<E2eeSyncTitleIcon client={client} />))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.queryByTestId('e2ee-sync-title-icon')).not.toBeInTheDocument()
+
+      await act(async () => {
+        push({ status: makeStatus('syncing'), appliedRecords: 0 })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      const btn = screen.getByTestId('e2ee-sync-title-icon')
+      expect(btn).toHaveAttribute('data-sync-state', 'syncing')
+      // Borderless ghost button — no cyan pill fill background.
+      expect(btn.className).not.toContain('bg-cyan')
+      expect(screen.queryByTestId('e2ee-sync-status-dot')).not.toBeInTheDocument()
+
+      // Finish sync after 100ms -> stays visible until >= 700ms min dwell completes.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100)
+        push({ status: makeStatus('idle'), appliedRecords: 1 })
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByTestId('e2ee-sync-title-icon')).toHaveAttribute('data-sync-state', 'syncing')
+
+      // After min dwell (600ms more) + exit transition (160ms), icon unmounts cleanly.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600)
+      })
+      expect(screen.queryByRole('button', { name: '正在加密同步配置…' })).not.toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(170)
+      })
+      expect(screen.queryByTestId('e2ee-sync-title-icon')).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows semantic corner dot on error or locked-with-autoSync and opens syncBackup settings on click', async () => {
     const requested = vi.fn()
     function Listener() {
       useSettingsRequests(requested)
       return null
     }
 
-    render(withTitleBar(<><Listener /><E2eeSyncTitleIcon client={client} /></>))
-    await waitFor(() => expect(client.e2eeSyncStatus).toHaveBeenCalled())
-    expect(screen.queryByTestId('e2ee-sync-title-icon')).not.toBeInTheDocument()
-
-    push({ status: makeStatus('syncing'), appliedRecords: 0 })
-    const btn = await screen.findByTestId('e2ee-sync-title-icon')
-    expect(btn).toHaveClass('text-cyan-600')
-
-    await userEvent.click(btn)
+    const errorClient = testClient()
+    errorClient.e2eeSyncStatus.mockResolvedValue(
+      makeStatus('error', { lastError: { code: 'syncNetwork', message: 'timeout', field: null } }),
+    )
+    const { unmount } = render(withTitleBar(<><Listener /><E2eeSyncTitleIcon client={errorClient} /></>))
+    const errBtn = await screen.findByTestId('e2ee-sync-title-icon')
+    expect(errBtn).toHaveAttribute('data-sync-state', 'error')
+    expect(screen.getByTestId('e2ee-sync-status-dot')).toHaveClass('bg-destructive')
+    await userEvent.click(errBtn)
     expect(requested).toHaveBeenCalledWith({ section: 'syncBackup' })
+    unmount()
+
+    const lockedClient = testClient()
+    lockedClient.e2eeSyncStatus.mockResolvedValue(makeStatus('locked', { autoSync: true }))
+    render(withTitleBar(<E2eeSyncTitleIcon client={lockedClient} />))
+    const lockedBtn = await screen.findByTestId('e2ee-sync-title-icon')
+    expect(lockedBtn).toHaveAttribute('data-sync-state', 'locked')
+    expect(screen.getByTestId('e2ee-sync-status-dot')).toHaveClass('bg-amber-500')
   })
 
   it('is isolated by FailureBoundary so an unexpected error disappears cleanly without crashing reading', () => {

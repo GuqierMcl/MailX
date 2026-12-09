@@ -744,6 +744,11 @@ impl MailxCore {
             &removed.account_id,
             true,
         );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+            &removed.account_id,
+            true,
+        );
         self.events
             .emit(&CoreEvent::AccountRemoved(removed.clone()));
         // Saved assistant conversations that dealt with the account went with
@@ -823,6 +828,13 @@ impl MailxCore {
             self.sync.wake_backfill(&account.id);
         }
         self.sync.emit_backfill_tasks();
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
         Ok(account)
     }
 

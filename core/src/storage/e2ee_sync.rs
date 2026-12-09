@@ -432,6 +432,22 @@ impl Storage {
         Ok(hlc)
     }
 
+    pub(crate) fn delete_e2ee_sync_record(&self, record_key: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
+            [record_key],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn clear_e2ee_record_dirty(&self, record_key: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE e2ee_sync_records SET dirty = 0 WHERE record_key = ?1",
+            [record_key],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn count_e2ee_dirty_records(&self) -> Result<u32, AppError> {
         let count: u32 = self.db.query_row(
             "SELECT COUNT(*) FROM e2ee_sync_records WHERE dirty = 1",
@@ -958,6 +974,16 @@ impl Storage {
         let sync_window = payload.sync_window.map(SyncWindow::as_db_str);
 
         let tx = self.db.transaction()?;
+        // Clear any stale local removal receipt if this account ID was previously
+        // removed on this device before being re-applied via sync or backup.
+        tx.execute(
+            "DELETE FROM removed_create_requests WHERE account_id = ?1",
+            [&payload.id],
+        )?;
+        tx.execute(
+            "DELETE FROM account_removals WHERE account_id = ?1",
+            [&payload.id],
+        )?;
         Storage::upsert_synced_account_row(
             &tx,
             &payload.id,

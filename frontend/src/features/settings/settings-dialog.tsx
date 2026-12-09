@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowRight01Icon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, RefreshIcon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SunriseIcon, Tag01Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -83,7 +83,7 @@ export function SettingsDialog({ client, target, onClose, onReplayOnboarding, on
     { id: 'integrations', heading: t('settings:groupIntegrations'), items: [
       { id: 'ai', name: t('settings:ai'), icon: AiMagicIcon },
       { id: 'mcp', name: t('settings:mcp'), icon: McpServerIcon },
-      { id: 'syncBackup', name: t('settings:syncBackupNav'), icon: RefreshIcon },
+      { id: 'syncBackup', name: t('settings:syncBackupNav'), icon: CloudSyncIcon },
     ] },
   ]
   const [section, setSection] = useState<SettingsSection>('general')

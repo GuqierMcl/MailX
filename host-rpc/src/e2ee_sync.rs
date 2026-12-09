@@ -77,6 +77,14 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "e2ee_sync_restore_from_remote" => Some(
+            async {
+                let _: EmptyArgs = parse_args(payload)?;
+                let mgr = ctx.core()?.e2ee_sync();
+                to_json(mgr.restore_from_remote().await?)
+            }
+            .await,
+        ),
         "e2ee_sync_clear_remote_secrets" => Some(
             async {
                 let _: EmptyArgs = parse_args(payload)?;

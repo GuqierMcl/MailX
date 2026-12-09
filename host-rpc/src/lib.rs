@@ -381,7 +381,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "outbox_retry_sent_copy",
     "outbox_resolve_unknown",
     "outbox_remove_local_copy",
-    // e2ee_sync (9)
+    // e2ee_sync (10)
     "e2ee_sync_status",
     "e2ee_sync_save_config",
     "e2ee_sync_test_connection",
@@ -390,6 +390,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "e2ee_sync_lock",
     "e2ee_sync_disconnect",
     "e2ee_sync_run_now",
+    "e2ee_sync_restore_from_remote",
     "e2ee_sync_clear_remote_secrets",
 ];
 
@@ -582,6 +583,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "e2ee_sync_lock"
         | "e2ee_sync_disconnect"
         | "e2ee_sync_run_now"
+        | "e2ee_sync_restore_from_remote"
         | "e2ee_sync_clear_remote_secrets" => Some(RpcDomain::E2eeSync),
 
         _ => None,
