@@ -1,0 +1,68 @@
+# Mirrors this repository's branches and tags to CNB
+# (https://cnb.cool/NIEEX/MailX), which serves code and release binaries for
+# users in mainland China. GitHub stays the source of record, so every ref is
+# force-pushed and the mirror is never ahead.
+#
+# Needs CNB_TOKEN in the `cnb-mirror` environment (scoped to `main` and `v*`
+# tags) with write access to NIEEX/MailX. The destination is fixed to the
+# upstream repository so forks never publish there.
+name: Sync CNB
+
+on:
+  push:
+    tags: ["v*"]
+  delete:
+  schedule:
+    # Every six hours, offset from the top of the hour to avoid runner spikes.
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+# Forced updates to the same refs must not race: a delete landing concurrently
+# with a push could resurrect the deleted ref.
+concurrency:
+  group: sync-cnb
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    name: Push refs to CNB
+    if: github.repository == 'GuqierMcl/MailX'
+    runs-on: ubuntu-24.04
+    environment: cnb-mirror
+    timeout-minutes: 15
+    steps:
+      - name: Check out every ref
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Push to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN}" ]; then
+            echo "::notice::CNB_TOKEN is not set in the cnb-mirror environment; skipping CNB git mirror."
+            exit 0
+          fi
+
+          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/NIEEX/MailX.git"
+
+          # A push never removes a ref, so a deleted branch or tag has to be
+          # deleted on the mirror explicitly. Ignore failures when the deleted
+          # ref had never been mirrored yet.
+          if [ "${GITHUB_EVENT_NAME}" = "delete" ]; then
+            case "${GITHUB_REF_TYPE}" in
+              tag) git push cnb ":refs/tags/${GITHUB_REF_NAME}" || true ;;
+              branch) git push cnb ":refs/heads/${GITHUB_REF_NAME}" || true ;;
+            esac
+          fi
+
+          # Use a mirror/ namespace so fetched branches never collide with the
+          # checked-out branch.
+          git fetch --prune --tags origin '+refs/heads/*:refs/heads/mirror/*'
+          git push cnb --force 'refs/heads/mirror/*:refs/heads/*'
+          git push cnb --force --tags
