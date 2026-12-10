@@ -26,11 +26,11 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 
 ### Gmail
 
-先为 Google 账号开启[两步验证](https://support.google.com/accounts/answer/185839)，再到 Google 账号的“应用专用密码”页面生成[应用专用密码](https://support.google.com/accounts/answer/185833)。Google 显示的是分组的 16 位密码，粘贴到 MailX 时去掉中间的空格。Gmail 的 IMAP 始终开启，不需要在 Gmail 设置里另外打开。
+先为 Google 账号开启[两步验证](https://support.google.com/accounts/answer/185839)，再到 Google 账号的“应用专用密码”页面生成[应用专用密码](https://support.google.com/accounts/answer/185833)。Google 显示的是分组的 16 位密码，粘贴到 MailX 时去掉中间的空格。个人 Gmail 的 IMAP 始终开启；Google Workspace 企业 / 学校账号需管理员允许第三方客户端 IMAP 访问与应用专用密码。
 
-`@gmail.com` 和 `@googlemail.com` 地址可选择 Gmail 入口。MailX 预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址。
+`@gmail.com`、`@googlemail.com` 以及由 Google Workspace 托管的企业 / 学校自定义域名地址都可选择 Gmail 入口。MailX 默认预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址；如果当前网络无法连接 `smtp.gmail.com:465`（隐式 TLS），可在“高级设置”中将 SMTP 改为端口 `587` 与 `STARTTLS`。
 
-修改 Google 账号密码后，所有应用专用密码都会失效，需要重新生成并在 MailX 的账号连接设置中更新。两步验证只用了安全密钥、开启了高级保护，或使用公司 / 学校账号时，Google 不提供应用专用密码；MailX 目前还没有在浏览器中登录 Google 的方式，这类账号暂时无法添加。Gmail 用标签管理邮件，同一封邮件可能出现在多个文件夹中，它在 MailX 中的表现尚未用真实账号完整验证。
+修改 Google 账号密码后，所有应用专用密码都会失效，需要重新生成并在 MailX 的账号连接设置中更新。两步验证只用了安全密钥、开启了高级保护，或组织策略未开放应用专用密码（含仅使用外部单点登录）的公司 / 学校账号无法生成应用专用密码；MailX 目前还没有在浏览器中登录 Google 的方式，这类账号暂时无法添加。Gmail 用标签管理邮件，同一封邮件可能出现在多个文件夹中，它在 MailX 中的表现尚未用真实账号完整验证。
 
 ### iCloud 邮箱
 

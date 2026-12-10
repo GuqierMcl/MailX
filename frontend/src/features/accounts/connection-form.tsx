@@ -420,7 +420,7 @@ export function ConnectionForm({
     }
   }
 
-  const fixedEndpoint = newProvider?.preset?.domains === 'organization'
+  const fixedEndpoint = Boolean(newProvider?.preset?.fixedEndpoint)
   const serverFields = <>
     <ConnectionFields protocol="imap" value={draftServer(draft, 'imap', newProvider)} emailAddress={draft.emailAddress}
       fixedEndpoint={fixedEndpoint} error={error} onChange={(field, value) => changeServer('imap', field, value)} />

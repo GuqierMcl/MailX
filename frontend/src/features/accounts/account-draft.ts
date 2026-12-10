@@ -143,7 +143,7 @@ export function draftServer(draft: AccountDraft, protocol: PresetProtocol, newPr
   const value = draft[protocol]
   const preset = newProvider?.preset
   if (!preset) return value
-  if (preset.domains === 'organization') {
+  if (preset.fixedEndpoint) {
     return { ...value, ...preset[protocol], port: String(preset[protocol].port) }
   }
   if (!preset.serversByDomain) return value

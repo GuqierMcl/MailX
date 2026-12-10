@@ -377,7 +377,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 每种服务商接入后用测试账号在三平台分别记录：
 
-- 支持的地址形态（QQ 数字 / 英文 / `vip.qq.com` / Foxmail、`163.com` / `126.com` / `yeah.net`、`139.com`、`gmail.com` / `googlemail.com`、`icloud.com` / `me.com` / `mac.com`、Outlook 个人与 Microsoft 365）与共享 / 独立用户名组合。
+- 支持的地址形态（QQ 数字 / 英文 / `vip.qq.com` / Foxmail、`163.com` / `126.com` / `yeah.net`、`139.com`、`gmail.com` / `googlemail.com` / Google Workspace 自定义域、`icloud.com` / `me.com` / `mac.com`、Outlook 个人与 Microsoft 365）与共享 / 独立用户名组合。
 - 服务开通、授权码 / 应用专用密码的生成与有效期、停用服务、错误或撤销的凭证、认证失败的提示；预设入口之外的地址仍走手动配置。
 - IMAP 目录（含中文、嵌套与服务器命名差异）、策略拒绝与安全策略恢复、初次与增量同步、已读 / 星标写回、附件、范围变更后旧邮件可见性。
 - 正文或写回遇到安全策略拒绝时，确认自动同步停止且缓存保留；处理后用手动同步或修改连接验证恢复。

@@ -198,17 +198,20 @@ describe('mail providers', () => {
     expect(screen.getByText('iCloud 邮箱')).toBeInTheDocument()
   })
 
-  it.each(['Gmail', 'GMAIL.COM', 'googlemail.com', 'Google', '谷歌邮箱'])('finds the Gmail entry for %s', (query) => {
+  it.each(['Gmail', 'GMAIL.COM', 'googlemail.com', 'Google', 'Google Workspace', 'Workspace', '谷歌邮箱'])('finds the Gmail entry for %s', (query) => {
     expect(filterProviders(PROVIDERS, query)).toEqual([GMAIL_PROVIDER])
     expect(providerOf('gmail')).toBe(GMAIL_PROVIDER)
   })
 
   it('uses the Gmail TLS endpoints, app-password copy and a bundled official mark', () => {
     expect(GMAIL_PROVIDER.preset).toEqual({
-      domains: ['gmail.com', 'googlemail.com'],
+      domains: 'organization',
       imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit' },
       smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit' },
     })
+    expect(FEISHU_PROVIDER.preset?.fixedEndpoint).toBe(true)
+    expect(LARK_PROVIDER.preset?.fixedEndpoint).toBe(true)
+    expect(GMAIL_PROVIDER.preset?.fixedEndpoint).toBeUndefined()
     expect(GMAIL_PROVIDER.setup?.credentialKind).toBe('appPassword')
     const { container } = render(<><ProviderIcon provider={GMAIL_PROVIDER} /><ProviderBadge providerId="gmail" /></>)
     const images = container.querySelectorAll('img')

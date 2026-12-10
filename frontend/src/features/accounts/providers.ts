@@ -22,9 +22,9 @@ type PresetServers = {
 }
 
 export type ProviderPreset = PresetServers & (
-  | { domains: readonly string[]; serversByDomain?: Readonly<Partial<Record<string, PresetServers>>> }
-  /** Explicit selection for organization domains, with fixed provider endpoints. */
-  | { domains: 'organization'; serversByDomain?: never }
+  | { domains: readonly string[]; serversByDomain?: Readonly<Partial<Record<string, PresetServers>>>; fixedEndpoint?: never }
+  /** Explicit selection for organization/custom domains; set `fixedEndpoint` to pin endpoints during setup. */
+  | { domains: 'organization'; serversByDomain?: never; fixedEndpoint?: boolean }
 )
 
 /** Guidance for a preset that signs in with a provider-issued client secret. */
@@ -247,18 +247,16 @@ export const ICLOUD_PROVIDER: MailProvider = {
   },
 }
 
-const GMAIL_DOMAINS = ['gmail.com', 'googlemail.com'] as const
-
 export const GMAIL_PROVIDER: MailProvider = {
   id: 'gmail',
   get name() { return t('accounts:gmailProviderName') },
-  domain: GMAIL_DOMAINS.join(' / '),
+  domain: 'gmail.com / Google Workspace',
   get description() { return t('accounts:gmailProviderDescription') },
-  searchAliases: ['Gmail', 'Google', '谷歌', '谷歌邮箱'],
+  searchAliases: ['Gmail', 'Google', 'googlemail.com', 'Google Workspace', 'Workspace', '谷歌', '谷歌邮箱'],
   logo: gmailLogo,
   icon: Mail01Icon,
   preset: {
-    domains: GMAIL_DOMAINS,
+    domains: 'organization',
     imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit' },
     smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit' },
   },
@@ -338,6 +336,7 @@ function hostedMailProvider(id: keyof typeof HOSTED_MAIL): MailProvider {
     icon: Mail01Icon,
     preset: {
       domains: 'organization',
+      fixedEndpoint: true,
       imap: { host: `imap.${serverDomain}`, port: 993, tls: 'implicit' },
       smtp: { host: `smtp.${serverDomain}`, port: 465, tls: 'implicit' },
     },
