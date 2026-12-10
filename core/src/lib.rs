@@ -4,8 +4,8 @@
 //! account configuration, IMAP sync and IDLE, cached message reading and search,
 //! flag writes, deletion, local archiving, drafts, attachments and the SMTP send queue.
 //! The transport-independent tool layer exposes authorized operations to local MCP;
-//! AI provider connections are configured here; no mail goes to a model yet, and
-//! the server host is not implemented.
+//! AI provider connections are configured here; no mail goes to a model yet. The
+//! self-hosted server host lives outside this crate and assembles one core per tenant.
 
 pub mod accounts;
 pub mod ai;
@@ -39,35 +39,36 @@ pub use accounts::AccountService;
 pub use accounts::backend::{BackendCapabilities, MailBackend, OwnershipMode};
 pub use accounts::types::*;
 pub use ai::{
-    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelRef, AiModelSource, AiModelTarget,
-    AiProtocol, AiProviderIcon, AiSettings, AiTestResult, ModelThinking, ThinkingCapabilities,
-    ThinkingLevel,
+    AiCatalog, AiCatalogProvider, AiConnection, AiModel, AiModelConfig, AiModelRef, AiModelSource,
+    AiModelTarget, AiProtocol, AiProviderIcon, AiSettings, AiTestResult, AiThinkingOverride,
+    ModelThinking, ThinkingCapabilities, ThinkingLevel,
 };
 pub use app::{
-    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiService,
-    AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
+    AccountConnectionVerification, AccountMailCount, Activity, AiConnectionState, AiHeaderInput,
+    AiService, AiState, ArchiveOutcome, AttachmentFile, AttachmentInfo, AvatarImage, AvatarKind,
     BeginOAuthAccount, BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks,
     CancelConnectionVerification, CancelDraftVerification, CodeCandidate, ConfirmOAuthMailbox,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
     CreateOAuthAccount, DayActivity, DraftBodyBinding, DraftConnectionVerification,
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
-    MailOverview, MailOverviewQuery, MailxCore, MessageFlag, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
-    OAuthSignInResult, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    ProtocolVerification, RecentAttachment, RemoteImageStatus, SaveAiConnection, SavedAiConnection,
-    SnoozeOutcome, TodayActivity, TranslationCacheStats, TranslationInfo, TranslationKeyState,
-    TranslationProxyPasswordState, TranslationStatus, TranslationTest, VerificationCodeCleanup,
-    VerificationCodeCopyOutcome, VerificationCodeState, VerificationCodeStatus,
-    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
+    LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
+    MessageFlag, NewMailOverview, OAuthBrowserAuthorization, OAuthDeviceAuthorization,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OverviewActivity, OverviewCode,
+    OverviewContact, OverviewSender, ProtocolVerification, RecentAttachment, RemoteImageStatus,
+    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity,
+    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
+    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
+    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
-    Assistant, AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary,
-    ChatContext, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
-    ConfirmDraftChange, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, FinishedReason,
-    FlagRestore, Occasion, OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag,
-    RunReasoning, RunSnapshot, RunState, StartRun, ToolActivity, ToolActivitySummary, ToolStatus,
-    ToolUndo,
+    Assistant, AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
+    CachedEmailSummary, ChatContext, ComposeAssistState, ComposeTask, ConfirmAction,
+    ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
+    ConfirmationRequest, FinishedReason, FlagRestore, Occasion, OrganizeChange,
+    PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState,
+    StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
 };
 pub use assistant::{
     ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ConfirmOutcome,
@@ -117,16 +118,20 @@ pub use mail::action_items::{
 pub use mail::*;
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
+pub use net::install_platform_tls_root_certs;
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
+pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, BadgeSettings, CloseBehavior,
-    ComposeOpenMode, ComposeSettings, FontSize, GeneralSettings, LayoutSettings,
-    LayoutSettingsPatch, ListDensity, MailSettings, MailTheme, MailboxLabel, McpSettings,
-    NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
-    ReadingMode, RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
+    ComposeOpenMode, ComposeSettings, GeneralSettings, INTERFACE_FONT_SIZE_DEFAULT,
+    INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, LayoutSettings, LayoutSettingsPatch,
+    ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX, MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS,
+    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationScope, NotificationSettings,
+    NotificationSound, NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy,
+    SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
+    SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
     TranslationProviderId, TranslationSettings, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;

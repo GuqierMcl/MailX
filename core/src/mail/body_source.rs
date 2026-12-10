@@ -1,0 +1,347 @@
+//! Shared reader body source, theme CSS, and token pruning helpers used by
+//! host-isolated body protocols (`desktop`, `server`, `mobile-ffi`).
+//!
+//! Each host owns its own URL routing, CSP headers, multi-tenant isolation, and
+//! platform-specific iframe/WebView mechanics, while sharing the underlying
+//! `Email` / `Draft` core binding adapter and appearance/dark-mode CSS helpers.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::{
+    AppError, AppearanceSettings, BodyBinding, DraftBodyBinding, ErrorCode, MailxCore,
+    mail::render::InlineImage, settings::mail_body_css,
+};
+
+/// Default lifetime of a single-reading isolated body document token.
+pub const BODY_TOKEN_LIFETIME: Duration = Duration::from_secs(30 * 60);
+
+/// Inverts the whole page, then inverts images back so photos keep their colors.
+/// The canvas color is the inverse of the app's near-black background.
+pub const DARK_BODY_CSS: &str = "html{background:#e8e8e8;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}";
+
+/// Returns [`DARK_BODY_CSS`] when `dark_mode` is enabled, or an empty string in light mode.
+pub const fn body_dark_css(dark_mode: bool) -> &'static str {
+    if dark_mode { DARK_BODY_CSS } else { "" }
+}
+
+/// Renders the canonical reader stylesheet from `appearance` plus optional dark-mode inversion.
+pub fn render_body_css(appearance: &AppearanceSettings, dark_mode: bool) -> String {
+    let mut css = mail_body_css(appearance);
+    if dark_mode {
+        css.push_str(DARK_BODY_CSS);
+    }
+    css
+}
+
+/// Removes expired entries from a host's document token map and evicts the
+/// soonest-to-expire entries until fewer than `max_documents` remain so a new
+/// token can be inserted without exceeding capacity.
+///
+/// Invokes `on_evict` for every removed entry (for example, to release cached
+/// remote images held by its [`BodySource`]).
+pub fn prune_body_tokens<T>(
+    documents: &mut HashMap<String, T>,
+    max_documents: usize,
+    now: Instant,
+    expires_at: impl Fn(&T) -> Instant,
+    mut on_evict: impl FnMut(&T),
+) {
+    documents.retain(|_, document| {
+        if now < expires_at(document) {
+            true
+        } else {
+            on_evict(document);
+            false
+        }
+    });
+    while max_documents > 0 && documents.len() >= max_documents {
+        let Some(oldest) = documents
+            .iter()
+            .min_by_key(|(_, document)| expires_at(document))
+            .map(|(token, _)| token.clone())
+        else {
+            break;
+        };
+        if let Some(removed) = documents.remove(&oldest) {
+            on_evict(&removed);
+        }
+    }
+}
+
+/// Unified reader source shared across isolated host body protocols.
+///
+/// Both received emails and draft previews share token lifecycle, CSP, and
+/// resource routing while keeping their core bindings distinct; a draft can
+/// never fetch remote images or address inline parts by index.
+#[derive(Clone)]
+pub enum BodySource {
+    Email(BodyBinding),
+    Draft(DraftBodyBinding),
+}
+
+impl From<BodyBinding> for BodySource {
+    fn from(binding: BodyBinding) -> Self {
+        Self::Email(binding)
+    }
+}
+
+impl From<DraftBodyBinding> for BodySource {
+    fn from(binding: DraftBodyBinding) -> Self {
+        Self::Draft(binding)
+    }
+}
+
+fn missing() -> AppError {
+    AppError::new(ErrorCode::NotFound)
+}
+
+impl BodySource {
+    pub fn email_id(&self) -> &str {
+        match self {
+            Self::Email(binding) => binding.email_id(),
+            Self::Draft(binding) => binding.draft_id(),
+        }
+    }
+
+    pub fn account_id(&self) -> &str {
+        match self {
+            Self::Email(binding) => binding.account_id(),
+            Self::Draft(binding) => binding.account_id(),
+        }
+    }
+
+    pub fn release_remote_images(&self) {
+        if let Self::Email(binding) = self {
+            binding.release_remote_images();
+        }
+    }
+
+    pub fn email(&self) -> Result<BodyBinding, AppError> {
+        match self {
+            Self::Email(binding) => Ok(binding.clone()),
+            Self::Draft(_) => Err(missing()),
+        }
+    }
+
+    pub async fn document(&self, core: &MailxCore) -> Result<String, AppError> {
+        match self {
+            Self::Email(binding) => Ok(core.body_document_bound(binding.clone()).await?.html),
+            Self::Draft(binding) => core.draft_body_document(binding.clone()).await,
+        }
+    }
+
+    pub async fn links(&self, core: &MailxCore) -> Result<Vec<String>, AppError> {
+        match self {
+            Self::Email(binding) => Ok(core
+                .body_links(binding.email_id().to_owned(), Some(binding.clone()))
+                .await?
+                .links),
+            Self::Draft(binding) => core.draft_body_links(binding.clone()).await,
+        }
+    }
+
+    pub async fn link(&self, core: &MailxCore, index: usize) -> Result<String, AppError> {
+        match self {
+            Self::Email(binding) => {
+                core.body_link(binding.email_id().to_owned(), index, Some(binding.clone()))
+                    .await
+            }
+            Self::Draft(_) => self
+                .links(core)
+                .await?
+                .get(index)
+                .cloned()
+                .ok_or_else(missing),
+        }
+    }
+
+    pub async fn part(&self, core: &MailxCore, cid: String) -> Result<InlineImage, AppError> {
+        match self {
+            Self::Email(binding) => core.body_part(binding.clone(), cid).await,
+            Self::Draft(binding) => core.draft_body_part(binding.clone(), cid).await,
+        }
+    }
+
+    pub async fn part_index(
+        &self,
+        core: &MailxCore,
+        index: usize,
+    ) -> Result<InlineImage, AppError> {
+        match self {
+            Self::Email(binding) => core.body_part_at(binding.clone(), index).await,
+            // Drafts always name their images by Content-ID.
+            Self::Draft(_) => Err(missing()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CreateDraftRequest;
+    use uuid::Uuid;
+
+    #[test]
+    fn dark_body_css_and_render_body_css_compose_appearance_and_dark_mode() {
+        assert_eq!(body_dark_css(false), "");
+        assert_eq!(body_dark_css(true), DARK_BODY_CSS);
+        assert!(DARK_BODY_CSS.contains("filter:invert(1) hue-rotate(180deg)"));
+
+        let appearance = AppearanceSettings {
+            mail_font: "Georgia".into(),
+            mail_font_size: 16,
+            accent_color: "#0ea5e9".into(),
+            ..AppearanceSettings::default()
+        };
+        let expected_base = mail_body_css(&appearance);
+        let light = render_body_css(&appearance, false);
+        assert_eq!(light, expected_base);
+        assert!(!light.contains(DARK_BODY_CSS));
+
+        let dark = render_body_css(&appearance, true);
+        assert_eq!(dark, format!("{expected_base}{DARK_BODY_CSS}"));
+        assert!(dark.contains("\"Georgia\""));
+        assert!(dark.contains("font-size:16px"));
+        assert!(dark.contains(DARK_BODY_CSS));
+    }
+
+    #[test]
+    fn prune_body_tokens_removes_expired_and_evicts_oldest_at_capacity() {
+        let now = Instant::now();
+        let mut docs: HashMap<String, (Instant, &'static str)> = HashMap::new();
+        docs.insert("expired".into(), (now, "expired"));
+        docs.insert(
+            "oldest-live".into(),
+            (now + Duration::from_secs(10), "oldest-live"),
+        );
+        docs.insert(
+            "newer-live".into(),
+            (now + Duration::from_secs(60), "newer-live"),
+        );
+
+        let mut evicted = Vec::new();
+        prune_body_tokens(
+            &mut docs,
+            2,
+            now,
+            |(expires_at, _)| *expires_at,
+            |(_, label)| evicted.push(*label),
+        );
+
+        assert_eq!(docs.len(), 1);
+        assert!(docs.contains_key("newer-live"));
+        assert!(evicted.contains(&"expired"));
+        assert!(evicted.contains(&"oldest-live"));
+        assert_eq!(evicted.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn body_source_dispatches_email_and_draft_bindings() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+             --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <p>Hello</p><img src=\"cid:logo@example.invalid\"><img src=\"photo.png\">\
+             <a href=\"https://sender.example/read\">Read</a>\r\n\
+             --rel\r\nContent-Type: image/png\r\n\
+             Content-ID: <logo@example.invalid>\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n\
+             --rel\r\nContent-Type: image/png\r\n\
+             Content-Location: photo.png\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--rel--\r\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[raw.as_bytes()],
+        )
+        .unwrap();
+
+        // Email BodySource
+        let email_id = ids[0].clone();
+        let links_info = core.body_links(email_id.clone(), None).await.unwrap();
+        let email_source = BodySource::from(links_info.binding);
+        assert_eq!(email_source.email_id(), email_id);
+        assert!(!email_source.account_id().is_empty());
+        assert!(email_source.email().is_ok());
+        let html = email_source.document(&core).await.unwrap();
+        assert!(html.contains("Hello"));
+        assert_eq!(
+            email_source.links(&core).await.unwrap(),
+            vec!["https://sender.example/read".to_owned()]
+        );
+        assert_eq!(
+            email_source.link(&core, 0).await.unwrap(),
+            "https://sender.example/read"
+        );
+        let cid_img = email_source
+            .part(&core, "logo@example.invalid".into())
+            .await
+            .unwrap();
+        assert_eq!(cid_img.mime_type, "image/png");
+        let idx_img = email_source.part_index(&core, 2).await.unwrap();
+        assert_eq!(idx_img.mime_type, "image/png");
+        email_source.release_remote_images();
+
+        // Draft BodySource
+        let draft = core
+            .draft_create(
+                CreateDraftRequest {
+                    sender_address: None,
+                    account_id: None,
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    subject: "Draft body source test".into(),
+                    body_html: "<p>Draft text</p><a href=\"https://draft.example/go\">Go</a>"
+                        .into(),
+                    client_mutation_id: Uuid::new_v4().to_string(),
+                    signature: None,
+                    template: None,
+                },
+                "",
+            )
+            .unwrap();
+        let draft_binding = core
+            .prepare_draft_body(draft.id.clone(), draft.revision)
+            .await
+            .unwrap();
+        let draft_source = BodySource::from(draft_binding);
+        assert_eq!(draft_source.email_id(), draft.id);
+        assert_eq!(draft_source.account_id(), draft.account_id);
+        assert_eq!(
+            draft_source.email().err().map(|e| e.code),
+            Some(ErrorCode::NotFound)
+        );
+        assert!(
+            draft_source
+                .document(&core)
+                .await
+                .unwrap()
+                .contains("Draft text")
+        );
+        assert_eq!(
+            draft_source.links(&core).await.unwrap(),
+            vec!["https://draft.example/go".to_owned()]
+        );
+        assert_eq!(
+            draft_source.link(&core, 0).await.unwrap(),
+            "https://draft.example/go"
+        );
+        assert_eq!(
+            draft_source.link(&core, 1).await.unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            draft_source
+                .part_index(&core, 0)
+                .await
+                .err()
+                .map(|e| e.code),
+            Some(ErrorCode::NotFound)
+        );
+        draft_source.release_remote_images();
+    }
+}

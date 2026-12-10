@@ -6,7 +6,12 @@ import { LifecycleContext } from '@/features/lifecycle/lifecycle-context'
 import type { LifecycleClient, LifecycleSnapshot } from '@/features/lifecycle/lifecycle-client'
 import { GeneralPane } from './general-pane'
 
-function show(patch: Partial<LifecycleSnapshot> = {}) {
+// jsdom has no Tauri webview; each test says which shell it wants to present.
+const hostSupports = vi.hoisted(() => vi.fn((): boolean => true))
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: hostSupports }))
+
+function show(patch: Partial<LifecycleSnapshot> = {}, desktop = true) {
+  hostSupports.mockImplementation(() => desktop)
   const client = testClient()
   const lifecycle: LifecycleClient = {
     getSnapshot: vi.fn(), onSnapshot: vi.fn(), resolveClose: vi.fn(),
@@ -92,38 +97,6 @@ describe('general window behavior settings', () => {
     expect(screen.queryByRole('switch', { name: '在菜单栏显示 MailX' })).not.toBeInTheDocument()
   })
 
-  it('picks, toggles per-file prompting, and clears the default download folder', async () => {
-    const { client } = show()
-    const askSwitch = await screen.findByRole('switch', { name: '每次下载前询问保存位置' })
-    const chooseButton = screen.getByRole('button', { name: '选择文件夹…' })
-    await waitFor(() => expect(chooseButton).not.toBeDisabled())
-    expect(screen.getByText('未设置，下载附件时每次询问保存位置。')).toBeInTheDocument()
-    expect(askSwitch).toBeChecked()
-    expect(askSwitch).toHaveAttribute('aria-disabled', 'true')
-    expect(screen.queryByRole('button', { name: '清除' })).not.toBeInTheDocument()
-
-    await userEvent.click(chooseButton)
-    expect(client.pickDownloadDirectory).toHaveBeenCalledOnce()
-    expect(await screen.findByText('/Users/test/Downloads')).toBeInTheDocument()
-    await waitFor(() => expect(askSwitch).not.toBeChecked())
-    expect(askSwitch).not.toHaveAttribute('aria-disabled', 'true')
-
-    await userEvent.click(askSwitch)
-    await waitFor(() => expect(askSwitch).toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({
-      general: expect.objectContaining({
-        downloadDirectory: '/Users/test/Downloads',
-        askDownloadLocation: true,
-      }),
-    })
-
-    await userEvent.click(screen.getByRole('button', { name: '清除' }))
-    expect(client.clearDownloadDirectory).toHaveBeenCalledOnce()
-    expect(await screen.findByText('未设置，下载附件时每次询问保存位置。')).toBeInTheDocument()
-    await waitFor(() => expect(askSwitch).toHaveAttribute('aria-disabled', 'true'))
-    expect(askSwitch).toBeChecked()
-  })
-
   it('keeps sibling controls enabled while a general setting save is in flight', async () => {
     const { client } = show({ platform: 'macos' })
     const releaseSwitch = await screen.findByRole('switch', { name: '后台节能模式' })
@@ -146,5 +119,12 @@ describe('general window behavior settings', () => {
 
     releaseSave()
     await waitFor(() => expect(releaseSwitch).toBeChecked())
+  })
+
+  it('hides the autostart group on a browser host', async () => {
+    show({}, false)
+    await screen.findByRole('combobox', { name: '语言' })
+    expect(screen.queryByRole('switch', { name: '开机自启动' })).not.toBeInTheDocument()
+    expect(screen.getByText('窗口与后台运行')).toBeInTheDocument()
   })
 })

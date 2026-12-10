@@ -348,6 +348,95 @@ fn a_pop3_account_keeps_every_leaving_policy_even_without_uidl() {
 }
 
 #[test]
+fn the_first_sync_history_option_round_trips_and_its_stamp_is_not_an_input() {
+    let (_directory, _secrets, mut service) = setup();
+    let mut value = receive_only();
+    value["pop3"]["markHistoryReadOnFirstSync"] = json!(true);
+    let account = create_value(&mut service, value.clone());
+    let pop3 = account.connection.pop3().unwrap();
+    assert!(pop3.mark_history_read_on_first_sync);
+    // Nothing has synced yet, so the one-time option is still open.
+    assert_eq!(pop3.initial_sync_completed_at, None);
+
+    // A replayed or hostile client cannot claim the first sync already
+    // happened: the stamp records the round, never the settings.
+    let mut update = receive_only();
+    update["authentication"]["password"] = json!({"action":"keep"});
+    update["pop3"]["markHistoryReadOnFirstSync"] = json!(true);
+    update["pop3"]["initialSyncCompletedAt"] = json!("2026-01-01T00:00:00Z");
+    let saved = service
+        .update_connection(update_request(&account, update))
+        .unwrap();
+    assert_eq!(
+        saved.connection.pop3().unwrap().initial_sync_completed_at,
+        None
+    );
+    // Turning it off is saved like any other choice.
+    let mut off = receive_only();
+    off["authentication"]["password"] = json!({"action":"keep"});
+    off["pop3"]["markHistoryReadOnFirstSync"] = json!(false);
+    let saved = service
+        .update_connection(update_request(&saved, off))
+        .unwrap();
+    assert!(
+        !saved
+            .connection
+            .pop3()
+            .unwrap()
+            .mark_history_read_on_first_sync
+    );
+}
+
+#[test]
+fn a_settings_save_keeps_the_first_sync_stamp_it_cannot_set() {
+    let (directory, _secrets, mut service) = setup();
+    let account = create_value(&mut service, receive_only());
+    let database = db(directory.path());
+    database
+        .execute(
+            "UPDATE pop3_connections SET initial_sync_completed_at = '2026-11-02T00:00:00Z'
+             WHERE account_id = ?1",
+            params![account.id],
+        )
+        .unwrap();
+
+    // The stamp is written only by a sync round; a settings save carries it
+    // through untouched and reports it, so the spent option stays spent.
+    let mut update = receive_only();
+    update["authentication"]["password"] = json!({"action":"keep"});
+    update["pop3"]["markHistoryReadOnFirstSync"] = json!(true);
+    let saved = service
+        .update_connection(update_request(&account, update))
+        .unwrap();
+    assert_eq!(
+        saved.connection.pop3().unwrap().initial_sync_completed_at,
+        Some("2026-11-02T00:00:00Z".to_owned())
+    );
+    assert!(
+        saved
+            .connection
+            .pop3()
+            .unwrap()
+            .mark_history_read_on_first_sync
+    );
+
+    // A new receive server is a new mailbox, where the option may apply again.
+    let mut moved = receive_only();
+    moved["authentication"]["password"] = json!({"action":"keep"});
+    moved["pop3"]["host"] = json!("pop3.other.example.com");
+    let saved = service
+        .update_connection(UpdateConnectionRequest {
+            confirm_authoritative_destroy: true,
+            ..update_request(&saved, moved)
+        })
+        .unwrap();
+    assert_eq!(
+        saved.connection.pop3().unwrap().initial_sync_completed_at,
+        None
+    );
+}
+
+#[test]
 fn a_new_pop3_account_gets_an_inbox_and_its_own_sent_and_trash() {
     let (_, _, mut service) = setup();
     let account = create_value(&mut service, with_smtp());

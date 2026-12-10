@@ -195,11 +195,52 @@ describe('preview results', () => {
     expect(invalidate).not.toHaveBeenCalled()
   })
 
+  it('preserves isInvalidated on stale cached lists when preview results arrive', () => {
+    const { emit, queryClient } = setup()
+    const staleCategoryKey = [...mailKeys.emailLists(), 'sources', { folderRole: 'inbox', category: 'notifications' }]
+    queryClient.setQueryData<InfiniteData<EmailPage>>(staleCategoryKey, {
+      pages: [page([email(0)])],
+      pageParams: [null],
+    })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists(), refetchType: 'none' })
+    expect(queryClient.getQueryState(staleCategoryKey)?.isInvalidated).toBe(true)
+
+    emit({ items: [
+      { emailId: 'm0', preview: '已生成预览', previewState: 'ready' },
+      { emailId: 'm99', preview: '另一封', previewState: 'ready' },
+    ] })
+    expect(queryClient.getQueryState(staleCategoryKey)?.isInvalidated).toBe(true)
+  })
+
   it('treats a missing item as giving up, not as a result', () => {
     const { emit, items } = setup()
     emit({ items: [{ emailId: 'm1', preview: '', previewState: 'missing' }] })
     expect(items()[1].previewState).toBe('missing')
     render(list([email(1)], 'one', vi.fn()))
     expect(previewSlot(rows()[0])).toBeEmptyDOMElement()
+  })
+
+  it('invalidates lists, conversations, and only matching email details when inbox bodies are cached', () => {
+    let emitCached: (ids: string[]) => void = () => undefined
+    const client = {
+      ...testClient(),
+      onInboxBodiesCached: (listener: (ids: string[]) => void) => {
+        emitCached = listener
+        return () => undefined
+      },
+    }
+    const queryClient = createQueryClient()
+    queryClient.setQueryData(mailKeys.email('m0'), { summary: email(0) })
+    queryClient.setQueryData(mailKeys.email('m1'), { summary: email(1) })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    renderHook(() => useEmailPreviews(client), { wrapper })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    act(() => emitCached(['m0']))
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.conversations() })
+    expect(queryClient.getQueryState(mailKeys.email('m0'))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(mailKeys.email('m1'))?.isInvalidated).toBe(false)
   })
 })

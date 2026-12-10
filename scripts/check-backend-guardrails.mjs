@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  FRONTEND_CORE_RPC_CLIENT_PATH,
   TEMPORARY_MAIL_BACKEND_ALLOWLIST,
   checkBackendGuardrails,
   collectWorkspaceRustFiles,
@@ -7,7 +9,11 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const files = collectWorkspaceRustFiles(repoRoot);
-const result = checkBackendGuardrails(files);
+const coreRpcClientSource = readFileSync(
+  resolve(repoRoot, FRONTEND_CORE_RPC_CLIENT_PATH),
+  "utf8",
+);
+const result = checkBackendGuardrails(files, { coreRpcClientSource });
 
 if (TEMPORARY_MAIL_BACKEND_ALLOWLIST.size > 0) {
   console.error(
@@ -36,5 +42,5 @@ if (!result.ok) {
 }
 
 console.log(
-  `Backend guardrails OK (${files.length} files checked; 0 temporary mail_backend allowlist entries).`,
+  `Backend guardrails OK (${files.length} Rust files checked; ${result.sharedCommandCount}/${result.frontendCommandCount} shared RPC commands in parity; 0 temporary mail_backend allowlist entries).`,
 );

@@ -317,12 +317,18 @@ pub async fn handle_dcr_register(
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned());
 
-    match state.auth.register_dcr_oauth_client(
-        req.client_name.as_deref(),
-        &req.redirect_uris,
-        req.token_endpoint_auth_method.as_deref(),
-        &state.config.mcp_oauth_dcr_allowed_hosts,
-    ) {
+    let allowed_hosts = state.config.mcp_oauth_dcr_allowed_hosts.clone();
+    match state
+        .run_auth(move |auth| {
+            auth.register_dcr_oauth_client(
+                req.client_name.as_deref(),
+                &req.redirect_uris,
+                req.token_endpoint_auth_method.as_deref(),
+                &allowed_hosts,
+            )
+        })
+        .await
+    {
         Ok(reg) => {
             eprintln!(
                 "[mailx-mcp-oauth] register status=201 client_id={} host={} auth={}",
@@ -390,7 +396,7 @@ struct ValidatedAuthorize {
     resource: Option<String>,
 }
 
-fn validate_authorize_request(
+async fn validate_authorize_request(
     state: &AppState,
     user_id: &str,
     input: AuthorizeInput,
@@ -400,13 +406,13 @@ fn validate_authorize_request(
             "Built-in MCP OAuth is disabled on this server".to_owned(),
         ));
     }
-    let client_id = input.client_id.trim();
+    let client_id = input.client_id.trim().to_owned();
     if client_id.is_empty() {
         return Err(AuthError::Validation("client_id is required".to_owned()));
     }
     let client = state
-        .auth
-        .get_active_mcp_oauth_client(client_id)?
+        .run_auth(move |auth| auth.get_active_mcp_oauth_client(&client_id))
+        .await?
         .ok_or_else(|| AuthError::Validation("Unknown or revoked OAuth client_id".to_owned()))?;
 
     if client.registration_source == "manual" && client.owner_user_id.as_deref() != Some(user_id) {
@@ -552,7 +558,7 @@ pub async fn handle_authorize_context(
         resource: params.remove("resource"),
     };
 
-    match validate_authorize_request(&state, &session.user.id, input) {
+    match validate_authorize_request(&state, &session.user.id, input).await {
         Ok(valid) => api_ok(json!({
             "clientId": valid.client.client_id,
             "clientName": valid.client.name,
@@ -633,7 +639,7 @@ pub async fn handle_authorize_decision(
         code_challenge_method: req.code_challenge_method,
         resource: req.resource,
     };
-    let valid = match validate_authorize_request(&state, &session.user.id, input) {
+    let valid = match validate_authorize_request(&state, &session.user.id, input).await {
         Ok(v) => v,
         Err(err) => return auth_err_response(err),
     };
@@ -675,30 +681,47 @@ pub async fn handle_authorize_decision(
         }
     }
 
-    let code = match state.auth.create_mcp_oauth_code(
-        &valid.client.client_id,
-        &session.user.id,
-        &valid.redirect_uri,
-        &valid.scope,
-        valid.code_challenge.as_deref(),
-        valid.code_challenge_method.as_deref(),
-        valid.resource.as_deref(),
-    ) {
-        Ok(c) => c,
+    let ValidatedAuthorize {
+        client,
+        redirect_uri,
+        redirect_host,
+        scope,
+        state: oauth_state,
+        code_challenge,
+        code_challenge_method,
+        resource,
+        ..
+    } = valid;
+    let has_pkce = code_challenge.is_some();
+    let user_id = session.user.id;
+    let (code, client_id, redirect_uri) = match state
+        .run_auth(move |auth| {
+            let code = auth.create_mcp_oauth_code(
+                &client.client_id,
+                &user_id,
+                &redirect_uri,
+                &scope,
+                code_challenge.as_deref(),
+                code_challenge_method.as_deref(),
+                resource.as_deref(),
+            )?;
+            Ok((code, client.client_id, redirect_uri))
+        })
+        .await
+    {
+        Ok(res) => res,
         Err(err) => return auth_err_response(err),
     };
 
     let mut pairs = vec![("code", code.as_str())];
-    if let Some(st) = valid.state.as_deref() {
+    if let Some(st) = oauth_state.as_deref() {
         pairs.push(("state", st));
     }
     eprintln!(
         "[mailx-mcp-oauth] authorize_decision approved=true client_id={} host={} pkce={}",
-        valid.client.client_id,
-        valid.redirect_host,
-        valid.code_challenge.is_some()
+        client_id, redirect_host, has_pkce
     );
-    match append_redirect_query(&valid.redirect_uri, &pairs) {
+    match append_redirect_query(&redirect_uri, &pairs) {
         Ok(redirect_to) => api_ok(json!({ "redirectTo": redirect_to })),
         Err(err) => auth_err_response(err),
     }
@@ -856,7 +879,7 @@ pub async fn handle_token(
         Err(resp) => return *resp,
     };
     let ParsedOAuthForm {
-        form,
+        mut form,
         client_id,
         client_secret,
     } = match parse_oauth_form_and_client(&headers, &body) {
@@ -864,8 +887,8 @@ pub async fn handle_token(
         Err(resp) => return *resp,
     };
 
-    let grant_type = form.get("grant_type").map(String::as_str).unwrap_or("");
-    if !matches!(grant_type, "authorization_code" | "refresh_token") {
+    let grant_type = form.remove("grant_type").unwrap_or_default();
+    if !matches!(grant_type.as_str(), "authorization_code" | "refresh_token") {
         eprintln!(
             "[mailx-mcp-oauth] token grant={grant_type} status=400 reason=unsupported_grant_type"
         );
@@ -876,9 +899,12 @@ pub async fn handle_token(
         );
     }
 
+    let auth_client_id = client_id.clone();
     let client = match state
-        .auth
-        .authenticate_mcp_oauth_client(&client_id, client_secret.as_deref())
+        .run_oauth_auth(move |auth| {
+            auth.authenticate_mcp_oauth_client(&auth_client_id, client_secret.as_deref())
+        })
+        .await
     {
         Ok(c) => c,
         Err(err) => {
@@ -890,18 +916,18 @@ pub async fn handle_token(
         }
     };
 
-    let res = match grant_type {
+    let res = match grant_type.as_str() {
         "authorization_code" => {
-            let code = form.get("code").map(String::as_str).unwrap_or("").trim();
-            let redirect_uri = form.get("redirect_uri").map(String::as_str).unwrap_or("");
-            let code_verifier = form.get("code_verifier").map(String::as_str);
+            let code = form.remove("code").unwrap_or_default().trim().to_owned();
+            let redirect_uri = form.remove("redirect_uri").unwrap_or_default();
+            let verifier = form.remove("code_verifier");
             let resource = form
-                .get("resource")
-                .map(|s| s.trim())
+                .remove("resource")
+                .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let expected_origin = state.config.public_origin.trim_end_matches('/');
             let expected_mcp = format!("{expected_origin}/mcp");
-            if let Some(res) = resource
+            if let Some(res) = resource.as_deref()
                 && res.trim_end_matches('/') != expected_origin
                 && res.trim_end_matches('/') != expected_mcp
             {
@@ -913,30 +939,38 @@ pub async fn handle_token(
                     "code and redirect_uri are required".to_owned(),
                 ))
             } else {
-                state.auth.consume_mcp_oauth_code_with_resource(
-                    code,
-                    &client.client_id,
-                    redirect_uri,
-                    code_verifier,
-                    resource,
-                )
+                let client_id = client.client_id.clone();
+                state
+                    .run_oauth_auth(move |auth| {
+                        auth.consume_mcp_oauth_code_with_resource(
+                            &code,
+                            &client_id,
+                            &redirect_uri,
+                            verifier.as_deref(),
+                            resource.as_deref(),
+                        )
+                    })
+                    .await
             }
         }
         "refresh_token" => {
-            let refresh_token = form
-                .get("refresh_token")
-                .map(String::as_str)
-                .unwrap_or("")
-                .trim();
-            let scope = form.get("scope").map(String::as_str);
-            if refresh_token.is_empty() {
+            let token = form
+                .remove("refresh_token")
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let scope = form.remove("scope");
+            if token.is_empty() {
                 Err(OAuthTokenError::InvalidRequest(
                     "refresh_token is required".to_owned(),
                 ))
             } else {
+                let client_id = client.client_id.clone();
                 state
-                    .auth
-                    .exchange_mcp_oauth_refresh_token(refresh_token, &client.client_id, scope)
+                    .run_oauth_auth(move |auth| {
+                        auth.exchange_mcp_oauth_refresh_token(&token, &client_id, scope.as_deref())
+                    })
+                    .await
             }
         }
         _ => unreachable!(),
@@ -995,7 +1029,7 @@ pub async fn handle_revoke(
         Err(resp) => return *resp,
     };
     let ParsedOAuthForm {
-        form,
+        mut form,
         client_id,
         client_secret,
     } = match parse_oauth_form_and_client(&headers, &body) {
@@ -1004,29 +1038,39 @@ pub async fn handle_revoke(
     };
 
     let client = match state
-        .auth
-        .authenticate_mcp_oauth_client(&client_id, client_secret.as_deref())
+        .run_oauth_auth(move |auth| {
+            auth.authenticate_mcp_oauth_client(&client_id, client_secret.as_deref())
+        })
+        .await
     {
         Ok(c) => c,
         Err(err) => return map_oauth_token_error(err),
     };
 
-    if let Some(raw_token) = form.get("token")
-        && let Err(err) = state
-            .auth
-            .revoke_mcp_oauth_token(raw_token, &client.client_id)
-    {
-        return oauth_token_err_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "server_error",
-            &err.message(),
-        );
-    }
-
-    eprintln!(
-        "[mailx-mcp-oauth] revoke client_id={} status=200",
+    let client_id = if let Some(raw_token) = form.remove("token") {
+        // Use the id `authenticate_mcp_oauth_client` accepted (it trims); the
+        // raw form value may carry whitespace and would match no row.
+        match state
+            .run_auth(move |auth| {
+                auth.revoke_mcp_oauth_token(&raw_token, &client.client_id)?;
+                Ok(client.client_id)
+            })
+            .await
+        {
+            Ok(client_id) => client_id,
+            Err(err) => {
+                return oauth_token_err_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    &err.message(),
+                );
+            }
+        }
+    } else {
         client.client_id
-    );
+    };
+
+    eprintln!("[mailx-mcp-oauth] revoke client_id={client_id} status=200");
     cors_json_response(StatusCode::OK, "no-store", json!({}))
 }
 
@@ -1034,11 +1078,15 @@ pub async fn handle_list_user_clients(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::GET, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.list_user_mcp_oauth_clients(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.list_user_mcp_oauth_clients(&user_id))
+        .await
+    {
         Ok(clients) => api_ok(json!({
             "endpoint": format!("{}/mcp", state.config.public_origin),
             "authorizationServerUrl": state.config.public_origin,
@@ -1063,7 +1111,7 @@ pub async fn handle_create_user_client(
     headers: HeaderMap,
     Json(req): Json<CreateUserOAuthClientRequest>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
@@ -1073,9 +1121,12 @@ pub async fn handle_create_user_client(
             AppError::new(ErrorCode::Unsupported),
         );
     }
+    let user_id = session.user.id;
     match state
-        .auth
-        .create_user_mcp_oauth_client(&session.user.id, &req.name, &req.redirect_uris)
+        .run_auth(move |auth| {
+            auth.create_user_mcp_oauth_client(&user_id, &req.name, &req.redirect_uris)
+        })
+        .await
     {
         Ok(created) => api_ok(created),
         Err(e) => auth_err_response(e),
@@ -1087,13 +1138,15 @@ pub async fn handle_revoke_user_client(
     headers: HeaderMap,
     AxumPath(client_id): AxumPath<String>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers).await
+    {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
+    let user_id = session.user.id;
     match state
-        .auth
-        .revoke_user_mcp_oauth_client(&session.user.id, &client_id)
+        .run_auth(move |auth| auth.revoke_user_mcp_oauth_client(&user_id, &client_id))
+        .await
     {
         Ok(revoked) => api_ok(json!({ "revoked": revoked })),
         Err(e) => auth_err_response(e),
@@ -1136,9 +1189,11 @@ mod tests {
         sub: &str,
         email: &str,
     ) -> (String, CreatedSession) {
+        let sub = sub.to_owned();
+        let email = email.to_owned();
         let sess = state
-            .auth
-            .login_or_provision_oidc(sub, email, email, "user", None)
+            .run_auth(move |auth| auth.login_or_provision_oidc(&sub, &email, &email, "user", None))
+            .await
             .unwrap();
         let uid = sess.user.id.clone();
         (uid, sess)

@@ -1,6 +1,6 @@
 # 本地优先邮件数据模型演进
 
-状态：**Proposed**。本页定义 MailX 从“以 IMAP 镜像为中心”演进为“本地优先、协议无关”的核心邮件数据模型设计，服务于离线所有权管理、本机文件夹与 `.eml` / `.mbox` 导入导出，以及后续 POP3 协议接入。当前已有表结构与迁移历史见[存储、搜索与备份](storage-search.md)和[数据库迁移与启动](database-migrations.md)。
+状态：**Implemented（Phase 0–4）**。本页定义 MailX 从“以 IMAP 镜像为中心”演进为“本地优先、协议无关”的核心邮件数据模型设计，服务于离线所有权管理、本机文件夹与 `.eml` / `.mbox` 导入导出，以及其后接入的 POP3 收信。读路径去游标耦合、所有权与 `folder_seq`、本机容器、导入导出与 POP3 均已按本设计落地；第 3–5 节保留设计时的约束与真值表，个别条目实现时采用了更保守的取舍，已在相应位置注明。当前已有表结构与迁移历史见[存储、搜索与备份](storage-search.md)和[数据库迁移与启动](database-migrations.md)。
 
 ## 1. 背景与现状约束
 
@@ -193,7 +193,7 @@ CREATE INDEX pop3_uidl_pending_delete
 
 - **两段删服确认（MailX 针对 RFC 1939 `DELE` 仅在 `QUIT` 生效的增强）**：本轮发出 `DELE` 仅记 `delete_issued` 与 `delete_issued_at`；只有下一轮 `UIDL` 列表确认其已从服务器消失，才迁入 `deleted` 并写 `server_deleted_at`，同时将对应 `messages.sync_link_state` 置为 `'detached'`（`remote_state` 保持 `'present'`）。
 - **UIDL 漂移合并（吸取 Thunderbird 整箱重下的教训）**：当已知 UIDL 成批消失且出现同数量新 UIDL 时，先按 `(message_id_header, size)` 匹配并原地更新 `uidl`（不丢失 `first_seen_at` 与删服计时），未命中再按新邮件拉取。
-- **无 UIDL 时的稳定指纹身份与删服风险提示**：CAPA 探测结果持久化到 `pop3_connections.supports_uidl` / `supports_top`；探测只写这两个字段，**不改写用户已选的删服策略**。当 `supports_uidl = 0`（`uidl_kind = 'fingerprint'`）时，**严禁将易位移的会话内消息序号写入 `uidl` 唯一键**，改为由 `TOP <n> 0`（若 `supports_top = 0` 则跳过该邮件、不为其计算身份，也绝不为取头部而读整封正文）加 `LIST` 尺寸计算确定性指纹 `seqfp:<sha256(normalized Message-ID | Date | From | Subject | size)>` 存入 `uidl` 列。无 UIDL 模式**允许**用户开启删服（`deleteAfterFetch` / `deleteAfterDays` / 本地删联动），因为服务器与邮件都属于用户；MailX 的职责是把后果说清楚：账号设置在选中会删信的策略时显示明确提示——该服务器不支持 UIDL，删除后无法用稳定编号确认，可能出现重复拉取或删错邮件。删服执行本身仍受数据安全底线约束（见 §4.4 第 3 条），且指纹模式下 `DELE` 只按本轮 `RETR` 成功的会话序号发出，不跨轮记忆序号。
+- **无 UIDL 时的稳定指纹身份与删服风险提示**：CAPA 探测结果持久化到 `pop3_connections.supports_uidl` / `supports_top`；探测只写这两个字段，**不改写用户已选的删服策略**。当 `supports_uidl = 0`（`uidl_kind = 'fingerprint'`）时，**严禁将易位移的会话内消息序号写入 `uidl` 唯一键**，改为由 `TOP <n> 0`（若 `supports_top = 0` 则跳过该邮件、不为其计算身份，也绝不为取头部而读整封正文）加 `LIST` 尺寸计算确定性指纹 `seqfp:<sha256(normalized Message-ID | Date | From | Subject | size)>` 存入 `uidl` 列。无 UIDL 模式**允许**用户开启 `deleteAfterFetch` / `deleteAfterDays`，因为服务器与邮件都属于用户；MailX 的职责是把后果说清楚：账号设置在选中会删信的策略时显示明确提示——该服务器不支持 UIDL，删除后无法用稳定编号确认，可能出现重复拉取或删错邮件。删服执行本身仍受数据安全底线约束（见 §4.4 第 3 条），指纹模式下 `DELE` 只按本轮 `RETR` 成功的会话序号发出，不跨轮记忆序号。**实现比本节草案更保守**：`delete_on_server_when_deleted_locally` 只在 `supports_uidl = 1` 时推进为 `delete_pending`，无 UIDL 时本机删除只写 `deleted_locally_at`、不删服务器副本（无法跨轮确认为同一封）；按天删除仍按每轮重算的指纹执行。
 - **不依赖游标的通用落库入口与职责边界**：现有 `store_message_batch`（`core/src/storage/messages.rs`）通过 `current_target` 强校验 `folder_sync_cursors`。因为 POP3 与本机容器不伪造游标行，须新增独立的无游标落库入口 `store_sequenced_message_batch(batch, BatchDefaults { sync_link_state, body_retention })`（按 `folder_seq.generation` 校验代际、从 `folder_seq` 分配单调 `uid`、在单事务内写入 `messages` 并更新文件夹计数；FTS 刷新、会话聚合与事件派发由调用方按单封或批次粒度显式调用）。POP3 传入 `linked + authoritative`，本机导入传入 `local_only + authoritative`，互不混淆。
 - **墓碑清理**：`deleted_locally_at` 防止本地删除后重复拉取；对服务器侧也已不存在的记录按过期窗口（如 90 天）定期清理；来源切换后旧 `mailbox_source_id` 的 `pop3_uidl_state` 记录在切换事务内一并清理，避免无界累积。
 
@@ -282,7 +282,7 @@ needs_server = capabilities.supports_server_delete
    - POP3 只允许 `body_state = 'ready'` 的邮件进入 `delete_pending`；因超过 `MAX_MESSAGE_BYTES` 仅拉 `TOP` 信头标 `tooLarge` 的邮件、以及没能完整落盘的邮件都不进入删除队列，并在界面提示服务器副本仍保留。这条底线与 `supports_uidl` 无关：无 UIDL 服务器同样允许用户选择删服，只是身份依赖指纹、风险由界面明示。
    - 指纹模式（`uidl_kind = 'fingerprint'`）下 `DELE` 只使用本轮 `RETR` 成功的会话序号，不跨轮记忆；每轮以新一轮 `LIST`/`TOP` 结果重新计算身份后再决定发不发 `DELE`。
    - POP3 邮件**永不进入** `core/src/sync/bodies.rs` 的按需正文下载队列，`RETR` 只在串行同步会话内执行，确保单会话期间不产生第二条 POP3 连接。
-   - **POP3 邮件移入本地文件夹（含本地 Trash）后的 UIDL 与链接态规则**：当 POP3 邮件从远端 Inbox（`origin = 'remote'`）移入账号本地 Trash（`origin = 'local'`）时，在同一事务内从目标文件夹 `folder_seq` 重铸 `uid`（保持 `messages.id`），将 `messages.sync_link_state` 置为 `'detached'`，并在 `pop3_uidl_state` 中记录 `deleted_locally_at = now`（防止 `keepForever` 下轮同步重复拉回 Inbox）；若账号显式开启了 `delete_on_server_when_deleted_locally = 1`，则同步把该 UIDL 状态推进为 `'delete_pending'` 交由下轮 POP3 同步发 `DELE`（无 UIDL 时同样成立，风险提示已在设置界面给出）。此后在本地 Trash 永久清空该邮件时，因 `sync_link_state = 'detached'`（`needs_server = false`），仅本地落盘 tombstone，不会误删 `keepForever` 服务器上的副本。
+   - **POP3 邮件移入本地文件夹（含本地 Trash）后的 UIDL 与链接态规则**：当 POP3 邮件从远端 Inbox（`origin = 'remote'`）移入账号本地 Trash（`origin = 'local'`）时，在同一事务内从目标文件夹 `folder_seq` 重铸 `uid`（保持 `messages.id`），将 `messages.sync_link_state` 置为 `'detached'`，并在 `pop3_uidl_state` 中记录 `deleted_locally_at = now`（防止 `keepForever` 下轮同步重复拉回 Inbox）；若账号显式开启了 `delete_on_server_when_deleted_locally = 1` **且服务器支持 UIDL**，则同步把该 UIDL 状态推进为 `'delete_pending'` 交由下轮 POP3 同步发 `DELE`（无 UIDL 时只记录 `deleted_locally_at`，见 §3.5）。此后在本地 Trash 永久清空该邮件时，因 `sync_link_state = 'detached'`（`needs_server = false`），仅本地落盘 tombstone，不会误删 `keepForever` 服务器上的副本。
 4. **同步入口护栏、能力短路与完整性口径**：
    - **所有可同步文件夹枚举与刷新入口**——包括 `sync_folders`（`core/src/storage/messages.rs`）、backfill 文件夹选择、远端 `update_folder_counts` 调用方与 `folders::replace_folders()`——均必须按 `AND origin = 'remote'` 与账号 `supports_sync` 过滤，严禁把本机容器或 POP3 本地 Sent/Trash 纳入远端同步计划或级联删除。
    - flag / delete / move 三条写回路径统一按能力短路：对 `!capabilities.supports_flag_writeback` 的账号直接更新 `messages.is_read` / `is_flagged` 与本地文件夹未读数，**不插入 `pending` 的 `flag_changes` 行**，避免冻结未读计数。
@@ -310,7 +310,7 @@ needs_server = capabilities.supports_server_delete
 | `supports_server_folders` | 是 | 是 | 否（预置本地 Sent/Trash） | 否 |
 | `supports_flag_writeback` | 是（视 `can_flag`） | 是 | 否（仅本地） | 否（仅本地） |
 | `supports_server_move` | 是 | 否（待支持） | 否（仅本地） | 否（仅本地） |
-| `supports_server_delete` | 是 | 是 | 视账号策略（静态默认否） | 否（仅本地） |
+| `supports_server_delete` | 是 | 是 | 否（删服由串行 worker 自己的两段 `DELE` 执行，从不进入 IMAP/EWS 写回计划；见 §3.5） | 否（仅本地） |
 | `supports_on_demand_body` | 是 | 是 | 否（同步即 `RETR`） | 否（入库即就绪） |
 | `single_session_only` | 否 | 否 | 是 | 不适用 |
 
@@ -383,12 +383,12 @@ needs_server = capabilities.supports_server_delete
    - 「保存到本地文件夹…」：复制一份到所选本地文件夹，原邮件留在原位置。对话框提供“保存后从原位置删除”复选项，默认关闭；勾选后走 5 秒撤销删除队列。源正文未缓存时先拉齐整封再复制；源为 `local_only` 且目标在同一容器时只提供「移动到…」，避免产生重复副本。
    - 两个入口在右键菜单、命令面板与阅读区工具栏中分别列出，不合并为一个入口加模式开关；MCP 对应两个独立动作，权限与 `AccountScope` 一致。
 4. **列表离线标记。**
-   - 形式：主题行末尾、附件图标右侧的一枚 14px 淡绿色圆形勾（`CircleCheckIcon`），与附件图标同尺寸；浅色主题 `text-emerald-600/70`、深色主题 `text-emerald-400/70`，不使用底色或文字。用圆形勾而不是裸勾，避免被读成“已读”或多选选中；也不使用下载、硬盘一类偏技术风的图标。
+   - 形式：主题行最右侧固定位置（与首行时间右边缘对齐）的一枚 14px 淡绿色圆形勾（`CircleCheckIcon`），与附件图标同尺寸；浅色主题 `text-emerald-600/70`、深色主题 `text-emerald-400/70`，不使用底色或文字。用圆形勾而不是裸勾，避免被读成“已读”或多选选中；也不使用下载、硬盘一类偏技术风的图标。
    - 含义：仅当 `offlineState === 'offlineReady'` 时显示，表示整封原始 RFC 5322 MIME 已在本机 `BlobStore`，正文与附件都可离线打开、搜索、导出和移动。`headersOnly` 与 `bodyUnavailable` 不显示；这两种状态在阅读区已有对应提示，列表不重复加警告图标。
    - “完整”的口径：只指整封原始 RFC 5322 MIME（信头、正文、内嵌图片、全部附件）已落盘且可校验读取；摘要、翻译、日程与待办、搜索索引、会话聚合、缩略图等派生数据不计入。IMAP 正文按 `BODY.PEEK[]` 抓整封，附件已包含在原文中，因此 `body_state = ready` 即可判定为完整。
    - 与「仅在本机」的关系：`localOnly` 邮件同样显示这个勾，因为它回答“是否完整在本机”；电脑图标回答“服务器上有没有副本”，两者含义不同，可以同时出现。
    - 语义边界：勾只表示“整封已完整在本机”，不表示已读、已发送或同步成功；未读仍只由左侧蓝点表达，选中仍只由右上角选中勾表达。
-   - 位置细节：附件图标与离线图标的顺序固定为 `[附件][离线]`；主题截断不影响图标；发件人分组行不显示（分组混合多封邮件，无法代表单封状态）；多选模式保留，纯信息性、不可点击，不进入 Tab 序列。
+   - 位置细节：附件图标紧随主题文字末尾，离线图标固定锚定在主题行最右侧（`ml-auto`，与上方时间戳右对齐，不随主题长短横向移动），长主题截断时顺序仍为 `[主题…][附件][离线]`；主题截断不影响图标；发件人分组行不显示（分组混合多封邮件，无法代表单封状态）；多选模式保留，纯信息性、不可点击，不进入 Tab 序列。
    - 悬停：有 Tooltip，文案“正文和附件已完整保存在本机，可离线阅读和导出”（英文 “The message and its attachments are saved on this device — readable and exportable offline”）；`role="img"` 使用短句“已完整保存在本机”作为读屏标签。
    - 列表面板与阅读区共用同一判定。后续若引入附件懒加载或按需抓取，必须先把“完全离线”重新定义为正文与附件都已落盘，再显示该标记。
 
@@ -417,5 +417,5 @@ needs_server = capabilities.supports_server_delete
 ## 8. 风险与未决问题
 
 - **跨账号归档后的重复展示**：用户从 IMAP 复制/归档到本机容器后，源邮件仍在远端，后续可基于 `original_message_id` / `Message-ID` 评估是否提供跨账号折叠展示选项。
-- **POP3 首次同步未读洪泛**：老邮箱首次 POP3 全量拉取可能带来大量未读，是否提供“首次同步将历史邮件标为已读”选项留待 Phase 4 产品交互阶段确认。
+- **POP3 首次同步未读洪泛**：老邮箱首次 POP3 全量拉取可能带来大量未读，已确认由用户自行选择。账号提供默认关闭的“首次同步把历史邮件标为已读”选项：首次完整同步结束时把当时已在服务器上的邮件标为已读，只生效一次，之后到达的邮件不受影响；关闭时首轮同样记为已完成，因此之后再打开不会追溯处理。
 - **自动缓存淘汰策略**：`body_retention = 'pinned'` 与按账号/文件夹的离线空间上限策略留待后续版本单独设计，本轮保持默认关闭。

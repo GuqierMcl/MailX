@@ -1,0 +1,566 @@
+import type {
+  Account,
+  AccountBackfillTask,
+  AccountConnectionVerification,
+  AccountRemoval,
+  AccountSyncState,
+  ActionItemStatus,
+  AiCatalog,
+  AiConsent,
+  AiModel,
+  AiModelRef,
+  AiProviderIcon,
+  AiState,
+  AiTestResult,
+  AppError,
+  ApplyDraftSignatureRequest,
+  ApplyDraftTemplateRequest,
+  ArchiveInboxCategoryRequest,
+  ArchiveOutcome,
+  AssistantEvent,
+  AssistantPurpose,
+  AttachmentPolicy,
+  AvatarImage,
+  BackfillControlAction,
+  CachedEmailActionItems,
+  CachedEmailSummary,
+  ComposeAssistState,
+  ComposeTask,
+  ConnectionInput,
+  ContactAggregation,
+  ContactSuggestion,
+  ConversationDetail,
+  ConversationList,
+  ConversationPage,
+  ConversationsChanged,
+  CreateAccountRequest,
+  CreateDraftFromRequest,
+  CreateDraftRequest,
+  CreateMailTagRequest,
+  DetectedActionItem,
+  DiscoverEwsSettings,
+  Draft,
+  DraftChanged,
+  DraftConnectionVerification,
+  DraftSummary,
+  EmailDeletion,
+  EmailDetail,
+  EmailListQuery,
+  EmailMove,
+  EmailPage,
+  EmailPreviews,
+  EmailSelection,
+  EwsSettingsDiscovery,
+  FlagBatchOutcome,
+  FlagWriteBack,
+  Folder,
+  IdentitySmtpTarget,
+  IdentitySuggestion,
+  LocalFolderDeletion,
+  LocalFolderSave,
+  MailCategory,
+  MailOverview,
+  MailOverviewQuery,
+  MailStateChanged,
+  MailTag,
+  MarkReadScope,
+  MarkScopeReadOutcome,
+  MessagesDeleted,
+  MessagesMoved,
+  OutboxChanged,
+  OutboxItem,
+  ProtocolVerification,
+  QueueSendRequest,
+  RemoveAccountRequest,
+  RemoveAttachmentRequest,
+  ResolveUnknownRequest,
+  RunSnapshot,
+  SaveAiConnection,
+  SaveAiModel,
+  SaveIdentityRequest,
+  SaveIdentitySmtpRequest,
+  SavePrimaryIdentityRequest,
+  SaveSignatureRequest,
+  SaveTemplateFromDraftRequest,
+  SaveTemplateRequest,
+  SavedAiConnection,
+  SenderIdentity,
+  SenderRuleState,
+  SenderRulesSnapshot,
+  SentCopiesChanged,
+  ServiceRoute,
+  SetAccountSignatureRequest,
+  SetAccountTemplateRequest,
+  SetDefaultIdentityRequest,
+  SetDefaultSignatureRequest,
+  SetDefaultTemplateRequest,
+  SetEmailTagsOutcome,
+  SetEmailTagsRequest,
+  SettingsPatch,
+  SettingsSnapshot,
+  SignaturesState,
+  SnoozeDue,
+  SnoozeOutcome,
+  StartRun,
+  TemplatesState,
+  TranslationCacheStats,
+  TranslationKeyState,
+  TranslationProviderId,
+  TranslationProxyPasswordState,
+  TranslationStatus,
+  TranslationTest,
+  UpdateConnectionRequest,
+  UpdateDraftRequest,
+  UpdateMailTagRequest,
+  UpdateProfileRequest,
+  VerificationCodeCopyOutcome,
+  VerificationCodeStatus,
+} from '@/generated/accounts'
+
+export type ClientFailure = AppError | {
+  code: 'hostUnavailable' | 'transport'
+  message: string
+  field: null
+}
+
+export class MailxClientError extends Error {
+  readonly failure: ClientFailure
+
+  constructor(failure: ClientFailure) {
+    super(failure.message)
+    this.name = 'MailxClientError'
+    this.failure = failure
+  }
+}
+
+export function clientFailure(error: unknown): ClientFailure {
+  if (error instanceof MailxClientError) return error.failure
+  // Never display raw IPC exceptions: they may contain host paths or input values.
+  return { code: 'transport', message: '与桌面应用的通信中断，请重新加载配置后重试。', field: null }
+}
+
+/** The machine-readable code of a failure, for deciding what to do rather than what to say. */
+export function clientFailureCode(error: unknown): ClientFailure['code'] {
+  return clientFailure(error).code
+}
+
+/** Host events (`mailx://...`) that the clients subscribe to. */
+export const HOST_EVENTS = {
+  backfill: 'mailx://backfill',
+  outbox: 'mailx://outbox',
+  sentCopies: 'mailx://sent-copies',
+  drafts: 'mailx://drafts',
+  appClosing: 'mailx://app-closing',
+  appCloseCancelled: 'mailx://app-close-cancelled',
+  composerCloseRequested: 'mailx://composer-close-requested',
+  filesDropped: 'composer://files-dropped',
+  settingsChanged: 'mailx://settings-changed',
+  signaturesChanged: 'mailx://signatures-changed',
+  identitiesChanged: 'mailx://identities-changed',
+  templatesChanged: 'mailx://templates-changed',
+  updater: 'mailx://updater-state',
+  mcp: 'mailx://mcp-status-changed',
+  assistant: 'mailx://assistant',
+  assistantConversations: 'mailx://assistant-conversations',
+  /** The event stream resumed after a gap; cached state may be stale. */
+  resync: 'mailx://resync',
+  syncState: 'mailx://sync-state',
+  accountRemoved: 'mailx://account-removed',
+  flags: 'mailx://flags',
+  verificationCodeCopied: 'mailx://verification-code-copied',
+  verificationCodeChanged: 'mailx://verification-code-changed',
+  snoozeDue: 'mailx://snooze-due',
+  mailStateChanged: 'mailx://mail-state-changed',
+  deletions: 'mailx://deletions',
+  moves: 'mailx://moves',
+  emailPreviews: 'mailx://email-previews',
+  linkRequest: 'mailx://link-request',
+  actionItemRequest: 'mailx://action-item-request',
+} as const
+
+/** Transport abstraction shared by Desktop (Tauri IPC), Web (HTTP/SSE), and future Mobile (FFI). */
+export interface RpcTransport {
+  call<T>(command: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T>
+  subscribe<T>(event: string, listener: (payload: T) => void): () => void
+}
+
+function abortError(): Error {
+  if (typeof globalThis.DOMException === 'function') {
+    return new globalThis.DOMException('Aborted', 'AbortError')
+  }
+  const error = new Error('Aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function randomUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const rand = Math.floor(Math.random() * 16)
+    const value = ch === 'x' ? rand : (rand & 0x3) | 0x8
+    return value.toString(16)
+  })
+}
+
+/**
+ * Creates all host-agnostic domain RPC methods and core event subscriptions
+ * backed by `mailx-host-rpc` (`SHARED_RPC_COMMANDS`).
+ *
+ * Kept strictly free of DOM, browser, and Tauri imports so it can be shared
+ * across Desktop, Web, and React Native hosts.
+ */
+export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
+  async function withSavedVerificationCancel<T>(
+    accountId: string,
+    signal: AbortSignal | undefined,
+    run: (verificationId: string, activeSignal?: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) throw abortError()
+    const verificationId = randomUuid()
+    const abort = () => {
+      void call<void>('accounts_cancel_verification', {
+        request: { accountId, verificationId },
+      }).catch(() => undefined)
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await run(verificationId, signal)
+      if (signal?.aborted) throw abortError()
+      return result
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  return {
+    // --- Accounts ---
+    listAccounts: () => call<Account[]>('accounts_list'),
+    getAccount: (accountId: string) => call<Account>('accounts_get', { accountId }),
+    discoverEwsSettings: (request: DiscoverEwsSettings) =>
+      call<EwsSettingsDiscovery>('accounts_discover_ews_settings', { request }),
+    verifyAccountConnection: (accountId: string, expectedRevision: number, signal?: AbortSignal) =>
+      withSavedVerificationCancel(accountId, signal, (verificationId, activeSignal) =>
+        call<AccountConnectionVerification>(
+          'accounts_verify_connection',
+          { request: { accountId, expectedRevision, verificationId } },
+          activeSignal,
+        ),
+      ),
+    async verifyDraftConnection(connection: ConnectionInput, signal?: AbortSignal): Promise<DraftConnectionVerification> {
+      if (signal?.aborted) throw abortError()
+      const verificationId = randomUuid()
+      const abort = () => {
+        void call<void>('accounts_cancel_draft_verification', {
+          request: { verificationId },
+        }).catch(() => undefined)
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+      try {
+        const result = await call<DraftConnectionVerification>(
+          'accounts_verify_draft_connection',
+          { request: { verificationId, connection } },
+          signal,
+        )
+        if (signal?.aborted) throw abortError()
+        if (result.verificationId !== verificationId) {
+          throw new MailxClientError(clientFailure(null))
+        }
+        return result
+      } finally {
+        signal?.removeEventListener('abort', abort)
+      }
+    },
+    createAccount: (request: CreateAccountRequest) => call<Account>('accounts_create', { request }),
+    updateConnection: (request: UpdateConnectionRequest) => call<Account>('accounts_update_connection', { request }),
+    updateProfile: (request: UpdateProfileRequest) => call<Account>('accounts_update_profile', { request }),
+    removeAccount: (request: RemoveAccountRequest) => call<AccountRemoval>('accounts_remove', { request }),
+    onAccountRemoved: (listener: (removal: AccountRemoval) => void) =>
+      subscribe<AccountRemoval>(HOST_EVENTS.accountRemoved, listener),
+
+    // --- Folders ---
+    listFolders: (accountId: string) => call<Folder[]>('folders_list', { accountId }),
+    createLocalFolder: (name: string, parentId: string | null = null) =>
+      call<Folder>('folders_create_local', { name, parentId }),
+    renameLocalFolder: (folderId: string, name: string) =>
+      call<Folder>('folders_rename_local', { folderId, name }),
+    deleteLocalFolder: (folderId: string) =>
+      call<LocalFolderDeletion>('folders_delete_local', { folderId }),
+    saveEmailsToLocal: (emailIds: string[], targetFolderId: string, deleteOriginal: boolean) =>
+      call<LocalFolderSave>('emails_save_to_local', { emailIds, targetFolderId, deleteOriginal }),
+    undoLocalImport: (batchId: string) => call<number>('local_import_undo', { batchId }),
+
+    // --- Sync ---
+    listSyncStates: () => call<AccountSyncState[]>('sync_states'),
+    refreshSync: (accountId: string) => call<void>('sync_refresh', { accountId }),
+    listBackfillTasks: () => call<AccountBackfillTask[]>('sync_backfill_tasks'),
+    loadOlderFolder: (folderId: string) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),
+    controlBackfill: (accountId: string, action: BackfillControlAction) =>
+      call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
+    onBackfill: (listener: (tasks: AccountBackfillTask[]) => void) =>
+      subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
+    onSyncState: (listener: (state: AccountSyncState) => void) =>
+      subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener),
+
+    // --- Emails & Flags ---
+    listEmails: (query: EmailListQuery) => call<EmailPage>('emails_list', { query }),
+    getMailOverview: (query: MailOverviewQuery) => call<MailOverview>('emails_overview', { query }),
+    getEmail: (emailId: string) => call<EmailDetail>('emails_get', { emailId }),
+    getConversation: (emailId: string) => call<ConversationPage>('emails_get_conversation', { emailId }),
+    fetchBody: (emailId: string) => call<EmailDetail>('emails_fetch_body', { emailId }),
+    requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),
+    onEmailPreviews: (listener: (previews: EmailPreviews) => void) =>
+      subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),
+    setFlag: (emailId: string, flag: 'read' | 'starred', wanted: boolean) =>
+      call<'unchanged' | 'queued' | 'localOnly'>('emails_set_flag', { emailId, flag, wanted }),
+    onFlagWriteBack: (listener: (written: FlagWriteBack) => void) =>
+      subscribe<FlagWriteBack>(HOST_EVENTS.flags, listener),
+    deleteEmails: (emailIds: string[], confirmedPermanent: boolean, partial = false) =>
+      call<EmailDeletion>('emails_delete', { emailIds, confirmedPermanent, partial }),
+    undoDelete: (batchId: string) => call<void>('emails_undo_delete', { batchId }),
+    moveEmails: (emailIds: string[], targetFolderId: string, partial = false) =>
+      call<EmailMove>('emails_move', { emailIds, targetFolderId, partial }),
+    undoMove: (batchId: string) => call<void>('emails_undo_move', { batchId }),
+    getVerificationCode: (emailId: string, allowFetch: boolean) =>
+      call<VerificationCodeStatus>('emails_verification_code_status', { emailId, allowFetch }),
+    onVerificationCodeCopied: (listener: (outcome: VerificationCodeCopyOutcome) => void) =>
+      subscribe<VerificationCodeCopyOutcome>(HOST_EVENTS.verificationCodeCopied, listener),
+    onVerificationCodeChanged: (listener: (change: { emailIds: string[] }) => void) =>
+      subscribe<{ emailIds: string[] }>(HOST_EVENTS.verificationCodeChanged, listener),
+    archiveEmails: (emailIds: string[], partial = false) =>
+      call<ArchiveOutcome>('emails_archive', { emailIds, partial }),
+    archiveInboxCategory: (request: ArchiveInboxCategoryRequest) =>
+      call<ArchiveOutcome>('emails_archive_category', { ...request }),
+    unarchiveEmails: (emailIds: string[], partial = false) =>
+      call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
+    undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),
+    snoozeEmails: (emailIds: string[], snoozedUntil: string, partial = false) =>
+      call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
+    unsnoozeEmails: (emailIds: string[], partial = false) =>
+      call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
+    undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
+    acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
+      call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
+    setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
+      call<SetEmailTagsOutcome>('emails_set_tags', { ...request, partial }),
+    markScopeRead: (scope: MarkReadScope) => call<MarkScopeReadOutcome>('emails_mark_scope_read', { scope }),
+    selectEmails: (query: EmailListQuery) => call<EmailSelection>('emails_select', { query }),
+    listMailTags: () => call<MailTag[]>('tags_list'),
+    createMailTag: (request: CreateMailTagRequest) => call<MailTag>('tags_create', { request }),
+    updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
+    deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
+    reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
+    getAvatar: (accountId: string, address: string) =>
+      call<AvatarImage | null>('avatars_get', { accountId, address }),
+    clearImageCache: () => call<void>('image_cache_clear'),
+    onSnoozeDue: (listener: (due: SnoozeDue) => void) =>
+      subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
+    onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
+      subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
+    onDeletions: (listener: (deleted: MessagesDeleted) => void) =>
+      subscribe<MessagesDeleted>(HOST_EVENTS.deletions, listener),
+    onMoves: (listener: (moved: MessagesMoved) => void) =>
+      subscribe<MessagesMoved>(HOST_EVENTS.moves, listener),
+
+    // --- Contacts & Sender Rules ---
+    listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules'),
+    setSenderRule: (
+      address: string,
+      isPriority: boolean,
+      isBlocked: boolean,
+      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+    ) =>
+      call<SenderRuleState>('contacts_set_sender_rule', {
+        address,
+        isPriority,
+        isBlocked,
+        ...(options?.categoryOverride !== undefined ? { categoryOverride: options.categoryOverride } : {}),
+        ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
+      }),
+    listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
+    setContactAggregation: (address: string, aggregated: boolean) =>
+      call<void>('contacts_set_aggregation', { address, aggregated }),
+    suggestContacts: (query: string, limit?: number) =>
+      call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
+
+    // --- Translation ---
+    translationStatus: (emailId: string) => call<TranslationStatus>('translation_status', { emailId }),
+    translateEmail: (emailId: string, targetLanguage?: string) =>
+      call<TranslationStatus>('translation_translate', targetLanguage ? { emailId, targetLanguage } : { emailId }),
+    cancelTranslation: (emailId: string) => call<void>('translation_cancel', { emailId }),
+    clearTranslation: (emailId: string) => call<void>('translation_clear', { emailId }),
+    clearTranslations: () => call<void>('translation_clear_all'),
+    translationCacheStats: () => call<TranslationCacheStats>('translation_cache_stats'),
+    translationKeys: () => call<TranslationKeyState[]>('translation_keys'),
+    setTranslationKey: (provider: TranslationProviderId, key: string) =>
+      call<TranslationKeyState[]>('translation_set_key', { provider, key }),
+    removeTranslationKey: (provider: TranslationProviderId) =>
+      call<TranslationKeyState[]>('translation_remove_key', { provider }),
+    translationProxyPassword: () => call<TranslationProxyPasswordState>('translation_proxy_password'),
+    setTranslationProxyPassword: (password: string) =>
+      call<TranslationProxyPasswordState>('translation_set_proxy_password', { password }),
+    removeTranslationProxyPassword: () =>
+      call<TranslationProxyPasswordState>('translation_remove_proxy_password'),
+    testTranslation: () => call<TranslationTest>('translation_test'),
+
+    // --- AI ---
+    aiState: () => call<AiState>('ai_state'),
+    aiSaveConnection: (request: SaveAiConnection) => call<SavedAiConnection>('ai_save_connection', { request }),
+    aiRemoveConnection: (id: string) => call<AiState>('ai_remove_connection', { id }),
+    aiSaveModel: (request: SaveAiModel) => call<AiState>('ai_save_model', { request }),
+    aiRemoveModel: (connectionId: string, modelId: string) =>
+      call<AiState>('ai_remove_model', { connectionId, modelId }),
+    aiSetDefaultModel: (model: AiModelRef | null) => call<AiState>('ai_set_default_model', { model }),
+    aiSetTranslationModel: (model: AiModelRef | null) => call<AiState>('ai_set_translation_model', { model }),
+    aiSetRoute: (route: ServiceRoute) => call<AiState>('ai_set_route', { route }),
+    aiSetProxyPassword: (password: string) => call<AiState>('ai_set_proxy_password', { password }),
+    aiRemoveProxyPassword: () => call<AiState>('ai_remove_proxy_password'),
+    aiCatalog: (refresh: boolean) => call<AiCatalog>('ai_catalog', { refresh }),
+    aiListModels: (connectionId: string, source: AiModel['source']) =>
+      call<AiModel[] | null>('ai_list_models', { connectionId, source }),
+    aiTest: (connectionId: string, modelId: string) =>
+      call<AiTestResult>('ai_test', { connectionId, modelId }),
+    aiProviderIcon: (providerId: string) => call<AiProviderIcon | null>('ai_provider_icon', { providerId }),
+
+    // --- Action Items ---
+    getCalendarItems: (emailId: string) => call<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),
+    setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus) =>
+      call<void>('mail_set_action_item_status', { emailId, itemId, status }),
+
+    // --- Settings ---
+    getSettings: () => call<SettingsSnapshot>('settings_get'),
+    updateSettings: (request: SettingsPatch) => call<SettingsSnapshot>('settings_update', { request }),
+
+    // --- Drafts & Attachment Metadata ---
+    createDraft: (request: CreateDraftRequest) => call<Draft>('drafts_create', { request }),
+    createDraftFrom: (request: CreateDraftFromRequest) => call<Draft>('drafts_create_from', { request }),
+    listDrafts: (accountId: string | null = null) => call<DraftSummary[]>('drafts_list', { accountId }),
+    getDraft: (id: string) => call<Draft>('drafts_get', { id }),
+    updateDraft: (request: UpdateDraftRequest) => call<Draft>('drafts_update', { request }),
+    deleteDraft: (id: string) => call<void>('drafts_delete', { id }),
+    removeAttachment: (request: RemoveAttachmentRequest) => call<Draft>('attachments_remove', { request }),
+    attachmentPolicy: (accountId: string) => call<AttachmentPolicy>('attachments_policy', { accountId }),
+    onDrafts: (listener: (change: DraftChanged) => void) =>
+      subscribe<DraftChanged>(HOST_EVENTS.drafts, listener),
+
+    // --- Identities ---
+    listIdentities: () => call<SenderIdentity[]>('identities_list'),
+    saveIdentity: (request: SaveIdentityRequest) => call<SenderIdentity[]>('identities_save', { request }),
+    saveIdentitySmtp: (request: SaveIdentitySmtpRequest) =>
+      call<SenderIdentity[]>('identities_save_smtp', { request }),
+    removeIdentitySmtp: (request: IdentitySmtpTarget) =>
+      call<SenderIdentity[]>('identities_remove_smtp', { request }),
+    verifyIdentitySmtp: (target: IdentitySmtpTarget, signal?: AbortSignal) =>
+      withSavedVerificationCancel(target.accountId, signal, (verificationId, activeSignal) =>
+        call<ProtocolVerification>(
+          'identities_verify_smtp',
+          { request: { ...target, verificationId } },
+          activeSignal,
+        ),
+      ),
+    saveIdentityPrimary: (request: SavePrimaryIdentityRequest) =>
+      call<SenderIdentity[]>('identities_save_primary', { request }),
+    listIdentitySuggestions: () => call<IdentitySuggestion[]>('identities_suggestions'),
+    dismissIdentitySuggestion: (accountId: string, address: string) =>
+      call<IdentitySuggestion[]>('identities_dismiss_suggestion', { accountId, address }),
+    deleteIdentity: (id: string) => call<SenderIdentity[]>('identities_delete', { id }),
+    setDefaultIdentity: (request: SetDefaultIdentityRequest) =>
+      call<SenderIdentity[]>('identities_set_default', { request }),
+    onIdentitiesChanged: (listener: (list: SenderIdentity[]) => void) =>
+      subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),
+
+    // --- Signatures ---
+    listSignatures: () => call<SignaturesState>('signatures_list'),
+    saveSignature: (request: SaveSignatureRequest) => call<SignaturesState>('signatures_save', { request }),
+    deleteSignature: (id: string) => call<SignaturesState>('signatures_delete', { id }),
+    setDefaultSignature: (request: SetDefaultSignatureRequest) =>
+      call<SignaturesState>('signatures_set_default', { request }),
+    setAccountDefaultSignature: (request: SetAccountSignatureRequest) =>
+      call<SignaturesState>('signatures_set_account_default', { request }),
+    applyDraftSignature: (request: ApplyDraftSignatureRequest) =>
+      call<Draft>('drafts_apply_signature', { request }),
+    onSignaturesChanged: (listener: (state: SignaturesState) => void) =>
+      subscribe<SignaturesState>(HOST_EVENTS.signaturesChanged, listener),
+
+    // --- Templates ---
+    listTemplates: () => call<TemplatesState>('templates_list'),
+    saveTemplate: (request: SaveTemplateRequest) => call<TemplatesState>('templates_save', { request }),
+    saveTemplateFromDraft: (request: SaveTemplateFromDraftRequest) =>
+      call<TemplatesState>('templates_save_from_draft', { request }),
+    deleteTemplate: (id: string) => call<TemplatesState>('templates_delete', { id }),
+    setDefaultTemplate: (request: SetDefaultTemplateRequest) =>
+      call<TemplatesState>('templates_set_default', { request }),
+    setAccountDefaultTemplate: (request: SetAccountTemplateRequest) =>
+      call<TemplatesState>('templates_set_account_default', { request }),
+    applyDraftTemplate: (request: ApplyDraftTemplateRequest) =>
+      call<Draft>('drafts_apply_template', { request }),
+    onTemplatesChanged: (listener: (state: TemplatesState) => void) =>
+      subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
+
+    // --- Outbox ---
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }: QueueSendRequest) =>
+      call<OutboxItem>(
+        'outbox_queue_send',
+        scheduledAt != null
+          ? { draftId, expectedRevision, clientMutationId, scheduledAt }
+          : { draftId, expectedRevision, clientMutationId },
+      ),
+    listOutbox: ({ accountId = null, includeAll = false }: { accountId?: string | null; includeAll?: boolean } = {}) =>
+      call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
+    getOutbox: (id: string) => call<OutboxItem>('outbox_get', { id }),
+    cancelOutbox: (id: string) => call<OutboxItem>('outbox_cancel', { id }),
+    deleteFailedOutbox: (id: string) => call<void>('outbox_delete_failed', { id }),
+    deleteOutbox: (id: string) => call<void>('outbox_delete', { id }),
+    sendOutboxNow: (id: string) => call<OutboxItem>('outbox_send_now', { id }),
+    retryOutboxNow: (id: string) => call<OutboxItem>('outbox_retry_now', { id }),
+    retrySentCopy: (id: string) => call<OutboxItem>('outbox_retry_sent_copy', { id }),
+    removeLocalCopy: (emailId: string) => call<void>('outbox_remove_local_copy', { emailId }),
+    resolveUnknown: ({ id, resolution, clientMutationId }: ResolveUnknownRequest) =>
+      call<OutboxItem>('outbox_resolve_unknown', { id, choice: resolution, clientMutationId }),
+    onOutbox: (listener: (change: OutboxChanged) => void) =>
+      subscribe<OutboxChanged>(HOST_EVENTS.outbox, listener),
+    onSentCopiesChanged: (listener: (change: SentCopiesChanged) => void) =>
+      subscribe<SentCopiesChanged>(HOST_EVENTS.sentCopies, listener),
+
+    // --- Built-in Assistant & Compose Assist ---
+    assistantStart: (request: StartRun) => call<RunSnapshot>('assistant_start', { request }),
+    assistantCancel: (runId: string) => call<void>('assistant_cancel', { runId }),
+    assistantSnapshot: (runId: string) => call<RunSnapshot>('assistant_snapshot', { runId }),
+    assistantRespond: (runId: string, requestId: string, approved: boolean) =>
+      call<void>('assistant_respond', { runId, requestId, approved }),
+    assistantGrantConsent: (purpose?: AssistantPurpose) =>
+      purpose
+        ? call<AiConsent>('assistant_grant_consent', { purpose })
+        : call<AiConsent>('assistant_grant_consent'),
+    assistantRevokeConsent: () => call<void>('assistant_revoke_consent'),
+    onAssistantEvent: (listener: (event: AssistantEvent) => void) =>
+      subscribe<AssistantEvent>(HOST_EVENTS.assistant, listener),
+    assistantListConversations: (page?: { limit?: number; cursor?: string | null }) =>
+      call<ConversationList>('assistant_list_conversations', { limit: page?.limit, cursor: page?.cursor }),
+    assistantGetConversation: (conversationId: string) =>
+      call<ConversationDetail>('assistant_get_conversation', { conversationId }),
+    assistantDeleteConversation: (conversationId: string) =>
+      call<void>('assistant_delete_conversation', { conversationId }),
+    assistantClearConversations: () => call<void>('assistant_clear_conversations'),
+    assistantEmailSummary: (emailId: string) =>
+      call<CachedEmailSummary | null>('assistant_email_summary', { emailId }),
+    assistantEmailActionItems: (emailId: string, timeZone?: string) =>
+      call<CachedEmailActionItems | null>(
+        'assistant_email_action_items',
+        timeZone ? { emailId, timeZone } : { emailId },
+      ),
+    assistantClearEmailSummaries: () => call<number>('assistant_clear_email_summaries'),
+    composeAssistState: () => call<ComposeAssistState>('compose_assist_state'),
+    composeAssistGrantConsent: () => call<AiConsent>('compose_assist_grant_consent'),
+    composeAssistStart: (draftId: string, task: ComposeTask) =>
+      call<RunSnapshot>('compose_assist_start', { request: { draftId, task } }),
+    composeAssistCancel: (runId: string) => call<void>('compose_assist_cancel', { runId }),
+    composeAssistSnapshot: (runId: string) => call<RunSnapshot>('compose_assist_snapshot', { runId }),
+    onAssistantConversationsChanged: (listener: (changed: ConversationsChanged) => void) =>
+      subscribe<ConversationsChanged>(HOST_EVENTS.assistantConversations, listener),
+  }
+}
+
+export type CoreRpcMethods = ReturnType<typeof createCoreRpcMethods>

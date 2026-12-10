@@ -83,6 +83,9 @@ fn record(uid: u32, subject: &str, from: &str, is_read: bool) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
+        list_unsubscribe: None,
     }
 }
 
@@ -247,6 +250,7 @@ fn cache_body(service: &mut AccountService, id: &str, text: &str) {
         remote_images_blocked: 0,
         truncated: false,
         parts: vec![],
+        list_unsubscribe: None,
     };
     assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
 }

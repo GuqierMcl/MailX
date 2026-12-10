@@ -458,11 +458,19 @@ impl Storage {
     /// the message row and local id and allocates a fresh target UID, while an
     /// expunge leaves a tombstone. A folder, source or Trash that disappeared
     /// gives the message back instead of abandoning it.
+    ///
+    /// A POP3 message has no folder cursor and no write-back deletion: this is
+    /// the only place its local deletion lands. Moving it to the local Trash
+    /// detaches the row from the server and records `deleted_locally_at` on
+    /// the ledger, so a `keepForever` account never fetches it back into Inbox;
+    /// emptying Trash still never deletes the server's copy on its own.
     pub(crate) fn execute_local_deletions(
         &mut self,
         account_id: &str,
         now: DateTime<Utc>,
     ) -> Result<LocalDeletionReport, AppError> {
+        let backend = self.account_backend(account_id)?.backend;
+        let pop3 = backend == crate::accounts::backend::MailBackend::Pop3;
         let capabilities = self.account_capabilities(account_id)?;
         let supports_server_delete = capabilities.supports_server_delete;
         let target_origin_guard = if capabilities.supports_server_folders {
@@ -481,6 +489,7 @@ impl Storage {
             Option<String>,
             Option<bool>,
             bool,
+            Option<String>,
         );
         let local_filter = if supports_server_delete {
             "AND (COALESCE(f_any.origin, 'remote') = 'local'
@@ -493,7 +502,8 @@ impl Storage {
                 "SELECT d.message_id, d.folder_id, d.target_folder_id, d.permanent,
                         f.role, m.remote_state, m.is_read,
                         (a.mailbox_source_id = d.mailbox_source_id AND f.id IS NOT NULL
-                         AND (d.permanent = 1 OR t.id IS NOT NULL)) AS usable
+                         AND (d.permanent = 1 OR t.id IS NOT NULL)) AS usable,
+                        m.body_state
                  FROM message_deletions d
                  JOIN accounts a ON a.id = d.account_id
                  LEFT JOIN folders f_any ON f_any.id = d.folder_id
@@ -518,6 +528,7 @@ impl Storage {
                         row.get(5)?,
                         row.get(6)?,
                         row.get::<_, Option<bool>>(7)?.unwrap_or(false),
+                        row.get(8)?,
                     ))
                 })?
                 .collect::<Result<_, _>>()?
@@ -532,6 +543,7 @@ impl Storage {
             remote_state,
             is_read,
             usable,
+            body_state,
         ) in rows
         {
             if !usable {
@@ -553,6 +565,18 @@ impl Storage {
                 continue;
             }
             let unread = !is_read.unwrap_or(false);
+            if pop3 {
+                // Before any body is dropped: `deleted_locally_at` is what
+                // keeps the server copy from being fetched back into Inbox,
+                // and the advance decision needs the stored body's verdict.
+                Self::pop3_mark_deleted_locally_in(
+                    &tx,
+                    account_id,
+                    &message_id,
+                    body_state.as_deref() == Some("ready"),
+                    &stamp,
+                )?;
+            }
             if permanent {
                 if let Some(sha256) = tx
                     .query_row(
@@ -582,6 +606,16 @@ impl Storage {
                      WHERE id = ?1 AND remote_state = 'present'",
                     params![message_id, stamp],
                 )?;
+                if pop3 {
+                    // The row is no longer MailX's copy of a server message:
+                    // whether the server still holds one is the ledger's
+                    // business, not this tombstone's.
+                    tx.execute(
+                        "UPDATE messages SET sync_link_state = 'detached'
+                         WHERE id = ?1 AND sync_link_state = 'linked'",
+                        [&message_id],
+                    )?;
+                }
                 search_index::refresh_message(&tx, &message_id)?;
                 tx.execute(
                     "DELETE FROM flag_changes WHERE message_id = ?1",
@@ -630,6 +664,16 @@ impl Storage {
                  WHERE id = ?1",
                 params![message_id, target_folder_id, generation, uid, stamp],
             )?;
+            if pop3 {
+                // It left the server's Inbox for a device-only folder; the
+                // ledger remembers the server identity so it is not fetched
+                // back, but this row is no longer its mirror.
+                tx.execute(
+                    "UPDATE messages SET sync_link_state = 'detached'
+                     WHERE id = ?1 AND sync_link_state = 'linked'",
+                    [&message_id],
+                )?;
+            }
             // `search_docs` has no folder column; list and search visibility
             // re-join the live message row, so a folder-only move needs no
             // index refresh.

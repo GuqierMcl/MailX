@@ -1,3 +1,4 @@
+mod categories;
 mod contacts;
 mod identity_suggestions;
 mod sent_identity;
@@ -123,6 +124,9 @@ fn record(uid: u32) -> MessageRecord {
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
+        detected_category: crate::mail::MailCategory::Personal,
+        is_code_candidate: false,
+        list_unsubscribe: None,
     }
 }
 
@@ -2688,6 +2692,7 @@ fn assert_selection_matches_list(f: &Fixture, query: EmailListQuery) {
             archived: item.archived,
             local_only: item.local_only,
             snoozed: item.snoozed_until.as_ref().map(|_| true),
+            tag_ids: item.tag_ids.clone(),
         })
         .collect();
     assert_eq!(selection.items, expected, "{query:?}");
@@ -2857,4 +2862,121 @@ fn coverage_count_reads_the_body_partial_index() {
             .any(|line| line.contains("search_docs_with_body")),
         "coverage count no longer uses the partial index: {plan:?}"
     );
+}
+
+#[test]
+fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_safely() {
+    let mut f = setup();
+
+    // 1. Header sync stores validated List-Unsubscribe and exposes it on EmailDetail.
+    let mut header_msg = record(1);
+    header_msg.list_unsubscribe = Some(
+        "<https://news.example.com/unsub?u=1>, <mailto:unsub@example.com?subject=leave>".into(),
+    );
+    // 2. EWS / metadata-only row starts without List-Unsubscribe; store_body backfills it.
+    let body_backfill_msg = record(2);
+    // 3. Pre-migration cached body has NULL list_unsubscribe while blob contains List-Unsubscribe.
+    let lazy_backfill_msg = record(3);
+    // 4. Corrupt/malformed stored list_unsubscribe degrades to None without failing get_email.
+    let mut corrupt_msg = record(4);
+    corrupt_msg.list_unsubscribe = Some("<javascript:alert(1)>".into());
+
+    put(
+        &mut f,
+        &[
+            header_msg,
+            body_backfill_msg,
+            lazy_backfill_msg,
+            corrupt_msg,
+        ],
+    );
+
+    let items = f.service.list_emails(&inbox_query()).unwrap().items;
+    let id_for_uid = |uid: u32| -> String {
+        items
+            .iter()
+            .find(|item| item.subject == format!("Subject {uid}"))
+            .unwrap()
+            .id
+            .clone()
+    };
+
+    let d1 = f.service.get_email(&id_for_uid(1)).unwrap();
+    assert_eq!(
+        d1.unsubscribe,
+        Some(crate::mail::EmailUnsubscribe {
+            web_url: Some("https://news.example.com/unsub?u=1".into()),
+            mailto_url: Some("mailto:unsub@example.com?subject=leave".into()),
+        })
+    );
+
+    // Commit MIME body for uid 2 -> store_body populates messages.list_unsubscribe.
+    let id2 = id_for_uid(2);
+    let raw2 = b"From: News <news@example.com>\r\nSubject: Weekly\r\nList-Unsubscribe: <https://list.example.com/optout>\r\n\r\nBody text\r\n";
+    let rendered2 = crate::mail::render::render(raw2, &id2).unwrap();
+    let blob2 = f.service.body_blobs().put(raw2).unwrap();
+    let identity2 = f.service.body_identity(&id2).unwrap();
+    assert!(f.service.body_begin(&identity2).unwrap());
+    assert!(
+        f.service
+            .body_commit(&identity2, &blob2, &rendered2)
+            .unwrap()
+    );
+    let d2 = f.service.get_email(&id2).unwrap();
+    assert_eq!(
+        d2.unsubscribe,
+        Some(crate::mail::EmailUnsubscribe {
+            web_url: Some("https://list.example.com/optout".into()),
+            mailto_url: None,
+        })
+    );
+
+    // Simulate pre-migration cached body for uid 3 (blob has header, column is NULL).
+    let id3 = id_for_uid(3);
+    let raw3 = b"From: Digest <digest@example.com>\r\nSubject: Digest\r\nList-Unsubscribe: <mailto:stop@example.com?subject=unsubscribe>\r\n\r\nHello\r\n";
+    let mut rendered3 = crate::mail::render::render(raw3, &id3).unwrap();
+    rendered3.list_unsubscribe = None;
+    let blob3 = f.service.body_blobs().put(raw3).unwrap();
+    let identity3 = f.service.body_identity(&id3).unwrap();
+    assert!(f.service.body_begin(&identity3).unwrap());
+    assert!(
+        f.service
+            .body_commit(&identity3, &blob3, &rendered3)
+            .unwrap()
+    );
+    f.db.execute(
+        "UPDATE messages SET list_unsubscribe = NULL WHERE id = ?1",
+        [&id3],
+    )
+    .unwrap();
+    let stored_before: Option<String> =
+        f.db.query_row(
+            "SELECT list_unsubscribe FROM messages WHERE id = ?1",
+            [&id3],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_before, None);
+    let d3 = f.service.get_email(&id3).unwrap();
+    assert_eq!(
+        d3.unsubscribe,
+        Some(crate::mail::EmailUnsubscribe {
+            web_url: None,
+            mailto_url: Some("mailto:stop@example.com?subject=unsubscribe".into()),
+        })
+    );
+    // Lazy read backfilled the column for future opens.
+    let stored_after: Option<String> =
+        f.db.query_row(
+            "SELECT list_unsubscribe FROM messages WHERE id = ?1",
+            [&id3],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(stored_after.is_some());
+
+    // Malformed stored header degrades to None without failing get_email.
+    let d4 = f.service.get_email(&id_for_uid(4)).unwrap();
+    assert_eq!(d4.summary.subject, "Subject 4");
+    assert_eq!(d4.unsubscribe, None);
 }

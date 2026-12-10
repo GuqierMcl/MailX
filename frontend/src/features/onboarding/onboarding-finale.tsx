@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useLayoutEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
@@ -35,7 +35,7 @@ export function OnboardingFinale({
   const doneRef = useRef(false)
   const onFinishRef = useRef(onFinish)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onFinishRef.current = onFinish
   }, [onFinish])
 
@@ -45,7 +45,7 @@ export function OnboardingFinale({
     onFinishRef.current()
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
       if (event.key === 'Enter' || event.key === ' ' || event.key === 'Escape') {

@@ -8,6 +8,9 @@ import { SettingsDialog, type SettingsTarget } from './settings-dialog'
 
 const SNIPPET = JSON.stringify({ mcpServers: { mailx: { command: '/opt/MailX/mailx-mcp', args: ['--discovery', '/data/mcp-discovery.json'] } } }, null, 2)
 
+// jsdom has no Tauri webview; the pane under test is the desktop one.
+vi.mock('@/lib/host', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/host')>()), supports: () => true }))
+
 function renderMcp(client = testClient(), target: SettingsTarget = { section: 'mcp' }) {
   render(<><SettingsDialog client={client} target={target} onClose={vi.fn()} /><Toaster /></>)
   return { client, dialog: screen.getByRole('dialog', { name: '设置' }) }
@@ -31,7 +34,7 @@ describe('settings dialog navigation', () => {
     const groups = within(nav).getAllByTestId(/^settings-nav-group-/)
     expect(groups.map((group) => group.getAttribute('data-testid'))).toEqual(['settings-nav-group-app', 'settings-nav-group-mail', 'settings-nav-group-integrations'])
     const names = (group: HTMLElement) => within(group).getAllByRole('button').map((button) => button.textContent)
-    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['发信', '联系人', '增强', '本机存储', '隐私与安全', '翻译'], ['AI', 'MCP']])
+    expect(groups.map(names)).toEqual([['通用', '外观', '此刻', '快捷键', '通知'], ['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全'], ['AI', 'MCP']])
     expect(groups.map((group) => group.firstElementChild?.textContent)).toEqual(['应用', '邮件', '集成'])
   })
 

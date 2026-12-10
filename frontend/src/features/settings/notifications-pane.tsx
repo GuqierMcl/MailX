@@ -11,8 +11,10 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
-import type { Account, NotificationSound } from '@/generated/accounts'
+import type { Account, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
+import { effectiveNotificationScope } from '@/features/notifications/defaults'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
@@ -22,7 +24,10 @@ import { useSettings, useUpdateBadge, useUpdateNotifications } from './settings-
 /** MailX plays these itself; the others belong to the system or are silent. */
 const OWN_SOUNDS: NotificationSound[] = ['chime', 'ding', 'droplet', 'bubble', 'marimba', 'sparkle', 'knock', 'chord']
 
-export function NotificationsPane({ client }: { client: MailxClient }) {
+export function NotificationsPane({ client, onManageMutedSenders }: {
+  client: MailxClient
+  onManageMutedSenders?: () => void
+}) {
   useTranslation()
   const SOUNDS: Record<NotificationSound, string> = {
     system: t('settings:soundSystem'),
@@ -50,6 +55,12 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const notifications = settings.data.settings.notifications
+  const effectiveScope: NotificationScope = effectiveNotificationScope(notifications)
+  const SCOPES: Record<NotificationScope, string> = {
+    all: t('settings:notificationScopeAll'),
+    mainList: t('settings:notificationScopeMainList'),
+    priorityOnly: t('settings:notificationScopePriorityOnly'),
+  }
   const orderedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
   const off = !notifications.enabled
   const muted = new Set(notifications.mutedAccounts)
@@ -74,6 +85,26 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
+      <SettingsRow label={t('settings:notificationScope')} description={t('settings:notificationScopeHint')} htmlFor="notifications.scope">
+        <Select
+          value={effectiveScope}
+          items={SCOPES}
+          disabled={off}
+          onValueChange={(scope: NotificationScope | null) => {
+            if (!scope) return
+            update.mutate({ scope, priorityOnly: scope === 'priorityOnly' })
+          }}
+        >
+          <SelectTrigger id="notifications.scope" aria-label={t('settings:notificationScope')} className="w-44">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(Object.entries(SCOPES) as [NotificationScope, string][]).map(([value, label]) => (
+              <SelectItem key={value} value={value}>{label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingsRow>
       {trayFlashAvailable && (
         <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
           <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
@@ -81,7 +112,7 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
         </SettingsRow>
       )}
       <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
-        {OWN_SOUNDS.includes(notifications.sound) && (
+        {supports('systemNotification') && OWN_SOUNDS.includes(notifications.sound) && (
           <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
             onClick={() => void client.previewSound(notifications.sound).catch(() => undefined)}>
             <HugeiconsIcon icon={PlayIcon} />
@@ -92,16 +123,31 @@ export function NotificationsPane({ client }: { client: MailxClient }) {
             if (!sound) return
             update.mutate({ sound })
             // Hearing a sound is the point of choosing it.
-            if (OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
+            if (supports('systemNotification') && OWN_SOUNDS.includes(sound)) void client.previewSound(sound).catch(() => undefined)
           }}>
           <SelectTrigger id="notifications.sound" className="w-32"><SelectValue /></SelectTrigger>
           <SelectContent>{Object.entries(SOUNDS).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
-        <TestNotification client={client} disabled={off} />
-      </SettingsRow>
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'trayFlash', 'sound']} />
+      {/* The browser raises no notification of its own, so there is nothing to sample. */}
+      {supports('systemNotification') && (
+        <SettingsRow label={t('settings:testNotification')} description={t('settings:testNotificationHint')}>
+          <TestNotification client={client} disabled={off} />
+        </SettingsRow>
+      )}
+      {onManageMutedSenders && (
+        <SettingsRow
+          label={t('settings:mutedSendersRow')}
+          description={notifications.mutedSenders.length > 0
+            ? t('settings:mutedSendersCount', { count: notifications.mutedSenders.length })
+            : t('settings:mutedSendersEmptyHint')}
+        >
+          <Button variant="outline" size="sm" aria-label={t('settings:manageMutedSendersAria')} onClick={onManageMutedSenders}>
+            {t('settings:manageMutedSenders')}
+          </Button>
+        </SettingsRow>
+      )}
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

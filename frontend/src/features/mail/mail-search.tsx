@@ -1,9 +1,10 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useId } from 'react'
+import { useEffectEvent, useId, useLayoutEffect } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { isMac } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { dateSearchLabel, type MailSearchQuery } from './date-search'
 
@@ -16,7 +17,7 @@ type MailSearchProps = {
   onClear: () => void
 }
 
-const SHORTCUT = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘K' : 'Ctrl K'
+const SHORTCUT = isMac ? '⌘K' : 'Ctrl K'
 
 /** The title-bar search entry: it opens the command palette and shows the applied search. */
 export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
@@ -24,16 +25,17 @@ export function MailSearch({ value, scope, onOpen, onClear }: MailSearchProps) {
   const descriptionId = useId()
   const dateLabel = value.date ? dateSearchLabel(value.date, i18n.resolvedLanguage ?? 'zh-CN') : ''
   const active = Boolean(dateLabel || value.text)
-  useEffect(() => {
+  const handleOpen = useEffectEvent(onOpen)
+  useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.key === 'k' || event.key === 'f') && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
         event.preventDefault()
-        onOpen()
+        handleOpen()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onOpen])
+  }, [])
 
   return (
     <div className="relative w-full max-w-md">

@@ -90,7 +90,7 @@
 
 Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱
 
-不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
+不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 
 <sub>服务商名称与 Logo 为其各自所有者的商标，仅用于标识服务商。</sub>
 
@@ -110,6 +110,14 @@ Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器
 Windows ARM64 与 Linux 安装包以各版本的发布文件为准。从提供 ARM64 安装包的版本起，Ubuntu 上两种架构均请使用 24.04 或更新版本。
 
 macOS 安装包已使用 Developer ID 签名并公证，下载后可以直接打开。Windows 与 Linux 安装包尚未做代码签名，系统可能拦截首次启动，各版本发布说明里的安装说明介绍了打开方法。macOS、Windows 和 AppImage 版本可以在应用内自动更新。这些构建尚未在每个平台上逐一验证。
+
+### Homebrew（macOS）
+
+在 Apple 芯片或 Intel Mac 上通过 [Homebrew](https://brew.sh/) 安装已公证的 macOS 应用：
+
+```sh
+brew install --cask mailx
+```
 
 添加账号、发信、连接 MCP 与升级注意事项见[使用入门](docs/guides/zh-CN/README.md)。
 
@@ -142,7 +150,7 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 | --- | --- | --- |
 | 邮件、草稿与附件 | 本地数据库与文件（缓存本身未加密） | 无 MailX 账号、云端中转或遥测收集 |
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
-| 邮箱连接与更新检查 | 你的邮件服务器；GitHub（启动时与每小时检查更新） | 支持单账号 SOCKS5/HTTP 代理（失败直接停止不回退直连）；可关闭自动下载 |
+| 邮箱连接与更新检查 | 你的邮件服务器（同步、发信、按需阅读与桌面端可选的近期收件箱提前下载）；GitHub（启动时与每小时检查更新） | 支持单账号 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭 |
 | 远程图片与发件人头像 | 对应图片服务 | 远程图片默认先询问；头像查询默认关闭 |
 | 邮件翻译 | 你选择的翻译服务（仅主题与正文文本） | 仅在你同意后发送；已保存译文留在本机 |
 | AI 助手与摘要 | 你自行配置的模型服务商（或本地 Ollama） | 首次发送前征求同意；不发送附件内容和图片 |

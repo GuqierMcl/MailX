@@ -5,7 +5,7 @@ sidebar:
   label: Self-hosting
 ---
 
-MailX Server hosts the browser workspace for multiple users. Each user gets a separate mailbox store. Run one instance on a machine with persistent local storage and give it two HTTPS origins, one for the workspace and one for isolated mail content.
+MailX Server hosts the browser workspace for multiple users. Each user gets a separate mailbox store, including server-persisted local folders with `.eml`/`.mbox` browser import (up to 100 files and 64 MiB per upload; keep reverse-proxy body limits at least `64m`) and streaming `.eml`/`.mbox` downloads. Run one instance on a machine with persistent local storage and give it two HTTPS origins, one for the workspace and one for isolated mail content.
 
 ## Deploy with Compose
 

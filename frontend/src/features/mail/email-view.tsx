@@ -6,7 +6,7 @@ import {
   Clock01Icon,
   MailOpen01Icon,
 } from '@hugeicons/core-free-icons'
-import type { BodyFailureCode, EmailDetail, EmailSummary, MailAddress, WeekStartsOn } from '@/generated/accounts'
+import type { BodyFailureCode, EmailDetail, EmailSummary, MailTag, WeekStartsOn } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -31,11 +31,16 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
 import { BodyDocument, BodySkeleton } from './body-document'
 import { ImageDetailsSlot } from './image-status'
-import { displayName, formatFullTime, formatScheduledTime } from './format'
+import { distinctReplyTo, formatFullTime, formatScheduledTime } from './format'
+import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { BlockedBannerSlot, PriorityMarkerSlot } from './blocked-sender-banner'
+import { isSenderBlockedSafe } from './use-sender-rules'
 import { LocalOnlyMarker } from './local-only-marker'
 import { SenderAvatar } from './sender-avatar'
 import { ReaderToolbar } from './reader-toolbar'
 import { SnoozePopover } from './snooze-picker'
+import { ReaderTagChips } from './tag-badge'
+import { UnsubscribeButton } from './unsubscribe-button'
 import type { MoveMenu } from './email-menu-actions'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
@@ -114,6 +119,14 @@ type EmailViewProps = {
   verification?: VerificationCodes
   /** Wraps the reader's content (everything under the toolbar), e.g. with the rest of a conversation. */
   frame?: (content: ReactNode) => ReactNode
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string) => void
+  tags?: MailTag[]
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
+  onSelectTag?: (tagId: string) => void
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -125,7 +138,7 @@ function ActionItemsSource({ slot, client, email, summaryWorking }: {
   return null
 }
 
-export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings }: EmailViewProps) {
+export function EmailView({ attachmentDisplay, email, providerId, loading, error, client, downloading, onDownload, onFlag, onClose, backButton, onRespond, onRemoveLocal, onDelete, onArchive, onSnooze, onUnsnooze, weekStartsOn, moving, hidden = false, frame, translation, verification, aiSummary, onAskAi, onOpenAiSettings, addressActions, onMailto, tags, tagsById, tagBusy, onToggleTag, onCreateAndApplyTag, onSelectTag }: EmailViewProps) {
   useTranslation()
   const [confirmingRemove, setConfirmingRemove] = useState(false)
   const showSkeleton = useDelayedFlag(loading)
@@ -153,7 +166,7 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
     </Empty>
   ) : email ? (
     <AddonValue slot={actionSlot}>{(actionItems) => (
-      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} />
+      <EmailContent attachmentDisplay={attachmentDisplay} email={email} providerId={providerId} client={client} downloading={downloading} onDownload={onDownload} translation={translation} verification={verification} aiSummary={aiSummary} actionItems={actionItems} onAskAi={onAskAi} onOpenAiSettings={onOpenAiSettings} onSnooze={onSnooze} onUnsnooze={onUnsnooze} weekStartsOn={weekStartsOn} addressActions={addressActions} onMailto={onMailto} tagsById={tagsById} tagBusy={tagBusy} onToggleTag={onToggleTag} onSelectTag={onSelectTag} />
     )}</AddonValue>
   ) : (
     <Empty>
@@ -185,6 +198,10 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
           onUnsnooze={onUnsnooze}
           weekStartsOn={weekStartsOn}
           moving={moving}
+          tags={tags}
+          tagBusy={tagBusy}
+          onToggleTag={onToggleTag}
+          onCreateAndApplyTag={onCreateAndApplyTag}
           translation={translation}
           aiSummary={aiSummary}
           actionItems={actionItems ?? undefined}
@@ -215,19 +232,17 @@ export function EmailView({ attachmentDisplay, email, providerId, loading, error
 }
 
 
-function addressList(addresses: MailAddress[]) {
-  return addresses.map((address) => (address.name ? `${address.name} <${address.address}>` : address.address)).join('，')
-}
-
-type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
+type ContentProps = Pick<EmailViewProps, 'attachmentDisplay' | 'client' | 'downloading' | 'onDownload' | 'providerId' | 'translation' | 'verification' | 'aiSummary' | 'onAskAi' | 'onOpenAiSettings' | 'onSnooze' | 'onUnsnooze' | 'weekStartsOn' | 'addressActions' | 'onMailto' | 'tagsById' | 'tagBusy' | 'onToggleTag' | 'onSelectTag'> & { email: EmailDetail; actionItems: EmailActionItemsState | null }
 
 function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings, onSnooze, onUnsnooze, weekStartsOn, ...props }: ContentProps) {
   useTranslation()
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const { summary, attachments } = email
   const report = reportFailureTo(props.client)
+  const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
   return (
     <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} />
       {summary.snoozedUntil && (
         <div className="mx-4 mt-1 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
           <span className="flex items-center gap-1.5 text-foreground">
@@ -258,16 +273,73 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
       )}
       <ScrollArea className="max-h-[35%] shrink-0">
         <header className="flex flex-col gap-4 p-4">
-          <h2 className="text-lg font-semibold" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>
+          <div className="flex flex-col gap-2">
+            <h2 className="text-lg font-semibold" title={props.translation?.subject ? summary.subject : undefined}>{props.translation?.subject ?? (summary.subject || t('mail:noSubject'))}</h2>
+            <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+              <ReaderTagChips
+                tagIds={summary.tagIds}
+                tagsById={props.tagsById}
+                busy={props.tagBusy}
+                onSelectTag={props.onSelectTag}
+                onRemoveTag={props.onToggleTag ? (tagId) => { void props.onToggleTag?.(summary, tagId, false) } : undefined}
+              />
+            </FailureBoundary>
+          </div>
           <div className="flex items-start gap-3 text-sm">
             <SenderAvatar sender={summary.from} accountId={summary.accountId} size="lg" />
             <div className="grid min-w-0 flex-1 gap-0.5">
-              <div className="flex min-w-0 items-baseline font-medium" title={summary.from.address}>
-                <span className="max-w-full shrink-0 truncate">{displayName(summary.from)}</span>
-                {summary.from.name && <span className="ml-1 min-w-0 truncate font-normal text-muted-foreground">&lt;{summary.from.address}&gt;</span>}
+              <div className="flex min-w-0 items-baseline font-medium">
+                <AddressBoundary
+                  client={props.client}
+                  address={summary.from}
+                  resetKey={summary.id}
+                  className="max-w-full truncate"
+                >
+                  <AddressChip
+                    client={props.client}
+                    accountId={summary.accountId}
+                    address={summary.from}
+                    variant="sender"
+                    actions={props.addressActions}
+                  />
+                </AddressBoundary>
+                <PriorityMarkerSlot summary={summary} actions={props.addressActions} report={report} className="ml-1.5 self-center" />
+                <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                  <UnsubscribeButton
+                    client={props.client}
+                    accountId={summary.accountId}
+                    unsubscribe={email.unsubscribe}
+                    localOnly={summary.localOnly}
+                    isOwnSender={Boolean(props.addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                    onMailto={props.onMailto ? (url) => props.onMailto?.(url) : undefined}
+                    className="ml-1.5 self-center"
+                  />
+                </FailureBoundary>
               </div>
-              {email.to.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:toLabel')}{addressList(email.to)}</div>}
-              {email.cc.length > 0 && <div className="truncate text-xs text-muted-foreground">{t('mail:ccLabel')}{addressList(email.cc)}</div>}
+              <AddressListRow
+                label={t('mail:toLabel')}
+                addresses={email.to}
+                client={props.client}
+                accountId={summary.accountId}
+                actions={props.addressActions}
+                resetKey={summary.id}
+              />
+              <AddressListRow
+                label={t('mail:ccLabel')}
+                addresses={email.cc}
+                client={props.client}
+                accountId={summary.accountId}
+                actions={props.addressActions}
+                resetKey={summary.id}
+              />
+              <AddressListRow
+                label={t('mail:replyToLabel')}
+                addresses={distinctReplyTo(summary.from, email.replyTo)}
+                client={props.client}
+                accountId={summary.accountId}
+                actions={props.addressActions}
+                resetKey={summary.id}
+              />
               <ReceivedAs email={email} client={props.client} />
             </div>
             {summary.localOnly && <LocalOnlyMarker />}
@@ -285,7 +357,7 @@ function EmailContent({ email, aiSummary, actionItems, onAskAi, onOpenAiSettings
             <ActionItemsBar state={actionItems} client={props.client} suppressGlow={aiSummary?.phase === 'working'} onOpenSettings={onOpenAiSettings ?? (() => undefined)} />
           </FailureBoundary>}
           <FailureBoundary area="verificationCode" onFailure={report} resetKey={summary.id}><VerificationCodeBar emailId={summary.id} verification={summary.localOnly ? undefined : props.verification} /></FailureBoundary>
-          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} {...props} /></ImageDetailsSlot.Provider>
+          <ImageDetailsSlot.Provider value={imageDetailsSlot}><Body email={email} actionItems={actionItems} senderBlocked={senderBlocked} {...props} /></ImageDetailsSlot.Provider>
         </div>
         {attachments.some((attachment) => !attachment.isInline) && <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />}
     </article>
@@ -303,7 +375,7 @@ const BODY_FAILURE: Record<BodyFailureCode, string> = {
   get storage() { return t('mail:bodyStorageFailed') },
 }
 
-function Body({ email, providerId, client, downloading, onDownload, translation, actionItems }: ContentProps) {
+function Body({ email, providerId, client, downloading, onDownload, translation, actionItems, senderBlocked = false, onMailto }: ContentProps & { senderBlocked?: boolean }) {
   useTranslation()
   const { body, summary, bodyFailure } = email
   // A body that can never arrive (`bodyUnavailable`) must not wait on a download:
@@ -319,8 +391,8 @@ function Body({ email, providerId, client, downloading, onDownload, translation,
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     {body.truncated && <Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert>}
     {body.hasHtml
-      ? <BodyDocument client={client} emailId={summary.id} hasRemoteImages={body.remoteImagesBlocked > 0}
-        onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem}
+      ? <BodyDocument client={client} emailId={summary.id} senderAddress={summary.from.address} hasRemoteImages={body.remoteImagesBlocked > 0} forceBlockRemoteImages={senderBlocked}
+        onDocumentActions={actionItems?.setL1Items} onActionItemClick={actionItems?.openItem} onMailto={onMailto}
         banner={translation?.available ? <FailureBoundary area="translation" onFailure={reportFailureTo(client)} resetKey={summary.id}><TranslationBar translation={translation} /></FailureBoundary> : undefined}
         translated={translation?.available && translation.status?.translation ? {
           target: translation.status.targetLanguage, version: translation.generation, showing: translation.translationVisible, onFailed: translation.failBody,

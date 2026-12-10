@@ -113,6 +113,10 @@ impl Storage {
         let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let uid = folder_seq::allocate_next(&tx, folder_id, PROXY_GENERATION)?;
         let size = i64::try_from(blob.size).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let list_unsubscribe = record
+            .list_unsubscribe
+            .clone()
+            .or_else(|| rendered.list_unsubscribe.clone());
         tx.execute(
             "INSERT INTO messages (
                 id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
@@ -120,10 +124,11 @@ impl Storage {
                 reply_to_addresses, received_at, sent_at, size, is_read, is_flagged, flags,
                 has_attachment, remote_state, updated_at, original_message_id, sent_identity_policy,
                 in_reply_to, references_header, body_state, preview_state, preview,
-                sync_link_state, body_retention, import_batch_id)
+                sync_link_state, body_retention, import_batch_id, detected_category, is_code_candidate,
+                list_unsubscribe)
              VALUES (?1, ?2, 'local', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                 1, 0, '[]', ?16, 'present', ?17, ?18, '', ?19, ?20, 'ready', 'ready', ?21,
-                'local_only', 'authoritative', ?22)",
+                'local_only', 'authoritative', ?22, ?23, ?24, ?25)",
             params![
                 message_id,
                 account_id,
@@ -147,6 +152,9 @@ impl Storage {
                 record.references_header,
                 preview(rendered.plain_text.as_deref()),
                 batch_id,
+                record.detected_category.as_db_str(),
+                record.is_code_candidate,
+                list_unsubscribe,
             ],
         )?;
         tx.execute(

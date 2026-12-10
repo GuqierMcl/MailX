@@ -13,7 +13,7 @@ mod sounds;
 mod windows;
 
 pub(crate) use codes::write_verification_code;
-pub(crate) use codes::{new_mail, retire_codes, settings_changed};
+pub(crate) use codes::{new_mail, retire_codes, revoke_sender_codes, settings_changed};
 pub(crate) use codes::{show_code_cleanup_failed, show_code_undo, show_code_undo_unavailable};
 #[cfg(windows)]
 pub(crate) use windows::{handle_launch, is_action_launch, is_open_launch};
@@ -658,6 +658,8 @@ mod tests {
                     },
                     subject: "周报".into(),
                     received_at: "2026-10-22T08:00:00.000Z".into(),
+                    is_priority: false,
+                    in_main_list: true,
                 })
                 .collect(),
         }
@@ -738,6 +740,7 @@ mod tests {
                     address: "lin@example.com".into(),
                 },
                 subject: "机密合同".into(),
+                is_priority: false,
             }],
         };
         let shown = plan_snooze_due_localized(
@@ -864,5 +867,33 @@ mod tests {
         );
         let quiet = with(NotificationSound::None);
         assert_eq!((quiet.system_sound, quiet.own_sound), (None, None));
+    }
+
+    #[test]
+    fn muted_senders_suppress_ordinary_notifications() {
+        let settings = NotificationSettings {
+            muted_senders: vec!["lin@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        assert!(plan(&mail(2, &["e1", "e2"]), &settings, false).is_none());
+    }
+
+    #[test]
+    fn main_list_notification_scope_filters_folded_arrivals() {
+        let mut mixed = mail(2, &["e1", "e2"]);
+        mixed.messages[0].in_main_list = false;
+        mixed.messages[1].in_main_list = true;
+
+        let main_only = NotificationSettings {
+            scope: mailx_core::NotificationScope::MainList,
+            ..NotificationSettings::default()
+        };
+        let planned = plan(&mixed, &main_only, false).unwrap();
+        assert_eq!(planned.email_id.as_deref(), Some("e2"));
+
+        let mut all_folded = mail(1, &["e1"]);
+        all_folded.messages[0].in_main_list = false;
+        assert!(plan(&all_folded, &main_only, false).is_none());
+        assert!(plan(&all_folded, &NotificationSettings::default(), false).is_some());
     }
 }

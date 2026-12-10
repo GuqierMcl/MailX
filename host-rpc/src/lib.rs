@@ -1,0 +1,751 @@
+//! Shared host-agnostic domain RPC dispatcher for MailX hosts.
+//!
+//! Desktop's command names and JSON parameter shapes are the canonical wire
+//! contract shared across Desktop (Tauri), Server (HTTP), and Mobile (C-ABI).
+//! Host-specific concerns (OS dialogs, native clipboard/calendar, custom body
+//! protocol tokens, OAuth browser sessions, window/menu lifecycle) stay in
+//! each host crate.
+
+pub mod accounts;
+pub mod action_items;
+pub mod ai;
+pub mod assistant;
+pub mod compose_assist;
+pub mod contacts;
+pub mod drafts;
+pub mod emails;
+pub mod folders;
+pub mod identities;
+pub mod outbox;
+pub mod settings;
+pub mod signatures;
+pub mod sync;
+pub mod tags;
+pub mod templates;
+pub mod translation;
+
+use std::future::Future;
+use std::sync::Arc;
+
+use mailx_core::{
+    AiService, AppError, Assistant, Caller, Draft, ErrorCode, MailxCore, SenderIdentity,
+    SettingsSnapshot, SettingsStore, SignaturesState, TemplatesState,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use uuid::Uuid;
+
+/// Caller scope for a host RPC invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RpcScope {
+    Main,
+    /// A dedicated composer window bound to a single draft UUID.
+    Composer {
+        draft_id: Uuid,
+    },
+}
+
+/// Shared commands that name a draft; a composer scope may only name its own.
+pub const DRAFT_SCOPED_COMMANDS: &[&str] = &[
+    "drafts_get",
+    "drafts_update",
+    "attachments_remove",
+    "drafts_apply_signature",
+    "drafts_apply_template",
+    "templates_save_from_draft",
+    "drafts_delete",
+    "outbox_queue_send",
+    "compose_assist_start",
+];
+
+/// A draft id in the canonical lowercase hyphenated form; anything else
+/// (braces, URN prefix, upper case) is not an id this host created.
+pub fn parse_draft_id(id: &str) -> Option<Uuid> {
+    let parsed = Uuid::parse_str(id).ok()?;
+    (parsed.hyphenated().to_string() == id).then_some(parsed)
+}
+
+/// The outbox item behind a local Sent copy id: exactly `local-sent:` and a
+/// canonical lowercase hyphenated uuid.
+pub fn local_copy_outbox_id(email_id: &str) -> Option<&str> {
+    let outbox = email_id.strip_prefix(mailx_core::LOCAL_SENT_PREFIX)?;
+    parse_draft_id(outbox).map(|_| outbox)
+}
+
+/// An email id this host hands out: a canonical uuid (synced message) or a
+/// local Sent copy id. Anything else is not an id the host created.
+pub fn valid_email_id(id: &str) -> bool {
+    parse_draft_id(id).is_some() || local_copy_outbox_id(id).is_some()
+}
+
+impl RpcScope {
+    /// The principal the core sees for calls from this scope.
+    pub fn caller(self) -> Caller {
+        match self {
+            Self::Main => Caller::MainWindow,
+            Self::Composer { .. } => Caller::Composer,
+        }
+    }
+
+    /// For commands that name a draft: a composer scope may only name its own.
+    /// Replicates `desktop/src/window_access.rs::check_draft` verbatim.
+    pub fn check_draft(self, command: &str, draft: &str) -> Result<(), AppError> {
+        match self {
+            Self::Composer { draft_id: own }
+                if DRAFT_SCOPED_COMMANDS.contains(&command)
+                    && parse_draft_id(draft) != Some(own) =>
+            {
+                Err(AppError::validation("caller"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Empty request body (`{}`), rejecting any unexpected fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmptyArgs {}
+
+/// Standard `{ "request": T }` wrapper used by canonical Desktop write commands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteArgs<T> {
+    pub request: T,
+}
+
+/// Standard `{ "id": "..." }` argument shape.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdArgs {
+    pub id: String,
+}
+
+/// Standard `{ "accountId": "..." }` argument shape.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountIdArgs {
+    pub account_id: String,
+}
+
+/// Standard `{ "emailId": "..." }` argument shape.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EmailIdArgs {
+    pub email_id: String,
+}
+
+/// Standard `{ "batchId": "..." }` argument shape.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchIdArgs {
+    pub batch_id: String,
+}
+
+/// Parses a JSON payload with redacted `validation("request")` errors on any
+/// structural, type, or unknown-field mismatch.
+pub fn parse_args<T: DeserializeOwned>(payload: Value) -> Result<T, AppError> {
+    serde_json::from_value(payload).map_err(|_| AppError::validation("request"))
+}
+
+/// Serializes a command return value into JSON.
+pub fn to_json<T: Serialize>(value: T) -> Result<Value, AppError> {
+    serde_json::to_value(value).map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
+/// Host bridge supplied to `mailx_host_rpc::dispatch`.
+pub trait HostRpcContext: Send + Sync {
+    /// Returns a ready `MailxCore` clone for direct/async operations.
+    fn core(&self) -> Result<MailxCore, AppError>;
+
+    /// Executes a synchronous `MailxCore` operation off the async runtime.
+    fn run_core<T, F>(&self, op: F) -> impl Future<Output = Result<T, AppError>> + Send
+    where
+        T: Send + 'static,
+        F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static;
+
+    /// Executes a synchronous `SettingsStore` operation off the async runtime.
+    /// Must remain usable before `MailxCore` finishes startup when supported by the host.
+    fn run_settings<T, F>(&self, op: F) -> impl Future<Output = Result<T, AppError>> + Send
+    where
+        T: Send + 'static,
+        F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static;
+
+    /// Returns the `AiService` handle.
+    fn ai(&self) -> Result<Arc<AiService>, AppError>;
+
+    /// Returns the built-in `Assistant` handle.
+    fn assistant(&self) -> Result<Assistant, AppError>;
+
+    /// Called after `accounts_remove` or `accounts_update_connection` succeeds.
+    fn on_account_revoked(&self, _account_id: &str) {}
+
+    /// Called after `settings_update` narrows remote-image loading permissions
+    /// (tightening `remote_images` or removing a trusted sender/domain).
+    fn on_remote_images_revoked(&self) {}
+
+    /// Called after `settings_update` persists a new snapshot.
+    /// `prefetch_started` is true when `mail.prefetch_inbox_bodies` became enabled.
+    fn on_settings_updated(&self, _snapshot: &SettingsSnapshot, _prefetch_started: bool) {}
+
+    /// Called after `assistant_grant_consent`, `assistant_revoke_consent`, or
+    /// `compose_assist_grant_consent` changes consent stored in settings.
+    fn on_assistant_consent_changed(&self) {}
+
+    /// Called after `drafts_update` succeeds.
+    fn on_draft_updated(&self, _draft: &Draft) {}
+
+    /// Called after `emails_delete`, `emails_undo_delete`, `emails_move`, or
+    /// `emails_undo_move` succeeds.
+    fn on_badge_changed(&self) {}
+
+    /// Called after `contacts_set_sender_rule` blocks `address`.
+    fn on_sender_blocked(&self, _address: &str) {}
+
+    /// Called after any mutating `identities_*` command succeeds.
+    fn on_identities_changed(&self, _identities: &[SenderIdentity]) {}
+
+    /// Called after any mutating `signatures_*` command succeeds.
+    fn on_signatures_changed(&self, _state: &SignaturesState) {}
+
+    /// Called after any mutating `templates_*` command succeeds.
+    fn on_templates_changed(&self, _state: &TemplatesState) {}
+}
+
+/// Complete list of host-agnostic domain RPC commands handled by [`dispatch`].
+pub const SHARED_RPC_COMMANDS: &[&str] = &[
+    // accounts (11)
+    "accounts_list",
+    "accounts_get",
+    "accounts_create",
+    "accounts_remove",
+    "accounts_update_connection",
+    "accounts_update_profile",
+    "accounts_verify_connection",
+    "accounts_cancel_verification",
+    "accounts_verify_draft_connection",
+    "accounts_cancel_draft_verification",
+    "accounts_discover_ews_settings",
+    // folders (5)
+    "folders_list",
+    "folders_create_local",
+    "folders_rename_local",
+    "folders_delete_local",
+    "local_import_undo",
+    // emails (26)
+    "emails_list",
+    "emails_save_to_local",
+    "emails_overview",
+    "emails_get",
+    "emails_get_conversation",
+    "emails_fetch_body",
+    "emails_verification_code_status",
+    "emails_request_previews",
+    "emails_set_flag",
+    "emails_delete",
+    "emails_undo_delete",
+    "emails_move",
+    "emails_undo_move",
+    "emails_archive",
+    "emails_archive_category",
+    "emails_unarchive",
+    "emails_undo_archive",
+    "emails_snooze",
+    "emails_unsnooze",
+    "emails_undo_snooze",
+    "emails_acknowledge_snooze",
+    "emails_set_flags",
+    "emails_set_tags",
+    "emails_mark_scope_read",
+    "emails_select",
+    "avatars_get",
+    "image_cache_clear",
+    // tags (5)
+    "tags_list",
+    "tags_create",
+    "tags_update",
+    "tags_delete",
+    "tags_reorder",
+    // sync (5)
+    "sync_states",
+    "sync_refresh",
+    "sync_backfill_tasks",
+    "sync_load_older_folder",
+    "sync_control_backfill",
+    // contacts (5)
+    "contacts_list_aggregations",
+    "contacts_set_aggregation",
+    "contacts_list_sender_rules",
+    "contacts_set_sender_rule",
+    "contacts_suggest",
+    // translation (13)
+    "translation_status",
+    "translation_translate",
+    "translation_cancel",
+    "translation_clear",
+    "translation_clear_all",
+    "translation_cache_stats",
+    "translation_keys",
+    "translation_set_key",
+    "translation_remove_key",
+    "translation_proxy_password",
+    "translation_set_proxy_password",
+    "translation_remove_proxy_password",
+    "translation_test",
+    // ai (14)
+    "ai_state",
+    "ai_save_connection",
+    "ai_remove_connection",
+    "ai_save_model",
+    "ai_remove_model",
+    "ai_set_default_model",
+    "ai_set_translation_model",
+    "ai_set_route",
+    "ai_set_proxy_password",
+    "ai_remove_proxy_password",
+    "ai_catalog",
+    "ai_list_models",
+    "ai_test",
+    "ai_provider_icon",
+    // assistant (12)
+    "assistant_start",
+    "assistant_cancel",
+    "assistant_snapshot",
+    "assistant_respond",
+    "assistant_grant_consent",
+    "assistant_revoke_consent",
+    "assistant_list_conversations",
+    "assistant_get_conversation",
+    "assistant_delete_conversation",
+    "assistant_clear_conversations",
+    "assistant_email_summary",
+    "assistant_clear_email_summaries",
+    // action items (3)
+    "assistant_email_action_items",
+    "mail_get_calendar_items",
+    "mail_set_action_item_status",
+    // compose assist (5)
+    "compose_assist_state",
+    "compose_assist_grant_consent",
+    "compose_assist_start",
+    "compose_assist_cancel",
+    "compose_assist_snapshot",
+    // settings (2)
+    "settings_get",
+    "settings_update",
+    // drafts & attachment metadata (8)
+    "drafts_create",
+    "drafts_create_from",
+    "drafts_list",
+    "drafts_get",
+    "drafts_update",
+    "drafts_delete",
+    "attachments_remove",
+    "attachments_policy",
+    // identities (10)
+    "identities_list",
+    "identities_save",
+    "identities_save_smtp",
+    "identities_remove_smtp",
+    "identities_verify_smtp",
+    "identities_save_primary",
+    "identities_suggestions",
+    "identities_dismiss_suggestion",
+    "identities_delete",
+    "identities_set_default",
+    // signatures (6)
+    "signatures_list",
+    "signatures_save",
+    "signatures_delete",
+    "signatures_set_default",
+    "signatures_set_account_default",
+    "drafts_apply_signature",
+    // templates (7)
+    "templates_list",
+    "templates_save",
+    "templates_save_from_draft",
+    "templates_delete",
+    "templates_set_default",
+    "templates_set_account_default",
+    "drafts_apply_template",
+    // outbox (11)
+    "outbox_queue_send",
+    "outbox_list",
+    "outbox_get",
+    "outbox_cancel",
+    "outbox_delete_failed",
+    "outbox_delete",
+    "outbox_send_now",
+    "outbox_retry_now",
+    "outbox_retry_sent_copy",
+    "outbox_resolve_unknown",
+    "outbox_remove_local_copy",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RpcDomain {
+    Accounts,
+    Folders,
+    Emails,
+    Tags,
+    Sync,
+    Contacts,
+    Translation,
+    Ai,
+    Assistant,
+    ActionItems,
+    ComposeAssist,
+    Settings,
+    Drafts,
+    Identities,
+    Signatures,
+    Templates,
+    Outbox,
+}
+
+fn domain_for_command(command: &str) -> Option<RpcDomain> {
+    match command {
+        "accounts_list"
+        | "accounts_get"
+        | "accounts_create"
+        | "accounts_remove"
+        | "accounts_update_connection"
+        | "accounts_update_profile"
+        | "accounts_verify_connection"
+        | "accounts_cancel_verification"
+        | "accounts_verify_draft_connection"
+        | "accounts_cancel_draft_verification"
+        | "accounts_discover_ews_settings" => Some(RpcDomain::Accounts),
+
+        "folders_list"
+        | "folders_create_local"
+        | "folders_rename_local"
+        | "folders_delete_local"
+        | "local_import_undo" => Some(RpcDomain::Folders),
+
+        "emails_list"
+        | "emails_save_to_local"
+        | "emails_overview"
+        | "emails_get"
+        | "emails_get_conversation"
+        | "emails_fetch_body"
+        | "emails_verification_code_status"
+        | "emails_request_previews"
+        | "emails_set_flag"
+        | "emails_delete"
+        | "emails_undo_delete"
+        | "emails_move"
+        | "emails_undo_move"
+        | "emails_archive"
+        | "emails_archive_category"
+        | "emails_unarchive"
+        | "emails_undo_archive"
+        | "emails_snooze"
+        | "emails_unsnooze"
+        | "emails_undo_snooze"
+        | "emails_acknowledge_snooze"
+        | "emails_set_flags"
+        | "emails_set_tags"
+        | "emails_mark_scope_read"
+        | "emails_select"
+        | "avatars_get"
+        | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
+            Some(RpcDomain::Tags)
+        }
+
+        "sync_states"
+        | "sync_refresh"
+        | "sync_backfill_tasks"
+        | "sync_load_older_folder"
+        | "sync_control_backfill" => Some(RpcDomain::Sync),
+
+        "contacts_list_aggregations"
+        | "contacts_set_aggregation"
+        | "contacts_list_sender_rules"
+        | "contacts_set_sender_rule"
+        | "contacts_suggest" => Some(RpcDomain::Contacts),
+
+        "translation_status"
+        | "translation_translate"
+        | "translation_cancel"
+        | "translation_clear"
+        | "translation_clear_all"
+        | "translation_cache_stats"
+        | "translation_keys"
+        | "translation_set_key"
+        | "translation_remove_key"
+        | "translation_proxy_password"
+        | "translation_set_proxy_password"
+        | "translation_remove_proxy_password"
+        | "translation_test" => Some(RpcDomain::Translation),
+
+        "ai_state"
+        | "ai_save_connection"
+        | "ai_remove_connection"
+        | "ai_save_model"
+        | "ai_remove_model"
+        | "ai_set_default_model"
+        | "ai_set_translation_model"
+        | "ai_set_route"
+        | "ai_set_proxy_password"
+        | "ai_remove_proxy_password"
+        | "ai_catalog"
+        | "ai_list_models"
+        | "ai_test"
+        | "ai_provider_icon" => Some(RpcDomain::Ai),
+
+        "assistant_start"
+        | "assistant_cancel"
+        | "assistant_snapshot"
+        | "assistant_respond"
+        | "assistant_grant_consent"
+        | "assistant_revoke_consent"
+        | "assistant_list_conversations"
+        | "assistant_get_conversation"
+        | "assistant_delete_conversation"
+        | "assistant_clear_conversations"
+        | "assistant_email_summary"
+        | "assistant_clear_email_summaries" => Some(RpcDomain::Assistant),
+
+        "assistant_email_action_items"
+        | "mail_get_calendar_items"
+        | "mail_set_action_item_status" => Some(RpcDomain::ActionItems),
+
+        "compose_assist_state"
+        | "compose_assist_grant_consent"
+        | "compose_assist_start"
+        | "compose_assist_cancel"
+        | "compose_assist_snapshot" => Some(RpcDomain::ComposeAssist),
+
+        "settings_get" | "settings_update" => Some(RpcDomain::Settings),
+
+        "drafts_create" | "drafts_create_from" | "drafts_list" | "drafts_get" | "drafts_update"
+        | "drafts_delete" | "attachments_remove" | "attachments_policy" => Some(RpcDomain::Drafts),
+
+        "identities_list"
+        | "identities_save"
+        | "identities_save_smtp"
+        | "identities_remove_smtp"
+        | "identities_verify_smtp"
+        | "identities_save_primary"
+        | "identities_suggestions"
+        | "identities_dismiss_suggestion"
+        | "identities_delete"
+        | "identities_set_default" => Some(RpcDomain::Identities),
+
+        "signatures_list"
+        | "signatures_save"
+        | "signatures_delete"
+        | "signatures_set_default"
+        | "signatures_set_account_default"
+        | "drafts_apply_signature" => Some(RpcDomain::Signatures),
+
+        "templates_list"
+        | "templates_save"
+        | "templates_save_from_draft"
+        | "templates_delete"
+        | "templates_set_default"
+        | "templates_set_account_default"
+        | "drafts_apply_template" => Some(RpcDomain::Templates),
+
+        "outbox_queue_send"
+        | "outbox_list"
+        | "outbox_get"
+        | "outbox_cancel"
+        | "outbox_delete_failed"
+        | "outbox_delete"
+        | "outbox_send_now"
+        | "outbox_retry_now"
+        | "outbox_retry_sent_copy"
+        | "outbox_resolve_unknown"
+        | "outbox_remove_local_copy" => Some(RpcDomain::Outbox),
+
+        _ => None,
+    }
+}
+
+/// Returns `true` if `command` is handled by the shared domain RPC dispatcher.
+pub fn is_shared_command(command: &str) -> bool {
+    domain_for_command(command).is_some()
+}
+
+/// Dispatches a shared domain RPC command under `scope`.
+pub async fn dispatch<C: HostRpcContext>(
+    ctx: &C,
+    scope: RpcScope,
+    command: &str,
+    payload: Value,
+) -> Result<Value, AppError> {
+    let Some(domain) = domain_for_command(command) else {
+        return Err(AppError::new(ErrorCode::Unsupported));
+    };
+    let result = match domain {
+        RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
+        RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
+        RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
+        RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
+        RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,
+        RpcDomain::Translation => translation::dispatch(ctx, command, payload).await,
+        RpcDomain::Ai => ai::dispatch(ctx, command, payload).await,
+        RpcDomain::Assistant => assistant::dispatch(ctx, command, payload).await,
+        RpcDomain::ActionItems => action_items::dispatch(ctx, command, payload).await,
+        RpcDomain::ComposeAssist => compose_assist::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Settings => settings::dispatch(ctx, command, payload).await,
+        RpcDomain::Drafts => drafts::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Identities => identities::dispatch(ctx, command, payload).await,
+        RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
+        RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,
+    };
+    result.unwrap_or_else(|| Err(AppError::new(ErrorCode::Unsupported)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct NotReadyContext;
+
+    impl HostRpcContext for NotReadyContext {
+        fn core(&self) -> Result<MailxCore, AppError> {
+            Err(AppError::new(ErrorCode::CoreNotReady))
+        }
+
+        async fn run_core<T, F>(&self, _op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&MailxCore) -> Result<T, AppError> + Send + 'static,
+        {
+            Err(AppError::new(ErrorCode::CoreNotReady))
+        }
+
+        async fn run_settings<T, F>(&self, _op: F) -> Result<T, AppError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&SettingsStore) -> Result<T, AppError> + Send + 'static,
+        {
+            Err(AppError::new(ErrorCode::CoreNotReady))
+        }
+
+        fn ai(&self) -> Result<Arc<AiService>, AppError> {
+            Err(AppError::new(ErrorCode::CoreNotReady))
+        }
+
+        fn assistant(&self) -> Result<Assistant, AppError> {
+            Err(AppError::new(ErrorCode::CoreNotReady))
+        }
+    }
+
+    #[test]
+    fn shared_rpc_commands_has_no_duplicates() {
+        let mut seen = BTreeSet::new();
+        for &cmd in SHARED_RPC_COMMANDS {
+            assert!(
+                seen.insert(cmd),
+                "duplicate command in SHARED_RPC_COMMANDS: {cmd}"
+            );
+            assert!(is_shared_command(cmd));
+        }
+        assert!(!is_shared_command("nonexistent_command"));
+    }
+
+    #[tokio::test]
+    async fn every_shared_command_is_handled_by_dispatch() {
+        let ctx = NotReadyContext;
+        for &cmd in SHARED_RPC_COMMANDS {
+            let err = dispatch(&ctx, RpcScope::Main, cmd, json!({}))
+                .await
+                .expect_err("NotReadyContext must not succeed");
+            assert_ne!(
+                err.code,
+                ErrorCode::Unsupported,
+                "command `{cmd}` in SHARED_RPC_COMMANDS was not handled by dispatch"
+            );
+        }
+        let unknown = dispatch(&ctx, RpcScope::Main, "not_a_real_command", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn composer_scope_enforces_exact_draft_ownership() {
+        let own = Uuid::new_v4();
+        let own_str = own.hyphenated().to_string();
+        let other_str = Uuid::new_v4().hyphenated().to_string();
+        let composer = RpcScope::Composer { draft_id: own };
+
+        assert_eq!(RpcScope::Main.caller(), Caller::MainWindow);
+        assert_eq!(composer.caller(), Caller::Composer);
+
+        for &cmd in DRAFT_SCOPED_COMMANDS {
+            assert!(
+                is_shared_command(cmd),
+                "draft-scoped `{cmd}` must be shared"
+            );
+            assert!(RpcScope::Main.check_draft(cmd, &other_str).is_ok());
+            assert!(composer.check_draft(cmd, &own_str).is_ok());
+            for bad in [
+                other_str.as_str(),
+                own_str.to_uppercase().as_str(),
+                own.simple().to_string().as_str(),
+                &format!("{{{own_str}}}"),
+                "",
+                "not-a-uuid",
+            ] {
+                assert_eq!(
+                    composer.check_draft(cmd, bad).unwrap_err(),
+                    AppError::validation("caller"),
+                    "cmd={cmd} bad={bad}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_rejects_cross_draft_calls_before_reaching_core() {
+        let ctx = NotReadyContext;
+        let own = Uuid::new_v4();
+        let other = Uuid::new_v4().hyphenated().to_string();
+        let composer = RpcScope::Composer { draft_id: own };
+
+        let err = dispatch(&ctx, composer, "drafts_get", json!({ "id": other }))
+            .await
+            .unwrap_err();
+        assert_eq!(err, AppError::validation("caller"));
+
+        let err = dispatch(
+            &ctx,
+            composer,
+            "outbox_queue_send",
+            json!({
+                "draftId": other,
+                "expectedRevision": 1,
+                "clientMutationId": Uuid::new_v4().to_string()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, AppError::validation("caller"));
+    }
+
+    #[test]
+    fn compose_assist_owned_run_enforces_scope() {
+        let own = Uuid::new_v4();
+        let other = Uuid::new_v4().hyphenated().to_string();
+        let composer = RpcScope::Composer { draft_id: own };
+
+        assert!(compose_assist::owned_run(composer, Some(own.hyphenated().to_string())).is_ok());
+        assert!(compose_assist::owned_run(composer, Some(other.clone())).is_err());
+        assert!(compose_assist::owned_run(composer, None).is_err());
+        assert!(compose_assist::owned_run(RpcScope::Main, Some(other)).is_ok());
+        assert!(compose_assist::owned_run(RpcScope::Main, None).is_err());
+    }
+}

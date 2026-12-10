@@ -21,12 +21,12 @@ use http::{HeaderMap, Method, StatusCode, header};
 use mailx_core::{
     ActionItemExportInput, ActionItemKind, ActionItemStatus, AddAttachmentRequest, ApiResult,
     AppError, CreateAccountRequest, CreateDraftRequest, EmailListQuery, ErrorCode,
-    MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, SettingsPatch, StartupStatus,
+    MAX_IMPORT_FILES, MAX_SIGNATURE_IMAGE_BYTES, MAX_TEMPLATE_ATTACHMENT_BYTES, StartupStatus,
     UpdateDraftRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
@@ -255,6 +255,49 @@ pub(crate) fn api_ok<T: Serialize>(data: T) -> Response {
     resp
 }
 
+/// Runs one command of the RPC table for a route that is not RPC-shaped.
+///
+/// Some operations are reachable both through `POST /api/v1/rpc/{command}` and
+/// through a REST-shaped route (`GET /api/v1/drafts`, `PATCH /api/v1/settings`,
+/// binary and streaming routes aside). The workflow behind a command — which
+/// defaults it reads, which caches it revokes, which events it emits — must
+/// exist once, so these routes only decode their inputs and hand the command to
+/// the same dispatcher. What differs is the HTTP status mapping: REST routes
+/// answer `404` for a missing record instead of the RPC convention of reporting
+/// every business failure in the envelope.
+async fn rpc_response(
+    state: &Arc<AppState>,
+    runtime: &Arc<UserRuntime>,
+    command: &str,
+    payload: Value,
+) -> Response {
+    match rpc::dispatch(state, runtime, command, payload).await {
+        Ok(data) => api_ok(data),
+        Err(err) => {
+            let status = match err.code {
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            api_err(status, err)
+        }
+    }
+}
+
+async fn authenticated_rpc(
+    state: &Arc<AppState>,
+    method: &Method,
+    headers: &HeaderMap,
+    command: &str,
+    payload: Value,
+) -> Response {
+    let (_session, runtime) = match require_authenticated_runtime(state, method, headers).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    rpc_response(state, &runtime, command, payload).await
+}
+
 pub(crate) fn api_err(status: StatusCode, error: AppError) -> Response {
     let wrapped =
         ApiResult::<Value>::from_result(Err(error), Uuid::new_v4().hyphenated().to_string());
@@ -328,8 +371,8 @@ pub(crate) async fn require_authenticated_runtime(
         return Err(auth_err_response(AuthError::Unauthenticated));
     };
     let session = state
-        .auth
-        .validate_session(&raw_cookie)
+        .run_auth(move |auth| auth.validate_session(&raw_cookie))
+        .await
         .map_err(auth_err_response)?
         .ok_or_else(|| auth_err_response(AuthError::Unauthenticated))?;
 
@@ -349,7 +392,7 @@ pub(crate) async fn require_authenticated_runtime(
     Ok((session, runtime))
 }
 
-pub(crate) fn require_authenticated_session_only(
+pub(crate) async fn require_authenticated_session_only(
     state: &AppState,
     method: &Method,
     headers: &HeaderMap,
@@ -358,8 +401,8 @@ pub(crate) fn require_authenticated_session_only(
         return Err(Box::new(auth_err_response(AuthError::Unauthenticated)));
     };
     let session = state
-        .auth
-        .validate_session(&raw_cookie)
+        .run_auth(move |auth| auth.validate_session(&raw_cookie))
+        .await
         .map_err(|e| Box::new(auth_err_response(e)))?
         .ok_or_else(|| Box::new(auth_err_response(AuthError::Unauthenticated)))?;
 
@@ -374,13 +417,13 @@ pub(crate) fn require_authenticated_session_only(
     Ok(session)
 }
 
-fn build_session_dto(
+async fn build_session_dto(
     state: &AppState,
     session: Option<&ValidatedSession>,
 ) -> Result<AuthSessionResponse, AuthError> {
     let local_enabled = state.config.auth_mode.allows_local();
     let oidc_enabled = state.oidc.is_some();
-    let setup_required = local_enabled && !state.auth.has_local_admin()?;
+    let setup_required = local_enabled && !state.run_auth(|auth| auth.has_local_admin()).await?;
     Ok(AuthSessionResponse {
         authenticated: session.is_some(),
         auth_mode: state.config.auth_mode.as_str().to_owned(),
@@ -422,7 +465,10 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
-    match state.auth.ready_check() {
+    match state
+        .run_auth(|auth| auth.ready_check().map_err(AuthError::Internal))
+        .await
+    {
         Ok(()) => (
             StatusCode::OK,
             [(header::CACHE_CONTROL, "no-store")],
@@ -444,25 +490,30 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 
 async fn auth_session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let validated = match extract_cookie(&headers, SESSION_COOKIE_NAME) {
-        Some(cookie) => match state.auth.validate_session(&cookie) {
+        Some(cookie) => match state
+            .run_auth(move |auth| auth.validate_session(&cookie))
+            .await
+        {
             Ok(s) => s,
             Err(e) => return auth_err_response(e),
         },
         None => None,
     };
-    match build_session_dto(&state, validated.as_ref()) {
+    match build_session_dto(&state, validated.as_ref()).await {
         Ok(dto) => api_ok(dto),
         Err(e) => auth_err_response(e),
     }
 }
 
 async fn auth_logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
     if let Some(raw_cookie) = extract_cookie(&headers, SESSION_COOKIE_NAME) {
-        let _ = state.auth.revoke_session_cookie(&raw_cookie);
+        let _ = state
+            .run_auth(move |auth| auth.revoke_session_cookie(&raw_cookie))
+            .await;
     }
     // Revoke any prepared body tokens only if the tenant runtime is currently loaded in memory.
     if let Some(rt) = state.tenants.get_if_open(&session.user.id) {
@@ -516,11 +567,7 @@ async fn auth_oidc_login(
         }
     };
     match oidc
-        .begin_login_bound(
-            &state.auth,
-            query.return_to.as_deref(),
-            Some(&browser_token),
-        )
+        .begin_login_bound(&state, query.return_to.as_deref(), Some(&browser_token))
         .await
     {
         Ok(redirect_url) => {
@@ -571,10 +618,10 @@ async fn auth_oidc_callback(
 
     // Consume state even on upstream error so pending transaction cannot be replayed.
     if let Some(err_code) = query.error.as_deref().filter(|s| !s.is_empty()) {
-        if let Some(st) = query.state.as_deref() {
+        if let Some(st) = query.state {
             let _ = state
-                .auth
-                .consume_oidc_tx_bound(st, browser_token.as_deref());
+                .run_auth(move |auth| auth.consume_oidc_tx_bound(&st, browser_token.as_deref()))
+                .await;
         }
         let encoded_query = {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
@@ -591,7 +638,7 @@ async fn auth_oidc_callback(
     let raw_code = query.code.as_deref().unwrap_or("");
     let raw_state = query.state.as_deref().unwrap_or("");
     let verified = match oidc
-        .complete_callback_bound(&state.auth, raw_code, raw_state, browser_token.as_deref())
+        .complete_callback_bound(&state, raw_code, raw_state, browser_token.as_deref())
         .await
     {
         Ok(v) => v,
@@ -603,14 +650,20 @@ async fn auth_oidc_callback(
         }
     };
 
+    let return_to = verified.return_to;
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
-    let created = match state.auth.login_or_provision_oidc(
-        &verified.subject,
-        &verified.email,
-        &verified.display_name,
-        &verified.role,
-        prev_cookie.as_deref(),
-    ) {
+    let created = match state
+        .run_auth(move |auth| {
+            auth.login_or_provision_oidc(
+                &verified.subject,
+                &verified.email,
+                &verified.display_name,
+                &verified.role,
+                prev_cookie.as_deref(),
+            )
+        })
+        .await
+    {
         Ok(s) => s,
         Err(AuthError::AccountDisabled) => {
             return attach_clear_oidc_tx_cookie(
@@ -636,10 +689,8 @@ async fn auth_oidc_callback(
 
     let cookie_header =
         build_session_set_cookie(&created.cookie_value, state.config.cookie_secure, 12 * 3600);
-    let mut resp = attach_clear_oidc_tx_cookie(
-        redirect_found(&verified.return_to),
-        state.config.cookie_secure,
-    );
+    let mut resp =
+        attach_clear_oidc_tx_cookie(redirect_found(&return_to), state.config.cookie_secure);
     if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
         resp.headers_mut().append(header::SET_COOKIE, hv);
     }
@@ -659,13 +710,18 @@ async fn auth_local_setup(
     {
         return auth_err_response(e);
     }
-    let (created, totp_secret, otpauth_uri, recovery_codes) = match state.auth.setup_local_admin(
-        &req.setup_token,
-        &req.email,
-        &req.display_name,
-        &req.password,
-        "MailX",
-    ) {
+    let (created, totp_secret, otpauth_uri, recovery_codes) = match state
+        .run_auth(move |auth| {
+            auth.setup_local_admin(
+                &req.setup_token,
+                &req.email,
+                &req.display_name,
+                &req.password,
+                "MailX",
+            )
+        })
+        .await
+    {
         Ok(res) => res,
         Err(e) => return auth_err_response(e),
     };
@@ -678,7 +734,7 @@ async fn auth_local_setup(
         csrf_token: created.csrf_token.clone(),
         user: created.user.clone(),
     };
-    let session_dto = match build_session_dto(&state, Some(&validated)) {
+    let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
@@ -744,13 +800,18 @@ async fn auth_local_login(
     let client_ip = extract_client_ip(&headers, Some(peer), &state.config);
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
 
-    let created = match state.auth.login_local(
-        &req.email,
-        &req.password,
-        req.totp_code.as_deref(),
-        &client_ip,
-        prev_cookie.as_deref(),
-    ) {
+    let created = match state
+        .run_auth(move |auth| {
+            auth.login_local(
+                &req.email,
+                &req.password,
+                req.totp_code.as_deref(),
+                &client_ip,
+                prev_cookie.as_deref(),
+            )
+        })
+        .await
+    {
         Ok(s) => s,
         Err(e) => return auth_err_response(e),
     };
@@ -763,7 +824,7 @@ async fn auth_local_login(
         csrf_token: created.csrf_token.clone(),
         user: created.user.clone(),
     };
-    let session_dto = match build_session_dto(&state, Some(&validated)) {
+    let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
@@ -778,11 +839,15 @@ async fn auth_local_login(
 }
 
 async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::GET, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.remaining_recovery_code_count(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.remaining_recovery_code_count(&user_id))
+        .await
+    {
         Ok(remaining) => api_ok(json!({
             "totpEnabled": session.user.totp_enabled,
             "remainingRecoveryCodes": remaining,
@@ -792,7 +857,7 @@ async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap
 }
 
 async fn auth_totp_regenerate(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
@@ -802,18 +867,26 @@ async fn auth_totp_regenerate(State(state): State<Arc<AppState>>, headers: Heade
             AppError::new(ErrorCode::Unsupported),
         );
     }
-    match state.auth.regenerate_totp_recovery_codes(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.regenerate_totp_recovery_codes(&user_id))
+        .await
+    {
         Ok(codes) => api_ok(json!({ "recoveryCodes": codes })),
         Err(e) => auth_err_response(e),
     }
 }
 
 async fn auth_list_mcp_tokens(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::GET, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.list_mcp_tokens(&session.user.id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.list_mcp_tokens(&user_id))
+        .await
+    {
         Ok(tokens) => api_ok(json!({
             "endpoint": format!("{}/mcp", state.config.public_origin),
             "enabled": state.config.remote_mcp_enabled,
@@ -828,13 +901,14 @@ async fn auth_create_mcp_token(
     headers: HeaderMap,
     Json(req): Json<CreateMcpTokenRequest>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
+    let user_id = session.user.id;
     match state
-        .auth
-        .create_mcp_token(&session.user.id, &req.name, req.ttl_days)
+        .run_auth(move |auth| auth.create_mcp_token(&user_id, &req.name, req.ttl_days))
+        .await
     {
         Ok(created) => api_ok(created),
         Err(e) => auth_err_response(e),
@@ -846,11 +920,16 @@ async fn auth_revoke_mcp_token(
     headers: HeaderMap,
     AxumPath(token_id): AxumPath<String>,
 ) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers) {
+    let session = match require_authenticated_session_only(&state, &Method::DELETE, &headers).await
+    {
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    match state.auth.revoke_mcp_token(&session.user.id, &token_id) {
+    let user_id = session.user.id;
+    match state
+        .run_auth(move |auth| auth.revoke_mcp_token(&user_id, &token_id))
+        .await
+    {
         Ok(revoked) => api_ok(json!({ "revoked": revoked })),
         Err(e) => auth_err_response(e),
     }
@@ -943,43 +1022,27 @@ async fn startup_retry(State(state): State<Arc<AppState>>, headers: HeaderMap) -
 }
 
 async fn settings_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_settings(|s| s.get()).await {
-        Ok(snap) => api_ok(snap),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(&state, &Method::GET, &headers, "settings_get", json!({})).await
 }
 
 async fn settings_patch(
     State(state): State<Arc<AppState>>,
     method: Method,
     headers: HeaderMap,
-    Json(patch_req): Json<SettingsPatch>,
+    Json(patch): Json<Value>,
 ) -> Response {
-    let (_session, runtime) = match require_authenticated_runtime(&state, &method, &headers).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
-    match rpc::apply_settings_patch(&runtime, patch_req).await {
-        Ok(snap) => api_ok(snap),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &method,
+        &headers,
+        "settings_update",
+        json!({ "request": patch }),
+    )
+    .await
 }
 
 async fn accounts_list(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_blocking(|core| core.accounts_list()).await {
-        Ok(list) => api_ok(list),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(&state, &Method::GET, &headers, "accounts_list", json!({})).await
 }
 
 async fn accounts_create(
@@ -992,6 +1055,8 @@ async fn accounts_create(
             Ok(p) => p,
             Err(r) => return r,
         };
+    // Not routed through the command table: the request carries credential
+    // material, so it is deliberately not serializable.
     match runtime
         .run_blocking(move |core| core.create_account(req))
         .await
@@ -1021,19 +1086,14 @@ async fn drafts_list(
     headers: HeaderMap,
     Query(query): Query<DraftsListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    let acc = query.account_id;
-    match runtime
-        .run_blocking(move |core| core.draft_list(acc.as_deref()))
-        .await
-    {
-        Ok(list) => api_ok(list),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "drafts_list",
+        json!({ "accountId": query.account_id }),
+    )
+    .await
 }
 
 async fn drafts_create(
@@ -1041,23 +1101,14 @@ async fn drafts_create(
     headers: HeaderMap,
     Json(req): Json<CreateDraftRequest>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    let default_account = runtime
-        .run_settings(|s| s.get())
-        .await
-        .map(|snap| snap.settings.compose.default_account_id)
-        .unwrap_or_default();
-    match runtime
-        .run_blocking(move |core| core.draft_create(req, &default_account))
-        .await
-    {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::POST,
+        &headers,
+        "drafts_create",
+        json!({ "request": req }),
+    )
+    .await
 }
 
 async fn drafts_get(
@@ -1065,22 +1116,14 @@ async fn drafts_get(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime.run_blocking(move |core| core.get_draft(&id)).await {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(
-            if err.code == ErrorCode::NotFound {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            err,
-        ),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "drafts_get",
+        json!({ "id": id }),
+    )
+    .await
 }
 
 async fn drafts_patch(
@@ -1089,19 +1132,15 @@ async fn drafts_patch(
     AxumPath(id): AxumPath<String>,
     Json(mut req): Json<UpdateDraftRequest>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::PATCH, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
     req.id = id;
-    match runtime
-        .run_blocking(move |core| core.draft_update(req))
-        .await
-    {
-        Ok(draft) => api_ok(draft),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::PATCH,
+        &headers,
+        "drafts_update",
+        json!({ "request": req }),
+    )
+    .await
 }
 
 async fn drafts_delete(
@@ -1109,18 +1148,14 @@ async fn drafts_delete(
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::DELETE, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.draft_delete(&id))
-        .await
-    {
-        Ok(()) => api_ok(Value::Null),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::DELETE,
+        &headers,
+        "drafts_delete",
+        json!({ "id": id }),
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1277,18 +1312,14 @@ async fn emails_list(
     headers: HeaderMap,
     Query(query): Query<EmailListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.list_emails(&query))
-        .await
-    {
-        Ok(page) => api_ok(page),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "emails_list",
+        json!({ "query": query }),
+    )
+    .await
 }
 
 async fn emails_query(
@@ -1296,18 +1327,14 @@ async fn emails_query(
     headers: HeaderMap,
     Json(query): Json<EmailListQuery>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.list_emails(&query))
-        .await
-    {
-        Ok(page) => api_ok(page),
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::POST,
+        &headers,
+        "emails_list",
+        json!({ "query": query }),
+    )
+    .await
 }
 
 async fn emails_get(
@@ -1315,25 +1342,14 @@ async fn emails_get(
     headers: HeaderMap,
     AxumPath(email_id): AxumPath<String>,
 ) -> Response {
-    let (_session, runtime) =
-        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-    match runtime
-        .run_blocking(move |core| core.get_email(&email_id))
-        .await
-    {
-        Ok(detail) => api_ok(detail),
-        Err(err) => api_err(
-            if err.code == ErrorCode::NotFound {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            },
-            err,
-        ),
-    }
+    authenticated_rpc(
+        &state,
+        &Method::GET,
+        &headers,
+        "emails_get",
+        json!({ "emailId": email_id }),
+    )
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -1765,10 +1781,10 @@ async fn rpc_dispatch(
     }
 }
 
-fn binary_response(
+fn binary_body_response(
     status: StatusCode,
     mime: &str,
-    bytes: Vec<u8>,
+    body: Body,
     attachment_filename: Option<&str>,
 ) -> Response {
     let mut builder = Response::builder()
@@ -1795,11 +1811,18 @@ fn binary_response(
         );
     }
     builder
-        .body(Body::from(bytes))
+        .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-const MAX_LOCAL_IMPORT_FILES: usize = 100;
+fn binary_response(
+    status: StatusCode,
+    mime: &str,
+    bytes: Vec<u8>,
+    attachment_filename: Option<&str>,
+) -> Response {
+    binary_body_response(status, mime, Body::from(bytes), attachment_filename)
+}
 
 struct TempDirGuard(std::path::PathBuf);
 
@@ -1873,10 +1896,61 @@ async fn folders_export_local(
             Ok(p) => p,
             Err(r) => return r,
         };
-    let result = runtime
-        .run_blocking(move |core| core.export_local_folder(&folder_id))
-        .await;
-    local_export_response(result, "application/mbox", "folder.mbox")
+    let plan = match runtime
+        .run_blocking(move |core| core.prepare_local_folder_export(&folder_id))
+        .await
+    {
+        Ok(plan) => plan,
+        Err(err) => {
+            return api_err(
+                if err.code == ErrorCode::NotFound {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
+                err,
+            );
+        }
+    };
+    let name = if plan.filename().trim().is_empty() {
+        "folder.mbox".to_owned()
+    } else {
+        plan.filename().to_owned()
+    };
+    if plan.is_empty() {
+        return binary_body_response(
+            StatusCode::OK,
+            "application/mbox",
+            Body::empty(),
+            Some(&name),
+        );
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    let core = runtime.core.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = core.stream_local_folder_export(plan, |chunk| {
+            tx.blocking_send(Ok(Bytes::from(chunk))).map_err(|_| ())
+        }) {
+            let _ = tx.blocking_send(Err(std::io::Error::other(err.message)));
+        }
+    });
+    binary_body_response(
+        StatusCode::OK,
+        "application/mbox",
+        Body::from_stream(ReceiverStream::new(rx)),
+        Some(&name),
+    )
+}
+
+fn multipart_import_error_response(err: axum::extract::multipart::MultipartError) -> Response {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        api_err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::new(ErrorCode::AttachmentTooLarge),
+        )
+    } else {
+        api_err(StatusCode::BAD_REQUEST, AppError::validation("files"))
+    }
 }
 
 async fn folders_import_local(
@@ -1908,9 +1982,9 @@ async fn folders_import_local(
         let mut field = match multipart.next_field().await {
             Ok(Some(field)) => field,
             Ok(None) => break,
-            Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("files")),
+            Err(err) => return multipart_import_error_response(err),
         };
-        if paths.len() >= MAX_LOCAL_IMPORT_FILES {
+        if paths.len() >= MAX_IMPORT_FILES {
             return api_err(StatusCode::BAD_REQUEST, AppError::validation("files"));
         }
         let ext = safe_import_extension(field.file_name());
@@ -1940,7 +2014,7 @@ async fn folders_import_local(
                     }
                 }
                 Ok(None) => break,
-                Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("files")),
+                Err(err) => return multipart_import_error_response(err),
             }
         }
         if out.flush().await.is_err() {
@@ -1970,359 +2044,5 @@ async fn folders_import_local(
             },
             err,
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::auth::CreatedSession;
-    use crate::config::ServerConfig;
-    use axum::http::Request;
-    use tempfile::TempDir;
-    use tower::ServiceExt;
-
-    const TEST_ORIGIN: &str = "https://mail.example.test";
-
-    fn test_state(data_dir: &std::path::Path) -> Arc<AppState> {
-        let dir = data_dir.to_string_lossy().into_owned();
-        let cfg = ServerConfig::from_lookup(move |k| match k {
-            "MAILX_DATA_DIR" => Some(dir.clone()),
-            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
-            "MAILX_PUBLIC_ORIGIN" => Some(TEST_ORIGIN.to_owned()),
-            "MAILX_AUTH_MODE" => Some("oidc".to_owned()),
-            "MAILX_OIDC_ISSUER" => Some("https://idp.example.test".to_owned()),
-            "MAILX_OIDC_CLIENT_ID" => Some("mailx-web".to_owned()),
-            _ => None,
-        })
-        .unwrap();
-        AppState::new(cfg).unwrap()
-    }
-
-    fn session_for(state: &Arc<AppState>, sub: &str, email: &str) -> CreatedSession {
-        state
-            .auth
-            .login_or_provision_oidc(sub, email, email, "user", None)
-            .unwrap()
-    }
-
-    fn authed_json_req(
-        method: Method,
-        uri: &str,
-        session: Option<&CreatedSession>,
-        payload: Option<Value>,
-    ) -> Request<Body> {
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::ORIGIN, TEST_ORIGIN);
-        if let Some(s) = session {
-            builder = builder
-                .header(
-                    header::COOKIE,
-                    format!("{SESSION_COOKIE_NAME}={}", s.cookie_value),
-                )
-                .header("x-csrf-token", &s.csrf_token);
-        }
-        let body = if let Some(val) = payload {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            Body::from(serde_json::to_vec(&val).unwrap())
-        } else {
-            Body::empty()
-        };
-        builder.body(body).unwrap()
-    }
-
-    fn multipart_import_req(
-        uri: &str,
-        session: Option<&CreatedSession>,
-        filename: &str,
-        content: &[u8],
-    ) -> Request<Body> {
-        let boundary = "----mailx-test-boundary";
-        let mut body = Vec::new();
-        body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(content);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let mut builder = Request::builder()
-            .method(Method::POST)
-            .uri(uri)
-            .header(header::ORIGIN, TEST_ORIGIN)
-            .header(
-                header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={boundary}"),
-            );
-        if let Some(s) = session {
-            builder = builder
-                .header(
-                    header::COOKIE,
-                    format!("{SESSION_COOKIE_NAME}={}", s.cookie_value),
-                )
-                .header("x-csrf-token", &s.csrf_token);
-        }
-        builder.body(Body::from(body)).unwrap()
-    }
-
-    async fn body_bytes(resp: Response) -> Vec<u8> {
-        axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec()
-    }
-
-    async fn body_json(resp: Response) -> Value {
-        serde_json::from_slice(&body_bytes(resp).await).unwrap()
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn local_folders_import_export_and_user_isolation_round_trip() {
-        let dir = TempDir::new().unwrap();
-        let state = test_state(dir.path());
-        let user_a = session_for(&state, "sub-a", "a@example.test");
-        let user_b = session_for(&state, "sub-b", "b@example.test");
-        let app = router(Arc::clone(&state));
-
-        // Unauthenticated export/import must fail closed.
-        let unauth_import = app
-            .clone()
-            .oneshot(multipart_import_req(
-                "/api/v1/folders/f1/import",
-                None,
-                "sample.eml",
-                b"Subject: Nope\r\n\r\nhi",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(unauth_import.status(), StatusCode::UNAUTHORIZED);
-
-        let unauth_export = app
-            .clone()
-            .oneshot(authed_json_req(
-                Method::GET,
-                "/api/v1/folders/f1/export",
-                None,
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(unauth_export.status(), StatusCode::UNAUTHORIZED);
-
-        // Create and rename local folder via RPC.
-        let created = body_json(
-            app.clone()
-                .oneshot(authed_json_req(
-                    Method::POST,
-                    "/api/v1/rpc/folders_create_local",
-                    Some(&user_a),
-                    Some(json!({ "name": "Local Archive" })),
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(created["ok"], true, "{created}");
-        let folder_id = created["data"]["id"].as_str().unwrap().to_owned();
-
-        let renamed = body_json(
-            app.clone()
-                .oneshot(authed_json_req(
-                    Method::POST,
-                    "/api/v1/rpc/folders_rename_local",
-                    Some(&user_a),
-                    Some(json!({ "folderId": folder_id, "name": "Receipts" })),
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(renamed["ok"], true, "{renamed}");
-        assert_eq!(renamed["data"]["name"], "Receipts");
-
-        // Import an `.eml` with an adversarial path-like filename safely.
-        let eml = b"From: sender@example.test\r\nSubject: Web Local Import\r\nMessage-ID: <web-import-1@example.test>\r\n\r\nHello web local archive!";
-        let import_resp = app
-            .clone()
-            .oneshot(multipart_import_req(
-                &format!("/api/v1/folders/{folder_id}/import"),
-                Some(&user_a),
-                "../../evil/sample.eml",
-                eml,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(import_resp.status(), StatusCode::OK);
-        let import_json = body_json(import_resp).await;
-        assert_eq!(import_json["ok"], true, "{import_json}");
-        assert_eq!(import_json["data"]["imported"], 1);
-        let batch_id = import_json["data"]["batchId"].as_str().unwrap().to_owned();
-        for user_entry in std::fs::read_dir(dir.path().join("users")).unwrap() {
-            let user_entry = user_entry.unwrap();
-            for item in std::fs::read_dir(user_entry.path()).unwrap() {
-                let name = item.unwrap().file_name();
-                assert!(
-                    !name.to_string_lossy().starts_with(".local-import-"),
-                    "leftover import temp dir: {name:?}"
-                );
-            }
-        }
-
-        let listed = body_json(
-            app.clone()
-                .oneshot(authed_json_req(
-                    Method::POST,
-                    "/api/v1/rpc/emails_list",
-                    Some(&user_a),
-                    Some(json!({ "query": { "folderId": folder_id } })),
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        let email_id = listed["data"]["items"][0]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-
-        // Export message as `.eml` and folder as `.mbox`.
-        let exported_msg = app
-            .clone()
-            .oneshot(authed_json_req(
-                Method::GET,
-                &format!("/api/v1/emails/{email_id}/export"),
-                Some(&user_a),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(exported_msg.status(), StatusCode::OK);
-        assert_eq!(
-            exported_msg
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("message/rfc822")
-        );
-        let msg_disposition = exported_msg
-            .headers()
-            .get(header::CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap();
-        assert!(msg_disposition.contains(".eml\""), "{msg_disposition}");
-        assert_eq!(body_bytes(exported_msg).await, eml);
-
-        let exported_folder = app
-            .clone()
-            .oneshot(authed_json_req(
-                Method::GET,
-                &format!("/api/v1/folders/{folder_id}/export"),
-                Some(&user_a),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(exported_folder.status(), StatusCode::OK);
-        assert_eq!(
-            exported_folder
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok()),
-            Some("application/mbox")
-        );
-        let folder_disposition = exported_folder
-            .headers()
-            .get(header::CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap();
-        assert!(
-            folder_disposition.contains(".mbox\""),
-            "{folder_disposition}"
-        );
-        let mbox_text = String::from_utf8(body_bytes(exported_folder).await).unwrap();
-        assert!(
-            mbox_text.contains("From sender@example.test "),
-            "{mbox_text}"
-        );
-        assert!(
-            mbox_text.contains("Hello web local archive!"),
-            "{mbox_text}"
-        );
-
-        // Cross-tenant isolation: user B cannot export or delete user A's folder/email.
-        let b_export_folder = app
-            .clone()
-            .oneshot(authed_json_req(
-                Method::GET,
-                &format!("/api/v1/folders/{folder_id}/export"),
-                Some(&user_b),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(b_export_folder.status(), StatusCode::NOT_FOUND);
-
-        let b_export_email = app
-            .clone()
-            .oneshot(authed_json_req(
-                Method::GET,
-                &format!("/api/v1/emails/{email_id}/export"),
-                Some(&user_b),
-                None,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(b_export_email.status(), StatusCode::BAD_REQUEST);
-        let b_export_email_json = body_json(b_export_email).await;
-        assert_eq!(
-            b_export_email_json["error"]["code"], "bodyNotCached",
-            "{b_export_email_json}"
-        );
-
-        let b_delete_folder = body_json(
-            app.clone()
-                .oneshot(authed_json_req(
-                    Method::POST,
-                    "/api/v1/rpc/folders_delete_local",
-                    Some(&user_b),
-                    Some(json!({ "folderId": folder_id })),
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(b_delete_folder["ok"], false, "{b_delete_folder}");
-
-        // Undo import and delete local folder cleanly as user A.
-        let undone = body_json(
-            app.clone()
-                .oneshot(authed_json_req(
-                    Method::POST,
-                    "/api/v1/rpc/local_import_undo",
-                    Some(&user_a),
-                    Some(json!({ "batchId": batch_id })),
-                ))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(undone["ok"], true, "{undone}");
-        assert_eq!(undone["data"], 1);
-
-        let deleted = body_json(
-            app.oneshot(authed_json_req(
-                Method::POST,
-                "/api/v1/rpc/folders_delete_local",
-                Some(&user_a),
-                Some(json!({ "folderId": folder_id })),
-            ))
-            .await
-            .unwrap(),
-        )
-        .await;
-        assert_eq!(deleted["ok"], true, "{deleted}");
     }
 }

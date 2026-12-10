@@ -62,6 +62,18 @@ leaveOnServerDays?: number,
  */
 deleteOnServerWhenDeletedLocally: boolean,
 /**
+ * Mark the mail that was already on the server as read once, on the round
+ * that completes this account's first full sync. Mail that arrives later
+ * keeps whatever state the server gave it. Off unless the user asks.
+ */
+markHistoryReadOnFirstSync: boolean,
+/**
+ * When the first complete sync finished, and therefore when the one-time
+ * option above stopped applying. Part of the account's sync history, not
+ * a setting: written by the round and ignored on input.
+ */
+initialSyncCompletedAt?: string,
+/**
  * What the last CAPA probe said about `UIDL`. A probe result, not a
  * setting: written by the sync round and ignored on input. Absent means
  * not probed yet.
@@ -402,7 +414,11 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean,
+snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
+/**
+ * Local user tags attached to this message, ordered by tag `sort_order`.
+ */
+tagIds?: Array<string>,
 /**
  * Plain-text excerpt around a full-text hit in the body or attachment
  * names; `None` when there is no text search or the hit is only in the
@@ -436,6 +452,56 @@ name: string | null,
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
 
+export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, showInMainList?: boolean, };
+
+export type SenderRule = {
+/**
+ * Normalized (ASCII lowercase) exact sender address.
+ */
+address: string,
+/**
+ * Display name of the newest visible message from this address outside junk and trash.
+ */
+name: string | null, isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, detectedCategory?: MailCategory, showInMainList?: boolean,
+/**
+ * Visible messages from this address in every account outside junk and trash.
+ */
+messageCount: number, latestReceivedAt: string | null, updatedAt: string, };
+
+export type SenderRulesSnapshot = { rules: Array<SenderRule>,
+/**
+ * Normalized (ASCII lowercase) addresses belonging to the user's accounts or aliases.
+ */
+ownAddresses: Array<string>, };
+
+export type MailCategory = "personal" | "notifications" | "newsletters";
+
+export type CategoryGroup = { category: MailCategory, total: number, unread: number,
+/**
+ * Display names (or addresses when unnamed) of up to three most recent distinct senders.
+ */
+senders: Array<string>, };
+
+export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
+
+export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
+/**
+ * When true, archive only folded items (excluding main-list passthrough items).
+ */
+focusedOnly?: boolean, };
+
+export type MailTag = { id: string, name: string, color: string, sortOrder: number, unreadCount: number, totalCount: number, createdAt: string, updatedAt: string, };
+
+export type CreateMailTagRequest = { name: string, color: string, };
+
+export type UpdateMailTagRequest = { id: string, name?: string, color?: string, };
+
+export type ReorderMailTagsRequest = { tagIds: Array<string>, };
+
+export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
+
+export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
+
 export type ContactSuggestion = {
 /**
  * The newest non-empty display name seen with the address, trimmed.
@@ -448,6 +514,8 @@ name: string | null,
 address: string, };
 
 export type SnippetSegment = { text: string, hit: boolean, };
+
+export type BlockedScope = "exclude" | "only" | "include";
 
 export type EmailListQuery = {
 /**
@@ -481,7 +549,7 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, tagId?: string | null, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
@@ -660,6 +728,18 @@ export type MailOverview = { newMail: NewMailOverview,
  */
 starredUnread: number,
 /**
+ * Unread inbox messages from priority senders.
+ */
+priorityUnread?: number,
+/**
+ * Up to six newest unread inbox messages belonging to the Focused Inbox main list.
+ */
+focusedUnread?: Array<EmailSummary>,
+/**
+ * Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
+ */
+categoryUnread?: CategoryUnreadCounts,
+/**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
  * recent; at most five.
@@ -698,13 +778,15 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
 export type AttachmentSummary = { id: string, filename: string, mimeType: string, size: number, isInline: boolean, };
 
 export type EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number, };
+
+export type EmailUnsubscribe = { webUrl: string | null, mailtoUrl: string | null, };
 
 export type EmailDetail = { summary: EmailSummary, to: Array<MailAddress>, cc: Array<MailAddress>,
 /**
@@ -714,7 +796,11 @@ receivedAs: string | null, replyTo: Array<MailAddress>,
 /**
  * `None` until `summary.body_state` is `ready`.
  */
-body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>, };
+body: EmailBody | null, bodyFailure: BodyFailureCode | null, attachments: Array<AttachmentSummary>,
+/**
+ * Validated `List-Unsubscribe` targets when the message provides one.
+ */
+unsubscribe?: EmailUnsubscribe, };
 
 export type VerificationCodeState = "unchecked" | "ready" | "notFound" | "ambiguous" | "unavailable";
 
@@ -781,8 +867,6 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
-export type FontSize = "small" | "default" | "large";
-
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
@@ -801,7 +885,15 @@ interfaceFont: string,
 /**
  * `""` or comma-separated font families for message bodies, tried in order.
  */
-mailFont: string, mailTheme: MailTheme, fontSize: FontSize, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
+mailFont: string, mailTheme: MailTheme,
+/**
+ * Root interface font size in CSS pixels, `14..=20`.
+ */
+interfaceFontSize: number,
+/**
+ * Base message body font size in CSS pixels, `12..=20`.
+ */
+mailFontSize: number, attachmentDisplay: AttachmentDisplay, listDensity: ListDensity,
 /**
  * Draw subtle horizontal dividers between rows in message, draft and outbox lists.
  */
@@ -834,7 +926,17 @@ export type SecuritySettings = { remoteImages: RemoteImagePolicy,
  * Look sender avatars up on Gravatar, which learns a hash of each sender
  * address. Off by default.
  */
-senderAvatars: boolean, };
+senderAvatars: boolean,
+/**
+ * Lowercased exact sender addresses whose remote images load without asking
+ * when `remote_images` is `Ask`.
+ */
+trustedImageSenders?: Array<string>,
+/**
+ * Lowercased sender domains (without leading `@`) whose remote images load
+ * without asking when `remote_images` is `Ask`.
+ */
+trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
 
@@ -882,6 +984,8 @@ export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "bar" | "icon";
 
+export type NotificationScope = "all" | "mainList" | "priorityOnly";
+
 export type NotificationSound = "system" | "chime" | "ding" | "droplet" | "bubble" | "marimba" | "sparkle" | "knock" | "chord" | "none";
 
 export type NotificationSettings = { enabled: boolean,
@@ -898,11 +1002,24 @@ whenFocused: boolean, sound: NotificationSound,
  */
 mutedAccounts: Array<string>,
 /**
+ * Lowercased sender addresses whose new mail never notifies.
+ */
+mutedSenders: Array<string>,
+/**
  * Flash the tray icon when new mail arrives while the MailX window is
  * not in front, until the window is opened. Only hosts with a tray that
  * can flash use it (Windows).
  */
-trayFlash: boolean, };
+trayFlash: boolean,
+/**
+ * Only notify for mail from priority senders (still subject to account and
+ * sender mute rules).
+ */
+priorityOnly?: boolean,
+/**
+ * Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
+ */
+scope?: NotificationScope, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
@@ -1011,6 +1128,10 @@ export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "s
 
 export type MailSettings = {
 /**
+ * Fetch small, recently synced inbox messages before they are opened.
+ */
+prefetchInboxBodies: boolean,
+/**
  * Copy newly arrived, unambiguous verification codes to the system clipboard.
  * Independent of notification delivery; never cleans up the email.
  */
@@ -1043,7 +1164,15 @@ autoMarkAsRead: boolean,
 /**
  * Automatically mark unread messages as read when archived locally or moved to Trash.
  */
-markReadOnArchiveOrDelete: boolean, };
+markReadOnArchiveOrDelete: boolean,
+/**
+ * Fold Notifications and Newsletters into summary rows in Inbox views.
+ */
+focusedInbox?: boolean,
+/**
+ * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
+ */
+unreadCountsMainListOnly?: boolean, };
 
 export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
 
@@ -1080,7 +1209,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule" | "tags";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1128,9 +1257,19 @@ export type MessagesMoved = { accountId: string, moved: number, givenBack: numbe
 
 export type EmailMove = { batchId: string,
 /**
- * RFC 3339, UTC.
+ * RFC 3339, UTC. For a local move this is the moment it was carried out.
  */
 undoUntil: string,
+/**
+ * Whether `undo_move` can still take the move back. False for a move
+ * into a local folder, which happened at once.
+ */
+undoable: boolean,
+/**
+ * How many restored messages the server no longer holds a copy of. They
+ * are back in the inbox on this device only.
+ */
+serverCopiesGone: number,
 /**
  * Ids skipped by a `partial` request, in input order; always empty
  * otherwise.
@@ -1161,7 +1300,7 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
-export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, };
+export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, isPriority?: boolean, };
 
 export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
 
@@ -1175,7 +1314,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -1183,7 +1322,7 @@ export type NewMailMessage = { emailId: string, from: MailAddress, subject: stri
 /**
  * RFC 3339 timestamp.
  */
-receivedAt: string, };
+receivedAt: string, isPriority?: boolean, inMainList?: boolean, };
 
 export type NewMail = { accountId: string, accountName: string,
 /**
@@ -1710,6 +1849,30 @@ export type TranslationCacheStats = { count: number, bytes: number, };
 
 export type AiProtocol = "openaiCompatible" | "anthropic";
 
+export type AiThinkingOverride = { "mode": "unsupported" } | { "mode": "toggle" } | { "mode": "effort", levels?: Array<ThinkingLevel>, } | { "mode": "budget", minBudget: number, maxBudget?: number, };
+
+export type AiModelConfig = { id: string,
+/**
+ * Custom display name; `None` uses the provider/catalog name, else `id`.
+ */
+name?: string,
+/**
+ * Custom context window override in tokens (`1024..=10_000_000`).
+ */
+contextLength?: number,
+/**
+ * Custom max output tokens override (`256..=1_000_000`).
+ */
+outputLength?: number,
+/**
+ * Custom tool-calling capability override (`None` = auto).
+ */
+toolCall?: boolean,
+/**
+ * Custom thinking capability override (`None` = auto).
+ */
+thinking?: AiThinkingOverride, };
+
 export type AiConnection = {
 /**
  * Generated by the core.
@@ -1726,7 +1889,15 @@ baseUrl: string,
 /**
  * Goes through the AI proxy when one is set; otherwise connects directly.
  */
-useProxy: boolean, };
+useProxy: boolean,
+/**
+ * Names of custom HTTP headers whose values are kept in `SecretStore`.
+ */
+headerNames?: Array<string>,
+/**
+ * User-added custom models and per-model parameter overrides.
+ */
+models?: Array<AiModelConfig>, };
 
 export type ThinkingLevel = "default" | "none" | "enabled" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | { "budget": number };
 
@@ -1752,7 +1923,21 @@ translationModel: AiModelRef | null,
  */
 route: ServiceRoute, };
 
+export type AiHeaderInput = { name: string, value: string | null, };
+
 export type AiConnectionState = { hasKey: boolean,
+/**
+ * Number of models in the local `/models` cache (`None` when never fetched or unsupported).
+ */
+cachedModelCount?: number,
+/**
+ * RFC 3339 timestamp of the last `/models` fetch (`None` when never fetched).
+ */
+modelsFetchedAt?: string,
+/**
+ * `Some(true)` when the last `/models` fetch returned 404/405.
+ */
+modelsUnsupported?: boolean,
 /**
  * Generated by the core.
  */
@@ -1768,11 +1953,19 @@ baseUrl: string,
 /**
  * Goes through the AI proxy when one is set; otherwise connects directly.
  */
-useProxy: boolean, };
+useProxy: boolean,
+/**
+ * Names of custom HTTP headers whose values are kept in `SecretStore`.
+ */
+headerNames?: Array<string>,
+/**
+ * User-added custom models and per-model parameter overrides.
+ */
+models?: Array<AiModelConfig>, };
 
 export type AiState = { connections: Array<AiConnectionState>, defaultModel: AiModelRef | null, translationModel: AiModelRef | null, route: ServiceRoute, proxyPasswordSet: boolean, };
 
-export type SaveAiConnection = { id: string | null, providerId: string, name: string, protocol: AiProtocol, baseUrl: string, useProxy: boolean, apiKey: string | null, verify: boolean, };
+export type SaveAiConnection = { id: string | null, providerId: string, name: string, protocol: AiProtocol, baseUrl: string, useProxy: boolean, apiKey: string | null, headers?: Array<AiHeaderInput>, verify: boolean, };
 
 export type SavedAiConnection = { state: AiState,
 /**
@@ -1783,6 +1976,10 @@ connectionId: string,
  * The provider's models when `verify` was set and listing is supported.
  */
 models: Array<AiModel> | null, };
+
+export type SaveAiModel = { connectionId: string, model: AiModelConfig, };
+
+export type RemoveAiModel = { connectionId: string, modelId: string, };
 
 export type AiCatalogProvider = { id: string, name: string, protocol: AiProtocol, baseUrl: string, builtIn: boolean,
 /**
@@ -1810,7 +2007,7 @@ stale: boolean,
  */
 refreshError: ErrorCode | null, };
 
-export type AiModelSource = "provider" | "catalog";
+export type AiModelSource = "provider" | "catalog" | "local" | "custom";
 
 export type AiModel = { reasoning?: ModelThinking, id: string, name: string, contextLength: number | null, outputLength: number | null,
 /**
@@ -1829,6 +2026,8 @@ export type AiProviderIcon = { mimeType: "image/svg+xml",
  * Base64 of the SVG text.
  */
 data: string, };
+
+export type AssistantPurpose = "chat" | "summary";
 
 export type AssistantMode = "direct" | "ask";
 
@@ -1874,6 +2073,10 @@ promptDismissed: boolean, };
 
 export type AssistantSettings = { reasoning?: { [key in string]?: ThinkingLevel },
 /**
+ * Per-model thinking level for summaries, action items and compose assist.
+ */
+summaryReasoning?: { [key in string]?: ThinkingLevel },
+/**
  * Off: no run starts, whatever asks for it.
  */
 enabled: boolean,
@@ -1882,9 +2085,18 @@ enabled: boolean,
  */
 model: AiModelRef | null,
 /**
+ * Model for summaries, Now summary, action items and compose assist;
+ * `None` follows `assistant.model`, else `ai.defaultModel`.
+ */
+summaryModel?: AiModelRef,
+/**
  * The connection and base URL the user agreed to send mail content to.
  */
 consented: AiConsent | null,
+/**
+ * Consent for `summary_model` when it uses a different connection from `model`.
+ */
+summaryConsented?: AiConsent,
 /**
  * Account ids the assistant cannot see.
  */
@@ -1966,7 +2178,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard";
 
 export type StartRun = { kind: RunKind, };
 
@@ -2057,9 +2269,11 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
+
+export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
 
@@ -2067,7 +2281,7 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 

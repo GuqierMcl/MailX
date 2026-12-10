@@ -111,7 +111,14 @@ export function SummaryLine({ client, preset, summary, mode }: { client: MailxCl
           <AiMark />{t('now:aiSummarize')}
         </button>
       )}
-      <AiConsentDialog client={client} service={service} open={asking} onOpenChange={setAsking} onGranted={refresh} />
+      <AiConsentDialog
+        client={client}
+        service={service}
+        open={asking}
+        onOpenChange={setAsking}
+        onGranted={refresh}
+        grant={summary.separateConsent ? () => client.assistantGrantConsent('summary') : undefined}
+      />
     </div>
   )
 }

@@ -54,16 +54,16 @@ use conversations::Conversations;
 use runs::Runs;
 use summary::SummaryCache;
 pub use types::{
-    AssistantEvent, AssistantEventKind, CachedEmailActionItems, CachedEmailSummary, ChatContext,
-    ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ComposeAssistState,
-    ComposeTask, ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmOutcome,
-    ConfirmWarning, ConfirmationDetails, ConfirmationRequest, ConversationChange,
-    ConversationDetail, ConversationList, ConversationSummary, ConversationsChanged,
-    DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore, MAX_COMPOSE_INSTRUCTION_CHARS,
-    MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS, MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion,
-    OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning,
-    RunSnapshot, RunState, StartRun, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
-    TurnState,
+    AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
+    CachedEmailSummary, ChatContext, ChatTurn, ChatTurnConfirmation, ChatTurnReasoning,
+    ChatTurnTool, ComposeAssistState, ComposeTask, ConfirmAction, ConfirmAttachment,
+    ConfirmDraftChange, ConfirmOutcome, ConfirmWarning, ConfirmationDetails, ConfirmationRequest,
+    ConversationChange, ConversationDetail, ConversationList, ConversationSummary,
+    ConversationsChanged, DEFAULT_CONVERSATION_PAGE, FinishedReason, FlagRestore,
+    MAX_COMPOSE_INSTRUCTION_CHARS, MAX_COMPOSE_TEXT_CHARS, MAX_CONTEXT_EMAILS,
+    MAX_CONVERSATION_PAGE, MAX_MESSAGE_CHARS, Occasion, OrganizeChange, PendingConfirmation,
+    RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState, StartRun, TagRestore,
+    ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo, TurnState,
 };
 
 /// The built-in assistant. Cheap to clone; clones share their runs.
@@ -117,23 +117,33 @@ impl Inner {
         Duration::from_millis(self.confirmation_timeout_ms.load(Ordering::Relaxed))
     }
 
-    /// Checks the switch, finds the model and compares the consent. Reads only
-    /// settings until the consent matches.
-    pub(crate) async fn gate(&self) -> Result<Gate, AppError> {
+    /// Checks the switch, finds the model and compares the consent for `purpose`.
+    /// Reads only settings until the consent matches.
+    pub(crate) async fn gate(&self, purpose: AssistantPurpose) -> Result<Gate, AppError> {
         let snapshot = self.settings.get()?;
         let settings = snapshot.settings.assistant;
         if !settings.enabled {
             return Err(AppError::new(ErrorCode::AssistantDisabled));
         }
-        let binding = self
-            .ai
-            .assistant_binding()
-            .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AiNotConfigured))?;
-        if settings.consented.as_ref() != Some(&binding) {
+        let binding = match purpose {
+            AssistantPurpose::Chat => self.ai.assistant_binding().await?,
+            AssistantPurpose::Summary => self.ai.summary_binding().await?,
+        }
+        .ok_or_else(|| AppError::new(ErrorCode::AiNotConfigured))?;
+        let consented = match purpose {
+            AssistantPurpose::Chat => settings.consented.as_ref() == Some(&binding),
+            AssistantPurpose::Summary => {
+                settings.consented.as_ref() == Some(&binding)
+                    || settings.summary_consented.as_ref() == Some(&binding)
+            }
+        };
+        if !consented {
             return Ok(Gate::NeedsConsent);
         }
-        let target = self.ai.assistant_target().await?;
+        let target = match purpose {
+            AssistantPurpose::Chat => self.ai.assistant_target().await?,
+            AssistantPurpose::Summary => self.ai.summary_target().await?,
+        };
         Ok(Gate::Ready(Box::new(Ready {
             settings,
             target,
@@ -259,7 +269,14 @@ impl Assistant {
             RunKind::ComposeAssist { draft_id, .. } => Some(draft_id.clone()),
             _ => None,
         };
-        let ready = match inner.gate().await? {
+        let purpose = match tag {
+            RunKindTag::Chat => AssistantPurpose::Chat,
+            RunKindTag::NowSummary
+            | RunKindTag::EmailSummary
+            | RunKindTag::ComposeAssist
+            | RunKindTag::ExtractActionItems => AssistantPurpose::Summary,
+        };
+        let ready = match inner.gate(purpose).await? {
             Gate::Ready(ready) => ready,
             Gate::NeedsConsent => {
                 let conversation_id = match &request.kind {
@@ -698,12 +715,13 @@ impl Assistant {
         if !settings.enabled {
             return Ok(none);
         }
-        let Some((binding, service)) = inner.ai.assistant_service().await? else {
+        let Some((binding, service)) = inner.ai.summary_service().await? else {
             return Ok(none);
         };
         Ok(ComposeAssistState {
             usable: true,
-            consented: settings.consented.as_ref() == Some(&binding),
+            consented: settings.consented.as_ref() == Some(&binding)
+                || settings.summary_consented.as_ref() == Some(&binding),
             service,
         })
     }
@@ -823,19 +841,43 @@ impl Assistant {
     }
 
     /// Records that the user agreed to send mail content to the connection of
-    /// the model the assistant would use now, and returns that binding.
+    /// the model the assistant chat would use now, and returns that binding.
     pub async fn grant_consent(&self) -> Result<AiConsent, AppError> {
-        let binding = self
-            .inner
-            .ai
-            .assistant_binding()
-            .await?
-            .ok_or_else(|| AppError::new(ErrorCode::AiNotConfigured))?;
+        self.grant_consent_for(AssistantPurpose::Chat).await
+    }
+
+    /// Records that the user agreed to send mail content to the connection of
+    /// the model used for `purpose`, and returns that binding.
+    pub async fn grant_consent_for(
+        &self,
+        purpose: AssistantPurpose,
+    ) -> Result<AiConsent, AppError> {
+        let binding = match purpose {
+            AssistantPurpose::Chat => self.inner.ai.assistant_binding().await?,
+            AssistantPurpose::Summary => self.inner.ai.summary_binding().await?,
+        }
+        .ok_or_else(|| AppError::new(ErrorCode::AiNotConfigured))?;
+        let chat_binding = self.inner.ai.assistant_binding().await?;
         let settings = self.inner.settings.clone();
         let saved = binding.clone();
         tokio::task::spawn_blocking(move || {
             settings.update_assistant(|assistant| {
-                assistant.consented = Some(saved);
+                match purpose {
+                    AssistantPurpose::Chat => {
+                        assistant.consented = Some(saved.clone());
+                        if assistant.summary_consented.as_ref() == Some(&saved) {
+                            assistant.summary_consented = None;
+                        }
+                    }
+                    AssistantPurpose::Summary => {
+                        if chat_binding.as_ref() == Some(&saved) || assistant.consented.is_none() {
+                            assistant.consented = Some(saved);
+                            assistant.summary_consented = None;
+                        } else {
+                            assistant.summary_consented = Some(saved);
+                        }
+                    }
+                }
                 Ok(())
             })
         })
@@ -857,6 +899,7 @@ impl Assistant {
     pub fn revoke_consent(&self) -> Result<(), AppError> {
         self.inner.settings.update_assistant(|assistant| {
             assistant.consented = None;
+            assistant.summary_consented = None;
             Ok(())
         })?;
         self.inner.runs.cancel_all();

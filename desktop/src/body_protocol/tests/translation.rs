@@ -209,3 +209,70 @@ async fn drafts_never_carry_a_variant() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("typed text") && !html.contains("<html lang"));
 }
+
+#[tokio::test]
+async fn blocked_sender_denies_remote_images_even_when_allowed() {
+    use mailx_core::{RemoteImagePolicy::Automatic, SenderRuleState};
+
+    let raw = b"Content-Type: text/html\r\n\r\n<p>Hello there</p><img src=\"https://example.invalid/image\">";
+    let directory = TempDir::new().unwrap();
+    let (core, ids) =
+        MailxCore::body_test_fixture(directory.path(), tokio::runtime::Handle::current(), &[raw])
+            .unwrap();
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    let (protocol, id) = (BodyProtocol::default(), &ids[0]);
+    db.execute(
+        "UPDATE messages SET from_address = 'blocked@example.invalid' WHERE id = ?1",
+        [id],
+    )
+    .unwrap();
+
+    let open = protocol
+        .prepare_with_images(&core, id.clone(), true, true, None)
+        .await
+        .unwrap();
+    let (_, open_html) = serve_document(&protocol, &core, id, &open.document_token).await;
+    assert!(open_html.contains("/remote/"));
+    let open_body = &open_html[open_html.find("<body>").expect("body")..];
+    assert!(!open_body.contains("mailx-blocked-image"));
+
+    core.set_sender_rule(
+        "blocked@example.invalid",
+        SenderRuleState {
+            is_priority: false,
+            is_blocked: true,
+            category_override: None,
+            show_in_main_list: false,
+        },
+    )
+    .unwrap();
+    protocol.revoke_remote_images();
+
+    let (_, revoked_html) = serve_document(&protocol, &core, id, &open.document_token).await;
+    assert!(!revoked_html.contains("/remote/"));
+    let revoked_body = &revoked_html[revoked_html.find("<body>").expect("body")..];
+    assert!(revoked_body.contains("mailx-blocked-image"));
+    assert!(!revoked_body.contains("<img"));
+    assert!(
+        protocol
+            .image_status(&core, id, &open.document_token, Automatic)
+            .await
+            .is_err()
+    );
+
+    let fresh = protocol
+        .prepare_with_images(&core, id.clone(), true, true, None)
+        .await
+        .unwrap();
+    let (_, fresh_html) = serve_document(&protocol, &core, id, &fresh.document_token).await;
+    assert!(!fresh_html.contains("/remote/"));
+    let fresh_body = &fresh_html[fresh_html.find("<body>").expect("body")..];
+    assert!(fresh_body.contains("mailx-blocked-image"));
+    assert!(!fresh_body.contains("<img"));
+    assert!(
+        protocol
+            .image_status(&core, id, &fresh.document_token, Automatic)
+            .await
+            .is_err()
+    );
+}

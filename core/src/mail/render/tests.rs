@@ -1183,3 +1183,160 @@ fn prepare_autosize_html_strips_viewport_feedback_css_and_keeps_width_rules() {
     );
     assert!(autosized_breakout.contains("hi"), "{autosized_breakout}");
 }
+
+#[test]
+fn header_folded_pdf_attachment_extensions_are_repaired() {
+    let raw = email(
+        "multipart/mixed; boundary=m",
+        concat!(
+            "--m\r\nContent-Type: text/plain\r\n\r\nhi\r\n",
+            "--m\r\nContent-Type: application/pdf\r\n",
+            "Content-Disposition: attachment; filename=\"report.pd\r\n f\"\r\n\r\nPDF1\r\n",
+            "--m\r\nContent-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment; filename=\"=?UTF-8?B?5bm05bqm5oql5ZGKLnBk?=\r\n f\"\r\n\r\nPDF2\r\n",
+            "--m--\r\n",
+        ),
+    );
+    let rendered = render(&raw, "owner").unwrap();
+    let names: Vec<_> = rendered
+        .parts
+        .iter()
+        .filter_map(|part| part.filename.as_deref())
+        .collect();
+    assert_eq!(names, vec!["report.pdf", "年度报告.pdf"]);
+
+    let forwarded = attachment_contents(&raw).unwrap();
+    let forwarded_names: Vec<_> = forwarded
+        .iter()
+        .filter_map(|file| file.file_name.as_deref())
+        .collect();
+    assert_eq!(forwarded_names, vec!["report.pdf", "年度报告.pdf"]);
+}
+
+#[test]
+fn blocked_remote_images_render_layout_preserving_placeholders_and_hide_pixels() {
+    let input = concat!(
+        r#"<p>Intro</p>"#,
+        r#"<img src="https://cdn.example/open.gif" width="1" height="1">"#,
+        r#"<img src="https://cdn.example/zero.gif" width="0" height="20">"#,
+        r#"<img src="https://cdn.example/hidden.png" width="300" height="120" style="display:none">"#,
+        r#"<img src="https://cdn.example/inv.png" width="300" height="120" style="visibility:hidden">"#,
+        r#"<img src="https://cdn.example/op0.png" width="300" height="120" style="opacity:0">"#,
+        r#"<img src="https://cdn.example/spacer.gif" width="1" height="24">"#,
+        r#"<img src="https://cdn.example/icon.png" width="24" height="24" alt="GitHub">"#,
+        r#"<img src="https://cdn.example/avatar.png" width="48" height="48" alt="Alice" style="border-radius:50%">"#,
+        r#"<img src="https://cdn.example/banner.jpg" width="600" height="240" alt="Summer Sale" style="display:block;margin:0 auto;border:0;font-size:0;color:transparent">"#,
+        r#"<img src="https://cdn.example/logo.png" width="120" height="32" alt="Stripe">"#,
+        r#"<img src="https://cdn.example/unsized.png" alt="Diagram">"#,
+        r#"<img src="cid:inline-ok" width="100" height="40" alt="Inline">"#,
+    );
+    let sanitized = rendered_html(input).sanitized_html.unwrap();
+    assert_eq!(remote_images(&sanitized).len(), 11);
+
+    let blocked = bind_resources(&sanitized, |binding| match binding {
+        ResourceBinding::Part { content_id } => Some(format!(
+            "mailx-body://localhost/part/owner/{content_id}?token=t"
+        )),
+        _ => None,
+    });
+
+    // No unresolved remote `<img>` remains; only the CID image stays an `<img>`.
+    assert_eq!(blocked.matches("<img").count(), 1, "{blocked}");
+    assert!(
+        blocked.contains(r#"src="mailx-body://localhost/part/owner/inline-ok?token=t""#),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("data-mailx-"), "{blocked}");
+    assert!(!blocked.contains("<svg"), "{blocked}");
+    assert!(!blocked.contains("url("), "{blocked}");
+
+    // 5 hidden / tracking pixels collapse to `.mailx-blocked-pixel`.
+    assert_eq!(
+        blocked.matches("mailx-blocked-pixel").count(),
+        5,
+        "{blocked}"
+    );
+
+    // Thin spacer GIF preserves layout dimensions transparently.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-spacer" aria-hidden="true" style="width:1px;height:24px"></span>"#
+        ),
+        "{blocked}"
+    );
+
+    // Compact social icon and circular avatar use compact placeholder with accessible label and no overflowing caption text.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" role="img" aria-label="GitHub" title="GitHub" style="width:24px;height:24px"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
+        ),
+        "{blocked}"
+    );
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image mailx-blocked-image--compact" role="img" aria-label="Alice" title="Alice" style="width:48px;height:48px;border-radius:50%"><span class="mailx-blocked-image__icon" aria-hidden="true"></span></span>"#
+        ),
+        "{blocked}"
+    );
+
+    // Hero banner maps `display:block` to `--block`, stacks via `--tall`, preserves responsive `aspect-ratio` & `margin`, and drops `border:0`/`font-size:0`/`color:transparent`.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image mailx-blocked-image--block mailx-blocked-image--tall" role="img" aria-label="Summer Sale" title="Summer Sale" style="width:600px;aspect-ratio:600/240;margin:0 auto"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Summer Sale</span></span>"#
+        ),
+        "{blocked}"
+    );
+    assert!(!blocked.contains("border:0"), "{blocked}");
+    assert!(!blocked.contains("font-size:0"), "{blocked}");
+    assert!(!blocked.contains("color:transparent"), "{blocked}");
+
+    // Medium horizontal logo stays horizontal (no `--tall`) with caption.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image" role="img" aria-label="Stripe" title="Stripe" style="width:120px;aspect-ratio:120/32"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Stripe</span></span>"#
+        ),
+        "{blocked}"
+    );
+
+    // Unsized image with alt renders standard unsized placeholder with caption.
+    assert!(
+        blocked.contains(
+            r#"<span class="mailx-blocked-image mailx-blocked-image--unsized" role="img" aria-label="Diagram" title="Diagram"><span class="mailx-blocked-image__icon" aria-hidden="true"></span><span class="mailx-blocked-image__alt">Diagram</span></span>"#
+        ),
+        "{blocked}"
+    );
+
+    // When remote images are later allowed, the exact same sanitized HTML binds back to real `<img>` tags.
+    let allowed = bind_resources(&sanitized, |binding| match binding {
+        ResourceBinding::Remote { index } => Some(format!(
+            "mailx-body://localhost/remote/owner/{index}?token=t"
+        )),
+        ResourceBinding::Part { content_id } => Some(format!(
+            "mailx-body://localhost/part/owner/{content_id}?token=t"
+        )),
+        _ => None,
+    });
+    assert!(!allowed.contains("mailx-blocked-"), "{allowed}");
+    assert_eq!(allowed.matches("<img").count(), 12, "{allowed}");
+    assert!(
+        allowed.contains(r#"src="mailx-body://localhost/remote/owner/10?token=t""#),
+        "{allowed}"
+    );
+}
+
+#[test]
+fn blocked_remote_image_placeholders_escape_hostile_alt_and_title_attributes() {
+    let input = r#"<p>Readable body</p><img src="https://cdn.example/a.png" width="320" height="140" alt="<script>alert(1)</script><img src=x onerror=1>" title="&quot; onclick=&quot;evil()">"#;
+    let sanitized = rendered_html(input).sanitized_html.unwrap();
+    let blocked = bind_resources(&sanitized, |_| None);
+
+    assert!(blocked.contains("Readable body"), "{blocked}");
+    assert!(blocked.contains("mailx-blocked-image"), "{blocked}");
+    assert!(!blocked.contains("<script>"), "{blocked}");
+    assert!(!blocked.contains("<img"), "{blocked}");
+    assert!(!blocked.contains("onclick=\"evil"), "{blocked}");
+    assert!(
+        blocked.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{blocked}"
+    );
+}

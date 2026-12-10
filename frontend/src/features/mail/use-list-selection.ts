@@ -5,8 +5,8 @@ import type { EmailSelection, EmailSummary, SelectedEmail } from '@/generated/ac
 export const SELECTION_LIMIT = 500
 
 /** The fields a batch action needs, from a listed row or from "select all". */
-export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly }: SelectedEmail | EmailSummary): SelectedEmail {
-  return { id, accountId, folderId, isRead, isStarred, archived, localOnly }
+export function toSelected({ id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds }: SelectedEmail | EmailSummary): SelectedEmail {
+  return { id, accountId, folderId, isRead, isStarred, archived, localOnly, ...(tagIds ? { tagIds } : {}) }
 }
 
 type State = {
@@ -57,8 +57,8 @@ function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | Ema
   const next = new Map(picked)
   let truncated = false
   for (const row of rows) {
-    // A sender's group row stands for many messages and is never picked itself.
-    if ('senderGroup' in row && row.senderGroup) continue
+    // A sender's or category's group row stands for many messages and is never picked itself.
+    if (('senderGroup' in row && row.senderGroup) || ('categoryGroup' in row && row.categoryGroup)) continue
     if (next.has(row.id)) continue
     if (next.size >= SELECTION_LIMIT) {
       truncated = true
@@ -140,8 +140,21 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   const selectAll = useCallback(async (load: () => Promise<EmailSelection>) => {
     const selection = await load()
     setState((s) => {
-      if (s.scope !== currentScope || s.session !== session || !s.active) return s
+      if (s.scope !== currentScope || s.session !== session) return s
       const { next, truncated } = add(EMPTY, selection.items)
+      if (!s.active) {
+        if (next.size === 0) return s
+        return {
+          ...s,
+          active: true,
+          enteredExplicitly: false,
+          session: s.session + 1,
+          anchor: null,
+          picked: next,
+          all: true,
+          truncated: selection.truncated || truncated,
+        }
+      }
       return { ...s, picked: next, all: true, truncated: selection.truncated || truncated }
     })
   }, [currentScope, session])
@@ -158,6 +171,21 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     const picked = new Map([...s.picked].filter(([id]) => wanted.has(id)))
     return leaveIfImplicitEmpty(s, picked, { all: false })
   }), [])
+  /** Keeps unloaded picked items' `tagIds` in sync after batch tagging. */
+  const updateTags = useCallback((ids: string[], tagId: string, attach: boolean) => setState((s) => {
+    if (!ids.some((id) => s.picked.has(id))) return s
+    const picked = new Map(s.picked)
+    for (const id of ids) {
+      const existing = picked.get(id)
+      if (!existing) continue
+      const currentTags = existing.tagIds ?? []
+      const nextTags = attach
+        ? (currentTags.includes(tagId) ? currentTags : [...currentTags, tagId])
+        : currentTags.filter((item) => item !== tagId)
+      picked.set(id, { ...existing, tagIds: nextTags })
+    }
+    return { ...s, picked }
+  }), [])
 
   const picked = current.picked
   const isSelected = useCallback((id: string) => picked.has(id), [picked])
@@ -172,7 +200,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     isSelected,
     allSelected,
     truncated: current.active && current.truncated,
-    start, enter, exit, toggle, extend, deselectAll, selectAll, drop, keep,
+    start, enter, exit, toggle, extend, deselectAll, selectAll, drop, keep, updateTags,
   }
 }
 

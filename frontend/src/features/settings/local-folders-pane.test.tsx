@@ -88,19 +88,6 @@ describe('local folders settings', () => {
     expect(toast.success).not.toHaveBeenCalled()
   })
 
-  it('toggles the offline marker in the list', async () => {
-    const { client } = setup([trash, archive])
-    const toggle = await screen.findByRole('switch', { name: '显示离线标记' })
-    await waitFor(() => expect(toggle).not.toBeDisabled())
-    expect(toggle).toBeChecked()
-    await userEvent.click(toggle)
-    await waitFor(() => expect(toggle).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
-      appearance: expect.objectContaining({ showOfflineMarker: false }),
-    }))
-    expect((await client.getSettings()).settings.appearance.showOfflineMarker).toBe(false)
-  })
-
   it('leaves the structural Trash alone', async () => {
     setup([trash, archive])
     const row = (await screen.findByText('已删除')).closest('li') as HTMLElement

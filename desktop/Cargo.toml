@@ -16,6 +16,7 @@ tauri-build.workspace = true
 
 [dependencies]
 mailx-core.workspace = true
+mailx-host-rpc.workspace = true
 mailx-mcp-server = { path = "../mcp-server" }
 serde.workspace = true
 dunce = "1.0.5"

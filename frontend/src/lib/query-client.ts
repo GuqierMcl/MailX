@@ -24,6 +24,12 @@ export const mailKeys = {
   emails: (sources: string, query: EmailListQuery) => [...mailKeys.emailLists(), sources, query] as const,
   emailDetails: () => [...mailKeys.all, 'email'] as const,
   email: (id: string) => [...mailKeys.emailDetails(), id] as const,
+  /** Extracts the email id from a query key created by `mailKeys.email(id)`. */
+  emailIdFromDetailKey: (queryKey: readonly unknown[]): string | null => (
+    queryKey.length >= 3 && queryKey[0] === mailKeys.all[0] && queryKey[1] === 'email' && typeof queryKey[2] === 'string'
+      ? queryKey[2]
+      : null
+  ),
   /** Every cached conversation; not under `emailLists`, whose entries are infinite-query pages. */
   conversations: () => [...mailKeys.all, 'conversation'] as const,
   /** The thread of the message the user opened (the "anchor"), whichever message of it is expanded. */
@@ -37,6 +43,16 @@ export const mailKeys = {
 export const assistantKeys = {
   all: ['assistant'] as const,
   conversations: () => [...assistantKeys.all, 'conversations'] as const,
+}
+
+/**
+ * Recognized codes for the messages on screen. Kept out of `mailKeys` so that a
+ * broad mail invalidation does not re-run recognition for every visible row; a
+ * changed message drops its own entry from the sync event instead.
+ */
+export const verificationCodeKeys = {
+  all: ['verification-codes'] as const,
+  email: (emailId: string) => [...verificationCodeKeys.all, emailId] as const,
 }
 
 /** App preferences; sync rounds never touch them. */
@@ -78,6 +94,13 @@ export const composeKeys = {
 export const contactKeys = {
   all: ['contacts'] as const,
   aggregations: () => [...contactKeys.all, 'aggregations'] as const,
+  senderRules: () => [...contactKeys.all, 'sender-rules'] as const,
+}
+
+/** Local user mail tags and their visible counts; refreshed on tag edits and mail state changes. */
+export const tagKeys = {
+  all: ['tags'] as const,
+  list: () => [...tagKeys.all, 'list'] as const,
 }
 
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */

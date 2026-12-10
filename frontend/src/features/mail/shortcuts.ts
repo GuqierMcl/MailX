@@ -6,6 +6,7 @@
  */
 
 import type { ParseKeys } from 'i18next'
+import { isMac } from '@/lib/host'
 
 export type ShortcutGroup = 'browse' | 'act' | 'respond'
 /** A message key of the `mail` namespace. */
@@ -14,7 +15,7 @@ type MailKey = Extract<ParseKeys<['mail']>, `mail:${string}`>
 /** Single-key shortcuts, handled by `useMailShortcuts`. */
 export type SingleKeyShortcutId =
   | 'next' | 'previous' | 'open' | 'search' | 'help'
-  | 'archive' | 'snooze' | 'move' | 'delete' | 'star' | 'read'
+  | 'archive' | 'snooze' | 'tag' | 'move' | 'delete' | 'star' | 'read'
   | 'reply' | 'replyAll' | 'forward'
 
 /** Shortcuts with a modifier, or Esc: listed only, each is handled by its own component. */
@@ -32,7 +33,7 @@ export type ShortcutDefinition = {
   match?: string[]
 }
 
-export const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
+export const IS_MAC = isMac
 /** The platform's command modifier as shown on a key cap. */
 export const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl'
 
@@ -49,6 +50,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'help', keys: [['?']], group: 'browse', labelKey: 'mail:shortcutHelp', singleKey: true, match: ['?'] },
   { id: 'archive', keys: [['E']], group: 'act', labelKey: 'mail:shortcutArchive', singleKey: true, match: ['e'] },
   { id: 'snooze', keys: [['B']], group: 'act', labelKey: 'mail:shortcutSnooze', singleKey: true, match: ['b'] },
+  { id: 'tag', keys: [['L']], group: 'act', labelKey: 'mail:shortcutTag', singleKey: true, match: ['l'] },
   { id: 'move', keys: [['V']], group: 'act', labelKey: 'mail:shortcutMove', singleKey: true, match: ['v'] },
   {
     id: 'delete',
@@ -84,8 +86,8 @@ const TEXT_ENTRY = [
  */
 const COMPOSER = '[data-slot="composer"], [data-slot="inline-composer"], [data-slot="assistant-island"]'
 
-/** An open dialog, menu or popup owns the keyboard while it is up. */
-const OPEN_LAYER = '[role="dialog"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
+/** An open dialog, menu, popover or popup owns the keyboard while it is up. */
+const OPEN_LAYER = '[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="alertdialog"][data-open], [role="dialog"][open], [role="menu"], [role="listbox"]'
 
 /** Controls that act on Enter themselves (a focused row's button opens it already). */
 const ACTS_ON_ENTER = 'button, a[href], summary, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="switch"], [role="radio"], [role="option"], [role="menuitem"]'

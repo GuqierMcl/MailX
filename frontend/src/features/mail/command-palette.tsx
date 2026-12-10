@@ -15,6 +15,8 @@ import {
   InboxIcon,
   LanguagesIcon,
   Mail01Icon,
+  News01Icon,
+  Notification03Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
   RefreshIcon,
@@ -26,10 +28,12 @@ import {
   SpamIcon,
   StarIcon,
   SunriseIcon,
+  Tag01Icon,
+  UnavailableIcon,
   UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
-import type { Account, EmailListQuery, EmailSummary, Folder, ThemeMode } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailSummary, Folder, MailTag, ThemeMode } from '@/generated/accounts'
 import {
   Command,
   CommandDialog,
@@ -41,7 +45,7 @@ import {
 import { useShell } from '@/features/shell/shell-context'
 import { useOptionalUpdater } from '@/features/updater/updater-context'
 import { updateVersion } from '@/features/updater/types'
-import { useSettings, useUpdateAppearance } from '@/features/settings/settings-queries'
+import { useSettings, useUpdateAppearance, useUpdateMailSettings } from '@/features/settings/settings-queries'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import type { SettingsTarget } from '@/features/settings/settings-dialog'
 import type { EmailTranslation } from './translation/use-email-translation'
@@ -79,6 +83,7 @@ export type CommandPaletteProps = {
   /** Applies the search and selects the message once the list shows it. */
   onOpenEmail: (email: EmailSummary, search: MailSearchQuery) => void
   onSelectMailbox: (mailbox: Mailbox) => void
+  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
   onOpenAccounts: () => void
   onAddAccount: () => void
   onOpenSettings: (target: SettingsTarget) => void
@@ -93,6 +98,10 @@ export type CommandPaletteProps = {
   onConnectAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
   translation?: EmailTranslation | null
+  /** Whether locally blocked senders exist so the Blocked view appears in jump commands. */
+  showBlocked?: boolean
+  /** Local mail tags shown as jump targets. */
+  tags?: MailTag[]
 }
 
 type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
@@ -117,7 +126,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false, tags = [],
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -131,6 +140,8 @@ function PaletteBody({
   const settings = useSettings(client)
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
+  const updateMailSettings = useUpdateMailSettings(client)
+  const focusedInboxEnabled = settings.data?.settings.mail.focusedInbox ?? true
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
@@ -200,9 +211,18 @@ function PaletteBody({
     ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
     ['junk', t('mail:allJunk'), SpamIcon, { kind: 'unified', role: 'junk' }],
     ['trash', t('mail:allTrash'), Delete02Icon, { kind: 'unified', role: 'trash' }],
+    ...(showBlocked ? [['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }] as [string, string, Entry['icon'], Mailbox]] : []),
   ]
   const jumps: Entry[] = [
     ...views.map(([id, title, icon, mailbox]): Entry => ({ id: `jump:view:${id}`, title, icon, run: () => onSelectMailbox(mailbox) })),
+    ...tags.map((tag): Entry => ({
+      id: `jump:tag:${tag.id}`,
+      title: `${t('mail:tagsGroup')} · ${tag.name}`,
+      keywords: tag.name,
+      color: tag.color,
+      icon: Tag01Icon,
+      run: () => onSelectMailbox({ kind: 'tag', tagId: tag.id }),
+    })),
     ...orderedFolders.filter((folder) => folder.selectable).map((folder): Entry => {
       const account = accounts.find((item) => item.id === folder.accountId)
       return {
@@ -214,6 +234,22 @@ function PaletteBody({
         run: () => onSelectMailbox({ kind: 'folder', folder }),
       }
     }),
+    ...(onOpenCategory ? [
+      {
+        id: 'jump:category:notifications',
+        title: t('mail:jumpCategoryNotifications'),
+        keywords: 'notifications inbox category 通知 收件箱 分类',
+        icon: Notification03Icon,
+        run: () => onOpenCategory('notifications'),
+      },
+      {
+        id: 'jump:category:newsletters',
+        title: t('mail:jumpCategoryNewsletters'),
+        keywords: 'newsletters subscriptions inbox category 订阅 周刊 收件箱 分类',
+        icon: News01Icon,
+        run: () => onOpenCategory('newsletters'),
+      },
+    ] : []),
   ]
 
   const translationCommand: Entry[] = !translation ? [] : [translation.translationVisible
@@ -266,6 +302,13 @@ function PaletteBody({
     ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
+    ...(accounts.length > 0 && settings.data ? [{
+      id: 'cmd:focused-inbox',
+      title: focusedInboxEnabled ? t('mail:switchToClassicInboxCommand') : t('mail:switchToFocusedInboxCommand'),
+      keywords: 'focused inbox simple classic category 聚焦 收件箱 简洁 经典 列表 分类',
+      icon: InboxIcon,
+      run: () => updateMailSettings.mutate({ focusedInbox: !focusedInboxEnabled }),
+    }] : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
     ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },

@@ -33,6 +33,11 @@ pub(crate) struct Pop3Policy {
     pub leave_on_server: LeaveOnServerPolicy,
     pub leave_on_server_days: Option<u16>,
     pub delete_on_server_when_deleted_locally: bool,
+    pub mark_history_read_on_first_sync: bool,
+    /// Whether a complete round has already happened. The completion stamp is
+    /// not the setting; it is what makes the option one-time, and it survives
+    /// every settings save.
+    pub initial_sync_completed: bool,
 }
 
 /// The receive endpoint and optional outgoing endpoint of one account.
@@ -52,6 +57,19 @@ impl StoredPop3Connection {
 /// What the last CAPA probe found, kept across a connection rewrite.
 pub(crate) type Pop3Probe = (Option<bool>, Option<bool>);
 
+/// What a saved account carries across a connection rewrite: facts about the
+/// server and its sync history rather than anything the settings produce, so
+/// they survive a save unchanged.
+pub(crate) struct Pop3Carried<'a> {
+    /// The stored `UIDL`/`TOP` verdict.
+    pub probe: Option<Pop3Probe>,
+    /// When the first complete round finished; `None` while it has not.
+    pub initial_sync_completed_at: Option<&'a str>,
+}
+
+/// The policy columns of one `pop3_connections` row, in select order.
+type Pop3PolicyRow = (Option<bool>, String, Option<i64>, bool, String, bool);
+
 /// One `pop3_connections` row, as the driver returns it.
 struct Pop3Row {
     host: String,
@@ -65,6 +83,8 @@ struct Pop3Row {
     delete_locally: bool,
     supports_uidl: Option<bool>,
     supports_top: Option<bool>,
+    mark_history_read: bool,
+    initial_sync_completed_at: Option<String>,
 }
 
 impl Storage {
@@ -97,7 +117,8 @@ impl Storage {
             .query_row(
                 "SELECT host,port,tls,username,auth_profile_id,trusted_certificate,
                         leave_on_server_policy,leave_on_server_days,
-                        delete_on_server_when_deleted_locally,supports_uidl,supports_top
+                        delete_on_server_when_deleted_locally,supports_uidl,supports_top,
+                        mark_history_read_on_first_sync,initial_sync_completed_at
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
                 |row| {
@@ -113,6 +134,8 @@ impl Storage {
                         delete_locally: row.get(8)?,
                         supports_uidl: row.get(9)?,
                         supports_top: row.get(10)?,
+                        mark_history_read: row.get(11)?,
+                        initial_sync_completed_at: row.get(12)?,
                     })
                 },
             )
@@ -129,6 +152,8 @@ impl Storage {
             delete_locally,
             supports_uidl,
             supports_top,
+            mark_history_read,
+            initial_sync_completed_at,
         }) = row
         else {
             return Ok(None);
@@ -177,6 +202,8 @@ impl Storage {
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
                 leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
                 delete_on_server_when_deleted_locally: delete_locally,
+                mark_history_read_on_first_sync: mark_history_read,
+                initial_sync_completed_at,
                 supports_uidl,
                 supports_top,
             },
@@ -195,24 +222,39 @@ impl Storage {
         conn: &Connection,
         account_id: &str,
     ) -> Result<Option<Pop3Policy>, AppError> {
-        let row: Option<(Option<bool>, String, Option<i64>, bool)> = conn
+        let row: Option<Pop3PolicyRow> = conn
             .query_row(
                 "SELECT supports_uidl, leave_on_server_policy, leave_on_server_days,
-                        delete_on_server_when_deleted_locally
+                        delete_on_server_when_deleted_locally,
+                        COALESCE(initial_sync_completed_at, ''),
+                        mark_history_read_on_first_sync
                  FROM pop3_connections WHERE account_id = ?1",
                 [account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        row.map(|(supports_uidl, policy, days, delete_locally)| {
-            Ok(Pop3Policy {
-                supports_uidl,
-                leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
-                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
-                leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
-                delete_on_server_when_deleted_locally: delete_locally,
-            })
-        })
+        row.map(
+            |(supports_uidl, policy, days, delete_locally, completed_at, mark_history_read)| {
+                Ok(Pop3Policy {
+                    supports_uidl,
+                    leave_on_server: LeaveOnServerPolicy::from_db_str(&policy)
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
+                    leave_on_server_days: days.and_then(|days| u16::try_from(days).ok()),
+                    delete_on_server_when_deleted_locally: delete_locally,
+                    mark_history_read_on_first_sync: mark_history_read,
+                    initial_sync_completed: !completed_at.is_empty(),
+                })
+            },
+        )
         .transpose()
     }
 
@@ -250,8 +292,8 @@ impl Storage {
 
     /// Writes the endpoint rows of a POP3 account. Profile ids come from the
     /// authentication summary the caller is committing in the same journal.
-    /// `probe` carries the stored `UIDL`/`TOP` verdict, which belongs to the
-    /// server rather than to the settings being saved.
+    /// `carried` holds what belongs to the server and the sync history rather
+    /// than to the settings being saved.
     pub(crate) fn write_pop3_connection(
         tx: &rusqlite::Transaction<'_>,
         account_id: &str,
@@ -259,15 +301,16 @@ impl Storage {
         smtp: Option<&ConnectionConfig>,
         pop3_profile_id: &str,
         smtp_profile_id: Option<&str>,
-        probe: Option<Pop3Probe>,
+        carried: Pop3Carried<'_>,
     ) -> Result<(), AppError> {
-        let (supports_uidl, supports_top) = probe.unwrap_or((None, None));
+        let (supports_uidl, supports_top) = carried.probe.unwrap_or((None, None));
         tx.execute(
             "INSERT INTO pop3_connections(
                 account_id,host,port,tls,username,auth_profile_id,trusted_certificate,
                 leave_on_server_policy,leave_on_server_days,
-                delete_on_server_when_deleted_locally,supports_uidl,supports_top)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                delete_on_server_when_deleted_locally,mark_history_read_on_first_sync,
+                supports_uidl,supports_top,initial_sync_completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 account_id,
                 pop3.host,
@@ -279,8 +322,10 @@ impl Storage {
                 pop3.leave_on_server.as_db_str(),
                 pop3.leave_on_server_days.map(i64::from),
                 pop3.delete_on_server_when_deleted_locally,
+                pop3.mark_history_read_on_first_sync,
                 supports_uidl.map(i64::from),
                 supports_top.map(i64::from),
+                carried.initial_sync_completed_at,
             ],
         )?;
         if let (Some(smtp), Some(profile)) = (smtp, smtp_profile_id) {
@@ -362,6 +407,16 @@ impl Pop3LedgerState {
             _ => None,
         }
     }
+}
+
+/// One server message the round may delete from the maildrop now: the ledger
+/// row, and the identity the server listed it under. The message number is
+/// deliberately absent: it belongs to one session and is resolved there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pop3DueDeletion {
+    pub ledger_id: String,
+    pub uidl: String,
+    pub uidl_kind: String,
 }
 
 /// The outcome of one reconciliation: how many issued deletions the server
@@ -613,6 +668,11 @@ impl Storage {
     /// detached, so it is neither fetched back nor treated as still on the
     /// server.
     ///
+    /// A row the user deleted locally is not "gone" when it disappears — its
+    /// copy lives in a local folder and the server's copy may simply have been
+    /// deleted there too. A `delete_issued` row still takes part in the
+    /// confirmation, because MailX issued that deletion itself.
+    ///
     /// Only rows of the same identity kind take part: a `UIDL` listing says
     /// nothing about rows keyed by a fingerprint, and vice versa.
     pub(crate) fn pop3_reconcile_absences(
@@ -630,7 +690,8 @@ impl Storage {
                  WHERE account_id = ?1 AND mailbox_source_id = ?2 AND uidl_kind = ?3
                    AND state IN ('seen', 'fetched', 'body_skipped',
                                  'delete_pending', 'delete_issued')
-                   AND deleted_locally_at IS NULL",
+                   AND (deleted_locally_at IS NULL
+                        OR state IN ('delete_pending', 'delete_issued'))",
             )?
             .query_map(params![account_id, source_id, uidl_kind], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -687,6 +748,174 @@ impl Storage {
         Ok(reconciliation)
     }
 
+    /// Selects the server messages the account may delete now and records
+    /// them as `delete_pending`, so a crash before `DELE` cannot lose the
+    /// intent. A POP3 account has no folder cursor: the ledger row, the
+    /// account policy and the stored body are the whole address.
+    ///
+    /// A message whose body never landed locally (`body_skipped`, or a body
+    /// that failed to render) is never selected — "never delete what is not
+    /// fully stored here". `deleteAfterDays` is counted from the first
+    /// complete fetch (`fetched_at`) using the *current* days setting, so
+    /// changing the setting takes effect without a second clock. That anchor
+    /// is still provisional: the product has not confirmed whether it should
+    /// be the fetch date or the message's `Date` header (Phase 4 plan §5 Q3).
+    pub(crate) fn claim_due_pop3_deletions(
+        &mut self,
+        account_id: &str,
+        source_id: &str,
+        now: &str,
+    ) -> Result<Vec<Pop3DueDeletion>, AppError> {
+        let Some(policy) = Self::pop3_policy_in(&self.db, account_id)? else {
+            return Ok(Vec::new());
+        };
+        // `keepForever` never deletes on the server, whatever else the row
+        // says. New saves refuse the contradiction, but a row written by an
+        // older build (or by hand) must still keep every server copy.
+        if !policy.leave_on_server.deletes_on_server() {
+            return Ok(Vec::new());
+        }
+        let now = parse_timestamp(now)?;
+        let tx = self.db.transaction()?;
+        type CandidateRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            bool,
+        );
+        let rows: Vec<CandidateRow> = {
+            let mut statement = tx.prepare(
+                "SELECT s.id, s.uidl, s.uidl_kind, s.state, s.fetched_at,
+                        s.deleted_locally_at, COALESCE(m.body_state = 'ready', 0)
+                 FROM pop3_uidl_state s
+                 LEFT JOIN messages m ON m.id = s.message_id
+                 WHERE s.account_id = ?1 AND s.mailbox_source_id = ?2
+                   AND s.state IN ('fetched', 'delete_pending')
+                 ORDER BY s.fetched_at, s.uidl",
+            )?;
+            statement
+                .query_map(params![account_id, source_id], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?
+        };
+        let mut due = Vec::new();
+        for (id, uidl, uidl_kind, state, fetched_at, deleted_locally_at, body_ready) in rows {
+            // Later rounds may find a permanent local delete already removed
+            // the body. Requiring it again would leave a deletion the account
+            // committed to sitting on the server for ever.
+            if state == "fetched" && !body_ready {
+                continue;
+            }
+            let due_by_policy = match policy.leave_on_server {
+                LeaveOnServerPolicy::KeepForever => false,
+                LeaveOnServerPolicy::DeleteAfterFetch => true,
+                LeaveOnServerPolicy::DeleteAfterDays => {
+                    match (policy.leave_on_server_days, fetched_at.as_deref()) {
+                        (Some(days), Some(fetched_at)) if days > 0 => {
+                            let Ok(fetched_at) = parse_timestamp(fetched_at) else {
+                                continue;
+                            };
+                            fetched_at + chrono::Duration::days(i64::from(days)) <= now
+                        }
+                        _ => false,
+                    }
+                }
+            };
+            let due_by_local_delete = policy.delete_on_server_when_deleted_locally
+                && policy.supports_uidl == Some(true)
+                && deleted_locally_at.is_some();
+            if !(due_by_policy || due_by_local_delete) {
+                continue;
+            }
+            tx.execute(
+                "UPDATE pop3_uidl_state SET state = 'delete_pending'
+                 WHERE id = ?1 AND state = 'fetched'",
+                [&id],
+            )?;
+            due.push(Pop3DueDeletion {
+                ledger_id: id,
+                uidl,
+                uidl_kind,
+            });
+        }
+        tx.commit()?;
+        Ok(due)
+    }
+
+    /// Records that `DELE` was accepted for these rows. The server applies it
+    /// only when the session ends with `QUIT`, so this is not a deletion: the
+    /// next listing says whether it happened.
+    pub(crate) fn pop3_mark_delete_issued(
+        &mut self,
+        ids: &[String],
+        now: &str,
+    ) -> Result<(), AppError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        {
+            let mut statement = tx.prepare(
+                "UPDATE pop3_uidl_state SET state = 'delete_issued', delete_issued_at = ?2
+                 WHERE id = ?1 AND state = 'delete_pending'",
+            )?;
+            for id in ids {
+                statement.execute(params![id, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records that the user removed this message's local copy. The row stops
+    /// the server copy from being fetched back into Inbox, and when the
+    /// account asks for the server copy to go too, a UIDL-capable server has
+    /// the deletion advanced to `delete_pending` at once.
+    ///
+    /// `body_ready` keeps the data-safety rule: a message whose body never
+    /// landed here is never queued for deletion on the server. A server
+    /// without UIDL is not advanced (its identity cannot be re-confirmed
+    /// across rounds); the round's claim still reaches it when the fingerprint
+    /// is matched in the same session.
+    pub(crate) fn pop3_mark_deleted_locally_in(
+        tx: &rusqlite::Transaction<'_>,
+        account_id: &str,
+        message_id: &str,
+        body_ready: bool,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let advance = match Self::pop3_policy_in(tx, account_id)? {
+            Some(policy) => {
+                policy.leave_on_server.deletes_on_server()
+                    && policy.delete_on_server_when_deleted_locally
+                    && policy.supports_uidl == Some(true)
+                    && body_ready
+            }
+            None => false,
+        };
+        tx.execute(
+            "UPDATE pop3_uidl_state SET
+                deleted_locally_at = COALESCE(deleted_locally_at, ?3),
+                state = CASE WHEN ?4 AND state = 'fetched' THEN 'delete_pending' ELSE state END
+             WHERE account_id = ?1 AND message_id = ?2
+               AND state IN ('seen', 'fetched', 'body_skipped', 'delete_pending')",
+            params![account_id, message_id, now, advance],
+        )?;
+        Ok(())
+    }
+
     /// Gives a drifted message its new server identity. The row keeps its
     /// `first_seen_at`, fetched state and delete clock: to the user it is the
     /// same mail, and a server renumbering its maildrop must not cause a
@@ -738,6 +967,38 @@ impl Storage {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// When this account's first complete round finished, if it has. Read
+    /// back on a settings save so the stamp survives the connection rewrite.
+    pub(crate) fn pop3_initial_sync_completed_at_in(
+        conn: &Connection,
+        account_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        conn.query_row(
+            "SELECT initial_sync_completed_at FROM pop3_connections WHERE account_id = ?1",
+            [account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(AppError::from)
+        .map(Option::flatten)
+    }
+
+    /// Records when the first complete sync round finished. A stamp already
+    /// there is left alone: the option has exactly one chance, and a later
+    /// round is never a first one.
+    pub(crate) fn mark_pop3_initial_sync_completed(
+        &mut self,
+        account_id: &str,
+        now: &str,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pop3_connections SET initial_sync_completed_at = ?2
+             WHERE account_id = ?1 AND initial_sync_completed_at IS NULL",
+            params![account_id, now],
+        )?;
         Ok(())
     }
 
@@ -884,6 +1145,12 @@ fn decode_tls(value: &str) -> Result<TlsMode, AppError> {
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
 }
 
+fn parse_timestamp(value: &str) -> Result<chrono::DateTime<chrono::Utc>, AppError> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|at| at.with_timezone(&chrono::Utc))
+        .map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -994,8 +1261,11 @@ mod tests {
     #[test]
     fn a_server_without_uidl_can_still_delete_when_the_user_asks() {
         let (_directory, db) = database();
-        // Every deleting combination the user may choose must be writeable on
-        // a server that cannot report UIDLs.
+        // The table records what is stored rather than what a save may choose:
+        // the account API refuses `keepForever` together with the local-delete
+        // linkage, but a row written by an older build (or by hand) must still
+        // be readable, and the worker must still honour `keepForever`. That is
+        // why every combination here stays writeable.
         for (policy, days) in [
             ("keepForever", None),
             ("deleteAfterFetch", None),

@@ -16,7 +16,7 @@ mod sse;
 use hyper::Method;
 use serde_json::Value;
 
-use super::{Endpoint, auth_headers, http_error, status_error, url};
+use super::{Endpoint, auth_headers, bare_origin_v1_url, http_error, status_error, url};
 use crate::{
     ErrorCode,
     ai::{
@@ -142,6 +142,28 @@ fn parse_arguments(text: &str) -> Result<Value, ErrorCode> {
     serde_json::from_str(text).map_err(|_| ErrorCode::AiInvalidResponse)
 }
 
+async fn send_stream_request(
+    endpoint: &Endpoint<'_>,
+    dest: &url::Url,
+    body: Vec<u8>,
+    limits: StreamLimits,
+) -> Result<http::StreamingReply, ErrorCode> {
+    http::send_streaming(
+        HttpRequest {
+            method: Method::POST,
+            url: dest,
+            route: endpoint.route,
+            headers: auth_headers(endpoint)?,
+            body: Some(body),
+            timeout: limits.total,
+            max_response_bytes: limits.max_bytes,
+        },
+        limits,
+    )
+    .await
+    .map_err(http_error)
+}
+
 /// One streaming request. `on_event` gets the events in order: text pieces as
 /// they arrive, each tool call once complete, then `Finished`. Errors after
 /// some events were delivered are returned as usual; the caller keeps what it
@@ -166,32 +188,29 @@ pub(crate) async fn stream_chat(
             Box::<anthropic::AnthropicDecoder>::default(),
         ),
     };
-    let url = url(endpoint, suffix)?;
-    let send = |body: Vec<u8>| async {
-        http::send_streaming(
-            HttpRequest {
-                method: Method::POST,
-                url: &url,
-                route: endpoint.route,
-                headers: auth_headers(endpoint)?,
-                body: Some(body),
-                timeout: limits.total,
-                max_response_bytes: limits.max_bytes,
-            },
-            limits,
-        )
-        .await
-        .map_err(http_error)
-    };
+    let mut target_url = url(endpoint, suffix)?;
     let proposed = endpoint
         .thinking
         .and_then(|thinking| thinking.body(endpoint.protocol, &body));
-    let mut reply =
-        send(serde_json::to_vec(proposed.as_ref().unwrap_or(&body)).unwrap_or_default()).await?;
+    let first_body = serde_json::to_vec(proposed.as_ref().unwrap_or(&body)).unwrap_or_default();
+    let mut reply = send_stream_request(endpoint, &target_url, first_body.clone(), limits).await?;
+    if reply.status == 404
+        && let Some(fallback) = bare_origin_v1_url(endpoint.base_url, suffix)
+    {
+        drop(reply);
+        target_url = fallback;
+        reply = send_stream_request(endpoint, &target_url, first_body, limits).await?;
+    }
     let retry_plain = proposed.is_some() && matches!(reply.status, 400 | 422);
     if retry_plain {
         drop(reply);
-        reply = send(serde_json::to_vec(&body).unwrap_or_default()).await?;
+        reply = send_stream_request(
+            endpoint,
+            &target_url,
+            serde_json::to_vec(&body).unwrap_or_default(),
+            limits,
+        )
+        .await?;
     }
     if !(200..300).contains(&reply.status) {
         return Err(status_error(reply.status, true));

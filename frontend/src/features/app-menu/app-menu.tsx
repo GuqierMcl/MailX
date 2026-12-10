@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { isTauri } from '@tauri-apps/api/core'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -9,6 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import type { WindowChrome, WindowHost } from '@/features/window-chrome/window-host'
 import { windowRole } from '@/lib/composer-window'
+import { onDesktopShell } from '@/lib/host'
 import { cachedAppearance } from '@/lib/appearance'
 import { toast } from '@/components/ui/toast'
 import { errorText } from '@/i18n/errors'
@@ -47,7 +47,7 @@ function previewMainWindow(): Window | null {
 export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: WindowChrome | null }) {
   const { t } = useTranslation('appMenu')
   const commands = useAppMenuState()
-  const desktop = chrome !== null && isTauri()
+  const desktop = chrome !== null && onDesktopShell()
   const composer = windowRole().kind === 'composer'
   const opener = composer && !desktop ? previewMainWindow() : null
   const mac = chrome?.platform === 'macos'
@@ -205,12 +205,12 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
   }
 
   const executeRef = useRef(execute)
-  useEffect(() => { executeRef.current = execute })
+  useLayoutEffect(() => { executeRef.current = execute })
   useEffect(() => {
     if (!desktop || !mac) return
     return listenToMenuEvent<string>('mailx://app-menu-action', (id) => executeRef.current(id), () => setSubscribed(true))
   }, [desktop, mac])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (desktop || composer) return
     const onPreviewAction = (event: Event) => {
       const id: unknown = (event as CustomEvent<unknown>).detail
@@ -219,7 +219,7 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
     window.addEventListener(previewAction, onPreviewAction)
     return () => window.removeEventListener(previewAction, onPreviewAction)
   }, [desktop, composer])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!settingsShortcut) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey || event.key !== ',') return

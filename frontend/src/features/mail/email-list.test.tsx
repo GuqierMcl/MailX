@@ -322,6 +322,81 @@ describe('which mailbox a message belongs to', () => {
     expect(within(header).getByText('工作邮箱')).toBeInTheDocument()
   })
 
+  it('stacks the folder title above a muted account subtitle in single-account folder and category views', () => {
+    const outlook = {
+      displayName: 'very.long.account.address@outlook.com',
+      emailAddress: 'very.long.account.address@outlook.com',
+      color: null,
+    }
+    const { rerender } = render(
+      <EmailList
+        title="收件箱"
+        account={outlook}
+        focusedInboxControl={{ enabled: true, onChange: vi.fn() }}
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const heading = screen.getByRole('heading', { level: 1 })
+    const stack = heading.parentElement!
+    expect(stack).toHaveClass('flex-col')
+    expect(within(heading).getByText('收件箱')).toBeInTheDocument()
+    const subtitle = stack.querySelector('[data-slot="account-tag"]')!
+    expect(subtitle).toHaveTextContent('very.long.account.address@outlook.com')
+    expect(subtitle).not.toHaveClass('bg-muted/70')
+    expect(subtitle.querySelector('[data-slot="account-bar"]')).toBeNull()
+
+    rerender(
+      <EmailList
+        title="通知"
+        account={outlook}
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 1,
+          onBack: vi.fn(),
+        }}
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const categoryHeading = screen.getByRole('heading', { level: 1, name: '通知' })
+    const categoryStack = categoryHeading.parentElement!.parentElement!
+    expect(categoryStack).toHaveClass('flex-col')
+    expect(categoryStack.querySelector('[data-slot="account-tag"]')).toHaveTextContent('very.long.account.address@outlook.com')
+  })
+
   it('names the right account for each message', () => {
     const rows = renderList([email('a'), email('b', { accountId: home.id })], [work, home])
     expect(within(rows[0]).getByText('工作邮箱')).toBeInTheDocument()
@@ -857,6 +932,17 @@ describe('offline ready marker', () => {
     ], null)
     expect(within(row).queryByRole('img', { name: '已完整保存在本机' })).toBeNull()
   })
+
+  it('pins the offline-ready check to the right end of the subject line while keeping attachments beside the subject', () => {
+    const [row] = renderList([
+      email('attached', { subject: '短主题', hasAttachment: true, offlineState: 'offlineReady' }),
+    ], null)
+    const attachment = within(row).getByLabelText('有附件')
+    const offline = within(row).getByRole('img', { name: '已完整保存在本机' })
+    expect(attachment).not.toHaveClass('ml-auto')
+    expect(offline).toHaveClass('ml-auto')
+    expect(attachment.compareDocumentPosition(offline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })
 
 describe('local folder empty states', () => {
@@ -885,5 +971,315 @@ describe('local folder empty states', () => {
     expect(screen.getByText('回收站是空的')).toBeInTheDocument()
     expect(screen.getByText('删除的本地邮件会先放在这里，清空回收站后才会永久删除。')).toBeInTheDocument()
     expect(screen.queryByText(/同步/)).not.toBeInTheDocument()
+  })
+})
+
+describe('focused inbox category rows, mode switcher, and category sub-view', () => {
+  it('renders a category group row with icon, senders, unread dot, counts, zero hover actions, and opens on click', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onOpenCategory = vi.fn()
+    const onSelect = vi.fn()
+    const groupRow = email('notif-latest', {
+      subject: 'PR #101 merged',
+      preview: 'Checks passed',
+      isRead: false,
+      category: 'notifications',
+      categoryGroup: {
+        category: 'notifications',
+        total: 4,
+        unread: 2,
+        senders: ['GitHub', 'Linear', 'Stripe'],
+      },
+    })
+    render(
+      <EmailList
+        title="收件箱"
+        emails={[groupRow]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={onSelect}
+        onLoadMore={vi.fn()}
+        onFlag={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+        canArchive={() => true}
+        onOpenCategory={onOpenCategory}
+      />,
+    )
+    const row = screen.getByRole('listitem')
+    expect(row).toHaveAttribute('data-category-group', 'notifications')
+    expect(row.querySelector('[data-slot="category-group-icon"]')).toBeInTheDocument()
+    expect(within(row).getByText('通知')).toBeInTheDocument()
+    expect(within(row).getByText('4 封')).toBeInTheDocument()
+    expect(within(row).getByText('2 封未读')).toBeInTheDocument()
+    expect(within(row).getByText('GitHub、Linear、Stripe')).toBeInTheDocument()
+    expect(within(row).getByLabelText('未读')).toBeInTheDocument()
+
+    // Hovering a category group row never shows quick-action buttons.
+    await user.hover(row)
+    expect(within(row).queryByRole('button', { name: '归档' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '标为已读' })).not.toBeInTheDocument()
+
+    // Clicking opens the category sub-view instead of opening the representative email.
+    await user.click(row)
+    expect(onOpenCategory).toHaveBeenCalledWith('notifications')
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('switches between Focused Inbox and Classic list from the Inbox header dropdown', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <EmailList
+        title="收件箱"
+        emails={[email('a')]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        focusedInboxControl={{ enabled: true, onChange }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const trigger = screen.getByRole('button', { name: '切换收件箱视图模式' })
+    const heading = trigger.closest('h1')
+    expect(heading).not.toBeNull()
+    expect(heading).toHaveClass('-ml-1.5', 'flex')
+    expect(trigger).not.toHaveClass('-ml-1.5', 'max-w-full')
+    expect(trigger.querySelector('h1')).toBeNull()
+    await user.click(trigger)
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['聚焦收件箱', '简洁列表'])
+    await user.click(within(menu).getByRole('menuitem', { name: '简洁列表' }))
+    expect(onChange).toHaveBeenCalledWith(false)
+  })
+
+  it('shows back button, mark-all-read, and archive-all in the category sub-view header', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const onBack = vi.fn()
+    const onMarkAllRead = vi.fn()
+    const onArchiveAll = vi.fn()
+    render(
+      <EmailList
+        title="通知"
+        emails={[email('n1', { isRead: false })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 1,
+          onBack,
+          onMarkAllRead,
+          onArchiveAll,
+        }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: '全部已读' }))
+    expect(onMarkAllRead).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: '全部归档' }))
+    expect(onArchiveAll).toHaveBeenCalledTimes(1)
+    const back = screen.getByRole('button', { name: '返回收件箱' })
+    expect(back).toHaveTextContent('')
+    await user.click(back)
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps mark-all-read enabled when page 1 has 0 unread but more pages remain (countsKnown: false)', () => {
+    render(
+      <EmailList
+        title="通知"
+        emails={[email('n1', { isRead: true })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        categoryHeading={{
+          category: 'notifications',
+          title: '通知',
+          backTitle: '收件箱',
+          unreadCount: 0,
+          countsKnown: false,
+          onBack: vi.fn(),
+          onMarkAllRead: vi.fn(),
+          onArchiveAll: vi.fn(),
+        }}
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '全部已读' })).toBeEnabled()
+  })
+
+  it('folds category actions and Select into the More menu as the header narrows', async () => {
+    const { default: userEvent } = await import('@testing-library/user-event')
+    const user = userEvent.setup()
+    const observers: { cb: ResizeObserverCallback; target: Element }[] = []
+    class FakeResizeObserver {
+      private cb: ResizeObserverCallback
+      constructor(cb: ResizeObserverCallback) { this.cb = cb }
+      observe(target: Element) { observers.push({ cb: this.cb, target }) }
+      unobserve() {}
+      disconnect() {}
+    }
+    const originalRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    const emitWidth = (width: number) => {
+      act(() => {
+        for (const { cb, target } of observers) {
+          cb([{ target, contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver)
+        }
+      })
+    }
+    try {
+      const onMarkAllRead = vi.fn()
+      const onArchiveAll = vi.fn()
+      const onEnterSelect = vi.fn()
+      render(
+        <EmailList
+          title="通知"
+          emails={[email('n1', { isRead: false })]}
+          accounts={null}
+          loading={false}
+          syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+          hasMore={false}
+          loadingMore={false}
+          refreshing={false}
+          stale={false}
+          loadMoreError={null}
+          error={null}
+          filter="all"
+          search=""
+          selectedId={null}
+          previewLines="one"
+          selection={{
+            active: false,
+            count: 0,
+            allSelected: false,
+            truncated: false,
+            items: [],
+            isSelected: () => false,
+            start: vi.fn(),
+            enter: onEnterSelect,
+            exit: vi.fn(),
+            toggle: vi.fn(),
+            extend: vi.fn(),
+            selectAll: vi.fn(),
+            deselectAll: vi.fn(),
+            drop: vi.fn(),
+            keep: vi.fn(),
+            updateTags: vi.fn(),
+          }}
+          selectionActions={{
+            onSelectAll: vi.fn(),
+            onFlag: vi.fn(),
+            archiveMode: 'archive',
+            canArchiveItem: () => true,
+            onArchive: vi.fn(),
+            onDelete: vi.fn(),
+            canMovePicked: false,
+            canRestorePicked: false,
+            canSavePicked: false,
+            busy: false,
+          }}
+          categoryHeading={{
+            category: 'notifications',
+            title: '通知',
+            backTitle: '收件箱',
+            unreadCount: 1,
+            onBack: vi.fn(),
+            onMarkAllRead,
+            onArchiveAll,
+          }}
+          onFilterChange={vi.fn()}
+          onSelect={vi.fn()}
+          onLoadMore={vi.fn()}
+        />,
+      )
+
+      // Wide header (480px): all buttons inline, no overflow trigger.
+      emitWidth(480)
+      expect(screen.getByRole('button', { name: '全部已读' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '全部归档' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+
+      // Medium narrow header (380px): category actions fold into `···`, Select stays inline.
+      emitWidth(380)
+      expect(screen.queryByRole('button', { name: '全部已读' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: '全部归档' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '选择' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: '更多操作' }))
+      const mediumMenu = await screen.findByRole('menu')
+      expect(within(mediumMenu).getByRole('menuitem', { name: '全部已读' })).toBeInTheDocument()
+      expect(within(mediumMenu).getByRole('menuitem', { name: '全部归档' })).toBeInTheDocument()
+      expect(within(mediumMenu).queryByRole('menuitem', { name: '选择' })).not.toBeInTheDocument()
+      await user.click(within(mediumMenu).getByRole('menuitem', { name: '全部已读' }))
+      expect(onMarkAllRead).toHaveBeenCalledTimes(1)
+
+      // Tight header (300px): Select also folds into `···`, keeping filter tabs visible.
+      emitWidth(300)
+      expect(screen.queryByRole('button', { name: '选择' })).not.toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: '全部' })).toBeInTheDocument()
+      expect(screen.getByRole('tab', { name: '未读' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: '更多操作' }))
+      const tightMenu = await screen.findByRole('menu')
+      await user.click(within(tightMenu).getByRole('menuitem', { name: '选择' }))
+      expect(onEnterSelect).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.ResizeObserver = originalRO
+    }
   })
 })

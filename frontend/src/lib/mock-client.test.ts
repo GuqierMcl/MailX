@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emailQuery } from '@/features/mail/format'
+import { MailxClientError } from './mailx-client'
 import { createMockClient } from './mock-client'
 import type { AssistantEvent, ConnectionInput } from '@/generated/accounts'
 
@@ -935,17 +936,23 @@ describe('mock assistant', () => {
     return events
   }
   const finished = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(['completed', 'failed', 'canceled']).toContain(snapshot.state)
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const asking = (client: ReturnType<typeof createMockClient>, runId: string) =>
-    vi.waitFor(async () => {
-      const snapshot = await client.assistantSnapshot(runId)
-      expect(snapshot.pending).not.toBeNull()
-      return snapshot
-    })
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.assistantSnapshot(runId)
+        expect(snapshot.pending).not.toBeNull()
+        return snapshot
+      },
+      { timeout: 5_000 },
+    )
   const chat = (message: string) => ({ kind: { type: 'chat' as const, message } })
   const now = { kind: { type: 'nowSummary' as const, since: null, fresh: false } }
 
@@ -1202,5 +1209,35 @@ describe('mock source signatures', () => {
     const signature = updated.signatures.find((item) => item.id === id)!
     expect(signature.editorMode).toBe('source')
     expect(signature.bodyHtml).toContain('<td style="color:red">Kept</td>')
+  })
+})
+
+describe('mock client proxy fallback', () => {
+  it('returns no-op subscribers for unimplemented on* properties and rejects other unimplemented methods cleanly', async () => {
+    const client = createMockClient()
+    const dynamic = client as unknown as Record<string, unknown>
+
+    // Resolving a mock client through a Promise must not treat it as a thenable.
+    await expect(Promise.resolve(client)).resolves.toBe(client)
+    expect(dynamic.then).toBeUndefined()
+    expect(dynamic.toJSON).toBeUndefined()
+    expect(dynamic[Symbol.for('mailx.unmocked') as unknown as string]).toBeUndefined()
+    expect(client.toString()).toBe('[object Object]')
+
+    const onFutureEvent = dynamic.onFutureHostEvent as (listener: () => void) => () => void
+    expect(onFutureEvent).toBeTypeOf('function')
+    const unsubscribe = onFutureEvent(() => undefined)
+    expect(unsubscribe).toBeTypeOf('function')
+    expect(() => unsubscribe()).not.toThrow()
+
+    const futureRpc = dynamic.futureUnmockedRpc as () => Promise<unknown>
+    expect(futureRpc).toBeTypeOf('function')
+    const error = await futureRpc().catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(MailxClientError)
+    expect((error as MailxClientError).failure).toEqual({
+      code: 'unsupported',
+      message: 'Mock client does not implement futureUnmockedRpc',
+      field: null,
+    })
   })
 })

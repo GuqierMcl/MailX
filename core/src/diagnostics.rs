@@ -168,6 +168,10 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// An optional inbox download failed; records only the fixed reason code.
+    InboxPrefetchFailure {
+        code: crate::mail::BodyFailureCode,
+    },
     ReceivedAsFailure {
         code: crate::ErrorCode,
     },
@@ -195,6 +199,7 @@ pub enum UiArea {
     ImageStatus,
     ProviderHelp,
     Assistant,
+    ContactCard,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

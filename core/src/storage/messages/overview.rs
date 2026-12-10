@@ -8,11 +8,12 @@
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 
 use super::{
-    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, body_state, snoozed_sql, summary,
+    LOCAL_COPIES, SUMMARY_COLUMNS, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state,
+    effective_category_sql, in_main_list_sql, priority_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
-    mail::{BodyState, EmailSummary, MailAddress},
+    mail::{BodyState, CategoryUnreadCounts, EmailSummary, MailAddress},
     storage::{Storage, outbox::EXPLICIT_RECIPIENT},
 };
 
@@ -21,16 +22,20 @@ const INBOX: &str = concat!(
     "f.role = 'inbox' AND NOT ",
     archived_sql!(),
     " AND NOT ",
-    snoozed_sql!()
+    snoozed_sql!(),
+    " AND NOT ",
+    blocked_sql!()
 );
 
 /// Every inbox row, locally archived mail included: activity counts mail as
-/// received whatever happened to it on this device afterwards.
+/// received whatever happened to it on this device afterwards (excluding locally blocked senders).
 /// The folder restriction is repeated as `m.folder_id IN (...)` so SQLite,
 /// which has no table statistics here, reads `messages_by_folder` by
 /// `received_at` range instead of scanning every message.
-const RECEIVED: &str =
-    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')";
+const RECEIVED: &str = concat!(
+    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox') AND NOT ",
+    blocked_sql!()
+);
 /// Sent-role rows, with the same planner hint.
 const SENT: &str =
     "f.role = 'sent' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'sent')";
@@ -199,11 +204,78 @@ impl Storage {
         Ok(self.db.query_row(
             &format!(
                 "SELECT COUNT(*) {VISIBLE_MESSAGES} AND m.is_flagged = 1 AND m.is_read = 0
-                 AND f.role <> 'junk' AND f.role <> 'trash'"
+                 AND f.role <> 'junk' AND f.role <> 'trash' AND NOT {}",
+                blocked_sql!()
             ),
             [],
             |row| row.get(0),
         )?)
+    }
+
+    /// Unread messages from priority senders in the unified inbox scope
+    /// (excluding archived, snoozed, and locally blocked mail).
+    pub(crate) fn overview_priority_unread(&self) -> Result<u32, AppError> {
+        Ok(self.db.query_row(
+            &format!(
+                "SELECT COUNT(*) {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0 AND {}",
+                priority_sql!()
+            ),
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Up to `limit` newest unread inbox messages shown directly in Focused Inbox
+    /// (passing main-list rules), excluding archived, snoozed, and blocked mail.
+    pub(crate) fn overview_focused_unread(
+        &self,
+        code_cutoff: &str,
+        limit: u32,
+    ) -> Result<Vec<EmailSummary>, AppError> {
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+             AND {}
+             ORDER BY m.received_at DESC, m.id DESC LIMIT ?2",
+            in_main_list_sql!(),
+        ))?;
+        let items = statement
+            .query_map(params![code_cutoff, limit], summary)?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .collect::<Result<Vec<_>, AppError>>()?;
+        Ok(items)
+    }
+
+    /// Unread counts of folded non-main-list inbox messages in `notifications`
+    /// and `newsletters`.
+    pub(crate) fn overview_category_unread(
+        &self,
+        code_cutoff: &str,
+    ) -> Result<CategoryUnreadCounts, AppError> {
+        let mut counts = CategoryUnreadCounts::default();
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {} AS cat, COUNT(*)
+             {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+             AND NOT {}
+             AND {} IN ('notifications', 'newsletters')
+             GROUP BY cat",
+            effective_category_sql!(),
+            in_main_list_sql!(),
+            effective_category_sql!(),
+        ))?;
+        let rows = statement
+            .query_map([code_cutoff], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (cat, count) in rows {
+            match cat.as_str() {
+                "notifications" => counts.notifications = count,
+                "newsletters" => counts.newsletters = count,
+                _ => {}
+            }
+        }
+        Ok(counts)
     }
 
     /// At most `limit` inbox messages received at or after `after`, newest

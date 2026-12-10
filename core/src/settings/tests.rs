@@ -178,7 +178,8 @@ fn update_persists_readable_json_that_reloads() {
     let store = SettingsStore::open(directory.path()).unwrap();
     let mut settings = appearance("#3B82F6", "Inter, 'PingFang SC'");
     settings.appearance.theme = ThemeMode::Dark;
-    settings.appearance.font_size = FontSize::Large;
+    settings.appearance.interface_font_size = 18;
+    settings.appearance.mail_font_size = 16;
 
     let snapshot = store.update(settings).unwrap();
     assert!(snapshot.stored);
@@ -325,7 +326,8 @@ fn hand_edited_files_keep_valid_fields_and_reset_invalid_strings() {
     assert_eq!(appearance.theme, ThemeMode::Light);
     assert_eq!(appearance.accent_color, "");
     assert_eq!(appearance.interface_font, "Noto Sans SC, serif");
-    assert_eq!(appearance.font_size, FontSize::Default);
+    assert_eq!(appearance.interface_font_size, INTERFACE_FONT_SIZE_DEFAULT);
+    assert_eq!(appearance.mail_font_size, MAIL_FONT_SIZE_DEFAULT);
     // Settings saved before the option existed get the one-line default.
     assert_eq!(appearance.list_density, ListDensity::Default);
     assert!(!appearance.list_dividers);
@@ -554,14 +556,15 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",
                     "mailTheme": "follow",
-                    "fontSize": "default",
+                    "interfaceFontSize": 16,
+                    "mailFontSize": 14,
                     "attachmentDisplay": "full",
                     "listDensity": "default",
                     "listDividers": false,
@@ -572,7 +575,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "groupByDate": true,
                     "weekStartsOn": "monday"
                 },
-                "security": { "remoteImages": "ask", "senderAvatars": false },
+                "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
@@ -580,7 +583,10 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "whenFocused": false,
                     "sound": "system",
                     "mutedAccounts": [],
-                    "trayFlash": false
+                    "mutedSenders": [],
+                    "trayFlash": false,
+                    "priorityOnly": false,
+                    "scope": "all"
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
@@ -648,6 +654,7 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
             security: Some(SecuritySettings {
                 remote_images: RemoteImagePolicy::Automatic,
                 sender_avatars: true,
+                ..Default::default()
             }),
             ..Default::default()
         })
@@ -655,7 +662,8 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     store
         .patch(SettingsPatch {
             appearance: Some(AppearanceSettings {
-                font_size: FontSize::Large,
+                interface_font_size: 18,
+                mail_font_size: 16,
                 ..Default::default()
             }),
             ..Default::default()
@@ -669,7 +677,93 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         restored.settings.security.remote_images,
         RemoteImagePolicy::Automatic
     );
-    assert_eq!(restored.settings.appearance.font_size, FontSize::Large);
+    assert_eq!(restored.settings.appearance.interface_font_size, 18);
+    assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn font_sizes_are_bounded_independently_and_migrate_legacy_presets() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    for (ui, mail, field) in [
+        (13, 14, "appearance.interfaceFontSize"),
+        (21, 14, "appearance.interfaceFontSize"),
+        (16, 11, "appearance.mailFontSize"),
+        (16, 21, "appearance.mailFontSize"),
+    ] {
+        let err = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    interface_font_size: ui,
+                    mail_font_size: mail,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some(field));
+    }
+
+    // Legacy `fontSize` presets map to their exact historical pixel sizes.
+    for (preset, expected_ui, expected_mail) in
+        [("small", 15, 13), ("default", 16, 14), ("large", 17, 16)]
+    {
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            format!(
+                r#"{{"version": 1, "settings": {{"appearance": {{"fontSize": "{preset}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let snap = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snap.recovered);
+        assert_eq!(snap.settings.appearance.interface_font_size, expected_ui);
+        assert_eq!(snap.settings.appearance.mail_font_size, expected_mail);
+    }
+
+    // Hand-edited out-of-range integers clamp into bounds; wrong types fall back to defaults without `.bak`.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version": 1, "settings": {"appearance": {"interfaceFontSize": 99, "mailFontSize": 6}}}"#,
+    )
+    .unwrap();
+    let clamped = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!clamped.recovered);
+    assert_eq!(
+        clamped.settings.appearance.interface_font_size,
+        INTERFACE_FONT_SIZE_MAX
+    );
+    assert_eq!(
+        clamped.settings.appearance.mail_font_size,
+        MAIL_FONT_SIZE_MIN
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version": 1, "settings": {"appearance": {"interfaceFontSize": "huge", "mailFontSize": -2}}}"#,
+    )
+    .unwrap();
+    let recovered_fields = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!recovered_fields.recovered);
+    assert_eq!(
+        recovered_fields.settings.appearance.interface_font_size,
+        INTERFACE_FONT_SIZE_DEFAULT
+    );
+    assert_eq!(
+        recovered_fields.settings.appearance.mail_font_size,
+        MAIL_FONT_SIZE_DEFAULT
+    );
 }
 
 #[test]
@@ -681,10 +775,15 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
     assert!(!default.contains("anywhere"));
+    assert!(default.contains(".mailx-blocked-pixel{display:none!important}"));
+    assert!(default.contains(".mailx-blocked-spacer{"));
+    assert!(default.contains(".mailx-blocked-image{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__icon{"));
+    assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__alt{"));
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),
-        font_size: FontSize::Large,
+        mail_font_size: 16,
         ..AppearanceSettings::default()
     });
     assert!(
@@ -814,6 +913,121 @@ fn notifications_default_on_and_muted_accounts_are_cleaned_or_rejected() {
     assert_eq!(
         store.get().unwrap().settings.notifications.muted_accounts,
         ["a", "b"]
+    );
+}
+
+#[test]
+fn muted_senders_default_empty_normalize_reject_invalid_and_repair_on_load() {
+    let directory = TempDir::new().unwrap();
+    // Legacy file without mutedSenders loads as empty.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(
+        store
+            .get()
+            .unwrap()
+            .settings
+            .notifications
+            .muted_senders
+            .is_empty()
+    );
+
+    // Hand-edited file keeps valid addresses, drops invalid entries, sorts and deduplicates.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"mutedSenders":[" Bob@Example.com ","not-an-email","alice@example.com","bob@example.com"]}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert!(!repaired.settings.notifications.enabled);
+    assert_eq!(
+        repaired.settings.notifications.muted_senders,
+        ["alice@example.com", "bob@example.com"]
+    );
+
+    // Wrong JSON type for mutedSenders drops only that field.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"enabled":false,"mutedSenders":[123]}}}"#,
+    )
+    .unwrap();
+    let repaired_type = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired_type.recovered);
+    assert!(!repaired_type.settings.notifications.enabled);
+    assert!(
+        repaired_type
+            .settings
+            .notifications
+            .muted_senders
+            .is_empty()
+    );
+
+    // IPC patch normalizes valid entries and rejects invalid or oversized lists.
+    let saved = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                muted_senders: vec![
+                    " Z@example.com ".into(),
+                    "a@example.com".into(),
+                    "z@example.com".into(),
+                ],
+                ..NotificationSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        saved.settings.notifications.muted_senders,
+        ["a@example.com", "z@example.com"]
+    );
+    assert!(
+        saved
+            .settings
+            .notifications
+            .is_sender_muted(" Z@Example.COM ")
+    );
+    assert!(
+        !saved
+            .settings
+            .notifications
+            .is_sender_muted("other@example.com")
+    );
+
+    let oversized: Vec<String> = (0..=MAX_MUTED_SENDERS)
+        .map(|i| format!("u{i}@example.com"))
+        .collect();
+    for bad in [
+        vec!["not-an-address".into()],
+        vec!["a@b@c.com".into()],
+        vec!["a b@c.com".into()],
+        oversized,
+    ] {
+        let error = store
+            .patch(SettingsPatch {
+                notifications: Some(NotificationSettings {
+                    muted_senders: bad,
+                    ..NotificationSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Validation);
+        assert_eq!(error.field.as_deref(), Some("notifications.mutedSenders"));
+    }
+    assert_eq!(
+        store.get().unwrap().settings.notifications.muted_senders,
+        ["a@example.com", "z@example.com"]
     );
 }
 
@@ -2010,6 +2224,126 @@ fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persis
 }
 
 #[test]
+fn focused_inbox_and_unread_count_scope_defaults_repair_and_persist() {
+    let defaults = MailSettings::default();
+    assert!(defaults.focused_inbox);
+    assert!(!defaults.unread_counts_main_list_only);
+
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": {
+                "mail": {
+                    "focusedInbox": "not-a-bool",
+                    "unreadCountsMainListOnly": 123
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(repaired.settings.mail.focused_inbox);
+    assert!(!repaired.settings.mail.unread_counts_main_list_only);
+
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                focused_inbox: false,
+                unread_counts_main_list_only: true,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.mail.focused_inbox);
+    assert!(updated.settings.mail.unread_counts_main_list_only);
+
+    let reloaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!reloaded.settings.mail.focused_inbox);
+    assert!(reloaded.settings.mail.unread_counts_main_list_only);
+}
+
+#[test]
+fn notification_scope_compat_with_legacy_priority_only_and_main_list() {
+    assert_eq!(
+        NotificationSettings::default().effective_scope(),
+        NotificationScope::All
+    );
+
+    // Legacy file with priorityOnly: true and no scope resolves to PriorityOnly.
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"notifications":{"priorityOnly":true}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let loaded = store.get().unwrap().settings.notifications;
+    assert_eq!(loaded.effective_scope(), NotificationScope::PriorityOnly);
+    assert!(loaded.priority_only);
+
+    // Switching to MainList clears priority_only.
+    let main_list = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::MainList,
+                priority_only: false,
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(main_list.scope, NotificationScope::MainList);
+    assert_eq!(main_list.effective_scope(), NotificationScope::MainList);
+    assert!(!main_list.priority_only);
+
+    // Switching to PriorityOnly keeps priority_only in sync as true.
+    let priority = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::PriorityOnly,
+                priority_only: false,
+                ..NotificationSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(priority.scope, NotificationScope::PriorityOnly);
+    assert!(priority.priority_only);
+
+    // Switching back to All without explicitly resetting `priority_only: false`
+    // must honor the explicit `scope: All` and clear `priority_only`.
+    let back_to_all = store
+        .patch(SettingsPatch {
+            notifications: Some(NotificationSettings {
+                scope: NotificationScope::All,
+                ..priority
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+        .settings
+        .notifications;
+    assert_eq!(back_to_all.scope, NotificationScope::All);
+    assert_eq!(back_to_all.effective_scope(), NotificationScope::All);
+    assert!(!back_to_all.priority_only);
+}
+
+#[test]
 fn verification_mail_cleanup_defaults_off_repairs_invalid_values_and_persists() {
     assert!(!MailSettings::default().trash_verification_mail_after_copy);
     for value in [
@@ -2670,6 +3004,8 @@ fn ai_connection(name: &str) -> crate::ai::AiConnection {
         protocol: crate::ai::AiProtocol::OpenaiCompatible,
         base_url: "https://api.example.com/v1".into(),
         use_proxy: false,
+        header_names: Vec::new(),
+        models: Vec::new(),
     }
 }
 
@@ -3126,4 +3462,196 @@ fn download_directory_is_host_controlled_and_recovers_safely() {
     assert_eq!(recovered.settings.general.language, "en");
     assert_eq!(recovered.settings.general.download_directory, None);
     assert!(recovered.settings.general.ask_download_location);
+}
+
+#[test]
+fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Valid senders and domains normalize (lowercased, deduplicated, sorted, optional leading @ stripped).
+    let updated = store
+        .patch(SettingsPatch {
+            security: Some(SecuritySettings {
+                remote_images: RemoteImagePolicy::Ask,
+                sender_avatars: false,
+                trusted_image_senders: vec![
+                    " Bob@Example.COM ".into(),
+                    "alice@example.com".into(),
+                    "bob@example.com".into(),
+                ],
+                trusted_image_domains: vec![
+                    "@News.Example.com".into(),
+                    "example.org".into(),
+                    "news.example.com".into(),
+                ],
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(
+        updated.settings.security.trusted_image_senders,
+        vec!["alice@example.com", "bob@example.com"]
+    );
+    assert_eq!(
+        updated.settings.security.trusted_image_domains,
+        vec!["example.org", "news.example.com"]
+    );
+
+    // Invalid sender / domain entries are rejected with field-level validation errors.
+    let bad_sender = store
+        .patch(SettingsPatch {
+            security: Some(SecuritySettings {
+                trusted_image_senders: vec!["not-an-email".into()],
+                ..SecuritySettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap_err();
+    assert_eq!(bad_sender.code, ErrorCode::Validation);
+    assert_eq!(
+        bad_sender.field.as_deref(),
+        Some("security.trustedImageSenders")
+    );
+
+    for invalid_domain in [
+        "",
+        "@",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "user@example.com",
+        "https://example.com",
+        ".example.com",
+        "example.com.",
+        "exa mple.com",
+        "-bad.example.com",
+    ] {
+        let err = store
+            .patch(SettingsPatch {
+                security: Some(SecuritySettings {
+                    trusted_image_domains: vec![invalid_domain.into()],
+                    ..SecuritySettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation, "input: {invalid_domain}");
+        assert_eq!(
+            err.field.as_deref(),
+            Some("security.trustedImageDomains"),
+            "input: {invalid_domain}"
+        );
+    }
+
+    // Over-limit lists are rejected.
+    let too_many_senders: Vec<String> = (0..=MAX_TRUSTED_IMAGE_SENDERS)
+        .map(|i| format!("user{i}@example.com"))
+        .collect();
+    assert_eq!(
+        store
+            .patch(SettingsPatch {
+                security: Some(SecuritySettings {
+                    trusted_image_senders: too_many_senders,
+                    ..SecuritySettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("security.trustedImageSenders")
+    );
+
+    // Restriction detection distinguishes narrowing from expanding permissions.
+    let ask_empty = SecuritySettings::default();
+    let ask_one_sender = SecuritySettings {
+        trusted_image_senders: vec!["alice@example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let ask_two_senders = SecuritySettings {
+        trusted_image_senders: vec!["alice@example.com".into(), "bob@example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let ask_with_domain = SecuritySettings {
+        trusted_image_domains: vec!["example.com".into()],
+        ..SecuritySettings::default()
+    };
+    let automatic = SecuritySettings {
+        remote_images: RemoteImagePolicy::Automatic,
+        ..SecuritySettings::default()
+    };
+    let never = SecuritySettings {
+        remote_images: RemoteImagePolicy::Never,
+        ..SecuritySettings::default()
+    };
+    assert!(!ask_empty.remote_images_restricted_by(&ask_one_sender));
+    assert!(!ask_one_sender.remote_images_restricted_by(&ask_two_senders));
+    assert!(!ask_empty.remote_images_restricted_by(&ask_with_domain));
+    assert!(!ask_empty.remote_images_restricted_by(&automatic));
+    assert!(ask_two_senders.remote_images_restricted_by(&ask_one_sender));
+    assert!(ask_with_domain.remote_images_restricted_by(&ask_empty));
+    assert!(automatic.remote_images_restricted_by(&ask_empty));
+    assert!(ask_empty.remote_images_restricted_by(&never));
+
+    // Hand-edited settings.json recovers per-field and drops invalid entries.
+    let hand_edited = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask",
+                "senderAvatars": true,
+                "trustedImageSenders": ["Good@Example.com", "invalid"],
+                "trustedImageDomains": ["@Sub.Example.com", "127.0.0.1", "bad"]
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        hand_edited.to_string(),
+    )
+    .unwrap();
+    let loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!loaded.recovered);
+    assert!(loaded.settings.security.sender_avatars);
+    assert_eq!(
+        loaded.settings.security.trusted_image_senders,
+        vec!["good@example.com"]
+    );
+    assert_eq!(
+        loaded.settings.security.trusted_image_domains,
+        vec!["sub.example.com"]
+    );
+
+    // Wrong JSON type for trustedImageDomains drops only that field.
+    let wrong_type = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask",
+                "senderAvatars": true,
+                "trustedImageSenders": ["ok@example.com"],
+                "trustedImageDomains": "not-an-array"
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        wrong_type.to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.recovered);
+    assert!(repaired.settings.security.sender_avatars);
+    assert_eq!(
+        repaired.settings.security.trusted_image_senders,
+        vec!["ok@example.com"]
+    );
+    assert!(repaired.settings.security.trusted_image_domains.is_empty());
 }

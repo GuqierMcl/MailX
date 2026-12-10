@@ -25,6 +25,7 @@ import {
 import { toast } from '@/components/ui/toast'
 import { ACCOUNT_COLORS } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { canSend } from '@/features/accounts/account-status'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { t } from '@/i18n'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
@@ -84,7 +85,7 @@ export function AccountContextMenu({
             {t('mail:folderMenu.markAllRead')}
           </ContextMenuItem>
         )}
-        <ContextMenuItem onClick={(event) => onCompose({ ...openIntent(event), accountId: account.id })}>
+        <ContextMenuItem disabled={!canSend(account)} onClick={(event) => onCompose({ ...openIntent(event), accountId: account.id })}>
           <HugeiconsIcon icon={PencilEdit02Icon} />
           {t('mail:accountMenu.composeFrom')}
         </ContextMenuItem>

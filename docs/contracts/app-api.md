@@ -113,6 +113,7 @@ type EmailPage = {
 | `fetchBody(emailId)` | `emails_fetch_body`，`{ emailId }` | 最新 `EmailDetail` |
 | `requestPreviews(emailIds)` | `emails_request_previews`，`{ emailIds: string[] }`（仅 main 窗口） | null；立即返回，结果经 `mailx://email-previews` 推送 |
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
+| `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |
 | `prepareBody(emailId, loadRemoteImages?, translation?)` | `emails_prepare_body`，`{ emailId, loadRemoteImages?: boolean, translation?: string }`；`translation` 是译文的目标语言，见[邮件翻译](#邮件翻译主窗口) | `{ documentToken }` |
 | `prepareDraftBody(draftId, expectedRevision)` | `drafts_prepare_body`，`{ draftId, expectedRevision }`（仅 main 窗口） | `{ documentToken }`，绑定当前已保存的草稿版本 |
 | `releaseBody(emailId, documentToken)` | `emails_release_body`，`{ emailId, documentToken }` | null；幂等释放本次阅读 |
@@ -127,6 +128,7 @@ type EmailPage = {
 | `openExternalLink(url)` | `links_open_external`，`{ url: string }` | `null`；打开应用自身展示的网页链接（AI 回复、邮件摘要、写信 AI、帮助、关于页与更新说明），只接受带主机名、不含用户名密码的 http / https，由系统浏览器打开；主窗口与写信窗口均可调用。邮件正文链接不走这里，只走 `links_open` / `links_open_context` |
 
 `EmailBody = { text: string | null, hasHtml: boolean, truncated: boolean, remoteImagesBlocked: number }`。
+`EmailDetail` 另含可选 `unsubscribe?: { webUrl: string | null, mailtoUrl: string | null } | null`，由核心从 `List-Unsubscribe` 信头提取并仅保留合法的明文 `http(s)://`（不含内嵌凭证）与带有效收件人的 `mailto:`；非法或缺失时省略。阅读区在发件人右侧展示轻量「退订」按钮，点击先弹窗展示目标域名与链接或退订邮箱，用户确认后经 `openExternalLink` 或应用内写信草稿执行，不发起静默后台请求。
 `bodyFailure` 为 null 或 `tooLarge | corrupt | stale | network | authentication | providerPolicy | protocol | storage`。`corrupt` 表示本机唯一真源（`authoritative`）邮件的本地原始 MIME 缺失或校验失败，属于不可联网重试的永久失败；`providerPolicy` 表示服务商以明确的安全策略信号拒绝访问，只保存固定原因，不保存服务端原文；已缓存正文仍可读取，瞬时失败下载由用户处理后手动重试。
 `AttachmentSummary` 包含 id、filename、mimeType、size、isInline；邮件未给出附件名时 filename 为空字符串，界面按当前语言显示占位名，核心不生成面向用户的文本；本轮不提供附件保存接口。
 HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
@@ -145,7 +147,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 `mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。右键正文链接（或对聚焦链接按上下文菜单键）时，正文静态宿主脚本阻止 WebView 原生菜单并通知主窗口在点击位置弹出“打开链接 / 复制链接”（存在文本选区时附带“复制”）；主窗口仅提交 `{ emailId, index, documentToken }` 给 `links_copy` 或 `links_open_context`，由宿主重新核验活跃绑定并限制 http / https / mailto 后写入系统剪贴板或交由系统打开，不把内部 `mailx-body` 地址与文档令牌写入剪贴板。右键命中 L1 识别高亮（`/action/`）时不提供链接操作。悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
 
-远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`。ask 在 HTML 正文上方显示单行提示；“加载图片”只授权当前打开，“不再提示”单独勾选不生效，勾选后加载须先成功保存 automatic；关闭仅隐藏本次提示。重新打开重新询问，never 不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，收紧设置还会撤销已有授权。
+远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`，配合同节下的 `trustedImageSenders`（小写精确邮箱数组，最多 500 项）与 `trustedImageDomains`（去前导 `@` 的小写域名数组，最多 500 项）。`ask` 下，若发件人未处于本机屏蔽且命中发件人或域名白名单则直接放行；否则在 HTML 正文上方显示单行提示，拆分按钮主操作「加载图片」只授权当前打开，下拉提供「始终信任该发件人 / 始终信任该域名」（须先成功保存设置再放行）；关闭仅隐藏本次提示，重新打开重新询问。`never` 与本机已屏蔽发件人始终拦截且不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，仅当设置收紧（如切换为 `never`、由 `automatic` 收紧或移除白名单条目）时撤销已有授权。
 
 正文只包含 `/remote/<emailId>/<index>?token=…`，原始图片 URL 不交给 WebView。Rust 根据净化结果解析索引，按账号路由加载，成功图片在当前阅读内存（总量最多 64 MiB）及账号 / 来源 / 连接版本隔离的磁盘缓存中复用。读取始终校验当前身份与显示授权，关闭阅读或收紧策略取消等待/网络任务。支持 `<img src>` 的 http/https（含 // 地址），每封最多 32 个资源、输入最多 8 MiB、总等待 30 秒、至多 3 次重定向；远程格式和账号代理策略见[网络与安全](../architecture/network-security.md)。CSS URL、srcset、正文内联 SVG 等继续移除。详情缓存沿用 email(id) 前缀并增加来源 / revision / generation，下载结束刷新详情和已加载列表页并保留有效选中。
 
@@ -335,7 +337,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 偏好只需要数据目录，由宿主单独打开并复用 `SettingsStore`，不受 Ready 检查影响；核心启动失败时语言、外观仍可读取和修改。打开失败（目录不可用等）不缓存，下次调用重试。`settings_get` 和设置变更事件对本地可信 main 与合法 `composer-<uuid>` 窗口开放，`settings_update` 仍只允许 main；邮件正文 iframe 和其他窗口无权访问。
 
-`AppSettings` 另含 `translation`（见“邮件翻译”）。`AppSettings` 包含 `general`、`mail`、`appearance`、`security`、`layout`、`notifications`（见文末“新邮件通知”）、`badge`（见文末“应用图标未读角标”）、`compose` 与 `now`（见下一段）。`mail.trashVerificationMailAfterCopy` 为布尔值，默认 false，旧文件缺少 `mail` 时补默认值；由“设置 → 邮件 → 增强”修改，开启后仅在专用验证码复制成功时安排可撤销的移到 Trash，不授权永久删除（见“验证码识别与复制”）。`mail.markReadOnArchiveOrDelete` 为布尔值，默认 false，旧文件缺少或手工编辑为非布尔值时回到 false；由“设置 → 邮件 → 增强 → 阅读”修改，开启后用户在界面上归档收件箱邮件或将未读邮件移入已删除时，在同一事务内顺带将其标为已读（不作用于 MCP 归档或需要二次确认的永久删除）。`compose.defaultAccountId`（字符串，空表示未设置）是统一收件箱等无账号上下文时新建邮件的默认发件账号，设置存储没有数据库，不校验该账号是否存在，草稿创建时再解析（空值或账号不存在时用上次发信的账号，即 `outbox` 中最新一条非 `canceled` 队列项的账号；从未发信则退回核心原始顺序的第一个账号，即创建时间与 id 顺序；显示排序不参与此选择）；`compose.undoSendSeconds` 只能取 0 / 5 / 10 / 20 / 30（默认 0，立即发送），其他值提交返回 `validation`，`field` 为 `compose.undoSendSeconds`，手工编辑文件中的非法值加载时回到 0，旧文件缺少该节时补默认值。`compose.openMode`（`ComposeOpenMode`）为 `window`（新窗口，默认）或 `inline`（主窗口内写信），设计见[写信与发送 17.7](../architecture/sending.md#177-写信打开方式)；其他值提交返回 `validation`，`field` 为 `compose.openMode`，手工编辑文件中的非法值加载时回到 `window`，旧文件缺少该字段时按 `window` 处理。`compose` 节按整节替换，提交时须带上 `openMode`，省略即回到 `window`。`layout.navWidth` 是左侧导航栏宽度（CSS 像素，默认 256，范围 220–420）；越界提交返回 `validation`，`field` 为 `layout.navWidth`，手工编辑文件中的越界值加载时钳制到范围内，旧文件缺少该节时补默认值。前端在拖动或键盘调整结束后才保存，不随每个像素写盘。`layout.navCollapsed`（默认 false）记录侧栏是否收成图标栏，下次启动恢复；窄窗口自动收成图标栏不修改该值。`layout.listWidth` 是邮件列表（阅读区左侧）的宽度，同样是 CSS 像素，默认 420，范围 300–2000，越界提交返回 `validation`，`field` 为 `layout.listWidth`，手工编辑的越界值加载时钳制，旧文件缺该项时补默认值；它只在启动时作为列表的初始宽度使用，窗口过窄时列表与阅读区按比例缩小。前端的 `layout` 更新只提交变化的字段；`LayoutSettingsPatch` 的每个字段均可选，核心在设置锁内逐字段与当前值合并，因此侧栏宽度、列表宽度与账号显示顺序在不同窗口先后保存也不会相互覆盖。`layout.readerCollapsed`（默认 false）记录阅读区是否折叠，下次启动恢复，旧文件缺该项时按展开处理。宽度与折叠类布局变化由前端抖动写入（停止 500ms 后一次提交），账号顺序在放下时提交一次，核心不需要为此提供额外接口。`security.remoteImages` 为 `ask | automatic | never`，默认 ask；`security.senderAvatars` 默认 false，开启后才允许 `getAvatar` 访问 Gravatar（见文末）；旧文件缺少该节时自动补默认值。`appearance` 包含 `theme`（`system` / `light` / `dark`）、`accentColor`（空字符串或 `#rrggbb`）、`interfaceFont` 与 `mailFont`（均为空字符串或逗号分隔的字体名；后者只用于邮件正文文档的基础字体，由桌面宿主在生成正文文档时读取，邮件自带样式优先）和 `mailTheme`（`follow` / `light`，默认 `follow`：应用为深色时邮件正文反色显示，图片保持原色；`light` 始终白底）和 `fontSize`（`small` / `default` / `large`，同时缩放邮件正文基础字号），以及 `listDensity`（`compact` / `default` / `comfortable`，默认 `default`：邮件、草稿与发件箱列表的行间距与行内留白密度；旧文件缺少该项时取默认值），以及 `listDividers`（布尔值，默认 `false`：是否在邮件、草稿与发件箱列表相邻行之间显示分割线；旧文件缺少该项或手工编辑为非布尔值时取 `false`），以及 `previewLines`（`none` / `one` / `two` / `three`，默认 `one`：邮件列表每行显示的正文预览行数，`none` 不显示预览，其余取值始终按行数预留固定高度（每行 1rem），没有预览的邮件也留出同样的空白，使列表每行等高；旧文件缺少该项时取默认值），以及 `mailboxLabel`（`name` / `bar` / `icon`，默认 `name`：跨账号视图里邮件、草稿与发件箱行用带竖向色条的账号名称、行首色条还是头像上的小徽标标出所属邮箱；旧文件缺少该项时取默认值）和 `threadOrder`（`oldestFirst` / `newestFirst`，默认 `oldestFirst`：对话视图里最新一封显示在下方还是上方，只影响界面排列，核心会话查询仍按接收时间升序返回；非法值提交返回 `validation`，`field` 为 `appearance.threadOrder`，手工编辑的文件里无效值加载时回到默认，旧文件缺少该项时取默认值）。纯文本正文由核心转义后生成 HTML，识别 http(s) 链接并把 `>` 引用渲染为嵌套引用块，与 HTML 正文走同一净化与隔离路径。空字符串表示内置默认值；字体列表按用户顺序回退，前端末尾补 `sans-serif`。更新在核心锁内合并，`layout` 按提交的字段更新，其他设置节按提交的整节替换；返回完整规范形式：颜色转小写，字体名去首尾空白和成对引号并丢弃空项。非法字体字符、超过 16 个字体或单个超过 64 个字符返回 `validation`，`field` 为 `appearance.accentColor` / `appearance.interfaceFont` / `appearance.mailFont`。
+`AppSettings` 另含 `translation`（见“邮件翻译”）。`AppSettings` 包含 `general`、`mail`、`appearance`、`security`、`layout`、`notifications`（见文末“新邮件通知”）、`badge`（见文末“应用图标未读角标”）、`compose` 与 `now`（见下一段）。`mail.trashVerificationMailAfterCopy` 为布尔值，默认 false，旧文件缺少 `mail` 时补默认值；由“设置 → 邮件 → 增强”修改，开启后仅在专用验证码复制成功时安排可撤销的移到 Trash，不授权永久删除（见“验证码识别与复制”）。`mail.markReadOnArchiveOrDelete` 为布尔值，默认 false，旧文件缺少或手工编辑为非布尔值时回到 false；由“设置 → 邮件 → 收信 → 阅读”修改，开启后用户在界面上归档收件箱邮件或将未读邮件移入已删除时，在同一事务内顺带将其标为已读（不作用于 MCP 归档或需要二次确认的永久删除）。`compose.defaultAccountId`（字符串，空表示未设置）是统一收件箱等无账号上下文时新建邮件的默认发件账号，设置存储没有数据库，不校验该账号是否存在，草稿创建时再解析（空值或账号不存在时用上次发信的账号，即 `outbox` 中最新一条非 `canceled` 队列项的账号；从未发信则退回核心原始顺序的第一个账号，即创建时间与 id 顺序；显示排序不参与此选择）；`compose.undoSendSeconds` 只能取 0 / 5 / 10 / 20 / 30（默认 0，立即发送），其他值提交返回 `validation`，`field` 为 `compose.undoSendSeconds`，手工编辑文件中的非法值加载时回到 0，旧文件缺少该节时补默认值。`compose.openMode`（`ComposeOpenMode`）为 `window`（新窗口，默认）或 `inline`（主窗口内写信），设计见[写信与发送 17.7](../architecture/sending.md#177-写信打开方式)；其他值提交返回 `validation`，`field` 为 `compose.openMode`，手工编辑文件中的非法值加载时回到 `window`，旧文件缺少该字段时按 `window` 处理。`compose` 节按整节替换，提交时须带上 `openMode`，省略即回到 `window`。`layout.navWidth` 是左侧导航栏宽度（CSS 像素，默认 256，范围 220–420）；越界提交返回 `validation`，`field` 为 `layout.navWidth`，手工编辑文件中的越界值加载时钳制到范围内，旧文件缺少该节时补默认值。前端在拖动或键盘调整结束后才保存，不随每个像素写盘。`layout.navCollapsed`（默认 false）记录侧栏是否收成图标栏，下次启动恢复；窄窗口自动收成图标栏不修改该值。`layout.listWidth` 是邮件列表（阅读区左侧）的宽度，同样是 CSS 像素，默认 420，范围 300–2000，越界提交返回 `validation`，`field` 为 `layout.listWidth`，手工编辑的越界值加载时钳制，旧文件缺该项时补默认值；它只在启动时作为列表的初始宽度使用，窗口过窄时列表与阅读区按比例缩小。前端的 `layout` 更新只提交变化的字段；`LayoutSettingsPatch` 的每个字段均可选，核心在设置锁内逐字段与当前值合并，因此侧栏宽度、列表宽度与账号显示顺序在不同窗口先后保存也不会相互覆盖。`layout.readerCollapsed`（默认 false）记录阅读区是否折叠，下次启动恢复，旧文件缺该项时按展开处理。宽度与折叠类布局变化由前端抖动写入（停止 500ms 后一次提交），账号顺序在放下时提交一次，核心不需要为此提供额外接口。`security.remoteImages` 为 `ask | automatic | never`，默认 ask；`security.senderAvatars` 默认 false，开启后才允许 `getAvatar` 访问 Gravatar（见文末）；旧文件缺少该节时自动补默认值。`appearance` 包含 `theme`（`system` / `light` / `dark`）、`accentColor`（空字符串或 `#rrggbb`）、`interfaceFont` 与 `mailFont`（均为空字符串或逗号分隔的字体名；后者只用于邮件正文文档的基础字体，由桌面宿主在生成正文文档时读取，邮件自带样式优先）和 `mailTheme`（`follow` / `light`，默认 `follow`：应用为深色时邮件正文反色显示，图片保持原色；`light` 始终白底）和 `interfaceFontSize`（界面根字号，CSS 像素整数，默认 `16`，范围 `14`–`20`）与 `mailFontSize`（邮件正文基础字号，CSS 像素整数，默认 `14`，范围 `12`–`20`；越界提交分别返回 `validation` 且 `field` 为 `appearance.interfaceFontSize` / `appearance.mailFontSize`，手工编辑文件中的越界整数加载时钳制到范围内、非非负整数回退各自默认值，旧文件的 `fontSize` 预设加载时自动迁移为对应历史像素值 `small` → `15` / `13`、`default` → `16` / `14`、`large` → `17` / `16`），以及 `listDensity`（`compact` / `default` / `comfortable`，默认 `default`：邮件、草稿与发件箱列表的行间距与行内留白密度；旧文件缺少该项时取默认值），以及 `listDividers`（布尔值，默认 `false`：是否在邮件、草稿与发件箱列表相邻行之间显示分割线；旧文件缺少该项或手工编辑为非布尔值时取 `false`），以及 `previewLines`（`none` / `one` / `two` / `three`，默认 `one`：邮件列表每行显示的正文预览行数，`none` 不显示预览，其余取值始终按行数预留固定高度（每行 1rem），没有预览的邮件也留出同样的空白，使列表每行等高；旧文件缺少该项时取默认值），以及 `mailboxLabel`（`name` / `bar` / `icon`，默认 `name`：跨账号视图里邮件、草稿与发件箱行用带竖向色条的账号名称、行首色条还是头像上的小徽标标出所属邮箱；旧文件缺少该项时取默认值）和 `threadOrder`（`oldestFirst` / `newestFirst`，默认 `oldestFirst`：对话视图里最新一封显示在下方还是上方，只影响界面排列，核心会话查询仍按接收时间升序返回；非法值提交返回 `validation`，`field` 为 `appearance.threadOrder`，手工编辑的文件里无效值加载时回到默认，旧文件缺少该项时取默认值）。纯文本正文由核心转义后生成 HTML，识别 http(s) 链接并把 `>` 引用渲染为嵌套引用块，与 HTML 正文走同一净化与隔离路径。空字符串表示内置默认值；字体列表按用户顺序回退，前端末尾补 `sans-serif`。更新在核心锁内合并，`layout` 按提交的字段更新，其他设置节按提交的整节替换；返回完整规范形式：颜色转小写，字体名去首尾空白和成对引号并丢弃空项。非法字体字符、超过 16 个字体或单个超过 64 个字符返回 `validation`，`field` 为 `appearance.accentColor` / `appearance.interfaceFont` / `appearance.mailFont`。
 
 `now`（`NowSettings`，设计见[「此刻」页面 4.3](../architecture/now-page.md#43-模块与排布)）记录「此刻」页的模块偏好：`arrangement`（`auto` 默认 / `fixed`，序列化为 camelCase）、`order`（固定顺序的模块 id 数组，空表示默认顺序）、`hidden`（永久隐藏的模块 id 数组）。模块 id 由界面定义，核心不认识具体模块：保存时丢弃格式不对的项（小写字母开头的 ASCII 字母串，最长 32 字符），去重并保持顺序，每个数组最多 32 项，**不认识但格式正确的 id 保留**，使降级后再升级不丢设置，不返回 `validation`。旧文件缺少该节时补默认值；手工编辑的文件里类型错误的字段单独回到默认值（与 `badge` 相同）。该节随 `settings_update` 的 `now` 整节替换，由“设置 → 外观 → 此刻”修改，页面上的“不再显示”也写入 `hidden`；“今天先不看”只存在本机 `localStorage`（`mailx.now.snoozed`），不进入设置文件。
 
@@ -575,7 +577,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - `attachment_info(emailId, attachmentId)` → `{ fileName, mimeType, size }`；`attachment_content(emailId, attachmentId)` → 同样的 `info` 加解码后的字节。字节从本地保存的原始邮件取，**不联网**，邮件正文尚未下载时返回 `notFound`。附件 id 沿用详情里列出的 `<emailId>:<部件序号>`，只接受该邮件列出的非内联附件：正文、内联图片、容器部件、其他邮件的 id、格式不对或越界的 id 一律 `notFound`。返回字节前会再核对原始邮件仍是读取时的那一份，已删除或重新同步的邮件不会放出内容。
 - `fileName` 由核心清洗，是单个路径分量：只取最后一段（`/`、`\` 都当分隔符）；`< > : " / \ | ? *`、控制字符以及能让扩展名视觉反转的文字方向控制符变为 `_`；去掉开头结尾的点和空格；Windows 设备名（`CON`、`NUL`、`COM1`……含带扩展名的 `NUL.txt`）前加 `_`；长度不超过 200 字节且在字符边界截断，保留扩展名；没有可用名字时用 `attachment`，并按声明的类型补常见扩展名。`mimeType` 只是发件人的声明，宿主不得据此决定打开或渲染方式，列表界面也不显示它。文本类附件由 MIME 解析器按声明的字符集转成 UTF-8，其他类型是传输解码后的原样字节。
 
-桌面宿主的 `attachments_save` 接受单个附件 `{ emailId, attachmentId, prompt? }` 或 ZIP 选择 `{ emailId, attachmentIds, prompt? }`。ZIP 从一份本地原文快照读取非内嵌附件，清洗文件名，重名时添加序号，采用 Stored 格式，所选附件解码后合计上限 20 MiB。**请求里始终没有路径**；当 `!prompt` 且 `general.downloadDirectory` 可用且 `!general.askDownloadLocation` 时，宿主直接原子写入该目录并自动编号防覆盖（不覆盖已有文件、不穿过符号链接）；若配置的目录不存在或不可写，自动回退弹出系统保存对话框并在结果中标记 `fallbackFromMissingDirectory: true`。弹出保存对话框时，若默认目录有效会将其设为初始目录；写入仍走同目录临时文件原子重命名并拒绝符号链接与目录。返回值形如 `{ status: 'saved', revealToken?, usedDefaultDirectory, fallbackFromMissingDirectory }` 或 `{ status: 'cancelled' }`。前端凭不透明令牌调用主窗口命令 `attachments_reveal`（`{ token }`）在系统文件管理器中定位文件，绝不直接传递路径，也不自动执行附件。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
+桌面宿主的 `attachments_save` 接受单个附件 `{ emailId, attachmentId, prompt? }` 或 ZIP 选择 `{ emailId, attachmentIds, prompt? }`。ZIP 从一份本地原文快照读取非内嵌附件，清洗文件名，重名时添加序号，采用 Stored 格式，所选附件解码后合计上限 20 MiB。**请求里始终没有路径**；当 `!prompt` 且 `general.downloadDirectory` 可用且 `!general.askDownloadLocation` 时，宿主直接原子写入该目录并自动编号防覆盖（不覆盖已有文件、不穿过符号链接）；若配置的目录不存在或不可写，自动回退弹出系统保存对话框并在结果中标记 `fallbackFromMissingDirectory: true`。弹出保存对话框时，若默认目录有效会将其设为初始目录；写入仍走同目录临时文件原子重命名并拒绝符号链接与目录。返回值形如 `{ status: 'saved', revealToken?, usedDefaultDirectory, fallbackFromMissingDirectory }` 或 `{ status: 'cancelled' }`。Web 端不写入宿主可见的位置：浏览器下载由页面发起，客户端既不能选择目录，也无法得知文件最终落在哪里，因此只返回 `{ status: 'downloaded' }`，界面据此显示“已开始下载”而不是“已保存”，也不提供“在文件夹中显示”。前端凭不透明令牌调用主窗口命令 `attachments_reveal`（`{ token }`）在系统文件管理器中定位文件，绝不直接传递路径，也不自动执行附件。文件系统相关的错误统一为固定文案的 `storageUnavailable`，不带路径。
 
 服务器宿主将通过 HTTP 下载提供同一份内容：响应使用 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`，内容类型一律 `application/octet-stream`，文件名用同一个清洗结果；该宿主尚未实现。
 
@@ -613,13 +615,15 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 ### 移动到文件夹
 
-`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
+`moveEmails(emailIds, targetFolderId, partial?)` 对应 `emails_move`，`{ emailIds, targetFolderId, partial }`，返回 `EmailMove { batchId, undoUntil, undoable, serverCopiesGone, skippedIds }`；`undoMove(batchId)` 对应 `emails_undo_move`，`{ batchId }`。两者只开放给主窗口。
 
 - **先显示、后执行。** 调用成功时邮件已出现在目标文件夹（列表、计数、详情中的 `folderId` 都是目标），`emailId` 不变；服务器移动在 `undoUntil`（调用后 5 秒）之后由写回任务执行。
-- **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`，Exchange 账号为 `unsupported`。
-- **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动、来自旧 UID 世代时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。
-- **撤销。** 执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。
-- **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。
+- **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`。
+- **服务器文件夹与本地文件夹。** 目标是服务器文件夹时，账号必须能移动服务器邮件，Exchange 账号返回 `unsupported`。目标是本账号自己的本地文件夹（本机容器的文件夹，或 POP3 账号的本地「已发送」「已删除」）时立即移动，不排队：在同一事务内从目标 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`，把 `sync_link_state` 置为 `detached`，更新两个文件夹的计数，并按需写入 `pop3_uidl_state.deleted_locally_at`。此时返回 `undoable = false`，`undoUntil` 为执行时刻，前端不显示撤销。IMAP / Exchange 账号的本地文件夹（若有残留）返回 `unsupported`。
+- **POP3 移回收件箱。** POP3 账号没有服务器文件夹，唯一的服务器文件夹是远端 Inbox；目标为该账号远端 Inbox 时走专门的恢复路径，立即完成、不排队：从 Inbox 的 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`、正文、会话与搜索索引，重算两个文件夹的计数。`pop3_uidl_state` 中该邮件的行处于 `seen` / `fetched` / `body_skipped` 时清空 `deleted_locally_at` 并恢复 `linked`（下一轮与后续同步不重复拉取）；`delete_pending` 回退为 `fetched` 并恢复 `linked`；`delete_issued` / `deleted` / `gone` 或无账本行时保持 `detached`，邮件只在本地，`serverCopiesGone` 计入这些邮件的数量。POP3 的其它远端目标返回 `unsupported`。本机容器没有收件箱，不提供该动作。
+- **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。服务器移动还会拒绝来自旧 `uid_validity` 世代的邮件；本地移动不依赖游标。
+- **撤销。** `undoable = true` 时，执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。本地移动没有撤销窗口。
+- **结果事件。** `mailx://moves`：`MessagesMoved { accountId, moved, givenBack }`；`givenBack > 0` 表示有邮件没能移动、已回到原文件夹，需要提示用户。本地移动不产生该事件。
 - 移动中的邮件不能删除、归档或再次移动；已读与星标照常修改，落地后写回到新位置。规则与服务器命令见[移动邮件到文件夹](../architecture/mail-move.md)。
 
 ### 保存到本地文件夹
@@ -630,6 +634,13 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
+- **Web 宿主 HTTP 端点。** `folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
+
+| 端点 | 方法与输入 | 成功响应与边界 |
+| --- | --- | --- |
+| `/api/v1/folders/{id}/import` | `POST` `multipart/form-data`（字段 `files`，仅限用户创建的本地文件夹） | 流式写入租户隔离临时目录并清理，返回 `ApiResult<LocalImportReport>`；最多 100 个文件（`MAX_IMPORT_FILES`），总请求体上限 64 MiB |
+| `/api/v1/emails/{id}/export` | `GET` | `message/rfc822` 原文 `.eml` 附件下载，带 `nosniff`、`private, no-store` 与安全 `Content-Disposition` |
+| `/api/v1/folders/{id}/export` | `GET`（仅限 `origin = 'local'` 的本地文件夹） | `application/mbox` 流式 `mboxrd` 导出，按单封读取正文发送分块以避免整文件夹内存峰值 |
 
 ### 归档（仅本机）
 
@@ -650,13 +661,22 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **列表与计数。** `EmailListQuery.snooze`：`exclude` 隐藏活跃延后邮件，`only` 仅列活跃延后邮件并按 `snoozedUntil` 升序排列，`include` 两者都列；缺省除全文搜索外为 `exclude`，搜索缺省为 `include`。`Folder.unreadCount` 扣除活跃延后的未读邮件（同步更新 OS 应用图标未读角标），`Folder.snoozedCount` / `snoozedUnreadCount` 仅在大于 0 时返回。
 - **到期唤醒与不跳位。** 后台 `SnoozeManager` 在启动时及每个到期点唤醒 `snoozed_until <= now` 的记录：清空 `snoozed_until`、记录 `awakened_at` 并保留 `reminder_dismissed = 0`，发送 `MailStateChanged(kind: "snoozeAwakened")` 与 `CoreEvent::SnoozeDue`（桌面端转发为 `mailx://snooze-due` 并按通知设置合并派发系统通知）。收件箱按 `MAX(received_at, awakened_at)` 排序，使到期邮件浮到“今天”顶部但保留原始 `receivedAt`；打开或标记邮件调用 `acknowledgeSnooze` 消除 `snoozePending` 提示而不清除 `awakened_at`，确保邮件不会跳回旧日期位置。
 
+### 本地邮件标签（仅本机）
+
+`listMailTags()` 对应 `tags_list`，`createMailTag(request)` 对应 `tags_create`，`updateMailTag(request)` 对应 `tags_update`，`deleteMailTag(id)` 对应 `tags_delete`，`reorderMailTags(tagIds)` 对应 `tags_reorder`，`setEmailTags(request, partial?)` 对应 `emails_set_tags`（由 `host-rpc` 统一分发，主窗口、`server` 与 `mobile-ffi` 共用）。标签**仅保存在本机，不改动邮件服务器**。
+
+- **模型与校验。** `MailTag { id, name, color, sortOrder, unreadCount, totalCount, createdAt, updatedAt }`；名称去首尾空白后 1–64 字符、不含控制字符且跨标签按 Unicode 小写唯一（重名返回 `conflict`）；颜色为 `#rrggbb` 十六进制（复用账号 8 色板）。删除标签只移除标签及绑定记录，绝不删除邮件。
+- **跨账号绑定与列表查询。** `emails_set_tags` 接受去重后 1–500 个邮件 ID（支持普通同步邮件、本地文件夹邮件与 `local-sent:` 本机已发送副本）、`addTagIds` 与 `removeTagIds`，返回 `SetEmailTagsOutcome { processedCount, changedCount, skippedIds }` 并广播 `MailStateChanged(kind: "tags")`。`EmailSummary.tagIds` 与 `SelectedEmail.tagIds` 按标签 `sortOrder` 排列。`EmailListQuery.tagId` 按标签筛选跨账号可见邮件（标签视图包含收件箱、已归档、延后、普通文件夹、已发送及本机已发送副本，排除垃圾邮件、废纸篓与已屏蔽发件人；`listMailTags` 的 `unreadCount` / `totalCount` 与该视图口径一致）。
+- **按标签全部标为已读。** `MarkReadScope` 新增 `{ kind: 'tag', tagId }`，在单一事务中将匹配标签视图口径的未读非本机副本邮件标为已读并排队写回服务器。
+
 ### 批量处理（主窗口）
 
 邮件列表的多选操作复用上面的删除与归档命令，另加批量标记与“全选”查询。均只开放给主窗口；共享工具层（MCP）的整批校验语义不变。
 
 - **跳过不可处理的邮件。** `emails_delete`、`emails_archive`、`emails_unarchive` 新增可选参数 `partial: boolean`（缺省 false，即原来的整批语义）。为 true 时，不可处理的邮件（不可见、已在删除中、来自旧 UID 世代；归档时还包括非收件箱邮件和本机已发送副本）被跳过，其余照常处理，跳过的 id 按输入顺序放进结果的 `skippedIds`；全部被跳过时返回 `notFound`，不改任何状态。`EmailDeletion` 与 `ArchiveOutcome` 新增 `skippedIds: string[]`，非 partial 调用恒为空数组。删除的撤销批次与归档的撤销回执只包含实际处理的邮件。partial 删除中只要有一封需要永久删除而未传 `confirmedPermanent: true`，仍整批返回 `confirmationRequired`。
 - **批量标记。** `setFlags(emailIds, flag, wanted)` 对应 `emails_set_flags`，`{ emailIds, flag: 'read' | 'starred', wanted }`，`emailIds` 去重后 1 到 500 个，否则 `validation`。返回 `FlagBatchOutcome { results: [{ emailId, outcome: 'unchanged' | 'queued' | 'localOnly' | 'failed', code }] }`，按输入顺序逐封报告（重复 id 只报一次），`code` 仅在 failed 时为错误码（如 `notFound`）；一封失败不影响其他邮件。本机已发送副本报告为 failed（`notFound`）。
-- **按范围全部标为已读。** `markScopeRead(scope)` 对应 `emails_mark_scope_read`（仅主窗口允许），`{ scope: MarkReadScope }`，不受单次 500 封选择上限限制，在单一事务内把匹配范围内已同步且可见的未读邮件标为已读，立即更新文件夹未读数并排队写回服务器，同时消除命中邮件的延后到期提醒标记，返回 `MarkScopeReadOutcome { changedCount }` 并广播一次 `mailx://mail-state-changed`（`kind: 'flags'`）。`MarkReadScope` 支持四种范围：`{ kind: 'folder', folderId }`（递归包含子文件夹，含 `\Noselect` 容器下的可选子文件夹；收件箱排除本机已归档和活跃延后邮件；草稿与已发送返回 `validation`；显式指定垃圾邮件或已删除时仅标该文件夹树）、`{ kind: 'account', accountId }`（该账号下除垃圾邮件、已删除、草稿、已发送与活跃延后外的所有普通文件夹及本机已归档未读）、`{ kind: 'archived', accountId: string | null }`（单个或全部账号的本机已归档未读）、`{ kind: 'unifiedRole', role }`（跨账号统一视图，仅允许 `inbox`、`archive`、`junk`、`trash`）。
+- **按范围全部标为已读。** `markScopeRead(scope)` 对应 `emails_mark_scope_read`（仅主窗口允许），`{ scope: MarkReadScope }`，不受单次 500 封选择上限限制，在单一事务内把匹配范围内已同步且可见的未读邮件标为已读，立即更新文件夹未读数并排队写回服务器，同时消除命中邮件的延后到期提醒标记，返回 `MarkScopeReadOutcome { changedCount }` 并广播一次 `mailx://mail-state-changed`（`kind: 'flags'`）。`MarkReadScope` 支持五种范围：`{ kind: 'folder', folderId }`（递归包含子文件夹，含 `\Noselect` 容器下的可选子文件夹；收件箱排除本机已归档和活跃延后邮件；草稿与已发送返回 `validation`；显式指定垃圾邮件或已删除时仅标该文件夹树）、`{ kind: 'account', accountId }`（该账号下除垃圾邮件、已删除、草稿、已发送与活跃延后外的所有普通文件夹及本机已归档未读）、`{ kind: 'archived', accountId: string | null }`（单个或全部账号的本机已归档未读）、`{ kind: 'unifiedRole', role }`（跨账号统一视图，仅允许 `inbox`、`archive`、`junk`、`trash`）、`{ kind: 'inboxCategory', category: MailCategory, accountId: string | null, focusedOnly?: boolean }`（单个或全部账号收件箱中该有效分类的未读邮件；`focusedOnly: true` 时仅处理被折叠的非主列表邮件，用于主列表分类汇总行的右键清理）。
+- **按分类批量归档（仅本机）。** `archiveInboxCategory(request)` 对应 `emails_archive_category`（主窗口、`server` RPC 与 `mobile-ffi` 一致支持），参数 `ArchiveInboxCategoryRequest { category: MailCategory, accountId?: string, focusedOnly?: boolean }`，拒绝未知字段；在单一事务内归档匹配收件箱分类的全部可见邮件，返回带 `undoToken` 的 `ArchiveOutcome` 并支持 `undoArchive(undoToken)` 撤销。`focusedOnly: true` 仅归档主列表中被折叠的邮件，`focusedOnly: false` 归档分类子视图中的全部可见邮件。
 - **全选。** `selectEmails(query)` 对应 `emails_select`，`{ query: EmailListQuery }`，返回 `EmailSelection { items: SelectedEmail[], truncated }`：与 `emails_list` 相同条件和顺序（最新在前）下的前 500 封，忽略 `limit` 与 `cursor`；`truncated` 表示还有更多。`SelectedEmail` 为 `{ id, accountId, folderId, isRead, isStarred, archived, localOnly }`，只用于判断按钮状态和确认永久删除，不含主题、地址和正文。
 
 ### 邮件概况（主窗口，「此刻」页面使用）
@@ -668,17 +688,20 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 | `getMailOverview(query)` | `emails_overview`，`{ query: MailOverviewQuery }` | `MailxCore::mail_overview`（`core/src/app/overview.rs`） | `MailOverview` |
 
 - **参数。** `MailOverviewQuery { since: string | null, dayStarts?: string[] }` 拒绝未知字段。`since` 为 RFC 3339 时间（页面“上次查看时间”），规范化为 UTC 毫秒形式；不可解析返回 `validation`，`field` 为 `since`。`null` 表示不需要新邮件一节，`newMail` 返回空（`total` 为 0）；首次使用时统计起点（如本地今天零点）由调用方决定。验证码与附件的时间窗口以 core 的系统时钟为准，调用方不能指定“现在”。`dayStarts` 为本机最近 14 天每天零点（RFC 3339，升序，最后一个为今天零点，不晚于现在），由调用方按本机时区计算，core 不需要知道时区，夏令时当天为 23 或 25 小时；数量、格式、顺序不符或晚于现在返回 `validation`，`field` 为 `dayStarts`。省略时不返回 `activity`。
-- **结果。** `MailOverview { newMail, starredUnread, unreadSenders, verificationCodes, codeCandidates, recentAttachments, activity?, generatedAt }`，`generatedAt` 为计算时 core 的时钟（RFC 3339）。
+- **结果。** `MailOverview { newMail, starredUnread, priorityUnread, focusedUnread, categoryUnread, unreadSenders, verificationCodes, codeCandidates, recentAttachments, activity?, generatedAt }`，`generatedAt` 为计算时 core 的时钟（RFC 3339）。
+  - `focusedUnread?: EmailSummary[]`：聚焦收件箱主列表口径下最新的未读收件箱邮件（至多 6 封），供「此刻」页面在开启聚焦收件箱时展示高优先待处理邮件。
+  - `categoryUnread?: CategoryUnreadCounts { notifications, newsletters }`：被折叠的非主列表「通知」与「订阅」收件箱未读数，供「此刻」页面渲染可点击的分类未读胶囊。
   - `newMail: { total, accounts: [{ accountId, count }], latest: EmailSummary[], senders: OverviewSender[] }`：`since` 之后（不含等于）到达的收件箱邮件，所有账号；`accounts` 只列有新邮件的账号，按账号 id 排序；`latest` 为最新 5 封，最新在前。`senders` 按发件地址（ASCII 小写）汇总这些邮件（与 `total` 同一范围与过滤，已读的也算，不含本机归档），按封数从多到少、再按最近到达排序，最多 5 位；没有 `since` 时为空。
   - `OverviewSender { address, name, count }`：`address` 为小写地址，`name` 为计入邮件中最近一封非空的显示名（来自发件人，不可信，按纯文本显示），`count` 为封数。
   - `unreadSenders: OverviewSender[]`：统一收件箱（不含本机归档）里按发件地址汇总的未读邮件，只列未读不少于 3 封的发件人，按未读从多到少、再按最近到达排序，最多 5 位；不依赖 `since`。「一键清理」据此显示；标为已读不需要新接口：页面用 `emails_select`（`folderRole: inbox`、`archive: exclude`、`unread: true`、`fromAddress`）取出该发件人的未读邮件 id（至多 500 封），再走既有的 `emails_set_flags` 批量写回，撤销则把同一批 id 标回未读。
   - `starredUnread`：星标且未读的邮件数，范围同星标视图（含本机归档，不含垃圾邮件与已删除）。收件箱未读数来自文件夹树，这里不重复提供。
+  - `priorityUnread`：来自优先发件人（`sender_rules.is_priority = 1`）的收件箱未读邮件数（不含本机归档、延后中与已屏蔽发件人）。
   - `verificationCodes: [{ emailId, accountId, folderId, from, code, receivedAt }]`：最近 15 分钟内收件箱邮件中由[验证码识别](../architecture/verification-codes.md)的 `detect(主题, 正文)` 返回唯一结果（`Found`）的，最多 3 条，最新在前。正文已缓存时用缓存的纯文本正文，否则用已保存的预览；从不为此下载正文。缓存正文超过识别预算（64 KiB）、歧义、未找到或识别出错的邮件静默跳过；最多检查最近 50 封。验证码不写日志，`OverviewCode` 的调试输出隐藏码值。
   - `recentAttachments: [{ email: EmailSummary, fileNames }]`：最近 7 天带附件（`hasAttachment`）的收件箱邮件，最多 5 封，最新在前；`fileNames` 为已下载正文中非内嵌附件的文件名（按部件顺序，每封最多 20 个），正文未下载时为空数组。文件名来自发件人，按纯文本显示。
   - `verificationCodes` 每项另带 `bodyState`，供页面向共用的验证码识别请求可复制结果。
   - `codeCandidates: [{ emailId, accountId, folderId, from, receivedAt, bodyState }]`：同一 15 分钟窗口内（同样只查最近 50 封）、主题通过 `verification_code::is_candidate_subject`（回复 / 转发主题不算）、但本次没有出现在 `verificationCodes` 的收件箱邮件，最新在前，最多 5 条，可见性与本机归档规则同其他概况查询。这是新邮件还没有预览和缓存正文时的情形：概况从不下载正文，页面把候选和 `verificationCodes` 一起交给共用的验证码识别（`allowFetch: true`，core 可为像验证码的主题下载正文），识别返回 `ready` 才显示为验证码。候选不带主题与正文，只含页面定位邮件所需的字段。
   - `activity?: { days: [{ start, received }], receivedLastWeek, receivedPreviousWeek, sentLastWeek, sentPreviousWeek, previousWeekComplete, topContacts: [{ address, name, count }], today: { received, unread } }`（仅在传入 `dayStarts` 时返回）：第 i 天为 `[dayStarts[i], dayStarts[i+1])`，今天为 `[dayStarts[13], 现在]`；前 7 天为第 0–6 天，近 7 天为第 7–13 天。`days` 为每天收到的收件箱邮件数，含本机归档。发信数与“已发送”视图同口径：已发送角色文件夹的邮件加未与服务器副本对上的本机已发送副本，对上后只算一次。`previousWeekComplete` 仅当每个账号都有收件箱，且每个收件箱和已发送文件夹的当前代际都完成过一轮未超同步上限的同步（游标 `history_complete`，迁移 0031，后续每轮进行期间保持不变）、同步窗口起点不晚于 `dayStarts[0]` 前一天时为真。`topContacts` 最多 3 人：近 7 天收到其来信数加你发给对方的邮件数（每封按收件人计，同一封中重复的地址只算一次），只算本机缓存中你发过信的地址，不含自己账号的地址，地址按 ASCII 小写合并，按数量、最近往来时间排序，`name` 为最近一次出现的显示名。`today.received` / `today.unread` 为今天收到的收件箱邮件（不含本机归档）及其中未读数。
-- **范围与隔离。** 所有统计与 `emails_list` 走同一可见行条件：账号当前邮箱来源（`mailbox_source_id`）、文件夹当前 UIDVALIDITY generation、服务器上仍存在、未在本机删除、文件夹可选。“收件箱邮件”指收件箱角色文件夹中未在本机归档的邮件，垃圾邮件、已删除、已发送等其他角色不计入；本机已发送副本不参与。草稿、发件箱与同步问题已有各自接口，这里不提供。
+- **范围与隔离。** 所有统计与 `emails_list` 走同一可见行条件：账号当前邮箱来源（`mailbox_source_id`）、文件夹当前 UIDVALIDITY generation、服务器上仍存在、未在本机删除、文件夹可选，且排除本地已屏蔽发件人（`sender_rules.is_blocked = 1`）的来信。“收件箱邮件”指收件箱角色文件夹中未在本机归档的邮件，垃圾邮件、已删除、已发送等其他角色不计入；本机已发送副本不参与。草稿、发件箱与同步问题已有各自接口，这里不提供。
 - **代价。** 只读本地数据库、不访问网络、不改变已读或星标；每项都有上限，可在每次同步事件后调用。星标未读计数使用部分索引 `messages_starred_unread`（迁移 0030），未读发件人汇总使用部分索引 `messages_unread_by_sender`（迁移 0036）。命令只开放给主窗口，与 `emails_list` 相同的来源与启动 Ready 准入。
 - **TypeScript。** 类型由 Rust 生成（`MailOverviewQuery`、`MailOverview`、`NewMailOverview`、`OverviewSender`、`AccountMailCount`、`OverviewCode`、`RecentAttachment`、`OverviewActivity`、`DayActivity`、`OverviewContact`、`TodayActivity`）；`mock-client` 按同样范围规则从模拟数据计算，验证码只认模拟数据自己的措辞。
 
@@ -691,6 +714,17 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, messageCount, latestReceivedAt: string | null, createdAt }`：`name` 取该地址最新一封可见邮件的发件人名，`messageCount` 为所有账号中该地址在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按名称（无名称时按地址）不区分大小写排序。
 - **设置规则。** `setContactAggregation(address, aggregated)` 对应 `contacts_set_aggregation`，`{ address, aggregated: boolean }`；地址校验同 `fromAddress`，失败返回 `validation`（字段 `address`）。幂等：重复添加或删除不存在的规则都成功。两个命令只开放给主窗口，参数拒绝未知字段。
 - **TypeScript。** `EmailListQuery` 新增 `fromAddress: string | null` 与 `groupSenders: boolean`；`mock-client` 按同样语义实现。
+
+### 发件人规则与本地智能分类（主窗口）
+
+用户可在本机为精确发件邮箱设置「优先」「已屏蔽」「自定义分类」与「在主列表中显示」；规则保存在 `sender_rules` 表（迁移 0061、0062），按 ASCII 小写地址跨账号生效，不改动服务器邮箱内容。同时，收件同步与导入在本机离线依据邮件头（`List-Unsubscribe`、`List-Id`、`Precedence`、`Auto-Submitted`、`X-Auto-Response-Suppress`）、发件地址与验证码主题特征写入 `messages.detected_category`（`personal | notifications | newsletters`）与 `messages.is_code_candidate`。
+
+- **规则快照。** `listSenderRules()` 对应 `contacts_list_sender_rules`（无参数），返回 `SenderRulesSnapshot { rules: SenderRule[], ownAddresses: string[] }`。`SenderRule { address, name, isPriority, isBlocked, categoryOverride?, detectedCategory?, showInMainList?, messageCount, latestReceivedAt, updatedAt }` 统计该地址在垃圾邮件与已删除之外的可见来信数、自动推断分类、最近显示名与最近收信时间；`ownAddresses` 为当前账号地址列表，供界面禁用己方地址的屏蔽入口。
+- **设置规则。** `setSenderRule(address, isPriority, isBlocked, options?)` 对应 `contacts_set_sender_rule`，`{ address, isPriority, isBlocked, categoryOverride?: MailCategory | null, showInMainList?: boolean }`，返回变更前的 `SenderRuleState`（用于撤销）。地址须为规范化后的精确邮箱（不含空白或通配符 `*`，含单 `@` 与合法域名，否则 `validation`）；`isPriority` 与 `isBlocked` 互斥（同为真返回 `validation`）；禁止屏蔽己方地址（`ownAddresses`，失败返回 `validation`）；屏蔽或手动设为 `personal` 时自动清空 `showInMainList`；全部标记归零且无分类覆盖时删除记录。真实状态变化时广播 `mailx://mail-state-changed`（`kind: 'senderRule'`）；屏蔽发件人时宿主同时清除已打开阅读文档的远程图片授权并停止触发新邮件通知、验证码提取与自动复制。
+- **聚焦收件箱与分类查询。** `EmailListQuery` 支持 `category?: MailCategory | null` 与 `focusedInbox?: boolean`（以及 `priority?: boolean | null`、`blocked?: BlockedScope | null`）。`EmailSummary` 携带 `category?: MailCategory`、`categoryGroup?: CategoryGroup | null`（`{ category, total, unread, senders }`，`senders` 为最多 3 位最近发件人显示名）、`isPriority` 与 `isBlocked`。
+  - 当收件箱视图开启 `focusedInbox: true`（无搜索、无日期边界、无 `priority` 筛选与 `fromAddress`）时，主列表直接透出满足以下任一条件的邮件（不重复计入折叠行）：有效分类为 `personal`、发件人设置了 `showInMainList` 或 `isPriority`、存在未消除的到期延后提醒（`snoozePending`）、或为 15 分钟内到达的验证码候选邮件（过期后自动折叠回 `notifications`）。其余 `notifications` / `newsletters` 邮件分别折叠为至多 2 条 `CategoryGroup` 汇总行，按各自最新被折叠邮件的时间 `(receivedAt DESC, id DESC)` 动态混排，与普通行共用同一游标。
+  - `selectEmails` 在 `focusedInbox: true` 下只选中主列表独立行，不含被折叠的分类邮件；进入分类子视图（`category: 'notifications' | 'newsletters'`、`focusedInbox: false`）后支持常规联系人聚合、多选与批量操作。
+- **设置与未读/通知口径。** `MailSettings` 新增 `focusedInbox`（默认 `true`）与 `unreadCountsMainListOnly`（默认 `false`；开启时收件箱 `Folder.unreadCount` 与应用图标角标排除被折叠的非主列表分类未读）。`NotificationSettings` 新增 `scope`（`all | mainList | priorityOnly`，默认 `all`，向后兼容旧配置 `priorityOnly: true`）。`NewMailMessage` 附带 `inMainList`，供桌面端在 `scope: 'mainList'` 下仅对主列表新邮件派发系统通知。`mock-client` 按同等语义实现。
 
 ### 收件人补全（主窗口与写信窗口）
 
@@ -801,15 +835,17 @@ type TranslationTest = { translated: string }; // 固定英文句子的译文，
 | MailxClient 方法 | Tauri 命令与参数 | 成功结果 |
 | --- | --- | --- |
 | `aiState()` | `ai_state`，`{}` | `AiState` |
-| `aiSaveConnection(input)` | `ai_save_connection`，`SaveAiConnection`（`id` 为 null 表示新建；`providerId`、`name`、`protocol`、`baseUrl`、`useProxy`、`apiKey`、`verify`） | `SavedAiConnection { state, connectionId, models }`；`apiKey` 为 null 不改密钥、空串清除；`verify` 为真时先获取接口模型列表，失败不保存（`404` / `405` 除外）；未检查或接口不支持列表时 `models` 为 null |
-| `aiRemoveConnection(id)` | `ai_remove_connection`，`{ id }` | `AiState`；同时删除该连接的密钥，默认模型与翻译模型指向它时分别清空 |
+| `aiSaveConnection(input)` | `ai_save_connection`，`SaveAiConnection`（`id` 为 null 表示新建；`providerId`、`name`、`protocol`、`baseUrl`、`useProxy`、`apiKey`、可选 `headers`、`verify`） | `SavedAiConnection { state, connectionId, models }`；`apiKey` 为 null 不改密钥、空串清除；`headers` 省略时不改动自定义请求头，值存入 `SecretStore`；`verify` 为真时先获取接口模型列表并写入本地缓存，失败不保存（`404` / `405` 除外）；未检查或接口不支持列表时 `models` 为 null |
+| `aiRemoveConnection(id)` | `ai_remove_connection`，`{ id }` | `AiState`；同时删除该连接的密钥、自定义请求头与本地模型缓存，清空指向它的已选模型 |
+| `aiSaveModel(request)` | `ai_save_model`，`{ request: SaveAiModel }` | `AiState`；在连接下新增自定义模型或更新单模型参数覆盖，并同步活跃 `AiModelRef` 快照 |
+| `aiRemoveModel(connectionId, modelId)` | `ai_remove_model`，`{ connectionId, modelId }` | `AiState`；移除自定义模型或清除参数覆盖，并重新同步活跃 `AiModelRef` 快照 |
 | `aiSetDefaultModel(model)` | `ai_set_default_model`，`{ model: AiModelRef \| null }` | `AiState`；连接必须存在 |
 | `aiSetTranslationModel(model)` | `ai_set_translation_model`，`{ model: AiModelRef \| null }` | `AiState`；`null` 表示翻译跟随默认模型；连接必须存在（否则 `aiNotConfigured`） |
 | `aiSetRoute(route)` | `ai_set_route`，`{ route: ServiceRoute }` | `AiState` |
 | `aiSetProxyPassword(password)` | `ai_set_proxy_password`，`{ password }` | `AiState` |
 | `aiRemoveProxyPassword()` | `ai_remove_proxy_password`，`{}` | `AiState` |
 | `aiCatalog(refresh)` | `ai_catalog`，`{ refresh }` | `AiCatalog`；`refresh` 为真时联网刷新 models.dev 目录 |
-| `aiListModels(connectionId, source)` | `ai_list_models`，`{ connectionId, source }` | `AiModel[] \| null`；`provider` 实时获取，`404` / `405` 返回 null；`catalog` 仅查询本机目录，无匹配预设时返回空数组，不读取连接密钥、不请求连接地址 |
+| `aiListModels(connectionId, source)` | `ai_list_models`，`{ connectionId, source }` | `AiModel[] \| null`；`provider` 实时获取并更新本地缓存（`404` / `405` 返回 null）；`local` 零网络读取自定义模型 + 本地缓存（无缓存回退预设目录）；`catalog` 仅查询本机目录；`custom` 仅返回自定义配置 |
 | `aiTest(connectionId, modelId)` | `ai_test`，`{ connectionId, modelId }` | `AiTestResult { latencyMs }`；发送固定英文句子 |
 | `aiProviderIcon(providerId)` | `ai_provider_icon`，`{ providerId }` | `AiProviderIcon \| null` |
 
@@ -827,7 +863,7 @@ type AiState = {
   proxyPasswordSet: boolean;
 };
 type AiModelRef = { connectionId: string; modelId: string; name: string; contextLength: number | null; outputLength: number | null; toolCall?: boolean | null };  // toolCall：模型是否支持工具调用，选择时取自目录；缺省或 null 为未知（按支持处理）
-type AiModelSource = "provider" | "catalog";
+type AiModelSource = "provider" | "catalog" | "local" | "custom";
 type AiModel = { id: string; name: string; contextLength: number | null; outputLength: number | null; toolCall: boolean | null; ownedBy?: string; source: AiModelSource };  // ownedBy 来自接口的 owned_by，仅用于展示与搜索，不影响请求路由
 type AiCatalog = { providers: AiCatalogProvider[]; updatedAt: string | null; stale: boolean; refreshError: ErrorCode | null };
 type AiCatalogProvider = { id: string; name: string; protocol: AiProtocol; baseUrl: string; builtIn: boolean; local?: boolean };
@@ -849,7 +885,7 @@ type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 S
 | `assistantCancel(runId)` | `assistant_cancel`，`{ runId }` | 空；已结束的运行保持原样 |
 | `assistantSnapshot(runId)` | `assistant_snapshot`，`{ runId }` | `RunSnapshot`；结束后保留十分钟（最多 20 个），之后 `notFound` |
 | `assistantRespond(runId, requestId, approved)` | `assistant_respond`，`{ runId, requestId, approved }` | 空 |
-| `assistantGrantConsent()` | `assistant_grant_consent`，`{}` | `AiConsent`（当前助手模型所属的连接 id 与规范化地址） |
+| `assistantGrantConsent(purpose?)` | `assistant_grant_consent`，`{ purpose?: "chat" \| "summary" }` | `AiConsent`（默认 `"chat"`，也可为单独配置的摘要与写作模型连接授权） |
 | `assistantRevokeConsent()` | `assistant_revoke_consent`，`{}` | 空；同时取消所有进行中的运行；核心未就绪时也能执行 |
 | `assistantEmailSummary(emailId)` | `assistant_email_summary`，`{ emailId }` | `CachedEmailSummary \| null`：该邮件正文未变时保存的最新一条摘要（任一篇幅与语言）；没有则 `null`。不需要同意、不请求模型。`assistantDisabled`、`validation`（`emailId`）、`notFound`（含账号被助手排除）、`bodyNotCached` |
 | `assistantClearEmailSummaries()` | `assistant_clear_email_summaries`，`{}` | 删除的摘要条数（数字）；只清除已保存的摘要，不取消进行中的运行 |
@@ -1212,6 +1248,38 @@ type EwsSettingsDiscovery = {
 
 发件箱 `serverReply.code` 对 SMTP 保持数字，对 EWS 为 `null`，不伪造 SMTP 返回码。旧持久化数字记录仍可读取，accepted/failed/unknown 状态语义不变。
 
+### POP3 账号、服务器副本策略与首次同步选项
+
+POP3 使用互斥连接分支 `backend: "pop3"`：`pop3: { host, port, tls, username, trustedCertificate?, leaveOnServer, leaveOnServerDays?, deleteOnServerWhenDeletedLocally, markHistoryReadOnFirstSync, initialSyncCompletedAt?, supportsUidl?, supportsTop? }`，可选的 `smtp: { host, port, tls, username, trustedCertificate? }`。没有 SMTP 时账号只收信。密码认证使用独立形状 `{ kind: "password", mode: "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null }`：收信与发信是两个秘密，配置了 SMTP 时 `smtpPassword` 必填，否则必须为空；POP3 不接受 OAuth 或其他密码模式，其他后端也不接受 `mode: "pop3"`，两种情况都返回 `validation`（字段 `authentication`）。返回的认证摘要为 `{ kind: "pop3", pop3: { id, generation, credentialConfigured, trust }, smtp? }`，没有 SMTP 时省略 `smtp`；摘要不含密码。
+
+```ts
+type LeaveOnServerPolicy = "keepForever" | "deleteAfterFetch" | "deleteAfterDays";
+type Pop3Connection = {
+  host: string; port: number; tls: TlsMode; username: string; trustedCertificate?: string;
+  leaveOnServer: LeaveOnServerPolicy; leaveOnServerDays?: number;
+  deleteOnServerWhenDeletedLocally: boolean;
+  markHistoryReadOnFirstSync: boolean;
+  initialSyncCompletedAt?: string; // 只读：同步轮次写入，输入被丢弃
+  supportsUidl?: boolean;         // 只读：CAPA 探测结果，输入被丢弃
+  supportsTop?: boolean;          // 只读：同上
+};
+```
+
+服务器副本策略（产品定案）：
+
+- **按天删除以首次完整拉取为起点。** `deleteAfterDays` 从该邮件第一次完整下载到本机的时间（`fetched_at`）起算，使用保存时的当前天数；改天数立即按新值生效，不需要重新同步，也不看邮件头 `Date`。
+- **默认保留全部副本，且不与联动删信并存。** `leaveOnServer` 默认 `keepForever`、`deleteOnServerWhenDeletedLocally` 默认 `false`。`deleteAfterDays` 必须携带 1–3650 的 `leaveOnServerDays`，其他策略不准携带（字段 `pop3.leaveOnServerDays`）。`keepForever` 与 `deleteOnServerWhenDeletedLocally = true` 互相矛盾，同样返回 `validation`（字段 `pop3.deleteOnServerWhenDeletedLocally`），工作线程遇到旧数据里的这种组合也不会删服务器副本。
+- **无 UIDL 仍允许用户删服，但联动删信不执行。** 服务器不支持 `UIDL` 时，`deleteAfterFetch` 与 `deleteAfterDays` 照常生效（按天删除在每轮用指纹重新匹配后发出 `DELE`），但「在本机删除时也删除服务器副本」不会把邮件推进为删服——没有稳定编号就无法跨轮确认为同一封。界面在选中会删信的策略时显示风险提示（`supportsUidl === false` 且策略不是 `keepForever`），保存本身不被拒绝。
+- **首次同步默认保留未读，选项只生效一次。** `markHistoryReadOnFirstSync` 默认 `false`；打开后，账号第一轮完整同步结束时把当时已在收件箱的邮件标为已读，只执行一次。关闭时首轮同样写入完成时刻，因此之后再打开不会追溯处理。`initialSyncCompletedAt` 非空表示机会已经用过，界面据此禁用开关；客户端提交该字段会被忽略，切换收信服务器（新的邮箱来源）时它随旧来源清空。
+
+`supportsUidl` / `supportsTop` 是服务器事实而非设置：由同步轮次在 `CAPA` 后写入，连接保存与输入校验都会丢弃客户端提交的值；`supportsUidl` 为 `false` 后同步改用指纹身份，探测永远不会改写用户已选的删服策略。
+
+POP3 的服务器副本策略与首次同步选项没有独立的设置命令：界面通过 `accounts_update_connection` 提交完整连接（`expectedRevision`、密码用 `keep`），成功后推进 `revision` 并重连。`.pop3` 端点校验字段沿用 IMAP：`pop3.host`、`pop3.port`、`pop3.username`、`pop3.trustedCertificate`（`none` 时不得携带，格式不符返回 `validation`）。`initialSyncCompletedAt`、`supportsUidl`、`supportsTop` 即使出现在请求里也不会被保存：完成时刻由输入校验清空，探测结果只由同步轮次写入；请求中的未知字段仍被拒绝。
+
+连接验证（`accounts_verify_draft_connection` / `accounts_verify_account_connection`）对 POP3 复用既有报告结构：`imap` 槽承载收信服务器结果，`smtp` 槽承载可选的发信服务器结果；没有 SMTP 时 `smtp.status` 为 `failed`、`code = unsupported`（阶段 `configuration`），这只表示没有可验证的发信端点，不代表收信失败。`imap.status = verified` 表示问候、`CAPA` 与 `USER` / `PASS` 登录成功，验证只登录并 `QUIT`，不读邮件、不改状态。`certificate` 结果同样带回被拒证书摘要，用户把其中的 `sha256` 写入 `pop3.trustedCertificate`（或 `smtp.trustedCertificate`）再保存。持久化的同步状态、新邮件通知与失败分类见[邮件同步](../architecture/mail-sync.md#pop3-serial-sync)。
+
+POP3 账号的本地文件夹（预置的「已发送」「已删除」）在列表中照常出现，`folders_list` 等读取接口不做特殊处理；「移动到…」「保存到本地文件夹…」与删除规则见下文对应章节，POP3 邮件移入本地文件夹时同时写入 `pop3_uidl_state.deleted_locally_at`。收信服务器变更属于新邮箱来源，旧来源中只在本机的邮件未确认销毁时返回 `authoritativeDestroyConfirmationRequired`（附 `affectedCount`），与 EWS / IMAP 相同；界面在 POP3 连接表单里用 `confirmAuthoritativeDestroy: true` 二次提交。
+
 ### 移除本机账号
 
 `MailxClient.removeAccount(request)` 调用主窗口专用 `accounts_remove`，参数为 `{ request: { accountId, expectedRevision } }`。UUID 和版本由 core 校验，未知字段被拒绝，启动必须 Ready；写信窗口、邮件正文、HTTP 和 MCP 没有此操作权限。
@@ -1256,7 +1324,7 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 ### MCP 整理工具的本地状态事件（2026-11-03）
 
-`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened。
+`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened / tags。
 
 UI、MCP / AI 的归档或取消归档都使用精确撤销回执；Agent 变更经事件显示提示，UI 自己的调用使用返回回执避免重复提示。可选 undoToken 经主窗口 `emails_undo_archive` 命令（`{ undoToken }`，返回空）调用核心 `undo_archive`，只恢复该批次真实改变的归档键。已有状态不反转；后续对同一键的操作、账号来源改变、回执过期或重复使用使撤销失败。内存回执最多 100 条，有效 10 分钟，重启失效；token 不出现在 MCP 结果中。正常归档数据仍持久化。
 

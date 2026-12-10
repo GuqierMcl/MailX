@@ -30,6 +30,7 @@ fn endpoint<'a>(
         protocol,
         base_url: base,
         key,
+        extra_headers: &[],
         route,
     }
 }
@@ -472,4 +473,47 @@ fn debug_output_never_contains_the_key() {
     ))
     .unwrap();
     assert!(!format!("{headers:?}").contains("sk-very-secret"));
+}
+
+#[tokio::test]
+async fn bare_origin_falls_back_to_v1_on_404_and_injects_custom_headers() {
+    let server = mock_http(|req| match req.target.as_str() {
+        "/v1/models" => MockReply::json(200, OPENAI_LIST),
+        "/v1/chat/completions" => MockReply::json(200, OPENAI_CHAT),
+        _ => MockReply::status(404),
+    })
+    .await;
+    let route = NetRoute::default();
+    let custom_headers = vec![
+        ("X-Custom-Gateway".to_owned(), "gw-secret-42".to_owned()),
+        ("Authorization".to_owned(), "Bearer override-key".to_owned()),
+    ];
+    let base = server.url();
+    let ep = Endpoint {
+        thinking: None,
+        protocol: AiProtocol::OpenaiCompatible,
+        base_url: &base,
+        key: Some("sk-original"),
+        extra_headers: &custom_headers,
+        route: &route,
+    };
+    assert!(!format!("{ep:?}").contains("gw-secret-42"));
+    let models = list_models(&ep).await.unwrap().unwrap();
+    assert_eq!(models.len(), 3);
+    assert_eq!(server.last().target, "/v1/models");
+    assert_eq!(
+        server.last().header("x-custom-gateway"),
+        Some("gw-secret-42")
+    );
+    assert_eq!(
+        server.last().header("authorization"),
+        Some("Bearer override-key")
+    );
+
+    test(&ep, "gpt-4o").await.unwrap();
+    assert_eq!(server.last().target, "/v1/chat/completions");
+    assert_eq!(
+        server.last().header("x-custom-gateway"),
+        Some("gw-secret-42")
+    );
 }

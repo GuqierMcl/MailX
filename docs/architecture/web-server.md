@@ -1,6 +1,6 @@
 # Web 服务器宿主
 
-状态：**Implemented**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
+状态：**已入仓（测试 / 未发布，Tier 2 排在桌面端迭代之后）**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
 
 ## 宿主生命周期与租户隔离
 
@@ -16,9 +16,15 @@
 
 主站通过 HttpOnly、SameSite=Lax Cookie 持有可撤销服务端会话，HTTPS 时启用 Secure。写请求校验 Origin 和 CSRF 令牌，业务请求通过会话查找租户。浏览器 Web 登录、邮箱供应商授权与远程 MCP 授权各自使用独立凭据。
 
+## 共享领域 RPC 边界
+
+主站的 `/api/v1/rpc/{command}` 端点（`server/src/api/rpc.rs`）在 `RpcScope::Main` 下将所有宿主无关的领域命令直接委托给 `mailx-host-rpc`，与桌面端及前端 `frontend/src/lib/core-rpc-client.ts` 保持同一规范 wire 契约，不在 `server/` 中复制共享 `Args` 结构体或分发分支。
+
+`server/src/api/rpc.rs` 只处理服务端 / Web 专属命令（例如 OAuth 设备码流程、租户隔离正文令牌存储、远程 MCP 设置、页内写信状态跟踪与 Web 验证码复制）。本地文件夹管理（新建、改名、删除、保存到本地与撤销导入）已由 `mailx-host-rpc` 统一开放，浏览器宿主通过 `POST /api/v1/folders/{id}/import`（`field.chunk()` 边收边落盘至租户临时目录并受 100 文件 / 64 MiB 限额保护）、`GET /api/v1/emails/{id}/export`（`.eml`）和 `GET /api/v1/folders/{id}/export`（逐封流式 `mboxrd`）补齐浏览器文件导入导出（前端 `BROWSER.localFolders = 'full'`）。桌面专属 OS 能力（窗口外观、托盘、开机自启、原生目录选择器、应用内更新、本地 MCP Agent 配置、原生日历等）不在 `server/` 中暴露伪无操作桩，前端统一通过 `frontend/src/lib/host/capabilities.ts` 按宿主能力门控；上述边界由 `bun run guardrails:check` 在 CI 中强制校验。
+
 ## 独立邮件正文源
 
-`body_server` 从第二个监听器服务正文、内联资源、图片代理和外链确认。浏览器经主站请求与邮件绑定的短期正文令牌，并在隔离 iframe 中访问正文源。正文源不使用会话 Cookie。响应包含严格 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `Cache-Control: private, no-store`，嵌入方限定为配置的主站源。
+`body_server` 从第二个监听器服务正文、内联资源、图片代理和外链确认，并复用 `core/src/mail/body_source.rs` 中的共享 `mailx_core::mail::BodySource`、`BODY_TOKEN_LIFETIME`、`body_dark_css` / `mail_body_css` 与 `prune_body_tokens`。浏览器经主站请求与邮件绑定的短期正文令牌，并在隔离 iframe 中访问正文源。正文源不使用会话 Cookie。响应包含严格 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `Cache-Control: private, no-store`，嵌入方限定为配置的主站源。
 
 MIME 内容经过净化后，由 `bind_resources_with_prefix` 在服务端重写资源地址。绑定只接受受控 HTTP(S) 前缀下与当前正文令牌匹配的资源路由，涵盖 CID、相对 MIME 部件 `PartIndex` 和远程图片。服务端逐次校验正文令牌与资源绑定。桌面宿主使用自身的自定义协议绑定。部署时为两个监听器配置不同 HTTPS 源。
 

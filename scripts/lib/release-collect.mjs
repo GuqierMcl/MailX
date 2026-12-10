@@ -40,12 +40,19 @@ export function extractPrSummary(body, maxLength = 500) {
   return `${collapsed.slice(0, maxLength).trimEnd()}...`;
 }
 
+const SERVER_HOST_FILE = /^(server\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$)/;
+const MOBILE_HOST_FILE = /^(mobile-ffi\/|mobile\/)/;
+const UNRELEASED_HOST_DOC = /^docs\/architecture\/(mobile|web-server)\.md$/;
+
 /** Summarizes changed file paths into coarse repo areas. */
 export function classifyAreas(files) {
   const areas = new Set();
   for (const file of files) {
     if (file.startsWith("core/")) areas.add("core");
+    else if (file.startsWith("host-rpc/")) areas.add("host-rpc");
     else if (file.startsWith("desktop/")) areas.add("desktop");
+    else if (SERVER_HOST_FILE.test(file)) areas.add("server");
+    else if (MOBILE_HOST_FILE.test(file)) areas.add("mobile");
     else if (file.startsWith("frontend/")) areas.add("frontend");
     else if (file.startsWith("locales/")) areas.add("locales");
     else if (file.startsWith("mcp-bridge/") || file.startsWith("mcp-server/")) areas.add("mcp");
@@ -56,6 +63,21 @@ export function classifyAreas(files) {
     else areas.add("root");
   }
   return [...areas].sort();
+}
+
+/**
+ * Returns true when every changed file belongs exclusively to hosts that are
+ * not part of Desktop releases (`server/`, Docker/compose files, `mobile-ffi/`,
+ * `mobile/`, or their architecture docs).
+ */
+export function isUnreleasedHostOnly(files) {
+  if (!files || files.length === 0) return false;
+  return files.every(
+    (file) =>
+      SERVER_HOST_FILE.test(file) ||
+      MOBILE_HOST_FILE.test(file) ||
+      UNRELEASED_HOST_DOC.test(file),
+  );
 }
 
 /** Formats collected commits/PRs as Markdown for release note drafting. */
@@ -71,10 +93,11 @@ export function formatCollectedMarkdown({ from, to, items }) {
       ? `[#${item.prNumber}](${item.prUrl ?? `#${item.prNumber}`})`
       : `\`${item.shortSha}\``;
     const title = item.prTitle ?? item.subject;
+    const tag = item.unreleasedHostOnly ? " [unreleased-host-only]" : "";
     const meta = [];
     if (item.labels?.length) meta.push(`labels: ${item.labels.join(", ")}`);
     if (item.areas?.length) meta.push(`areas: ${item.areas.join(", ")}`);
-    lines.push(`## ${ref} ${title}`);
+    lines.push(`## ${ref} ${title}${tag}`);
     if (meta.length) lines.push(`- ${meta.join(" | ")}`);
     if (item.summary) {
       lines.push(`- **Summary**: ${item.summary.replace(/\n+/g, " ")}`);

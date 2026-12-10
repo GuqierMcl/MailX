@@ -30,6 +30,8 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "tokio"] }
 mailx-core.workspace = true
+mailx-host-rpc.workspace = true
+mailx-mcp-server = { path = "../mcp-server" }
 percent-encoding = "2"
 ring = "0.17"
 rmcp = { version = "~3.8", default-features = false, features = ["server"] }

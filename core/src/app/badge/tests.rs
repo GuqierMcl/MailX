@@ -107,3 +107,52 @@ async fn follows_the_sidebar_number_through_reading_archiving_and_deleting() {
         .unwrap();
     assert_eq!(core.badge_count(&on).unwrap(), 0);
 }
+
+#[tokio::test]
+async fn unread_counts_main_list_only_excludes_folded_categories_from_folders_and_badge() {
+    let directory = TempDir::new().unwrap();
+    let raw = b"Content-Type: text/plain; charset=utf-8\r\n\r\nbody";
+    let (core, ids) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw, raw, raw],
+    )
+    .unwrap();
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE messages SET detected_category = 'notifications' WHERE id = ?1",
+        [&ids[1]],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET detected_category = 'newsletters' WHERE id = ?1",
+        [&ids[2]],
+    )
+    .unwrap();
+
+    let on = BadgeSettings::default();
+    let inbox_unread = || {
+        core.accounts()
+            .unwrap()
+            .all_folders_with_options(core.unread_counts_main_list_only())
+            .unwrap()
+            .into_iter()
+            .find(|f| f.role == FolderRole::Inbox)
+            .unwrap()
+            .unread_count
+    };
+
+    // Default: all unread inbox messages count (3).
+    assert_eq!(inbox_unread(), 3);
+    assert_eq!(core.badge_count(&on).unwrap(), 3);
+
+    // Main-list-only mode excludes the 2 folded messages -> 1.
+    core.set_unread_counts_main_list_only(true);
+    assert_eq!(inbox_unread(), 1);
+    assert_eq!(core.badge_count(&on).unwrap(), 1);
+
+    // Turning it back off restores 3.
+    core.set_unread_counts_main_list_only(false);
+    assert_eq!(inbox_unread(), 3);
+    assert_eq!(core.badge_count(&on).unwrap(), 3);
+}

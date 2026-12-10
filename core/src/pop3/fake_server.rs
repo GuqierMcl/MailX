@@ -59,6 +59,12 @@ pub(crate) struct Script {
     pub username: String,
     pub password: String,
     pub messages: Vec<TestMessage>,
+    /// Close the connection right after answering a `DELE`, as a network
+    /// failure does before the client can send `QUIT`.
+    pub drop_after_dele: bool,
+    /// Answer `QUIT` with `-ERR` and keep the maildrop as it was, as a server
+    /// does when its state cannot be committed.
+    pub refuse_quit: bool,
 }
 
 impl Script {
@@ -69,6 +75,8 @@ impl Script {
             username: username.into(),
             password: password.into(),
             messages: Vec::new(),
+            drop_after_dele: false,
+            refuse_quit: false,
         }
     }
 
@@ -82,6 +90,19 @@ impl Script {
     pub(crate) fn without_uidl(mut self) -> Self {
         self.capabilities
             .retain(|capability| !capability.eq_ignore_ascii_case("UIDL"));
+        self
+    }
+
+    /// A server whose connection drops straight after a `DELE` is accepted, so
+    /// the session never reaches `QUIT`.
+    pub(crate) fn dropping_after_dele(mut self) -> Self {
+        self.drop_after_dele = true;
+        self
+    }
+
+    /// A server that refuses to commit a session's deletions.
+    pub(crate) fn refusing_quit(mut self) -> Self {
+        self.refuse_quit = true;
         self
     }
 }
@@ -98,11 +119,38 @@ pub(crate) struct Seen {
     peak: Arc<AtomicUsize>,
     commands: Arc<Mutex<Vec<String>>>,
     maildrop: Arc<Mutex<Maildrop>>,
+    drop_after_dele: Arc<std::sync::atomic::AtomicBool>,
+    refuse_quit: Arc<std::sync::atomic::AtomicBool>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Seen {
     pub(crate) fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Stops dropping the connection after `DELE`, so the next session can
+    /// finish with `QUIT` and the test can prove a rolled-back delete is tried
+    /// again.
+    pub(crate) fn stop_dropping(&self) {
+        self.drop_after_dele.store(false, Ordering::SeqCst);
+    }
+
+    /// Lets `QUIT` commit again.
+    pub(crate) fn allow_quit(&self) {
+        self.refuse_quit.store(false, Ordering::SeqCst);
+    }
+
+    /// How many messages the server still holds. A committed `QUIT` is what
+    /// removes one, so this is the server's own answer to "is it gone?".
+    pub(crate) fn maildrop_len(&self) -> usize {
+        self.maildrop.lock().unwrap().messages.len()
+    }
+
+    /// Closes the listener, so later connections are refused as they are when
+    /// the server is down. Sessions already open are left to finish.
+    pub(crate) fn stop(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     /// The highest number of sessions open at once; one account may only ever
@@ -166,12 +214,26 @@ pub(crate) async fn start(script: Script) -> (u16, Seen) {
         maildrop: Arc::new(Mutex::new(Maildrop {
             messages: script.messages.clone(),
         })),
+        drop_after_dele: Arc::new(std::sync::atomic::AtomicBool::new(script.drop_after_dele)),
+        refuse_quit: Arc::new(std::sync::atomic::AtomicBool::new(script.refuse_quit)),
+        closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let state = seen.clone();
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                return;
+            // Poll the closed flag so the listener can be dropped on demand;
+            // once it is gone, later connections are refused.
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_millis(25), listener.accept()).await;
+            let stream = match accepted {
+                Ok(Ok((stream, _))) => stream,
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    if state.closed.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    continue;
+                }
             };
             state.connections.fetch_add(1, Ordering::SeqCst);
             let now = state.concurrent.fetch_add(1, Ordering::SeqCst) + 1;
@@ -209,9 +271,16 @@ async fn serve(stream: TcpStream, script: Script, seen: Seen) -> std::io::Result
         seen.commands.lock().unwrap().push(record);
         let (reply, end) = respond(&command, &script, &seen, &mut deleted);
         peer.get_mut().write_all(reply.as_bytes()).await?;
+        // A dropped connection rolls back its DELE, as a real server does.
+        let dropping = script.drop_after_dele && seen.drop_after_dele.load(Ordering::SeqCst);
+        if dropping && command_verb(&command) == "DELE" {
+            return Ok(());
+        }
         if end {
-            // QUIT commits the deletions in one step.
-            if command.eq_ignore_ascii_case("QUIT") {
+            // QUIT commits the deletions in one step, unless the server says
+            // it could not.
+            let refusing = script.refuse_quit && seen.refuse_quit.load(Ordering::SeqCst);
+            if command.eq_ignore_ascii_case("QUIT") && !refusing {
                 let mut maildrop = seen.maildrop.lock().unwrap();
                 let mut kept = Vec::with_capacity(maildrop.messages.len());
                 for (index, message) in maildrop.messages.drain(..).enumerate() {
@@ -353,10 +422,25 @@ fn respond(
             }
             None => ("-ERR no such message\r\n".to_owned(), false),
         },
-        "QUIT" => ("+OK bye\r\n".to_owned(), true),
+        "QUIT" => {
+            if script.refuse_quit && seen.refuse_quit.load(Ordering::SeqCst) {
+                ("-ERR cannot commit\r\n".to_owned(), true)
+            } else {
+                ("+OK bye\r\n".to_owned(), true)
+            }
+        }
         "NOOP" => ("+OK\r\n".to_owned(), false),
         _ => ("-ERR unsupported\r\n".to_owned(), false),
     }
+}
+
+/// The verb of a command line, uppercased: `DELE 3` is `DELE`.
+fn command_verb(command: &str) -> String {
+    command
+        .split_ascii_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase()
 }
 
 /// Byte-stuffs a block for the wire: a line that begins with `.` gains one

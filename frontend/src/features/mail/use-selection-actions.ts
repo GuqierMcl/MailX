@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { EmailListQuery, Folder, SelectedEmail } from '@/generated/accounts'
+import type { EmailListQuery, Folder, MailTag, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -24,6 +24,10 @@ type Options = {
   moveMany?: (items: SelectedEmail[], settle: BatchSettle) => void
   /** Whether these picked messages can move together. */
   canMoveMany?: (items: SelectedEmail[]) => boolean
+  /** Moves the picked Trash messages back to their account's inbox; absent where not offered. */
+  restoreMany?: (items: SelectedEmail[], settle: BatchSettle) => void
+  /** Whether all picked messages can go back to their account's inbox. */
+  canRestoreMany?: (items: SelectedEmail[]) => boolean
   /** Opens the local folder picker for the picked messages; absent where saving is not offered. */
   saveMany?: (items: SelectedEmail[]) => void
   /** Whether at least one picked message can be copied locally. */
@@ -33,6 +37,10 @@ type Options = {
   unsnoozeMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   weekStartsOn?: import('@/generated/accounts').WeekStartsOn
   flagMany: (items: SelectedEmail[], flag: 'read' | 'starred', wanted: boolean, settle: BatchSettle) => Promise<void>
+  tags?: MailTag[]
+  tagBusy?: boolean
+  tagMany?: (items: SelectedEmail[], tagId: string, attach: boolean) => Promise<void>
+  createAndTagMany?: (items: SelectedEmail[], name: string, color: string) => Promise<void>
 }
 
 /**
@@ -40,7 +48,7 @@ type Options = {
  * snooze and flag hooks. After an action the finished messages leave the
  * selection and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany, tags, tagBusy, tagMany, createAndTagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
@@ -85,8 +93,24 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,
     canMovePicked: Boolean(canMoveMany?.(selection.items)),
+    onRestoreToInbox: restoreMany ? () => run((settle) => restoreMany(selection.items, settle), leaveDone) : undefined,
+    canRestorePicked: Boolean(canRestoreMany?.(selection.items)),
     onSaveToLocal: saveMany ? () => saveMany(selection.items) : undefined,
     canSavePicked: Boolean(canSaveMany?.(selection.items)),
+    tags,
+    tagBusy,
+    onBatchToggleTag: tagMany
+      ? async (tagId, attach) => {
+          if (busy || selection.items.length === 0) return
+          await tagMany(selection.items, tagId, attach)
+        }
+      : undefined,
+    onBatchCreateAndApplyTag: createAndTagMany
+      ? async (name, color) => {
+          if (busy || selection.items.length === 0) return
+          await createAndTagMany(selection.items, name, color)
+        }
+      : undefined,
   }
 }
 

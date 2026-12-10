@@ -249,6 +249,7 @@ export function ActionItemsBar({
         client={client}
         service={state.service}
         onGranted={() => state.resume()}
+        grant={state.separateConsent ? () => client.assistantGrantConsent('summary') : undefined}
       />
       </div>
     </div>

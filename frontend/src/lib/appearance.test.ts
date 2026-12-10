@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_APPEARANCE,
+  INTERFACE_FONT_SIZE_MAX,
+  INTERFACE_FONT_SIZE_MIN,
   accentForeground,
   applyAppearance,
   cacheAppearance,
   cachedAppearance,
+  clampInterfaceFontSize,
+  clampMailFontSize,
+  defaultInterfaceFonts,
   fontFamilyCss,
   parseFontFamilies,
 } from './appearance'
@@ -23,33 +28,53 @@ describe('font families', () => {
     expect(parseFontFamilies(' , ')).toEqual([])
   })
 
-  it('uses the default stack only when the user list is empty', () => {
-    expect(fontFamilyCss('')).toMatch(/^"Inter Variable", "PingFang SC", .*system-ui, sans-serif$/)
+  it('uses the platform default stack only when the user list is empty', () => {
+    expect(fontFamilyCss('', defaultInterfaceFonts('macos'))).toMatch(/^"Inter Variable", "PingFang SC", .*system-ui, sans-serif$/)
+    expect(fontFamilyCss('', defaultInterfaceFonts('windows'))).toMatch(/^"Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", .*system-ui, sans-serif$/)
     expect(fontFamilyCss(' ,, ')).toBe(fontFamilyCss(''))
   })
 
-  it('keeps the user order, quotes names and leaves generic families bare', () => {
+  it('keeps an explicit generic fallback chain as written', () => {
     expect(fontFamilyCss('LXGW WenKai, Georgia, serif')).toBe('"LXGW WenKai", "Georgia", serif')
   })
 
-  it('ends a list without a generic family in sans-serif', () => {
-    expect(fontFamilyCss('Noto Sans SC')).toBe('"Noto Sans SC", sans-serif')
+  it('appends deduplicated platform CJK fallbacks when a custom font has no generic family', () => {
+    const win = defaultInterfaceFonts('windows')
+    expect(fontFamilyCss('Segoe UI', win)).toBe(
+      '"Segoe UI", "Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif',
+    )
+    // Picking a family already in the platform stack moves it to the front without duplicating it.
+    expect(fontFamilyCss('Noto Sans SC', win)).toBe(
+      '"Noto Sans SC", "Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif',
+    )
+    expect(fontFamilyCss('Noto Sans SC', [])).toBe('"Noto Sans SC", sans-serif')
   })
 
   it('never emits a name that could break out of its quotes', () => {
-    expect(fontFamilyCss('Inter, a"b, c\\d')).toBe('"Inter", sans-serif')
+    expect(fontFamilyCss('Inter, a"b, c\\d', [])).toBe('"Inter", sans-serif')
+    expect(fontFamilyCss('Inter, a"b, c\\d')).not.toMatch(/a"b|c\\d/)
   })
 })
 
 describe('applyAppearance', () => {
-  it('applies the theme, accent, font and size, and resets them', () => {
-    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#facc15', interfaceFont: 'Georgia', fontSize: 'large' })
+  it('applies the theme, accent, font and clamped interface size, and resets them', () => {
+    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#facc15', interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 16 })
     expect(root()).toHaveClass('dark')
     expect(root().style.getPropertyValue('--primary')).toBe('#facc15')
     expect(root().style.getPropertyValue('--mail-selection-accent')).toBe('#facc15')
     expect(root().style.getPropertyValue('--primary-foreground')).toBe('#171717')
-    expect(root().style.getPropertyValue('--app-font-sans')).toBe('"Georgia", sans-serif')
-    expect(root().style.fontSize).toBe('17px')
+    expect(root().style.getPropertyValue('--app-font-sans')).toBe(fontFamilyCss('Georgia'))
+    expect(root().style.getPropertyValue('--app-font-sans')).toMatch(/^"Georgia", "Inter Variable", .*system-ui, sans-serif$/)
+    expect(root().style.fontSize).toBe('18px')
+
+    // Out-of-range runtime values never push the root outside the safe layout bounds.
+    applyAppearance({ ...DEFAULT_APPEARANCE, interfaceFontSize: 99 })
+    expect(root().style.fontSize).toBe(`${INTERFACE_FONT_SIZE_MAX}px`)
+    applyAppearance({ ...DEFAULT_APPEARANCE, interfaceFontSize: 8 })
+    expect(root().style.fontSize).toBe(`${INTERFACE_FONT_SIZE_MIN}px`)
+    expect(clampInterfaceFontSize(Number.NaN)).toBe(16)
+    expect(clampMailFontSize(6)).toBe(12)
+    expect(clampMailFontSize(30)).toBe(20)
 
     applyAppearance(DEFAULT_APPEARANCE)
     expect(root()).not.toHaveClass('dark')
@@ -82,12 +107,17 @@ describe('applyAppearance', () => {
 })
 
 describe('first-paint cache', () => {
-  it('round-trips and tolerates corrupt or partial data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
+  it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","fontSize":3,"listDividers":"yes"}')
+    localStorage.setItem('mailx.appearance', '{"fontSize":"large"}')
+    expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 17, mailFontSize: 16 })
+    localStorage.setItem('mailx.appearance', '{"fontSize":"small"}')
+    expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 15, mailFontSize: 13 })
+
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","interfaceFontSize":99,"mailFontSize":3,"listDividers":"yes"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)

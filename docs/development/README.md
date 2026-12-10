@@ -9,9 +9,9 @@
 - 构建桌面端需对应平台的 [Tauri 前置依赖](https://v2.tauri.app/start/prerequisites/)：Windows 的 MSVC 构建工具与 WebView2、macOS 的 Xcode 工具链、Linux 的 WebKitGTK 等。
 - 仅开发 `core/` 不需要 Tauri、WebView 或系统 GUI 依赖；桌面开发需要 Tauri 前置依赖。Tauri CLI 作为 `frontend/` 工作区的开发依赖安装，由根目录脚本统一调用。
 
-仓库顶层目录：`core/` 是共享 Rust 核心，`frontend/` 是 React + TypeScript + Vite + shadcn 前端工程，`desktop/` 是 Tauri 宿主，`mcp-server/` 提供宿主内的本地 MCP 服务，`mcp-bridge/` 提供随应用打包的 stdio bridge，`server/` 留待服务器 MVP，仅占位。根目录 `package.json` 是命令入口和工作区版本入口，`bun run version:check` 校验根目录、`frontend/package.json` 与 Cargo workspace 的版本一致。
+仓库顶层目录：`core/` 是共享 Rust 核心，`host-rpc/` 是多宿主共用的宿主无关领域 RPC 分发层，`frontend/` 是 React + TypeScript + Vite + shadcn 前端工程，`desktop/` 是 Tauri 桌面宿主（已发布主力产品），`mcp-server/` 提供宿主内的本地 MCP 服务与共享工具描述符转换，`mcp-bridge/` 提供随应用打包的 stdio bridge，`server/` 是多用户自托管 Web 宿主与远程 MCP（测试 / 未发布，Tier 2），`mobile-ffi/` 是移动端 C-ABI 桥接（测试 / 未发布，Tier 2）。根目录 `package.json` 是命令入口和工作区版本入口，`bun run version:check` 校验根目录、`frontend/package.json` 与 Cargo workspace 的版本一致。
 
-根 Cargo workspace 包含 `core/`、`desktop/`、`mcp-server/` 和 `mcp-bridge/`；前端工作区位于 `frontend/`，公共 Rust 包元数据与依赖版本在根 `Cargo.toml` 管理，`Cargo.lock` 跟踪 Rust 解析结果，`bun.lock` 跟踪前端解析结果。Cargo 包暂不发布到 crates.io；当前版本以根 `package.json` 为入口，并经 `version:check` 核对各包和 Cargo.lock。已发布版本以 GitHub Releases 为准。
+根 Cargo workspace 包含 `core/`、`host-rpc/`、`desktop/`、`mcp-server/`、`mcp-bridge/`、`server/` 和 `mobile-ffi/`；前端工作区位于 `frontend/`，公共 Rust 包元数据与依赖版本在根 `Cargo.toml` 管理，`Cargo.lock` 跟踪 Rust 解析结果，`bun.lock` 跟踪前端解析结果。Cargo 包暂不发布到 crates.io；当前版本以根 `package.json` 为入口，并经 `version:check` 核对各包和 Cargo.lock。已发布版本以 GitHub Releases 为准。
 
 ## 2. 已有开发命令
 
@@ -56,6 +56,14 @@ bun run rust:clippy
 bun run rust:test
 # 与 CI 相同的方式运行测试并列出慢测试，需先安装 cargo-nextest
 bun run rust:test:ci
+
+# 服务器包（测试 / 未发布，Tier 2）：不依赖 Tauri、WebView 或 frontend/dist
+bun run server:check
+bun run server:test
+# 本地启动；数据目录与主密钥由环境变量给出，见 server/README.md
+bun run server:run
+# 构建容器镜像（等价于 docker build -t mailx-server:local .）
+bun run server:image
 
 # 前端检查
 bun run typecheck
@@ -125,11 +133,13 @@ MAILX_TEST_MACOS_KEYCHAIN=1 bun test ./scripts/macos-dev-signing.test.mjs
 MailX 自有 Logo 的唯一设计源文件为 `branding/logo.svg`。更新后执行 `bun run icons:generate`，会同步品牌素材、桌面图标和网页图标；`bun run icons:check` 验证派生资源与源稿一致。这套工具仅适用于 MailX 自有品牌，在其设计资源变更时运行，无需加入每次应用构建。详见[品牌资源说明](../../branding/README.md)。
 
 - **core**：账号、认证与路由配置、SQLite / blob 存储、IMAP 同步与正文缓存、全文搜索、草稿与附件、发件队列、删除 / 本机归档及共享工具服务。可直接依赖协议和数据库库，不依赖 Tauri、Axum 或 UI。
+- **host-rpc**：多宿主共用的宿主无关领域 RPC 分发与参数契约，由 `desktop`、`server`、`mobile-ffi` 共用并与 `frontend/src/lib/core-rpc-client.ts` 对齐。
 - **desktop**：Tauri 生命周期、窗口、受限 IPC、用户数据目录和系统凭据库装配，以及后台同步、发送、通知、更新器、自动启动与本地 MCP 生命周期。IPC 负责适配核心调用，不承载邮件业务。
 - **frontend**：React + TypeScript + Vite + shadcn（Mira preset）；账号业务界面由 shadcn 组件组成，缺少组件时按现有配置安装。MailxClient 隔离传输，Rust DTO 生成 TypeScript，表单状态与应用契约分别维护。
-- **mcp-server**：本地 IPC 监听、握手认证和 MCP 工具适配，调用共享核心工具服务；由宿主授予动作和账号范围。
+- **mcp-server**：本地 IPC 监听、握手认证和 MCP 工具适配（含共享 `wire::to_tool` 转换），调用共享核心工具服务；由宿主授予动作和账号范围。
 - **mcp-bridge**：连接外部客户端 stdio 与运行中 MailX 的本地 IPC，随桌面包以 `mailx-mcp` 发布；不直接访问邮件数据库或凭证。
-- **server**：当前仅顶级目录占位，第二阶段服务器 MVP 复用 core。
+- **server**：多用户自托管宿主（测试 / 未发布，Tier 2）。实例认证（本地密码加 TOTP、OIDC）、租户运行时与容量回收、主站 API / SSE、独立正文源、远程 MCP 与内置 OAuth；共享领域命令经 `host-rpc` 透传，复用 `core` 的邮件与工具能力。见 [`server/README.md`](../../server/README.md)。
+- **mobile-ffi**：移动端 C-ABI 桥接（测试 / 未发布，Tier 2），经 `host-rpc` 复用共享领域命令。
 
 不预建空 trait、Repository 层或每种技术的独立 crate。需要多个实现、平台适配或故障注入时再引入明确接口。
 

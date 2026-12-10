@@ -469,7 +469,12 @@ impl TenantManager {
                 core.set_mark_read_on_archive_or_delete(
                     snap.settings.mail.mark_read_on_archive_or_delete,
                 );
+                core.set_unread_counts_main_list_only(
+                    snap.settings.mail.unread_counts_main_list_only,
+                );
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
+                let _ = core
+                    .set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
             }
 
             let inline_draft_ref = Arc::new(Mutex::new(None::<Uuid>));
@@ -662,43 +667,24 @@ pub fn validate_uuid_v4_user_id(raw: &str) -> Result<String, TenantError> {
 }
 
 fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
-    match event {
-        CoreEvent::Sync(state) => Some(("mailx://sync-state", serde_json::to_value(state).ok()?)),
-        CoreEvent::FlagWriteBack(written) => {
-            Some(("mailx://flags", serde_json::to_value(written).ok()?))
-        }
-        CoreEvent::MailStateChanged(change) => Some((
-            "mailx://mail-state-changed",
-            serde_json::to_value(change).ok()?,
-        )),
-        CoreEvent::Deletions(deleted) => {
-            Some(("mailx://deletions", serde_json::to_value(deleted).ok()?))
-        }
-        CoreEvent::Moves(moved) => Some(("mailx://moves", serde_json::to_value(moved).ok()?)),
-        CoreEvent::Previews(previews) => Some((
-            "mailx://email-previews",
-            serde_json::to_value(previews).ok()?,
-        )),
-        CoreEvent::SentCopies(changed) => {
-            Some(("mailx://sent-copies", serde_json::to_value(changed).ok()?))
-        }
-        CoreEvent::Outbox(change) => Some(("mailx://outbox", serde_json::to_value(change).ok()?)),
-        CoreEvent::AccountRemoved(removed) => Some((
-            "mailx://account-removed",
-            serde_json::to_value(removed).ok()?,
-        )),
-        CoreEvent::DraftChanged(change) => {
-            Some(("mailx://drafts", serde_json::to_value(change).ok()?))
-        }
-        CoreEvent::NewMail(mail) => Some(("mailx://new-mail", serde_json::to_value(mail).ok()?)),
-        CoreEvent::Assistant(ev) => Some(("mailx://assistant", serde_json::to_value(ev).ok()?)),
-        CoreEvent::AssistantConversationsChanged(changed) => Some((
-            "mailx://assistant-conversations",
-            serde_json::to_value(changed).ok()?,
-        )),
-        CoreEvent::Backfill(tasks) => Some(("mailx://backfill", serde_json::to_value(tasks).ok()?)),
-        CoreEvent::SnoozeDue(due) => Some(("mailx://snooze-due", serde_json::to_value(due).ok()?)),
-    }
+    let payload = match event {
+        CoreEvent::Sync(state) => serde_json::to_value(state).ok()?,
+        CoreEvent::FlagWriteBack(written) => serde_json::to_value(written).ok()?,
+        CoreEvent::MailStateChanged(change) => serde_json::to_value(change).ok()?,
+        CoreEvent::Deletions(deleted) => serde_json::to_value(deleted).ok()?,
+        CoreEvent::Moves(moved) => serde_json::to_value(moved).ok()?,
+        CoreEvent::Previews(previews) => serde_json::to_value(previews).ok()?,
+        CoreEvent::SentCopies(changed) => serde_json::to_value(changed).ok()?,
+        CoreEvent::Outbox(change) => serde_json::to_value(change).ok()?,
+        CoreEvent::AccountRemoved(removed) => serde_json::to_value(removed).ok()?,
+        CoreEvent::DraftChanged(change) => serde_json::to_value(change).ok()?,
+        CoreEvent::NewMail(mail) => serde_json::to_value(mail).ok()?,
+        CoreEvent::Assistant(ev) => serde_json::to_value(ev).ok()?,
+        CoreEvent::AssistantConversationsChanged(changed) => serde_json::to_value(changed).ok()?,
+        CoreEvent::Backfill(tasks) => serde_json::to_value(tasks).ok()?,
+        CoreEvent::SnoozeDue(due) => serde_json::to_value(due).ok()?,
+    };
+    Some((event.wire_name(), payload))
 }
 
 #[cfg(test)]

@@ -396,6 +396,36 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["pop3_connections", "pop3_uidl_state"],
         sql: include_str!("migrations/0059_pop3.sql"),
     },
+    Migration {
+        version: 60,
+        description: "POP3 first-sync history read marking",
+        required_tables: &["pop3_connections"],
+        sql: include_str!("migrations/0060_pop3_first_sync.sql"),
+    },
+    Migration {
+        version: 61,
+        description: "global sender priority and local block rules",
+        required_tables: &["sender_rules"],
+        sql: include_str!("migrations/0061_sender_rules.sql"),
+    },
+    Migration {
+        version: 62,
+        description: "smart mail category classification and main-list sender preferences",
+        required_tables: &["sender_rules", "messages"],
+        sql: include_str!("migrations/0062_mail_categories.sql"),
+    },
+    Migration {
+        version: 63,
+        description: "local mail tags and message bindings",
+        required_tables: &["mail_tags", "message_tags"],
+        sql: include_str!("migrations/0063_mail_tags.sql"),
+    },
+    Migration {
+        version: 64,
+        description: "list-unsubscribe header column on messages",
+        required_tables: &["messages"],
+        sql: include_str!("migrations/0064_list_unsubscribe.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -985,7 +1015,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 59);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1901,7 +1931,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            59
+            64
         );
     }
 
@@ -2128,7 +2158,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 59);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2321,6 +2351,159 @@ mod tests {
                 .unwrap();
             assert_eq!(rows, 0, "{table} kept a row after the account went");
         }
+    }
+
+    #[test]
+    fn sender_rules_migration_adds_table_indexes_and_exclusion_check() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(60)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        db.execute(
+            "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+             VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
+                 VALUES ('both@example.test', 1, 1, '2026-12-07T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "sender cannot be both priority and blocked"
+        );
+        for index in ["idx_sender_rules_priority", "idx_sender_rules_blocked"] {
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_62_adds_mail_categories_and_backfills_messages() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(61)).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,
+                sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'A','#ffffff','A',0,'days30','a@example.com',NULL,'source','2026-12-07','2026-12-07')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(id,account_id,mailbox_source_id,remote_name,name,role,selectable,
+                attributes,unread_count,total_count,synced_at,origin)
+             VALUES ('inbox','a','source','INBOX','INBOX','inbox',1,'[]',0,0,'2026-12-07','remote')",
+            [],
+        )
+        .unwrap();
+        let insert = |id: &str, uid: i64, from: &str, subject: &str| {
+            db.execute(
+                "INSERT INTO messages(id,account_id,mailbox_source_id,folder_id,uid_validity,uid,
+                    subject,from_address,to_addresses,cc_addresses,reply_to_addresses,received_at,
+                    is_read,is_flagged,flags,has_attachment,remote_state,updated_at)
+                 VALUES (?1,'a','source','inbox',1,?2,?3,?4,'[]','[]','[]','2026-12-07T00:00:00.000Z',
+                    0,0,'[]',0,'present','2026-12-07T00:00:00.000Z')",
+                rusqlite::params![id, uid, subject, from],
+            )
+            .unwrap();
+        };
+        insert("m1", 1, "alice@example.com", "Lunch tomorrow?");
+        insert("m2", 2, "notifications@github.com", "[MailX] PR #420");
+        insert(
+            "m3",
+            3,
+            "author@example.substack.com",
+            "Weekly Engineering Digest",
+        );
+        insert("m4", 4, "auth@service.example", "Your login code is 123456");
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+
+        let fetch = |id: &str| -> (String, i64) {
+            db.query_row(
+                "SELECT detected_category, is_code_candidate FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(fetch("m1"), ("personal".to_owned(), 0));
+        assert_eq!(fetch("m2"), ("notifications".to_owned(), 0));
+        assert_eq!(fetch("m3"), ("newsletters".to_owned(), 0));
+        assert_eq!(fetch("m4"), ("notifications".to_owned(), 1));
+
+        for index in ["sender_rules_categories", "messages_detected_category"] {
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {index}");
+        }
+
+        // Invalid category value is rejected by CHECK constraint.
+        assert!(
+            db.execute(
+                "INSERT INTO sender_rules(address, category_override, updated_at)
+                 VALUES ('bad@example.com', 'invalid', '2026-12-07T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_63_adds_mail_tags_and_message_tags() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(62)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        db.execute(
+            "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+                 VALUES ('22222222-2222-4222-8222-222222222222', 'Bad Color', 'red', 1, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+                [],
+            )
+            .is_err(),
+            "color CHECK must reject non-hex colors"
+        );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_64_adds_list_unsubscribe_column() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(63)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        let has_column: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_column);
+        apply(&mut db, MIGRATIONS).unwrap();
     }
 
     #[test]

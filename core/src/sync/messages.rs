@@ -90,6 +90,7 @@ fn plan_messages(
     flagged_uids: &[u32],
     unseen_uids: Option<&[u32]>,
     pulls_unseen: bool,
+    unseen_is_reliable: bool,
 ) -> MessagePlan {
     let remote: HashSet<u32> = server_uids.iter().copied().collect();
     let cached_ids: HashSet<u32> = cached.iter().map(|item| item.uid).collect();
@@ -145,7 +146,9 @@ fn plan_messages(
     // message, so only the cached ones it dropped can have changed. Without one
     // (folder ineligible, or the server refused the search) the cache is the
     // only hint and every unread row is re-checked, bounded like the fetch.
-    let still_unread: Option<HashSet<u32>> = unseen_uids.map(|uids| uids.iter().copied().collect());
+    let still_unread: Option<HashSet<u32>> = unseen_uids
+        .filter(|_| unseen_is_reliable)
+        .map(|uids| uids.iter().copied().collect());
     let cached_unread: HashSet<u32> = cached
         .iter()
         .filter(|item| !item.is_read)
@@ -345,8 +348,9 @@ pub(super) async fn sync_folder(
             Err(error) => return Err(error.into()),
         }
     };
+    let status_has_own_unseen = examined_unseen.is_none();
     let pulls_unseen = pulls_historical_unseen(role);
-    let unseen = match examined_unseen {
+    let mut unseen = match examined_unseen {
         Some(uids) => Some(uids),
         None if pulls_unseen && status.unseen > 0 => {
             if mailbox.exists == Some(0) && remote.is_empty() {
@@ -367,9 +371,45 @@ pub(super) async fn sync_folder(
         }
         None => None,
     };
-    let effective_unseen = match &unseen {
-        Some(uids) => u32::try_from(uids.len()).unwrap_or(status.unseen),
-        None => status.unseen,
+    // Exclude stale matches before applying the historical unread limit. An
+    // oversized UNSEEN result is useful as candidates after a UID recheck,
+    // but it cannot establish counts or the state of cached unread messages.
+    let unseen_is_reliable = match (&unseen, mailbox.exists) {
+        (Some(uids), Some(exists)) if uids.len() > exists as usize => {
+            let mut present = Vec::new();
+            let mut rejected = false;
+            for batch in uids.chunks(FLAGS_BATCH_SIZE) {
+                match session.search_uids(batch, mailbox.uid_validity).await {
+                    Ok(found) => present.extend(found),
+                    // Servers that refuse UID SEARCH UID degrade the same way
+                    // as refusing UNSEEN search: keep syncing the ordinary window.
+                    Err(ImapError::Rejected) => {
+                        rejected = true;
+                        break;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            unseen = (!rejected).then_some(present);
+            false
+        }
+        _ => true,
+    };
+    let effective_unseen = if unseen_is_reliable {
+        unseen
+            .as_ref()
+            .and_then(|uids| u32::try_from(uids.len()).ok())
+            .unwrap_or(status.unseen)
+    } else if status_has_own_unseen {
+        status.unseen
+    } else {
+        // The STATUS fallback derived `status.unseen` from the oversized UNSEEN
+        // search itself; use the filtered candidate count and never exceed EXISTS.
+        unseen
+            .as_ref()
+            .and_then(|uids| u32::try_from(uids.len()).ok())
+            .unwrap_or(status.unseen)
+            .min(mailbox.exists.unwrap_or(status.messages))
     };
     let (id, source_id, folder) = (
         account_id.to_owned(),
@@ -398,6 +438,7 @@ pub(super) async fn sync_folder(
         &flagged,
         unseen.as_deref(),
         pulls_unseen,
+        unseen_is_reliable,
     );
     // Commit known disappearances before any new identity can release a local
     // snapshot against an already-removed server copy from this round.
@@ -433,7 +474,11 @@ pub(super) async fn sync_folder(
     for batch in plan.fetch.chunks(HEADER_BATCH_SIZE) {
         let headers = session.fetch_headers(batch).await?;
         let fetched: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
-        let complete = batch.iter().all(|uid| fetched.contains(uid));
+        let missing: Vec<u32> = batch
+            .iter()
+            .copied()
+            .filter(|uid| !fetched.contains(uid))
+            .collect();
         let records: Vec<_> = headers
             .iter()
             .map(|header| parse_header(header, now, compatibility))
@@ -447,10 +492,16 @@ pub(super) async fn sync_folder(
             .await?,
             changed,
         )?;
-        if !complete {
-            // A concurrent expunge may remove a searched UID. Keep committed
-            // records but re-enumerate before claiming complete coverage.
-            return Err(ImapError::Mailbox("mailbox changed during header fetch".into()).into());
+        // A concurrent expunge or stale search result can leave a UID in the
+        // plan that the selected folder can no longer fetch. Recheck only the
+        // missing UIDs so they do not hold up the remaining batches.
+        if !missing.is_empty()
+            && !session
+                .search_uids(&missing, mailbox.uid_validity)
+                .await?
+                .is_empty()
+        {
+            return Err(ImapError::Mailbox("header fetch omitted existing messages".into()).into());
         }
     }
 
@@ -561,7 +612,7 @@ async fn refresh_cached_flags(
 
         // FETCH can omit a UID that was expunged since enumeration. Confirm
         // disappearance in the selected folder before changing local state.
-        let present = session.search_uids(&missing).await?;
+        let present = session.search_uids(&missing, target.uid_validity).await?;
         let gone: Vec<u32> = missing
             .into_iter()
             .filter(|uid| present.binary_search(uid).is_err())
@@ -723,7 +774,7 @@ mod tests {
 
     #[test]
     fn initial_sync_uses_actual_uids_in_descending_order() {
-        let plan = plan_messages(&cursor(), &[], &[2, 98, 4, 98], &[], None, true);
+        let plan = plan_messages(&cursor(), &[], &[2, 98, 4, 98], &[], None, true, true);
         assert_eq!(plan.fetch, [98, 4, 2]);
         assert!(plan.refresh_flags.is_empty());
         assert!(plan.deleted.is_empty());
@@ -735,7 +786,7 @@ mod tests {
         let mut cursor = cursor();
         cursor.highest_uid = 100;
         let cached = vec![cached(100, "2026-10-17T00:00:00.000Z", true, false)];
-        let plan = plan_messages(&cursor, &cached, &[99, 100, 101], &[], None, true);
+        let plan = plan_messages(&cursor, &cached, &[99, 100, 101], &[], None, true, true);
         assert_eq!(plan.fetch, [101, 99]);
         assert_eq!(plan.refresh_flags, [100]);
     }
@@ -744,7 +795,7 @@ mod tests {
     fn capped_selection_never_implies_deletion_of_unselected_remote_mail() {
         let remote: Vec<_> = (1..=1001).collect();
         let cached = vec![cached(1, "2026-10-17T00:00:00.000Z", true, false)];
-        let plan = plan_messages(&cursor(), &cached, &remote, &[], None, true);
+        let plan = plan_messages(&cursor(), &cached, &remote, &[], None, true, true);
         assert!(plan.capped);
         assert_eq!(plan.fetch.len(), WINDOW_LIMIT);
         assert_eq!(plan.fetch.first(), Some(&1001));
@@ -759,11 +810,11 @@ mod tests {
             cached(2, "2026-09-18T00:00:00.000Z", true, false),
             cached(3, "2026-10-17T00:00:00.000Z", true, false),
         ];
-        let plan = plan_messages(&cursor(), &cached, &[3], &[], None, true);
+        let plan = plan_messages(&cursor(), &cached, &[3], &[], None, true, true);
         assert_eq!(plan.deleted, [2]);
         assert_eq!(plan.refresh_flags, [3]);
         assert_eq!(
-            plan_messages(&cursor(), &cached, &[], &[], None, true).deleted,
+            plan_messages(&cursor(), &cached, &[], &[], None, true, true).deleted,
             [2, 3]
         );
     }
@@ -773,7 +824,7 @@ mod tests {
         // The store switches the generation and supplies no old present rows.
         let mut cursor = cursor();
         cursor.uid_validity = 43;
-        let plan = plan_messages(&cursor, &[], &[1, 2], &[], None, true);
+        let plan = plan_messages(&cursor, &[], &[1, 2], &[], None, true, true);
         assert_eq!(plan.fetch, [2, 1]);
         assert!(plan.deleted.is_empty());
     }
@@ -787,7 +838,15 @@ mod tests {
         ];
         // UID 5 was unstarred remotely (no longer in flagged_uids), UID 10 is still
         // starred, UID 20 is a newly discovered historical star outside the date window.
-        let plan = plan_messages(&cursor(), &cached, &[100, 101], &[10, 20, 100], None, true);
+        let plan = plan_messages(
+            &cursor(),
+            &cached,
+            &[100, 101],
+            &[10, 20, 100],
+            None,
+            true,
+            true,
+        );
         assert_eq!(plan.fetch, [101, 20]);
         assert_eq!(plan.refresh_flags, [100, 10, 5]);
         assert!(
@@ -799,7 +858,7 @@ mod tests {
         // Historical stars beyond FLAGGED_WINDOW_LIMIT keep the newest ones without
         // marking the ordinary date window as capped.
         let many_flagged: Vec<u32> = (1..=(FLAGGED_WINDOW_LIMIT as u32 + 25)).collect();
-        let bounded = plan_messages(&cursor(), &[], &[10_000], &many_flagged, None, true);
+        let bounded = plan_messages(&cursor(), &[], &[10_000], &many_flagged, None, true, true);
         assert_eq!(bounded.fetch.len(), 1 + FLAGGED_WINDOW_LIMIT);
         assert_eq!(bounded.fetch.first(), Some(&10_000));
         assert_eq!(bounded.fetch.last(), Some(&26));
@@ -821,13 +880,29 @@ mod tests {
         }
 
         let many_unseen: Vec<u32> = (1..=(UNSEEN_WINDOW_LIMIT as u32 + 30)).collect();
-        let eligible = plan_messages(&cursor(), &[], &[10_000], &[], Some(&many_unseen), true);
+        let eligible = plan_messages(
+            &cursor(),
+            &[],
+            &[10_000],
+            &[],
+            Some(&many_unseen),
+            true,
+            true,
+        );
         assert_eq!(eligible.fetch.len(), 1 + UNSEEN_WINDOW_LIMIT);
         assert_eq!(eligible.fetch.first(), Some(&10_000));
         assert_eq!(eligible.fetch.last(), Some(&31));
         assert!(!eligible.capped);
 
-        let skipped = plan_messages(&cursor(), &[], &[10_000], &[], Some(&many_unseen), false);
+        let skipped = plan_messages(
+            &cursor(),
+            &[],
+            &[10_000],
+            &[],
+            Some(&many_unseen),
+            false,
+            true,
+        );
         assert_eq!(skipped.fetch, [10_000]);
         assert!(!skipped.capped);
     }
@@ -852,6 +927,7 @@ mod tests {
             &[10_000],
             &[],
             Some(&[9_001]),
+            true,
             true,
         );
         assert_eq!(plan.fetch, [10_000]);
@@ -881,12 +957,28 @@ mod tests {
             &[],
             Some(&[9_010, 9_012]),
             true,
+            true,
         );
         assert_eq!(narrowed.refresh_flags, [9_012, 9_011]);
         assert_eq!(narrowed.fetch, [10_000]);
 
+        // When UNSEEN is unreliable (e.g. an oversized search reduced to live
+        // UIDs), a cached unread row still present in the candidate list must
+        // still refresh flags because its unread state is unverified.
+        let unreliable = plan_messages(
+            &cursor(),
+            &settled,
+            &[10_000],
+            &[],
+            Some(&[9_010, 9_012]),
+            true,
+            false,
+        );
+        assert_eq!(unreliable.refresh_flags, [9_012, 9_011, 9_010]);
+        assert_eq!(unreliable.fetch, [10_000]);
+
         // Non-unread roles do not refresh cached out-of-window unread rows either.
-        let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false);
+        let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false, true);
         assert!(non_unread.refresh_flags.is_empty());
         assert_eq!(non_unread.deleted, [9_500]);
     }

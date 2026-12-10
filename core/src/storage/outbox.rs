@@ -336,6 +336,46 @@ pub(super) fn reconcile_sent_copies(
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for id in &ids {
+        // Carry forward any local tags placed on the local Sent copy when the
+        // server rewrote or stripped Message-ID (e.g. provider compatibility or APPEND).
+        // Applies the exact same folder, deletion, and direct-match guards as the
+        // reconciliation SELECT above so tags never leak across folders sharing (uid_validity, uid).
+        tx.execute(
+            "INSERT OR IGNORE INTO message_tags (account_id, mailbox_source_id, archive_key, tag_id, created_at)
+             SELECT mt.account_id, mt.mailbox_source_id,
+                    CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END,
+                    mt.tag_id, mt.created_at
+             FROM outbox o
+             JOIN accounts a ON a.id = o.account_id
+             JOIN message_tags mt
+               ON mt.account_id = o.account_id
+              AND mt.mailbox_source_id = a.mailbox_source_id
+              AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
+             JOIN messages m
+               ON m.account_id = o.account_id
+              AND m.mailbox_source_id = a.mailbox_source_id
+              AND (?3 IS NULL OR m.folder_id = ?3)
+              AND m.remote_state = 'present'
+              AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+             JOIN folders f
+               ON f.id = m.folder_id AND f.account_id = m.account_id
+              AND f.mailbox_source_id = m.mailbox_source_id
+              AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk', 'trash')
+              AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
+                   OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
+              AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
+              AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
+              AND (f.id = o.copy_folder_id OR
+                   (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
+             WHERE o.id = ?1
+               AND (COALESCE(m.message_id_header, '') = '' OR m.message_id_header <> trim(o.message_id, '<>'))
+               AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
+                 OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
+                     AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
+                     AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
+                       AND trim(direct.message_id, '<>') = m.message_id_header)))",
+            params![id, policy, folder_id, is_ews],
+        )?;
         if let Some(hash) = tx
             .query_row(
                 "SELECT snapshot_hash FROM outbox

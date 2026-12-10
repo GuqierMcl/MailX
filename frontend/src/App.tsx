@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { ThemeToggle } from '@/features/settings/theme-toggle'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
@@ -21,7 +21,7 @@ import {
   createPreviewWindowHost,
   previewPlatformFromUrl,
 } from '@/features/window-chrome/window-host'
-import { isTauri } from '@tauri-apps/api/core'
+import { host, mockSeed, transport } from '@/lib/host'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
 import {
   createHttpClient,
@@ -33,7 +33,6 @@ import {
 } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
-import { mockBackend, mockSeed, webBackend } from '@/lib/dev-mock'
 import { createQueryClient } from '@/lib/query-client'
 import { resetSettingsCache } from '@/lib/settings-cache'
 import { preloadMailBodyEditor } from '@/features/composer/mail-body-editor-loader'
@@ -49,7 +48,7 @@ import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
 // starts one (blank, first account). "Opening" a composer from the main preview opens such a tab.
-const client: MailxClient = mockBackend
+const client: MailxClient = transport === 'mock'
   ? createMockClient({
     seed: mockSeed(),
     resolveDraft: () => null,
@@ -63,13 +62,13 @@ const client: MailxClient = mockBackend
       window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
     },
   })
-  : webBackend
+  : transport === 'http'
     ? createHttpClient()
     : createDesktopClient()
 
 // Browser preview only: `?seed=outbox` fills the mock with a draft and with sends that end failed,
 // unknown and waiting for a retry, so the drafts and outbox views can be looked at.
-if (mockBackend && mockSeed() === 'outbox') {
+if (transport === 'mock' && mockSeed() === 'outbox') {
   void seedPreviewOutbox(client)
 }
 
@@ -77,7 +76,7 @@ const queryClient = createQueryClient()
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()
-const previewLifecycle = role.kind === 'main' && previewPlatform && !isTauri()
+const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
   ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
   : null
 if (previewLifecycle && new URLSearchParams(window.location.search).get('close') === '1') void previewLifecycle.requestClose()
@@ -87,8 +86,20 @@ const windowHost = previewPlatform ? createPreviewWindowHost(previewPlatform, ()
 // window still never imports the engine. Composer displays any load failure.
 if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined)
 
+/**
+ * The event stream can resume after a gap (server restart, proxy drop, lagged
+ * broadcast). Anything cached may have been missed, so re-read it all.
+ */
+function WebResyncInvalidation() {
+  const queryClient = useQueryClient()
+  useEffect(() => client.onResync(() => {
+    void queryClient.invalidateQueries()
+  }), [queryClient])
+  return null
+}
+
 function App() {
-  if (webBackend) {
+  if (transport === 'http') {
     // Everything cached in this tab belongs to one session. Clearing it on both
     // explicit logout and an expired session keeps a later login from seeing the
     // previous user's mail, settings, or an open composer draft.
@@ -111,15 +122,18 @@ function App() {
                 }}
               />
             ) : (
-              <AuthenticatedWorkbench
-                key={user.id}
-                webUser={user}
-                oidcProviderName={session.oidcProviderName}
-                onWebLoggedOut={() => {
-                  discardSessionState()
-                  onLoggedOut()
-                }}
-              />
+              <>
+                <WebResyncInvalidation />
+                <AuthenticatedWorkbench
+                  key={user.id}
+                  webUser={user}
+                  oidcProviderName={session.oidcProviderName}
+                  onWebLoggedOut={() => {
+                    discardSessionState()
+                    onLoggedOut()
+                  }}
+                />
+              </>
             )
           }
         </WebAuthGate>
@@ -196,7 +210,7 @@ function AuthenticatedWorkbench({
                 </div>
               </UpdaterProvider>
             </div>
-            {webBackend && <WebComposerModalOverlay />}
+            {transport === 'http' && <WebComposerModalOverlay />}
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </LifecycleProvider>
@@ -270,7 +284,7 @@ function UpdaterTitleBar({
   return (
     <>
       <McpTitleIcon client={client} />
-      {!webBackend && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
+      {transport !== 'http' && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
       <ThemeToggle client={client} />
       {webUser && onWebLoggedOut && (
         <WebAccountButton

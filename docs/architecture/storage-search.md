@@ -34,10 +34,22 @@ WAL 允许并发读取但仍只有一个写入者，且依赖本机共享内存�
 | --- | --- | --- |
 | `folders`（v2） | id、account_id、mailbox_source_id、remote_name、parent_id、name、delimiter、role、selectable、attributes、unread_count、total_count、uid_next、uid_validity、synced_at | `UNIQUE(account_id, mailbox_source_id, remote_name)`；v3 增加 `folders_identity(id, account_id, mailbox_source_id)` 唯一索引 |
 | `folder_sync_cursors`（v3） | folder_id、uid_validity、window_start、window_capped、backfill_done、highest_uid、updated_at | folder_id 是主键，外键引用 folders 并级联删除；`highest_uid` 为 IMAP 专用水位，非 UID 协议改由 `folder_seq` 维护 |
-| `folder_seq`（v54） | folder_id、generation、highest_uid | folder_id 外键引用 folders 并级联删除；非 UID 协议（如 EWS）与本机文件夹的唯一单调本地铸号器，`highest_uid` 只增不减 |
+| `folder_seq`（v54） | folder_id、generation、highest_uid | folder_id 外键引用 folders 并级联删除；非 UID 协议（EWS、POP3）与本机文件夹的唯一单调本地铸号器，`highest_uid` 只增不减；POP3 预置的三个文件夹都以代理代际 `1` 建于此处 |
+| `pop3_connections`（v59，v60 加两列） | account_id、host、port、tls、username、auth_profile_id、trusted_certificate、supports_uidl、supports_top、leave_on_server_policy、leave_on_server_days、delete_on_server_when_deleted_locally、mark_history_read_on_first_sync、initial_sync_completed_at | account_id 为主键并随账号级联删除；复合外键指向同账号的 `auth_profiles`（可延迟）；`trusted_certificate` 为 64 位小写十六进制且仅 `tls <> 'none'` 可填；天数只在 `deleteAfterDays` 时存在（1–3650），其他策略必须为空；策略默认 `keepForever` 且不联动删信 |
+| `pop3_uidl_state`（v59） | id、account_id、mailbox_source_id、uidl、uidl_kind、size、message_id_header、message_id、state、first_seen_at、last_seen_at、fetched_at、deleted_locally_at、server_delete_after、delete_issued_at、server_deleted_at、last_error | `UNIQUE(account_id, mailbox_source_id, uidl)`；`message_id` 引用 `messages` 并 `ON DELETE SET NULL`；`state` 为 `seen` / `fetched` / `body_skipped` / `delete_pending` / `delete_issued` / `deleted` / `gone`；部分索引 `pop3_uidl_pending_delete` 与 `pop3_uidl_by_message` |
 | `messages`（v3，v24 增加已发送身份，v54 增加链接与留存维度） | id、account_id、mailbox_source_id、folder_id、uid_validity、uid、message_id_header、original_message_id、sent_identity_policy、subject、from_name、from_address、to_addresses、cc_addresses、reply_to_addresses、received_at、sent_at、size、is_read、is_flagged、flags、has_attachment、remote_state、sync_link_state、body_retention、updated_at | `UNIQUE(folder_id, uid_validity, uid)`；复合外键引用 folders 的 id / account_id / mailbox_source_id 并级联删除；`sync_link_state` 区分 `linked` / `detached` / `local_only`，`body_retention` 区分 `cache` / `pinned` / `authoritative` |
 
 `folders.origin`（v54）区分远端镜像目录（`remote`）与本机目录（`local`）；同步枚举、历史回填与 `replace_folders` 仅作用于 `origin = 'remote'` 目录。`folders.synced_at` 记录最后一次成功 STATUS 计数观测的时间；新发现且尚无计数的远端目录使用空串。LIST-only 更新保留旧计数和此时间，`Folder.countsKnown` 由可选目录且（`origin = 'local'` 或 `synced_at` 非空）派生，未知计数不能当成服务器真实零值。
+
+### POP3 账号的存储
+
+POP3 账号与 IMAP/EWS、本机容器共用 `folders` / `messages` / `folder_seq`，不建游标行：
+
+- 每个 POP3 账号预置三个文件夹：`origin = 'remote'`、`role = 'inbox'` 的收件箱（`remote_name = 'INBOX'`，同步的唯一目标），以及 `origin = 'local'` 的「已发送」「已删除」（`role = 'sent'` / `'trash'`，`remote_name = 'local:<folder_id>'`）。三者都在 `folder_seq` 中有一行，代际为代理代际 `1`；本地文件夹的 uid 由它单调分配，收件箱同样不使用 `folder_sync_cursors`。应用启动时按后端补齐缺失的容器，创建账号与迁移后都能修复。结构性本地文件夹不可删除；删除账号时级联清理邮件、`folder_seq` 与 POP3 侧表。
+- 拉取下来的邮件一律为 `sync_link_state = 'linked'`、`body_retention = 'authoritative'`：正文已完整落盘，本机是唯一可读副本，底层 blob 缺失或校验失败时标为 `corrupt` 而不触发联网重拉。`remote_state` 仍只表达本地行存活态（`present` / `deleted` / `stale`），**`remote_state = 'present'` 不代表服务器仍有副本**，判断远端存在性必须看 `sync_link_state`。
+- 服务器副本被删除（到期删服、本设备联动删除、或服务器侧被别处删除）后，本地邮件保持 `present`，`sync_link_state` 转为 `'detached'`；邮件继续可读、可搜索、可导出，不再参与任何服务器操作。移入账号本地文件夹（含本地「已删除」）时从目标 `folder_seq` 重铸 `uid`、保持 `messages.id`，同时置 `detached`。
+- `pop3_uidl_state.deleted_locally_at` 记录用户在本机删除（或移入本地文件夹）该服务器邮件身份的时间。它有两个作用：`keepForever` 下阻止下一轮把服务器上的同一封重新拉回收件箱；开启联动删信、服务器支持 `UIDL` 且正文已完整落盘时，把该身份推进为 `delete_pending`。它是服务器身份的时间戳，不随本地邮件行删除而消失；`message_id` 被置空后仍保留，直到服务器也确认删除并超过墓碑保留期。
+- 账本的 `fetched_at` 是该邮件首次完整拉取的时间，也是 `deleteAfterDays` 唯一的计时起点（不使用 `Date` 头）；`delete_issued_at` 与 `server_deleted_at` 分别记录发出 `DELE` 与下一轮确认消失的时间，`deleted` / `gone` 两种终态都保留 `last_seen_at` 以便清理。
 
 以上为 `STRICT` 表；布尔字段使用 0 / 1 CHECK，`remote_state` 限定为三种值：
 

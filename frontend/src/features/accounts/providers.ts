@@ -86,8 +86,8 @@ export type MailProvider = {
   setup?: ProviderSetup
   /** Present for providers that sign in in the browser instead of with a password. */
   signIn?: SignInSetup
-  /** The explicit self-hosted Exchange path; independent from browser OAuth. */
-  connectionKind?: 'ews'
+  /** The explicit self-hosted Exchange or POP3 path; independent from browser OAuth. */
+  connectionKind?: 'ews' | 'pop3'
 }
 
 export const GENERIC_PROVIDER: MailProvider = {
@@ -109,6 +109,20 @@ export const EXCHANGE_PROVIDER: MailProvider = {
   logo: exchangeLogo,
   icon: Mail01Icon,
   connectionKind: 'ews',
+}
+
+/**
+ * Receive-only mailboxes and providers whose older service only offers POP3.
+ * SMTP is optional: without it the account can read but never send.
+ */
+export const POP3_PROVIDER: MailProvider = {
+  id: 'pop3',
+  name: 'POP3',
+  get domain() { return t('accounts:pop3ProviderDomain') },
+  get description() { return t('accounts:pop3ProviderDescription') },
+  searchAliases: ['POP3', 'POP', 'receive only', 'incoming only', '只收信', '收信', '旧邮箱'],
+  icon: Mail01Icon,
+  connectionKind: 'pop3',
 }
 
 const QQ_DOMAINS = ['qq.com', 'vip.qq.com', 'foxmail.com'] as const
@@ -391,7 +405,7 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
 export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
   QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER,
-  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, EXCHANGE_PROVIDER, GENERIC_PROVIDER,
+  SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,
 ]
 
 const CREDENTIAL_TEXT_KEYS = {

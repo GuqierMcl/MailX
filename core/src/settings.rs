@@ -20,11 +20,11 @@ use uuid::Uuid;
 
 mod assistant;
 mod now;
-use assistant::repair_assistant;
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
 };
+use assistant::{canonical_address, repair_assistant};
 
 use now::repair_now;
 pub use now::{NowArrangement, NowSettings};
@@ -47,6 +47,14 @@ pub const ASSISTANT_WIDTH_MIN: u32 = 320;
 pub const ASSISTANT_WIDTH_MAX: u32 = 560;
 const ASSISTANT_WIDTH_DEFAULT: u32 = 380;
 
+pub const INTERFACE_FONT_SIZE_MIN: u32 = 14;
+pub const INTERFACE_FONT_SIZE_MAX: u32 = 20;
+pub const INTERFACE_FONT_SIZE_DEFAULT: u32 = 16;
+
+pub const MAIL_FONT_SIZE_MIN: u32 = 12;
+pub const MAIL_FONT_SIZE_MAX: u32 = 20;
+pub const MAIL_FONT_SIZE_DEFAULT: u32 = 14;
+
 const MAX_FONT_FAMILIES: usize = 16;
 const MAX_FONT_FAMILY_CHARS: usize = 64;
 
@@ -57,15 +65,6 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum FontSize {
-    Small,
-    #[default]
-    Default,
-    Large,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -173,7 +172,10 @@ pub struct AppearanceSettings {
     /// `""` or comma-separated font families for message bodies, tried in order.
     pub mail_font: String,
     pub mail_theme: MailTheme,
-    pub font_size: FontSize,
+    /// Root interface font size in CSS pixels, `14..=20`.
+    pub interface_font_size: u32,
+    /// Base message body font size in CSS pixels, `12..=20`.
+    pub mail_font_size: u32,
     pub attachment_display: AttachmentDisplay,
     pub list_density: ListDensity,
     /// Draw subtle horizontal dividers between rows in message, draft and outbox lists.
@@ -196,7 +198,8 @@ impl Default for AppearanceSettings {
             interface_font: String::new(),
             mail_font: String::new(),
             mail_theme: MailTheme::default(),
-            font_size: FontSize::default(),
+            interface_font_size: INTERFACE_FONT_SIZE_DEFAULT,
+            mail_font_size: MAIL_FONT_SIZE_DEFAULT,
             attachment_display: AttachmentDisplay::default(),
             list_density: ListDensity::default(),
             list_dividers: false,
@@ -219,6 +222,10 @@ pub enum RemoteImagePolicy {
     Never,
 }
 
+pub const MAX_TRUSTED_IMAGE_SENDERS: usize = 500;
+pub const MAX_TRUSTED_IMAGE_DOMAINS: usize = 500;
+const MAX_DOMAIN_CHARS: usize = 253;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
@@ -226,6 +233,184 @@ pub struct SecuritySettings {
     /// Look sender avatars up on Gravatar, which learns a hash of each sender
     /// address. Off by default.
     pub sender_avatars: bool,
+    /// Lowercased exact sender addresses whose remote images load without asking
+    /// when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_senders: Vec<String>,
+    /// Lowercased sender domains (without leading `@`) whose remote images load
+    /// without asking when `remote_images` is `Ask`.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub trusted_image_domains: Vec<String>,
+}
+
+fn canonical_domain(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let candidate = trimmed.strip_prefix('@').unwrap_or(trimmed);
+    if candidate.is_empty()
+        || candidate.len() > MAX_DOMAIN_CHARS
+        || candidate.starts_with('.')
+        || candidate.ends_with('.')
+        || candidate.contains("..")
+        || candidate.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '@' | '/' | '\\' | ':' | '[' | ']' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    let url::Host::Domain(domain) = url::Host::parse(candidate).ok()? else {
+        return None;
+    };
+    if domain.is_empty()
+        || domain.len() > MAX_DOMAIN_CHARS
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return None;
+    }
+    Some(domain)
+}
+
+fn canonical_trusted_image_sender(raw: &str) -> Option<String> {
+    let address = canonical_address(raw)?;
+    let (local, raw_domain) = address.split_once('@')?;
+    let domain = canonical_domain(raw_domain)?;
+    let normalized = format!("{local}@{domain}");
+    (normalized.chars().count() <= 320).then_some(normalized)
+}
+
+impl SecuritySettings {
+    fn normalized_trusted_senders(&self) -> Option<Vec<String>> {
+        let mut senders = Vec::with_capacity(self.trusted_image_senders.len());
+        for sender in &self.trusted_image_senders {
+            senders.push(canonical_trusted_image_sender(sender)?);
+        }
+        senders.sort();
+        senders.dedup();
+        (senders.len() <= MAX_TRUSTED_IMAGE_SENDERS).then_some(senders)
+    }
+
+    fn normalized_trusted_domains(&self) -> Option<Vec<String>> {
+        let mut domains = Vec::with_capacity(self.trusted_image_domains.len());
+        for domain in &self.trusted_image_domains {
+            domains.push(canonical_domain(domain)?);
+        }
+        domains.sort();
+        domains.dedup();
+        (domains.len() <= MAX_TRUSTED_IMAGE_DOMAINS).then_some(domains)
+    }
+
+    fn sanitized_trusted_senders(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut senders: Vec<String> = self
+            .trusted_image_senders
+            .iter()
+            .filter_map(|sender| canonical_trusted_image_sender(sender))
+            .filter(|sender| seen.insert(sender.clone()))
+            .take(MAX_TRUSTED_IMAGE_SENDERS)
+            .collect();
+        senders.sort();
+        senders
+    }
+
+    fn sanitized_trusted_domains(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut domains: Vec<String> = self
+            .trusted_image_domains
+            .iter()
+            .filter_map(|domain| canonical_domain(domain))
+            .filter(|domain| seen.insert(domain.clone()))
+            .take(MAX_TRUSTED_IMAGE_DOMAINS)
+            .collect();
+        domains.sort();
+        domains
+    }
+
+    pub(crate) fn normalized(self) -> Result<Self, AppError> {
+        let trusted_image_senders = self
+            .normalized_trusted_senders()
+            .ok_or_else(|| AppError::validation("security.trustedImageSenders"))?;
+        let trusted_image_domains = self
+            .normalized_trusted_domains()
+            .ok_or_else(|| AppError::validation("security.trustedImageDomains"))?;
+        Ok(Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        })
+    }
+
+    pub(crate) fn sanitized(self) -> Self {
+        let trusted_image_senders = self.sanitized_trusted_senders();
+        let trusted_image_domains = self.sanitized_trusted_domains();
+        Self {
+            trusted_image_senders,
+            trusted_image_domains,
+            ..self
+        }
+    }
+
+    /// Returns `true` when transitioning from `self` to `next` narrows remote-image
+    /// loading permissions and therefore must revoke active remote-image document grants.
+    pub fn remote_images_restricted_by(&self, next: &Self) -> bool {
+        if self.remote_images == RemoteImagePolicy::Automatic
+            && next.remote_images != RemoteImagePolicy::Automatic
+        {
+            return true;
+        }
+        if self.remote_images != RemoteImagePolicy::Never
+            && next.remote_images == RemoteImagePolicy::Never
+        {
+            return true;
+        }
+        self.remote_images == RemoteImagePolicy::Ask
+            && next.remote_images == RemoteImagePolicy::Ask
+            && (self
+                .trusted_image_senders
+                .iter()
+                .any(|sender| !next.trusted_image_senders.contains(sender))
+                || self
+                    .trusted_image_domains
+                    .iter()
+                    .any(|domain| !next.trusted_image_domains.contains(domain)))
+    }
+}
+
+fn repair_security(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    section.retain(|key, v| match key.as_str() {
+        "remoteImages" => serde_json::from_value::<RemoteImagePolicy>(v.clone()).is_ok(),
+        "senderAvatars" => v.is_boolean(),
+        "trustedImageSenders" | "trustedImageDomains" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => true,
+    });
+}
+
+/// Scope of desktop new-mail notifications.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NotificationScope {
+    #[default]
+    All,
+    MainList,
+    PriorityOnly,
 }
 
 /// The sound of a new-mail notification.
@@ -255,12 +440,13 @@ pub enum NotificationSound {
 }
 
 const MAX_MUTED_ACCOUNTS: usize = 256;
+pub const MAX_MUTED_SENDERS: usize = 500;
 const MAX_ACCOUNT_ID_CHARS: usize = 128;
 const MAX_ACCOUNT_ORDER: usize = 256;
 
-/// New-mail notifications. Every host applies `enabled`, `muted_accounts` and
-/// `show_preview` the same way (see `NewMail::for_delivery`); the sound and
-/// focus rules only mean something where there is a screen.
+/// New-mail notifications. Every host applies `enabled`, `muted_accounts`,
+/// `muted_senders` and `show_preview` the same way (see `NewMail::for_delivery`);
+/// the sound and focus rules only mean something where there is a screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NotificationSettings {
@@ -272,10 +458,21 @@ pub struct NotificationSettings {
     pub sound: NotificationSound,
     /// Accounts whose new mail never notifies.
     pub muted_accounts: Vec<String>,
+    /// Lowercased sender addresses whose new mail never notifies.
+    pub muted_senders: Vec<String>,
     /// Flash the tray icon when new mail arrives while the MailX window is
     /// not in front, until the window is opened. Only hosts with a tray that
     /// can flash use it (Windows).
     pub tray_flash: bool,
+    /// Only notify for mail from priority senders (still subject to account and
+    /// sender mute rules).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub priority_only: bool,
+    /// Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
+    #[serde(default)]
+    #[ts(as = "Option<NotificationScope>", optional)]
+    pub scope: NotificationScope,
 }
 
 impl Default for NotificationSettings {
@@ -286,14 +483,88 @@ impl Default for NotificationSettings {
             when_focused: false,
             sound: NotificationSound::default(),
             muted_accounts: Vec::new(),
+            muted_senders: Vec::new(),
             tray_flash: false,
+            priority_only: false,
+            scope: NotificationScope::default(),
         }
     }
 }
 
 impl NotificationSettings {
+    /// Resolves the effective notification scope while honoring legacy
+    /// `priorityOnly: true` configurations when `scope` is absent.
+    pub fn effective_scope(&self) -> NotificationScope {
+        if self.scope != NotificationScope::All {
+            self.scope
+        } else if self.priority_only {
+            NotificationScope::PriorityOnly
+        } else {
+            NotificationScope::All
+        }
+    }
+
     fn normalized_muted(&self) -> Option<Vec<String>> {
         normalize_account_ids(&self.muted_accounts)
+    }
+
+    fn normalized_muted_senders(&self) -> Option<Vec<String>> {
+        let mut senders = Vec::with_capacity(self.muted_senders.len());
+        for sender in &self.muted_senders {
+            senders.push(canonical_address(sender)?);
+        }
+        senders.sort();
+        senders.dedup();
+        (senders.len() <= MAX_MUTED_SENDERS).then_some(senders)
+    }
+
+    fn sanitized_muted_senders(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut senders: Vec<String> = self
+            .muted_senders
+            .iter()
+            .filter_map(|sender| canonical_address(sender))
+            .filter(|sender| seen.insert(sender.clone()))
+            .take(MAX_MUTED_SENDERS)
+            .collect();
+        senders.sort();
+        senders
+    }
+
+    /// Whether new mail from `address` is muted.
+    pub fn is_sender_muted(&self, address: &str) -> bool {
+        let target = address.trim().to_lowercase();
+        !target.is_empty()
+            && self
+                .muted_senders
+                .iter()
+                .any(|muted| muted.trim().to_lowercase() == target)
+    }
+}
+
+/// Drops notification fields of the wrong type, so a hand-edited file loses
+/// only that field.
+fn repair_notifications(value: &mut serde_json::Value) {
+    let Some(section) = value.as_object_mut() else {
+        return;
+    };
+    section.retain(|key, v| match key.as_str() {
+        "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
+        "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
+        "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
+        "mutedAccounts" | "mutedSenders" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => true,
+    });
+    // Upgrade legacy settings files that persisted `priorityOnly: true` before `scope` existed.
+    if !section.contains_key("scope")
+        && section
+            .get("priorityOnly")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        section.insert("scope".into(), serde_json::json!("priorityOnly"));
     }
 }
 
@@ -1065,6 +1336,8 @@ pub enum SwipeAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MailSettings {
+    /// Fetch small, recently synced inbox messages before they are opened.
+    pub prefetch_inbox_bodies: bool,
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
@@ -1083,11 +1356,18 @@ pub struct MailSettings {
     pub auto_mark_as_read: bool,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
+    /// Fold Notifications and Newsletters into summary rows in Inbox views.
+    #[ts(as = "Option<bool>", optional)]
+    pub focused_inbox: bool,
+    /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
+    #[ts(as = "Option<bool>", optional)]
+    pub unread_counts_main_list_only: bool,
 }
 
 impl Default for MailSettings {
     fn default() -> Self {
         Self {
+            prefetch_inbox_bodies: false,
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
@@ -1096,6 +1376,8 @@ impl Default for MailSettings {
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
+            focused_inbox: true,
+            unread_counts_main_list_only: false,
         }
     }
 }
@@ -1237,6 +1519,14 @@ impl AppSettings {
             return Err(AppError::validation("mail.syncWindow"));
         }
         let appearance = self.appearance;
+        if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
+            .contains(&appearance.interface_font_size)
+        {
+            return Err(AppError::validation("appearance.interfaceFontSize"));
+        }
+        if !(MAIL_FONT_SIZE_MIN..=MAIL_FONT_SIZE_MAX).contains(&appearance.mail_font_size) {
+            return Err(AppError::validation("appearance.mailFontSize"));
+        }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
         }
@@ -1259,11 +1549,18 @@ impl AppSettings {
                 .ok_or_else(|| AppError::validation("layout.accountOrder"))?,
             ..self.layout
         };
+        let scope = self.notifications.scope;
         let notifications = NotificationSettings {
             muted_accounts: self
                 .notifications
                 .normalized_muted()
                 .ok_or_else(|| AppError::validation("notifications.mutedAccounts"))?,
+            muted_senders: self
+                .notifications
+                .normalized_muted_senders()
+                .ok_or_else(|| AppError::validation("notifications.mutedSenders"))?,
+            scope,
+            priority_only: scope == NotificationScope::PriorityOnly,
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1289,7 +1586,7 @@ impl AppSettings {
         Ok(Self {
             general: self.general,
             mail: self.mail,
-            security: self.security,
+            security: self.security.normalized()?,
             layout,
             notifications,
             badge,
@@ -1315,8 +1612,12 @@ impl AppSettings {
     fn sanitized(self) -> Self {
         let defaults = AppearanceSettings::default();
         let appearance = self.appearance;
+        let scope = self.notifications.scope;
         let notifications = NotificationSettings {
             muted_accounts: self.notifications.normalized_muted().unwrap_or_default(),
+            muted_senders: self.notifications.sanitized_muted_senders(),
+            scope,
+            priority_only: scope == NotificationScope::PriorityOnly,
             ..self.notifications
         };
         let badge = BadgeSettings {
@@ -1359,7 +1660,7 @@ impl AppSettings {
                     ..self.general
                 }
             },
-            security: self.security,
+            security: self.security.sanitized(),
             notifications,
             badge,
             compose,
@@ -1390,6 +1691,12 @@ impl AppSettings {
                     .unwrap_or(defaults.interface_font),
                 mail_font: normalize_font_families(&appearance.mail_font)
                     .unwrap_or(defaults.mail_font),
+                interface_font_size: appearance
+                    .interface_font_size
+                    .clamp(INTERFACE_FONT_SIZE_MIN, INTERFACE_FONT_SIZE_MAX),
+                mail_font_size: appearance
+                    .mail_font_size
+                    .clamp(MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX),
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),
                     order => order,
@@ -1467,6 +1774,39 @@ const QUOTE_FOLD_CSS: &str = concat!(
     "details.mailx-quote[open]>summary{margin-bottom:12px}",
 );
 
+/// Passive, layout-preserving placeholders for locally blocked remote images
+/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`).
+/// Uses translucent neutral surfaces so both light mode and `DARK_BODY_CSS`
+/// inversion remain subtle and readable.
+const BLOCKED_IMAGE_CSS: &str = concat!(
+    ".mailx-blocked-pixel{display:none!important}",
+    ".mailx-blocked-spacer{display:inline-block!important;box-sizing:border-box!important;pointer-events:none!important}",
+    ".mailx-blocked-spacer.mailx-blocked-spacer--block{display:block!important}",
+    ".mailx-blocked-image{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;",
+    "box-sizing:border-box!important;max-width:100%;max-block-size:360px;min-width:0;min-height:0;",
+    "padding:4px 10px!important;vertical-align:middle;overflow:hidden!important;border-radius:8px;",
+    "background-color:rgba(100,116,139,0.08)!important;border:1px dashed rgba(100,116,139,0.28)!important;",
+    "color:#64748b!important;font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif!important;",
+    "font-size:12px!important;line-height:1.35!important;font-weight:400!important;font-style:normal!important;letter-spacing:normal!important;",
+    "text-decoration:none!important;text-transform:none!important;text-indent:0!important;white-space:normal!important;user-select:none!important}",
+    ".mailx-blocked-image.mailx-blocked-image--block{display:flex!important}",
+    ".mailx-blocked-image.mailx-blocked-image--unsized{min-width:56px;min-height:36px;padding:8px 12px!important}",
+    ".mailx-blocked-image.mailx-blocked-image--tall{flex-direction:column!important;gap:6px!important;padding:12px 16px!important;text-align:center!important}",
+    ".mailx-blocked-image.mailx-blocked-image--compact{min-width:0;min-height:0;padding:2px!important;gap:0!important;border-radius:6px}",
+    ".mailx-blocked-image.mailx-blocked-image--tiny{padding:0!important;border-radius:3px}",
+    ".mailx-blocked-image>.mailx-blocked-image__icon{display:inline-block!important;flex:0 0 auto!important;width:16px!important;height:16px!important;",
+    "max-width:100%!important;max-block-size:100%!important;opacity:0.8!important;background-color:currentColor!important;",
+    "-webkit-mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='2' y1='2' x2='22' y2='22'/%3E%3Cpath d='M10.41 10.41a2 2 0 1 1-2.83-2.83'/%3E%3Cline x1='13.5' y1='13.5' x2='6' y2='21'/%3E%3Cline x1='18' y1='12' x2='21' y2='15'/%3E%3Cpath d='M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59'/%3E%3Cpath d='M21 15V5a2 2 0 0 0-2-2H9'/%3E%3C/svg%3E\") no-repeat center/contain!important;",
+    "mask:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='2' y1='2' x2='22' y2='22'/%3E%3Cpath d='M10.41 10.41a2 2 0 1 1-2.83-2.83'/%3E%3Cline x1='13.5' y1='13.5' x2='6' y2='21'/%3E%3Cline x1='18' y1='12' x2='21' y2='15'/%3E%3Cpath d='M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.05-.22 1.41-.59'/%3E%3Cpath d='M21 15V5a2 2 0 0 0-2-2H9'/%3E%3C/svg%3E\") no-repeat center/contain!important}",
+    ".mailx-blocked-image--tall>.mailx-blocked-image__icon{width:20px!important;height:20px!important}",
+    ".mailx-blocked-image--compact>.mailx-blocked-image__icon{width:14px!important;height:14px!important}",
+    ".mailx-blocked-image--tiny>.mailx-blocked-image__icon{width:10px!important;height:10px!important}",
+    ".mailx-blocked-image>.mailx-blocked-image__alt{display:-webkit-box!important;-webkit-box-orient:vertical!important;-webkit-line-clamp:1!important;",
+    "min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:break-word!important;",
+    "color:inherit!important;font-size:12px!important;line-height:16px!important;text-decoration:none!important}",
+    ".mailx-blocked-image--tall>.mailx-blocked-image__alt,.mailx-blocked-image--unsized>.mailx-blocked-image__alt{-webkit-line-clamp:2!important}",
+);
+
 /// Base style for the message document: only what the message itself does not
 /// specify. Family names were validated by `normalized`, so quoting is safe.
 pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
@@ -1498,16 +1838,14 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         css.join(", ")
     };
     font.insert_str(0, "font-family:");
-    let size = match appearance.font_size {
-        FontSize::Small => "13px",
-        FontSize::Default => "14px",
-        FontSize::Large => "16px",
-    };
+    let size = appearance
+        .mail_font_size
+        .clamp(MAIL_FONT_SIZE_MIN, MAIL_FONT_SIZE_MAX);
     let accent = normalize_accent_color(&appearance.accent_color)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size};line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 
@@ -1599,7 +1937,17 @@ impl SettingsStore {
     }
 
     pub fn patch(&self, patch: SettingsPatch) -> Result<SettingsSnapshot, AppError> {
+        Ok(self.patch_with_previous_security(patch)?.1)
+    }
+
+    /// Atomically applies `patch` under the store lock and returns both the prior
+    /// [`SecuritySettings`] and the newly persisted [`SettingsSnapshot`].
+    pub fn patch_with_previous_security(
+        &self,
+        patch: SettingsPatch,
+    ) -> Result<(SecuritySettings, SettingsSnapshot), AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let previous_security = state.settings.security.clone();
         let settings = AppSettings {
             general: match patch.general {
                 // Only the host's native folder picker may change the download
@@ -1637,6 +1985,7 @@ impl SettingsStore {
                 // own commands; whatever a patch carries for it is ignored.
                 Some(assistant) => AssistantSettings {
                     consented: state.settings.assistant.consented.clone(),
+                    summary_consented: state.settings.assistant.summary_consented.clone(),
                     ..assistant
                 },
                 None => state.settings.assistant.clone(),
@@ -1652,7 +2001,7 @@ impl SettingsStore {
             stored: true,
             recovered: false,
         };
-        Ok(state.snapshot(self.system_locale))
+        Ok((previous_security, state.snapshot(self.system_locale)))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
@@ -1779,6 +2128,32 @@ impl SettingsStore {
         Ok(result)
     }
 
+    /// Changes `ai` and `assistant` together under the store lock so active
+    /// model snapshots stay consistent with connection/model edits in one write.
+    pub fn update_ai_and_assistant<R>(
+        &self,
+        change: impl FnOnce(&mut AiSettings, &mut AssistantSettings) -> Result<R, AppError>,
+    ) -> Result<R, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut ai = state.settings.ai.clone();
+        let mut assistant = state.settings.assistant.clone();
+        let result = change(&mut ai, &mut assistant)?;
+        let settings = AppSettings {
+            ai,
+            assistant,
+            ..state.settings.clone()
+        }
+        .normalized()?;
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(result)
+    }
+
     /// Changes only the `assistant` section under the store lock; used by the
     /// assistant service to record or revoke consent without replacing a
     /// section captured earlier by another settings edit.
@@ -1818,6 +2193,7 @@ impl SettingsStore {
             ai: state.settings.ai.clone(),
             assistant: AssistantSettings {
                 consented: state.settings.assistant.consented.clone(),
+                summary_consented: state.settings.assistant.summary_consented.clone(),
                 ..settings.assistant.clone()
             },
             ..settings
@@ -1855,6 +2231,34 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             .get_mut("appearance")
             .and_then(serde_json::Value::as_object_mut)
         {
+            // Earlier settings stored a single `fontSize` preset (`small` / `default` / `large`).
+            // Migrate it to the exact pixel sizes those presets rendered before separating UI and mail sizes.
+            let legacy_font_size = appearance.remove("fontSize");
+            if let Some((legacy_ui, legacy_mail)) = legacy_font_size
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .and_then(|preset| match preset {
+                    "small" => Some((15_u64, 13_u64)),
+                    "default" => Some((16, 14)),
+                    "large" => Some((17, 16)),
+                    _ => None,
+                })
+            {
+                if !appearance.contains_key("interfaceFontSize") {
+                    appearance.insert("interfaceFontSize".into(), legacy_ui.into());
+                }
+                if !appearance.contains_key("mailFontSize") {
+                    appearance.insert("mailFontSize".into(), legacy_mail.into());
+                }
+            }
+            for key in ["interfaceFontSize", "mailFontSize"] {
+                if appearance
+                    .get(key)
+                    .is_some_and(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).is_none())
+                {
+                    appearance.remove(key);
+                }
+            }
             if appearance
                 .get("attachmentDisplay")
                 .is_some_and(|v| serde_json::from_value::<AttachmentDisplay>(v.clone()).is_err())
@@ -1889,10 +2293,13 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
+                    "prefetchInboxBodies",
                     "autoCopyVerificationCodes",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
+                    "focusedInbox",
+                    "unreadCountsMainListOnly",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
@@ -1917,11 +2324,25 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 settings.remove("mail");
             }
         }
+        if let Some(security) = settings.get_mut("security") {
+            if security.is_object() {
+                repair_security(security);
+            } else {
+                settings.remove("security");
+            }
+        }
         if let Some(translation) = settings.get_mut("translation") {
             if translation.is_object() {
                 repair_translation(translation);
             } else {
                 settings.remove("translation");
+            }
+        }
+        if let Some(notifications) = settings.get_mut("notifications") {
+            if notifications.is_object() {
+                repair_notifications(notifications);
+            } else {
+                settings.remove("notifications");
             }
         }
         if let Some(badge) = settings.get_mut("badge") {

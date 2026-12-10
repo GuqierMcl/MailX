@@ -20,6 +20,8 @@ fn mail() -> NewMail {
                     format!("Message {i}")
                 },
                 received_at: "2026-11-13T10:00:00Z".into(),
+                is_priority: false,
+                in_main_list: true,
             })
             .collect(),
     }
@@ -68,9 +70,28 @@ fn final_settings_and_focus_can_suppress_completed_detection() {
             muted_accounts: vec!["account".into()],
             ..base.clone()
         },
+        NotificationSettings {
+            muted_senders: vec!["s5@example.test".into()],
+            ..base.clone()
+        },
     ] {
-        assert!(plan_batch(&mail(), &settings, false, SupportedLocale::En, &found()).is_empty());
+        if settings.muted_senders.is_empty() {
+            assert!(
+                plan_batch(&mail(), &settings, false, SupportedLocale::En, &found()).is_empty()
+            );
+        } else {
+            // Only the muted sender's code mail is omitted; the remaining 4 arrivals stay.
+            let deliveries = plan_batch(&mail(), &settings, false, SupportedLocale::En, &found());
+            assert_eq!(deliveries.len(), 1);
+            assert!(deliveries[0].code.is_none());
+            assert!(deliveries[0].shown.body.starts_with("4 new messages"));
+        }
     }
+    let all_muted = NotificationSettings {
+        muted_senders: (1..=5).map(|i| format!("s{i}@example.test")).collect(),
+        ..base.clone()
+    };
+    assert!(plan_batch(&mail(), &all_muted, false, SupportedLocale::En, &found()).is_empty());
     assert!(plan_batch(&mail(), &base, true, SupportedLocale::En, &found()).is_empty());
     let private = NotificationSettings {
         show_preview: false,
@@ -147,7 +168,14 @@ fn mixed_and_code_only_batches_sound_once_and_use_current_language() {
 fn tokens_are_opaque_bounded_expiring_and_not_recreated_after_restart() {
     let now = std::time::Instant::now();
     let mut store = ActionStore::default();
-    let token = store.insert("account".into(), "mail".into(), "001234".into(), now);
+    let token = store.insert(
+        "account".into(),
+        "mail".into(),
+        "001234".into(),
+        "sender@example.test".into(),
+        false,
+        now,
+    );
     assert!(uuid::Uuid::parse_str(&token).is_ok());
     assert!(!token.contains("001234"));
     assert_eq!(store.get(&token, now).unwrap().recognition_id, "001234");
@@ -157,7 +185,14 @@ fn tokens_are_opaque_bounded_expiring_and_not_recreated_after_restart() {
             .is_none()
     );
     for _ in 0..130 {
-        store.insert("account".into(), "mail".into(), "001234".into(), now);
+        store.insert(
+            "account".into(),
+            "mail".into(),
+            "001234".into(),
+            "sender@example.test".into(),
+            false,
+            now,
+        );
     }
     assert_eq!(store.entries.len(), 128);
     assert!(ActionStore::default().get(&token, now).is_none());
@@ -180,14 +215,53 @@ fn disabling_preview_or_muting_revokes_copy_and_consumption_is_explicit() {
             muted_accounts: vec!["account".into()],
             ..NotificationSettings::default()
         },
+        NotificationSettings {
+            muted_senders: vec!["sender@example.test".into()],
+            ..NotificationSettings::default()
+        },
+        NotificationSettings {
+            priority_only: true,
+            ..NotificationSettings::default()
+        },
     ] {
         let mut store = ActionStore::default();
-        let token = store.insert("account".into(), "mail".into(), "001234".into(), now);
+        let token = store.insert(
+            "account".into(),
+            "mail".into(),
+            "001234".into(),
+            "Sender@Example.test".into(),
+            false,
+            now,
+        );
         store.retain_allowed(&settings);
         assert!(store.get(&token, now).is_none());
     }
     let mut store = ActionStore::default();
-    let token = store.insert("account".into(), "mail".into(), "001234".into(), now);
+    let priority_only = NotificationSettings {
+        priority_only: true,
+        ..NotificationSettings::default()
+    };
+    let priority_token = store.insert(
+        "account".into(),
+        "mail".into(),
+        "001234".into(),
+        "vip@example.test".into(),
+        true,
+        now,
+    );
+    store.retain_allowed(&priority_only);
+    assert!(store.get(&priority_token, now).is_some());
+    store.retain_unblocked("VIP@Example.test");
+    assert!(store.get(&priority_token, now).is_none());
+
+    let token = store.insert(
+        "account".into(),
+        "mail".into(),
+        "001234".into(),
+        "sender@example.test".into(),
+        false,
+        now,
+    );
     store.retain_allowed(&NotificationSettings::default());
     assert!(store.get(&token, now).is_some());
     store.remove(&token);

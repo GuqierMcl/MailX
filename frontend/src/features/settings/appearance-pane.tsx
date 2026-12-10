@@ -1,48 +1,36 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AttachmentDisplay, AppearanceSettings, FontSize, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
-import { ACCENT_PRESETS, DEFAULT_INTERFACE_FONTS, DEFAULT_MAIL_FONTS } from '@/lib/appearance'
+import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import {
+  ACCENT_PRESETS,
+  DEFAULT_MAIL_FONTS,
+  INTERFACE_FONT_SIZE_DEFAULT,
+  INTERFACE_FONT_SIZE_MAX,
+  INTERFACE_FONT_SIZE_MIN,
+  MAIL_FONT_SIZE_DEFAULT,
+  MAIL_FONT_SIZE_MAX,
+  MAIL_FONT_SIZE_MIN,
+  defaultInterfaceFonts,
+} from '@/lib/appearance'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 import { FontPicker } from './font-picker'
-
-function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
-  const [open, setOpen] = useState(false)
-  const label = t('mail:showFiles')
-  const files = <div className="flex gap-2">{['report.pdf', 'photo.jpg'].map(name =>
-    <span key={name} className="rounded-md bg-background px-2 py-1 ring-1 ring-border">{name}</span>)}</div>
-  return <div className="mb-3.5 rounded-lg bg-muted p-3 text-xs" aria-label={t('settings:attachmentDisplay')}>
-    <div className="flex flex-wrap items-center gap-2">
-      <span>{t('mail:attachmentCount', { count: 2 })}</span>
-      {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: '1.2 MB' })}</span>}
-      {mode === 'compact' && <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? t('mail:hideFiles') : label}
-      </Button>}
-      {mode === 'hover' && <Popover>
-        <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{label}</PopoverTrigger>
-        <PopoverContent className="w-auto" aria-label={label}>{files}</PopoverContent>
-      </Popover>}
-    </div>
-    {(mode === 'full' || open) && <div className="mt-2">{files}</div>}
-  </div>
-}
 
 export function AppearancePane({ client }: { client: MailxClient }) {
   useTranslation()
@@ -65,15 +53,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
     { value: 'name', label: t('settings:mailboxLabelName') },
     { value: 'bar', label: t('settings:mailboxLabelBar') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
-  ]
-  const THREAD_ORDER_OPTIONS: { value: ThreadOrder; label: string }[] = [
-    { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
-    { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
-  ]
-  const FONT_SIZE_OPTIONS: { value: FontSize; label: string }[] = [
-    { value: 'small', label: t('settings:fontSmall') },
-    { value: 'default', label: t('settings:fontDefault') },
-    { value: 'large', label: t('settings:fontLarge') },
   ]
   const MAIL_THEME_OPTIONS: { value: MailTheme; label: string }[] = [
     { value: 'follow', label: t('settings:mailThemeFollow') },
@@ -149,7 +128,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           listDividers={appearance.listDividers}
           previewLines={appearance.previewLines}
           mailboxLabel={appearance.mailboxLabel}
-          fontSize={appearance.fontSize}
         />
         <SettingsRow label={t('settings:groupByDate')} htmlFor="appearance.groupByDate">
           <Switch id="appearance.groupByDate" checked={appearance.groupByDate}
@@ -199,49 +177,50 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
-      <SettingsGroup title={t('settings:readingPane')}>
-        <SettingsRow label={t('settings:attachmentDisplay')}>
-          <SettingsSegmentedControl ariaLabel={t('settings:attachmentDisplay')} value={appearance.attachmentDisplay}
-            options={(['full', 'compact', 'hover'] as const).map(value => ({value, label: t(`settings:attachment_${value}`)}))}
-            onChange={attachmentDisplay => change({ attachmentDisplay })} />
-        </SettingsRow>
-        <AttachmentDisplayPreview key={appearance.attachmentDisplay} mode={appearance.attachmentDisplay} />
-        <SettingsSaveError update={update} fields={['attachmentDisplay']} />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('settings:conversation')}>
-        <SettingsRow label={t('settings:threadOrder')}>
-          <SettingsSegmentedControl
-            ariaLabel={t('settings:threadOrder')}
-            value={appearance.threadOrder}
-            options={THREAD_ORDER_OPTIONS}
-            onChange={(threadOrder) => change({ threadOrder })}
+      <SettingsGroup title={t('settings:interfaceText')}>
+        <SettingsRow
+          label={t('settings:interfaceFontSize')}
+          description={t('settings:interfaceFontSizeDescription', { min: INTERFACE_FONT_SIZE_MIN, max: INTERFACE_FONT_SIZE_MAX })}
+        >
+          <FontSizeStepper
+            label={t('settings:interfaceFontSize')}
+            resetLabel={t('settings:resetInterfaceFontSize')}
+            value={appearance.interfaceFontSize}
+            min={INTERFACE_FONT_SIZE_MIN}
+            max={INTERFACE_FONT_SIZE_MAX}
+            defaultValue={INTERFACE_FONT_SIZE_DEFAULT}
+            onChange={(interfaceFontSize) => change({ interfaceFontSize })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['threadOrder']} message={t('settings:saveFailed')} />
-      </SettingsGroup>
-
-      <SettingsGroup title={t('settings:text')}>
-        <SettingsRow label={t('settings:fontSize')}>
-          <SettingsSegmentedControl
-            ariaLabel={t('settings:fontSize')}
-            value={appearance.fontSize}
-            options={FONT_SIZE_OPTIONS}
-            onChange={(fontSize) => change({ fontSize })}
-          />
-        </SettingsRow>
-        <SettingsSaveError update={update} fields={['fontSize']} message={t('settings:saveFailed')} />
         <FontPicker
           id="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
           value={appearance.interfaceFont}
-          defaults={DEFAULT_INTERFACE_FONTS}
+          defaults={defaultInterfaceFonts()}
           fonts={systemFonts.data}
           loading={systemFonts.isPending}
           rejected={fontRejected}
           rejectedValue={fontRejected ? interfaceFontAttempt : undefined}
           onCommit={(interfaceFont) => change({ interfaceFont })}
         />
+        {!fontRejected && <SettingsSaveError update={update} fields={['interfaceFontSize', 'interfaceFont']} message={t('settings:saveFailed')} />}
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings:mailText')}>
+        <SettingsRow
+          label={t('settings:mailFontSize')}
+          description={t('settings:mailFontSizeDescription', { min: MAIL_FONT_SIZE_MIN, max: MAIL_FONT_SIZE_MAX })}
+        >
+          <FontSizeStepper
+            label={t('settings:mailFontSize')}
+            resetLabel={t('settings:resetMailFontSize')}
+            value={appearance.mailFontSize}
+            min={MAIL_FONT_SIZE_MIN}
+            max={MAIL_FONT_SIZE_MAX}
+            defaultValue={MAIL_FONT_SIZE_DEFAULT}
+            onChange={(mailFontSize) => change({ mailFontSize })}
+          />
+        </SettingsRow>
         <FontPicker
           id="appearance.mailFont"
           label={t('settings:mailFont')}
@@ -254,7 +233,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           resetLabel={t('settings:resetMailFont')}
           onCommit={(mailFont) => change({ mailFont })}
         />
-        {!fontRejected && !mailFontRejected && <SettingsSaveError update={update} fields={['interfaceFont', 'mailFont']} message={t('settings:saveFailed')} />}
+        {!mailFontRejected && <SettingsSaveError update={update} fields={['mailFontSize', 'mailFont']} message={t('settings:saveFailed')} />}
       </SettingsGroup>
     </SettingsPage>
   )
@@ -451,18 +430,16 @@ const PREVIEW_DENSITY: Record<ListDensity, { listGap: string; row: string; avata
   comfortable: { listGap: 'gap-2', row: 'py-2.5', avatar: 'size-7 text-[11px]', contentGap: 'gap-1', divider: 'mt-1' },
 }
 
-/** Live decorative preview reflecting list density, dividers, date grouping, mailbox badge, and font size. */
-function MailListPreview({ groupByDate, listDensity, listDividers, previewLines, mailboxLabel, fontSize }: {
+/** Live decorative preview reflecting list density, dividers, date grouping, mailbox badge, and root font size. */
+function MailListPreview({ groupByDate, listDensity, listDividers, previewLines, mailboxLabel }: {
   groupByDate: boolean
   listDensity: ListDensity
   listDividers: boolean
   previewLines: PreviewLines
   mailboxLabel: MailboxLabel
-  fontSize: FontSize
 }) {
   useTranslation()
   const density = PREVIEW_DENSITY[listDensity]
-  const scale = fontSize === 'small' ? 'text-[11px]' : fontSize === 'large' ? 'text-[13px]' : 'text-xs'
   const rows = [
     {
       unread: true,
@@ -500,9 +477,9 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
   ]
   return (
     <div aria-hidden="true">
-      <div className={cn('overflow-hidden rounded-xl bg-(--settings-canvas) px-3 py-2.5 ring-1 ring-foreground/[0.05] dark:ring-white/[0.06]', scale)}>
+      <div className="overflow-hidden rounded-xl bg-(--settings-canvas) px-3 py-2.5 text-xs ring-1 ring-foreground/[0.05] dark:ring-white/[0.06]">
         {groupByDate && (
-          <p className="mb-1.5 pl-4 text-[11px] font-medium text-muted-foreground">{t('settings:previewGroupToday')}</p>
+          <p className="mb-1.5 pl-4 text-[0.6875rem] font-medium text-muted-foreground">{t('settings:previewGroupToday')}</p>
         )}
         <div className={cn('flex flex-col', density.listGap)}>
           {rows.map((row, index) => (
@@ -535,13 +512,13 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
                 <div className="flex items-center gap-1.5">
                   <span className="truncate font-medium text-foreground">{row.sender}</span>
                   {mailboxLabel === 'name' && (
-                    <AccountTag name={row.mailbox} color={row.mailboxColor} variant="inline" className="shrink-0 text-[11px]" />
+                    <AccountTag name={row.mailbox} color={row.mailboxColor} variant="inline" className="shrink-0 text-[0.6875rem]" />
                   )}
-                  <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">{row.time}</span>
+                  <span className="ml-auto shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>
                 <p className="truncate text-foreground/90">{row.subject}</p>
                 {previewLines !== 'none' && (
-                  <p className={cn('text-[11px] leading-snug text-muted-foreground', PREVIEW_LINE_CLAMP[previewLines])}>
+                  <p className={cn('text-[0.6875rem] leading-snug text-muted-foreground', PREVIEW_LINE_CLAMP[previewLines])}>
                     {row.snippet}
                   </p>
                 )}
@@ -596,6 +573,85 @@ function AccentChoice({ value: saved, onChange }: { value: string; onChange: (ac
       </RadioGroup>
       <span className="h-5 w-px bg-border" aria-hidden />
       <CustomColorSwatch value={value} checked={custom} label={t('settings:customAccent')} className={swatch} onChange={setPicking} />
+    </div>
+  )
+}
+
+/** Bounded pixel stepper (`[ − | 16 px | + ]` + Reset) so out-of-range sizes can never be entered. */
+function FontSizeStepper({ label, resetLabel, value, min, max, defaultValue, onChange }: {
+  label: string
+  resetLabel: string
+  value: number
+  min: number
+  max: number
+  defaultValue: number
+  onChange: (size: number) => void
+}) {
+  useTranslation()
+  const stepTo = (next: number) => {
+    const clamped = Math.min(max, Math.max(min, Math.round(next)))
+    if (clamped !== value) onChange(clamped)
+  }
+  const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      stepTo(value + 1)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      stepTo(value - 1)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      stepTo(min)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      stepTo(max)
+    }
+  }
+  const text = t('settings:fontSizePx', { size: value })
+  return (
+    <div className="flex items-center gap-2">
+      <div className="inline-flex h-8 items-center rounded-lg bg-muted p-0.5">
+        <button
+          type="button"
+          aria-label={t('settings:fontSizeDecrease', { label })}
+          disabled={value <= min}
+          onClick={() => stepTo(value - 1)}
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+        >
+          <HugeiconsIcon icon={MinusSignIcon} strokeWidth={2} aria-hidden className="size-3.5" />
+        </button>
+        <span
+          role="spinbutton"
+          tabIndex={0}
+          aria-label={label}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          aria-valuetext={text}
+          onKeyDown={onKeyDown}
+          className="inline-flex h-7 min-w-14 items-center justify-center rounded-md px-2 text-xs font-medium text-foreground tabular-nums outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {text}
+        </span>
+        <button
+          type="button"
+          aria-label={t('settings:fontSizeIncrease', { label })}
+          disabled={value >= max}
+          onClick={() => stepTo(value + 1)}
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40"
+        >
+          <HugeiconsIcon icon={Add01Icon} strokeWidth={2} aria-hidden className="size-3.5" />
+        </button>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        aria-label={resetLabel}
+        disabled={value === defaultValue}
+        onClick={() => stepTo(defaultValue)}
+      >
+        {t('settings:reset')}
+      </Button>
     </div>
   )
 }

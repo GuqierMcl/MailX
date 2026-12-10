@@ -34,14 +34,47 @@ function setup(initial: Partial<AiState> = {}, catalog: AiCatalog = CATALOG) {
   let state: AiState = { connections: [], defaultModel: null, translationModel: null, route: { kind: 'direct' }, proxyPasswordSet: false, ...initial }
   client.aiState.mockImplementation(async () => state)
   client.aiCatalog.mockResolvedValue(catalog)
-  client.aiListModels.mockImplementation(async (_id, source) => source === 'provider' ? MODELS : [PRESET])
+  client.aiListModels.mockImplementation(async (_id, source) => source === 'catalog' ? [PRESET] : MODELS)
   client.aiSaveConnection.mockImplementation(async (request: SaveAiConnection) => {
     const id = request.id ?? 'new-1'
     const old = state.connections.find((entry) => entry.id === id)
-    const saved: AiConnectionState = { id, providerId: request.providerId, name: request.name, protocol: request.protocol, baseUrl: request.baseUrl, useProxy: request.useProxy,
-      hasKey: request.apiKey === null ? old?.hasKey ?? false : request.apiKey !== '' }
+    const saved: AiConnectionState = {
+      id,
+      providerId: request.providerId,
+      name: request.name,
+      protocol: request.protocol,
+      baseUrl: request.baseUrl,
+      useProxy: request.useProxy,
+      hasKey: request.apiKey === null ? old?.hasKey ?? false : request.apiKey !== '',
+      headerNames: request.headers !== undefined ? request.headers.map((h) => h.name) : old?.headerNames,
+      models: old?.models,
+      ...(request.verify ? { cachedModelCount: MODELS.length } : {}),
+    }
     state = { ...state, connections: old ? state.connections.map((entry) => entry.id === id ? saved : entry) : [...state.connections, saved] }
     return { state, connectionId: id, models: request.verify ? MODELS : null }
+  })
+  client.aiSaveModel.mockImplementation(async (request) => {
+    state = {
+      ...state,
+      connections: state.connections.map((entry) => {
+        if (entry.id !== request.connectionId) return entry
+        const list = entry.models ?? []
+        const models = list.some((m) => m.id === request.model.id)
+          ? list.map((m) => m.id === request.model.id ? request.model : m)
+          : [...list, request.model]
+        return { ...entry, models }
+      }),
+    }
+    return state
+  })
+  client.aiRemoveModel.mockImplementation(async (connectionId, modelId) => {
+    state = {
+      ...state,
+      connections: state.connections.map((entry) =>
+        entry.id === connectionId ? { ...entry, models: (entry.models ?? []).filter((m) => m.id !== modelId) } : entry,
+      ),
+    }
+    return state
   })
   client.aiRemoveConnection.mockImplementation(async (id: string) => {
     state = { ...state, connections: state.connections.filter((entry) => entry.id !== id), defaultModel: state.defaultModel?.connectionId === id ? null : state.defaultModel, translationModel: state.translationModel?.connectionId === id ? null : state.translationModel }
@@ -109,7 +142,7 @@ describe('AI settings: providers', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '修改名称与接口地址' }))
     expect(await within(dialog).findByLabelText('名称')).toHaveValue('OpenAI')
     expect(within(dialog).getByLabelText('接口地址')).toHaveValue('https://api.openai.com/v1')
-    expect(within(dialog).queryByLabelText('协议')).not.toBeInTheDocument()
+    expect(within(dialog).getByLabelText('协议')).toHaveTextContent('OpenAI 兼容')
     expect(within(dialog).queryByLabelText('使用代理')).not.toBeInTheDocument()
     await userEvent.type(within(dialog).getByLabelText('API 密钥'), ' sk-test ')
     await userEvent.click(within(dialog).getByRole('button', { name: '连接' }))
@@ -122,7 +155,7 @@ describe('AI settings: providers', () => {
     await waitFor(() => expect(client.aiSetDefaultModel).toHaveBeenCalledWith({ connectionId: 'new-1', modelId: 'big', name: 'Big Model', contextLength: 200000, outputLength: 8000, toolCall: true }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByRole('combobox', { name: '默认模型' })).toHaveTextContent('Big Model')
-    expect(screen.getByText('api.openai.com')).toBeInTheDocument()
+    expect(screen.getByText(/api\.openai\.com/)).toBeInTheDocument()
   })
 
   it('refreshes a stale catalog in the background and ignores a failed refresh', async () => {
@@ -137,19 +170,34 @@ describe('AI settings: providers', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('shows the protocol only for a custom provider and the proxy switch only when a proxy is set', async () => {
+  it('shows protocol, endpoint preview, +/v1 helper and advanced headers for a custom provider', async () => {
     const client = setup({ route: { kind: 'proxy', proxyKind: 'socks5', host: 'p', port: 1080, username: '' } })
     await userEvent.click(await screen.findByRole('button', { name: '添加服务商' }))
     await userEvent.click(await screen.findByRole('option', { name: /自定义/ }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByLabelText('名称')).toHaveValue('')
     expect(within(dialog).getByLabelText('协议')).toHaveTextContent('OpenAI 兼容')
-    expect(within(dialog).getByRole('switch', { name: '使用代理' })).toBeChecked()
     expect(within(dialog).getByRole('button', { name: '连接' })).toBeDisabled()
     await userEvent.type(within(dialog).getByLabelText('名称'), 'Mine')
-    await userEvent.type(within(dialog).getByLabelText('接口地址'), 'http://localhost:8080/v1')
+    await userEvent.type(within(dialog).getByLabelText('接口地址'), 'http://localhost:8080')
+    expect(within(dialog).getByText(/http:\/\/localhost:8080\/chat\/completions/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '+ 补全 /v1' }))
+    expect(within(dialog).getByLabelText('接口地址')).toHaveValue('http://localhost:8080/v1')
+    await userEvent.click(within(dialog).getByRole('button', { name: /高级设置/ }))
+    expect(within(dialog).getByRole('switch', { name: '使用代理' })).toBeChecked()
+    await userEvent.click(within(dialog).getByRole('button', { name: '添加请求头' }))
+    await userEvent.type(within(dialog).getByLabelText('请求头名称'), 'X-Gateway')
+    await userEvent.type(within(dialog).getByLabelText('请求头值'), 'secret-1')
     await userEvent.click(within(dialog).getByRole('button', { name: '连接' }))
-    expect(client.aiSaveConnection).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'custom', name: 'Mine', useProxy: true, apiKey: null, verify: true }))
+    expect(client.aiSaveConnection).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'custom',
+      name: 'Mine',
+      baseUrl: 'http://localhost:8080/v1',
+      useProxy: true,
+      apiKey: null,
+      headers: [{ name: 'X-Gateway', value: 'secret-1' }],
+      verify: true,
+    }))
   })
 
   it('shows the error when connecting fails, and can save anyway', async () => {
@@ -165,10 +213,10 @@ describe('AI settings: providers', () => {
     client.aiSaveConnection.mockImplementation(save)
     await userEvent.click(screen.getByRole('button', { name: '仍然保存' }))
     expect(client.aiSaveConnection).toHaveBeenLastCalledWith(expect.objectContaining({ apiKey: 'bad', verify: false }))
-    // The models were not fetched while saving, so the next step lists them itself.
+    // The models were not fetched while saving, so the next step loads local models.
     expect(await screen.findByRole('heading', { name: '选择模型' })).toBeInTheDocument()
     expect(await screen.findByRole('option', { name: /Small Model/ })).toBeInTheDocument()
-    expect(client.aiListModels).toHaveBeenCalledWith('new-1', 'provider')
+    expect(client.aiListModels).toHaveBeenCalledWith('new-1', 'local')
   })
 
   it('can choose a preset after connecting without a model listing', async () => {
@@ -203,16 +251,43 @@ describe('AI settings: providers', () => {
     expect(within(dialog).getByLabelText('API 密钥')).toHaveAttribute('placeholder', '已保存')
     await userEvent.clear(within(dialog).getByLabelText('名称'))
     await userEvent.type(within(dialog).getByLabelText('名称'), 'Work')
-    await userEvent.click(within(dialog).getByRole('button', { name: '连接' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
     expect(client.aiSaveConnection).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c1', name: 'Work', apiKey: null }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByText('Work')).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '编辑 Work' }))
     await userEvent.click(await screen.findByRole('button', { name: '清除' }))
-    await userEvent.click(screen.getByRole('button', { name: '连接' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
     expect(client.aiSaveConnection).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'c1', apiKey: '' }))
     expect(await screen.findByText('未设置密钥')).toBeInTheDocument()
+  })
+
+  it('manages custom models, context window, thinking override and inline test in the Models tab', async () => {
+    const client = setup({ connections: [connection()] })
+    client.aiTest.mockResolvedValueOnce({ latencyMs: 650 })
+    await userEvent.click(await screen.findByRole('button', { name: '管理 OpenAI 的模型' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(await within(dialog).findByRole('button', { name: '添加模型' }))
+    await userEvent.type(within(dialog).getByLabelText('模型 ID'), 'ep-ark-001')
+    await userEvent.type(within(dialog).getByLabelText('显示名称（选填）'), 'DeepSeek 方舟')
+    await userEvent.click(within(dialog).getByRole('combobox', { name: '上下文窗口' }))
+    await userEvent.click(await screen.findByRole('option', { name: '128K (131,072)' }))
+    await userEvent.click(within(dialog).getByRole('combobox', { name: '思考能力' }))
+    await userEvent.click(await screen.findByRole('option', { name: '开关模式（开启 / 关闭）' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '测试' }))
+    expect(client.aiTest).toHaveBeenCalledWith('c1', 'ep-ark-001')
+    expect(await within(dialog).findByText('可用 · 0.7 秒')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存模型' }))
+    await waitFor(() => expect(client.aiSaveModel).toHaveBeenCalledWith({
+      connectionId: 'c1',
+      model: {
+        id: 'ep-ark-001',
+        name: 'DeepSeek 方舟',
+        contextLength: 131072,
+        thinking: { mode: 'toggle' },
+      },
+    }))
   })
 
   it('marks a provider without a key, except one that runs on this computer', async () => {
@@ -265,20 +340,26 @@ describe('AI settings: default model', () => {
     await waitFor(() => expect(client.aiSetDefaultModel).toHaveBeenCalledWith({ connectionId: 'c2', modelId: 'my-model', name: 'my-model', contextLength: null, outputLength: null }))
   })
 
-  it.each([false, true])('uses the presets independently of the live list (API failure: %s)', async (apiFails) => {
+  it('opens immediately from local cache without blocking on live API and supports explicit refresh', async () => {
     const client = setup({ connections: [connection()] })
-    if (apiFails) client.aiListModels.mockRejectedValueOnce(failure('aiKeyRejected'))
+    client.aiListModels.mockImplementation(async (_id, source) => {
+      if (source === 'provider') return new Promise(() => undefined)
+      if (source === 'catalog') return [PRESET]
+      return MODELS
+    })
     await userEvent.click(await screen.findByRole('combobox', { name: '默认模型' }))
-    expect(await screen.findByRole('tab', { name: '接口模型' })).toHaveAttribute('aria-selected', 'true')
-    if (apiFails) expect(await screen.findByText('密钥无效或没有权限')).toBeInTheDocument()
-    else expect(await screen.findByRole('option', { name: /Big Model/ })).toBeInTheDocument()
-    expect(client.aiListModels).toHaveBeenCalledExactlyOnceWith('c1', 'provider')
+    expect(await screen.findByRole('tab', { name: '已存与接口' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('option', { name: /Big Model/ })).toBeInTheDocument()
+    expect(client.aiListModels).toHaveBeenCalledExactlyOnceWith('c1', 'local')
+
+    // Even when live refresh hangs, cached models and Presets tab stay fully usable (#421).
+    await userEvent.click(screen.getByRole('button', { name: '获取模型' }))
+    expect(client.aiListModels).toHaveBeenCalledWith('c1', 'provider')
+    expect(screen.getByRole('option', { name: /Big Model/ })).toBeInTheDocument()
+
     await userEvent.click(screen.getByRole('tab', { name: '预设目录' }))
     const preset = await screen.findByRole('option', { name: /Preset Model/ })
     expect(screen.getByText('预设模型未经当前连接验证。')).toBeInTheDocument()
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: /Big Model/ })).not.toBeInTheDocument()
-    expect(client.aiListModels).toHaveBeenLastCalledWith('c1', 'catalog')
     await userEvent.click(preset)
     expect(client.aiSetDefaultModel).toHaveBeenCalledExactlyOnceWith({ connectionId: 'c1', modelId: 'preset-only', name: 'Preset Model', contextLength: 64000, outputLength: null })
     expect(client.aiSaveConnection).not.toHaveBeenCalled()
@@ -337,7 +418,7 @@ describe('AI settings: default model', () => {
     expect(await screen.findByText('可用 · 1.2 秒')).toBeInTheDocument()
     client.aiTest.mockRejectedValueOnce(failure('aiModelNotFound'))
     await userEvent.click(screen.getByRole('button', { name: '测试' }))
-    expect(await screen.findByText('找不到这个模型')).toBeInTheDocument()
+    expect(await screen.findByText('找不到这个模型，请检查模型 ID 或接口地址路径（如 /v1）')).toBeInTheDocument()
     expect(screen.queryByText('可用 · 1.2 秒')).not.toBeInTheDocument()
   })
 

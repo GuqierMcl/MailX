@@ -38,6 +38,70 @@ const PLATFORM =
 /** Conditional compilation on the operating system: `cfg(windows)`, `cfg!(target_os = "macos")`, ... */
 const PLATFORM_CFG = /\bcfg!?\s*\([^)]*\b(windows|unix|target_os|target_family|target_arch|target_env)\b/;
 
+/** Generated TypeScript bindings emitted from Rust types (`bun run types:generate`). */
+const FRONTEND_GENERATED = /^frontend\/src\/generated\//;
+
+/** Server host and container packaging files. */
+const SERVER_HOST = /^(server\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$)/;
+
+/** Mobile host and FFI bridge files. */
+const MOBILE_HOST = /^(mobile-ffi\/|mobile\/)/;
+
+/** Files that can affect the server Docker image build (`Dockerfile`). */
+const SERVER_DOCKER =
+  /^(server\/|core\/|host-rpc\/|locales\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$|bun\.lock$|\.github\/workflows\/ci\.yml$)/;
+
+/** Code paths that never affect `mobile-ffi` iOS compilation (excluding `PLATFORM` files). */
+const NON_MOBILE_IOS_CODE =
+  /^(desktop\/|mcp-server\/|mcp-bridge\/|frontend\/|locales\/|branding\/|scripts\/|\.github\/|bun\.lock$)/;
+
+/** Backend/host-only code paths that cannot affect the `frontend/` UI check suite. */
+const NON_FRONTEND_CODE =
+  /^(core\/|host-rpc\/|desktop\/|mcp-server\/|mcp-bridge\/|server\/|mobile-ffi\/|mobile\/|Dockerfile$|\.dockerignore$|compose(\.[^/]+)?\.ya?ml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/(mcp-sidecar|install-linux-build-deps|smoke-linux-appimage|test-windows-touchpad))/;
+
+function isNonCode(file) {
+  return SITE.test(file) || DOCS.test(file);
+}
+
+function isPureFrontend(file) {
+  return file.startsWith("frontend/") && !FRONTEND_GENERATED.test(file);
+}
+
+/**
+ * Orthogonal host/target scopes for code changes:
+ * - `frontend`: false only when every changed code file is backend/host-only
+ *   (repo guardrails still run, and Ubuntu Rust runs `types:check`).
+ * - `rust`: false only when every changed code file is purely inside `frontend/`
+ *   (excluding `frontend/src/generated/`) or non-code docs/site files.
+ * - `desktopMatrix`: false when every changed file is confined to non-code,
+ *   pure `frontend/`, server/Docker, or mobile files.
+ * - `mobileIos`: true when `core/`, `host-rpc/`, `mobile-ffi/`, `mobile/`,
+ *   `PLATFORM`, or any unknown code file changed.
+ * - `serverDocker`: true when server/Docker, shared Rust crates, or build
+ *   manifests used by `Dockerfile` changed.
+ */
+export function hostScopes(files) {
+  if (files.length === 0) {
+    return { frontend: true, rust: true, desktopMatrix: true, mobileIos: true, serverDocker: true };
+  }
+  const codeFiles = files.filter((file) => !isNonCode(file));
+  if (codeFiles.length === 0) {
+    return { frontend: false, rust: false, desktopMatrix: false, mobileIos: false, serverDocker: false };
+  }
+  const frontend = !codeFiles.every((file) => NON_FRONTEND_CODE.test(file));
+  const rust = !codeFiles.every(isPureFrontend);
+  const desktopMatrix = !codeFiles.every(
+    (file) => isPureFrontend(file) || SERVER_HOST.test(file) || MOBILE_HOST.test(file),
+  );
+  const mobileIos = codeFiles.some(
+    (file) =>
+      PLATFORM.test(file) ||
+      (!SERVER_HOST.test(file) && !NON_MOBILE_IOS_CODE.test(file)),
+  );
+  const serverDocker = codeFiles.some((file) => SERVER_DOCKER.test(file));
+  return { frontend, rust, desktopMatrix, mobileIos, serverDocker };
+}
+
 /**
  * Whether a change needs the full Rust suite on every platform: a platform path
  * changed, or the changed Rust lines or the lines around them (`diff`, see

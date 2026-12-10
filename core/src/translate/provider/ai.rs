@@ -179,11 +179,13 @@ pub(super) async fn translate(
     let language =
         language_name(request.target).ok_or(ErrorCode::TranslationLanguageUnsupported)?;
     let target: &AiModelTarget = context.ai.ok_or(ErrorCode::TranslationNotConfigured)?;
+    let extra_headers = target.exposed_headers();
     let endpoint = Endpoint {
         thinking: target.thinking.as_ref(),
         protocol: target.protocol,
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
+        extra_headers: &extra_headers,
         route: &target.route,
     };
     let reply = client::complete(

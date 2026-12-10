@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, type RefObject } from 'react'
+import { useEffectEvent, useLayoutEffect, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import { AiMagicIcon, Clock01Icon, LanguagesIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailSettings, SwipeAction } from '@/generated/accounts'
@@ -20,7 +20,7 @@ export type SwipeCallbacks = Omit<EmailMenuCallbacks, 'onSnooze'> & {
 }
 
 export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
-  if (email.senderGroup || email.localOnly || choice === 'none') return
+  if (email.senderGroup || email.categoryGroup || email.localOnly || choice === 'none') return
   if (choice === 'summary' || choice === 'aiTranslate') {
     return {
       label: choice === 'summary' ? 'settings:swipeOption.summary' : 'settings:swipeOption.aiTranslate',
@@ -82,7 +82,7 @@ function swipeTravel(distance: number) {
 export function useInboxSwipe(viewportRef: RefObject<HTMLElement | null>, enabled: boolean,
   resolve: (id: string, side: Side) => Action | undefined) {
   const lookup = useEffectEvent(resolve)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!enabled || !viewport) return
     let touching = false

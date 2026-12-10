@@ -25,7 +25,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events};
 use crate::mail::{
     ContactAggregation, ContactSuggestion, ConversationPage, EmailDeletion, EmailDetail,
-    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder,
+    EmailListQuery, EmailMove, EmailPage, EmailSelection, Folder, SenderRuleState,
+    SenderRulesSnapshot,
 };
 use crate::secrets::SecretStore;
 use crate::send::types::{
@@ -66,12 +67,16 @@ pub use oauth::{
 mod verification;
 mod verification_codes;
 pub use crate::sync::cadence::Activity;
-pub use ai::{AiConnectionState, AiService, AiState, SaveAiConnection, SavedAiConnection};
+pub use ai::{
+    AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
+    SaveAiModel, SavedAiConnection,
+};
 pub use attachments::{AttachmentFile, AttachmentInfo};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
 pub use flags::{FlagChange, MessageFlag};
+pub use local_files::{LocalFolderExportPlan, MAX_IMPORT_FILES};
 pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };
@@ -130,6 +135,7 @@ pub struct MailxCore {
     translation: Arc<translation::Translations>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
+    unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -256,6 +262,9 @@ impl MailxCore {
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
+        let unread_counts_main_list_only = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_mail.unread_counts_main_list_only,
+        ));
         sync.watch_for_sleep();
         let outbox = Arc::new(OutboxManager::new(
             &service,
@@ -319,6 +328,7 @@ impl MailxCore {
             translation,
             notification_codes: Arc::default(),
             mark_read_on_archive_or_delete,
+            unread_counts_main_list_only,
         })
     }
 
@@ -483,6 +493,15 @@ impl MailxCore {
         self.accounts()?.check_account(id)
     }
 
+    /// Whether the account's stored connection is a POP3 one, read through the
+    /// same single resolution every other backend decision uses.
+    fn is_pop3(&self, account_id: &str) -> bool {
+        self.accounts()
+            .ok()
+            .and_then(|service| service.account_backend(account_id).ok())
+            .is_some_and(|backend| backend == crate::accounts::backend::MailBackend::Pop3)
+    }
+
     /// Starts the background workers one account's backend uses.
     ///
     /// A POP3 account gets its serial worker and never reaches `SyncManager`,
@@ -615,7 +634,8 @@ impl MailxCore {
     }
 
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
-        self.accounts()?.mail_folders(account_id)
+        self.accounts()?
+            .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
     }
 
     /// Creates a folder in the local container, which is created on demand.
@@ -678,6 +698,41 @@ impl MailxCore {
             .set_contact_aggregation(address, aggregated)
     }
 
+    /// Configured global priority and local block sender rules, together with
+    /// the user's own addresses that cannot be blocked.
+    pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {
+        self.accounts()?.list_sender_rules()
+    }
+
+    /// Sets or clears global priority / local block flags for an exact sender
+    /// address, returning the prior state. Emits `MailStateChanged` when changed
+    /// so lists, badge counts, conversations, and overviews refresh.
+    pub fn set_sender_rule(
+        &self,
+        address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        let previous = self.accounts()?.set_sender_rule(address, state)?;
+        if previous != state {
+            self.events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: Vec::new(),
+                    email_ids: Vec::new(),
+                    source: crate::events::MailChangeSource::User,
+                    kind: crate::events::MailStateChangeKind::SenderRule,
+                    changed_count: 1,
+                    undo_token: None,
+                },
+            ));
+        }
+        Ok(previous)
+    }
+
+    /// Whether the sender of `email_id` is currently blocked by local sender rules.
+    pub fn is_email_sender_blocked(&self, email_id: &str) -> Result<bool, AppError> {
+        self.accounts()?.is_message_sender_blocked(email_id)
+    }
+
     /// The sanitized HTML the reader shows for a message whose body is cached,
     /// for the built-in agent when the user allows it (`mail_read`).
     pub(crate) fn body_cache_for(&self, email_id: &str) -> Result<Option<String>, AppError> {
@@ -726,6 +781,20 @@ impl MailxCore {
     /// waiter cancellation and always honors the account's configured route.
     pub async fn fetch_body(&self, email_id: String) -> Result<EmailDetail, AppError> {
         self.bodies.fetch(email_id).await
+    }
+
+    /// The desktop opts into warming its inbox cache through the same body manager.
+    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
+        self.bodies.set_prefetch_enabled(enabled, revision)
+    }
+
+    /// Queue a bounded pass for a successfully synced desktop account.
+    pub fn request_inbox_prefetch(
+        &self,
+        account_id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        self.bodies.prefetch_inbox(account_id, on_cached);
     }
 
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
@@ -822,7 +891,14 @@ impl MailxCore {
         )?;
         // The worker learns the due time and sleeps until then.
         for account_id in &scheduled.account_ids {
-            self.sync.changes_waiting(account_id);
+            if self.is_pop3(account_id) {
+                // A POP3 account's device deletion runs in its own serial
+                // round, after the undo window; the write-back loop never
+                // serves it.
+                self.pop3.start(account_id);
+            } else {
+                self.sync.changes_waiting(account_id);
+            }
         }
         Ok(EmailDeletion {
             batch_id: scheduled.batch_id,
@@ -835,8 +911,10 @@ impl MailxCore {
     }
 
     /// Moves emails to another folder of the same account. They show in the
-    /// target at once and move on the server once the undo window passes;
-    /// the local email ids stay the same. See `storage::moves` for the rules.
+    /// target at once. A server folder moves on the server once the undo
+    /// window passes; a local folder (the account's own Trash, or a folder of
+    /// the local container) is done at once. Either way the local email ids
+    /// stay the same. See `storage::moves` for the rules.
     pub fn move_emails(
         &self,
         email_ids: &[String],
@@ -864,12 +942,18 @@ impl MailxCore {
             chrono::Utc::now(),
             DELETE_UNDO_WINDOW,
         )?;
-        self.sync.changes_waiting(&scheduled.account_id);
+        // Nothing is waiting on a server for a local move, so there is no
+        // worker to wake and no window to take it back.
+        if !scheduled.immediate {
+            self.sync.changes_waiting(&scheduled.account_id);
+        }
         Ok(EmailMove {
             batch_id: scheduled.batch_id,
             undo_until: scheduled
                 .due_at
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            undoable: !scheduled.immediate,
+            server_copies_gone: scheduled.server_copies_gone,
             skipped_ids: scheduled.skipped_ids,
         })
     }
@@ -1024,13 +1108,13 @@ impl MailxCore {
     ) -> Result<(Draft, bool), AppError> {
         let source = self.accounts()?.draft_source(&request)?;
         let (detail, account_address, message_id, raw) = match source {
-            crate::accounts::DraftSource::Existing(draft) => return Ok((draft, false)),
+            crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (detail, account_address, message_id, raw),
+            } => (*detail, account_address, message_id, raw),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
@@ -1673,6 +1757,18 @@ impl MailxCore {
         self.mark_read_on_archive_or_delete
             .load(std::sync::atomic::Ordering::Relaxed)
     }
+
+    /// Updates whether Inbox folder and app-badge unread counts exclude folded
+    /// non-main-list categories.
+    pub fn set_unread_counts_main_list_only(&self, enabled: bool) {
+        self.unread_counts_main_list_only
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn unread_counts_main_list_only(&self) -> bool {
+        self.unread_counts_main_list_only
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
@@ -2108,6 +2204,45 @@ mod tests {
         .unwrap();
         assert!(seen.waited_for(1));
         assert!(core.pop3.has_worker(&account.id));
+        assert!(!core.sync.has_worker(&account.id));
+        assert!(!core.outbox.has_worker(&account.id));
+    }
+
+    #[test]
+    fn deleting_a_pop3_message_wakes_its_serial_worker_not_the_write_back() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (port, seen) = runtime.block_on(crate::pop3::fake_server::start(
+            crate::pop3::fake_server::Script::new("alice", "mail-secret").with_messages(vec![
+                crate::pop3::fake_server::TestMessage::new(
+                    "m1",
+                    "Subject: One\r\nFrom: Alice <alice@example.com>\r\n\
+                     Message-ID: <m1@example.com>\r\n\r\nHello\r\n",
+                ),
+            ]),
+        ));
+        let (core, _events) = open(&directory, &runtime);
+        let account = core.create_account(pop3_request(port, None)).unwrap();
+        assert!(seen.waited_for(1), "the first round never finished");
+        let inbox = core
+            .mail_folders(&account.id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Inbox)
+            .unwrap();
+        let stored = core
+            .list_emails(&crate::mail::EmailListQuery {
+                folder_id: Some(inbox.id),
+                ..Default::default()
+            })
+            .unwrap()
+            .items;
+        assert_eq!(stored.len(), 1);
+
+        core.delete_emails(&[stored[0].id.clone()], false).unwrap();
+        // The device deletion runs in the serial round, so the deletion wakes
+        // it rather than the IMAP write-back loop.
+        assert!(seen.waited_for(2), "deleting did not reach the POP3 worker");
         assert!(!core.sync.has_worker(&account.id));
         assert!(!core.outbox.has_worker(&account.id));
     }

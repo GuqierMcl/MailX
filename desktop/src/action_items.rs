@@ -9,8 +9,7 @@ use std::{
 };
 
 use mailx_core::{
-    ActionItemExportInput, ActionItemStatus, ApiResult, AppError, CachedEmailActionItems,
-    DetectedActionItem, ErrorCode, MailxCore,
+    ActionItemExportInput, ActionItemStatus, ApiResult, AppError, ErrorCode, MailxCore,
 };
 use serde::Deserialize;
 use tauri::{Manager, State, WebviewWindow};
@@ -23,6 +22,7 @@ use crate::{
     body_protocol::{BodyProtocol, DocumentActions},
     commands::{authorize as authorize_window, respond},
     eventkit::{self, NativeAddOutcome, NativeCalendarCapabilities},
+    rpc_bridge::desktop_rpc_commands,
     state::DesktopState,
 };
 
@@ -41,31 +41,9 @@ fn parse<T: serde::de::DeserializeOwned>(body: &tauri::ipc::InvokeBody) -> Resul
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmailIdArgs {
-    email_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmailActionItemsArgs {
-    email_id: String,
-    #[serde(default)]
-    time_zone: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DocumentActionsArgs {
     email_id: String,
     document_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetActionStatusArgs {
-    email_id: String,
-    item_id: String,
-    status: ActionItemStatus,
 }
 
 #[derive(Deserialize)]
@@ -131,22 +109,11 @@ fn write_temp_ics(app: &tauri::AppHandle, ics: &str) -> Result<PathBuf, AppError
     Ok(path)
 }
 
-#[tauri::command]
-pub(crate) async fn mail_get_calendar_items(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Vec<DetectedActionItem>>, ()> {
-    let args = authorize(&window, "mail_get_calendar_items")
-        .and_then(|_| parse::<EmailIdArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            state.core()?.email_calendar_items(args.email_id).await
-        }
-        .await,
-    ))
-}
+desktop_rpc_commands!(
+    mail_get_calendar_items,
+    mail_set_action_item_status,
+    assistant_email_action_items,
+);
 
 #[tauri::command]
 pub(crate) async fn mail_list_document_actions(
@@ -173,47 +140,6 @@ pub(crate) async fn mail_list_document_actions(
                 }
             }
             Ok(listed)
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn mail_set_action_item_status(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<()>, ()> {
-    let args = authorize(&window, "mail_set_action_item_status")
-        .and_then(|_| parse::<SetActionStatusArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            state
-                .core()?
-                .set_action_item_status(args.email_id, args.item_id, args.status)
-                .await
-        }
-        .await,
-    ))
-}
-
-#[tauri::command]
-pub(crate) async fn assistant_email_action_items(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<CachedEmailActionItems>>, ()> {
-    let args = authorize(&window, "assistant_email_action_items")
-        .and_then(|_| parse::<EmailActionItemsArgs>(request.body()));
-    Ok(respond(
-        async {
-            let args = args?;
-            state
-                .assistant(&app)?
-                .email_action_items(&args.email_id, args.time_zone.as_deref())
-                .await
         }
         .await,
     ))

@@ -13,6 +13,33 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+### 🚀 Feature
+
+- Focused Inbox classifies incoming mail locally into Personal, Notifications and Newsletters, folding Notifications and Newsletters into summary rows with batch mark-read and archive actions, custom sender category rules, unread and notification scope controls, and a one-click switch back to Simple list. / 新增本地智能邮件分类与「聚焦收件箱」：在离线状态下自动识别个人、通知与订阅邮件，将通知与订阅折叠为支持一键已读和归档的汇总行，支持自定义发件人分类、未读角标与通知范围控制，并可随时切回「简洁列表」。 ([#416](https://github.com/GuqierMcl/MailX/pull/416))
+- Add local cross-account Tags to organize messages across all mailboxes with custom colored tags (without modifying mail servers), quick tagging via `L`, the reading toolbar, right-click menu, multi-select bar, or AI and MCP tools, dedicated sidebar Tag views and command-palette jumps, and drag-and-drop ordering under Settings → Mail → Tags. / 新增本机跨账号「标签」：支持为所有邮箱的邮件添加自定义颜色标签（不改动邮件服务器），可通过快捷键 `L`、阅读工具栏、右键菜单、多选栏或 AI 与 MCP 工具快速打标，在侧边栏标签视图与命令面板按标签筛选邮件，并在「设置 → 邮件 → 标签」中管理与拖动排序。 ([#437](https://github.com/GuqierMcl/MailX/pull/437))
+- Add POP3 mailbox support (with optional SMTP sending or receive-only mode), configurable server-copy retention policies (keep on server, delete after download, or delete after N days, plus optional server deletion when deleted locally), a one-time option to mark existing server history as read after the first sync, and restoring POP3 mail from local Trash back to Inbox. / 新增 POP3 邮箱支持（可选配 SMTP 发信或设为只收信模式），提供「服务器副本」保留策略（保留在服务器、下载后删除或按天删除，以及本机删除时同步删除服务器副本）、首次完整同步后「把历史邮件标记为已读」一次性选项，并支持将 POP3 邮件从本机「已删除」移回收件箱。 ([#371](https://github.com/GuqierMcl/MailX/pull/371), [#383](https://github.com/GuqierMcl/MailX/pull/383), [#384](https://github.com/GuqierMcl/MailX/pull/384), [#400](https://github.com/GuqierMcl/MailX/pull/400))
+- Expand Settings → Integrations → AI with custom HTTP headers, smart `/v1` URL completion and protocol switching, an instant locally cached model picker with a Models tab for custom models and capability overrides, and separate model and reasoning settings for chat, Summaries & writing, and Translation. / 增强「设置 → 集成 → AI」：支持自定义 HTTP 请求头、智能补全 `/v1` 接口地址与切换协议，提供基于本地缓存秒开的模型选择器及「模型管理」标签页（可添加自定义模型或覆写上下文与思考能力），并支持为对话、「摘要与写作」和翻译分别配置模型与思考程度。 ([#440](https://github.com/GuqierMcl/MailX/pull/440))
+- Add an inline Unsubscribe button beside the sender on mailing-list messages (confirming before opening the unsubscribe page or a prefilled draft), upgrade the remote-image banner to a "Load images" menu to always allow a sender, `@domain`, or all senders (managed under Settings → Privacy & Security), and keep layout-preserving placeholders for blocked remote images. / 阅读订阅邮件时在发件人旁新增「退订」按钮（确认后打开退订页面或预填退订草稿），将外部图片提示升级为「加载图片」下拉菜单以支持始终允许该发件人、`@域名`或所有发件人（可在「设置 → 隐私与安全」中管理），并为未加载的外部图片保留版式占位。 ([#439](https://github.com/GuqierMcl/MailX/pull/439))
+- Move messages directly between local folders (including Local folders and POP3 local Sent and Trash folders) via "Move to…" without waiting on a server round trip. / 「移动到…」现支持在本机文件夹（包括「本地文件夹」以及 POP3 邮箱的本地「已发送」「已删除」）之间即时移动邮件，无需等待服务器往返。 ([#385](https://github.com/GuqierMcl/MailX/pull/385))
+- Mark important contacts as Priority senders (highlighted across message lists and Now, with a Priority filter and priority-only notifications) or locally Block senders to isolate their mail under Blocked outside inbox lists, search, unread counts and alerts without altering server mail. / 新增「优先发件人」（在邮件列表与「此刻」突出显示，提供「优先」筛选与仅优先发件人通知）和本机「屏蔽发件人」（将对方来信隔离在「已屏蔽」视图中，排除出收件箱、搜索、未读数与通知，不改动服务器邮件）。 ([#398](https://github.com/GuqierMcl/MailX/pull/398))
+- Click any sender or recipient address in the message header to open a contact card (with quick compose, copy address, related-mail search, inbox grouping, auto-summary and per-sender notification muting), and open `mailto:` links inside message bodies directly in the MailX composer. / 点击阅读区信头的任意收发件人地址即可打开联系人卡片（支持快捷写信、复制地址、搜索往来邮件、邮件聚合、自动摘要与按发件人静音通知），点击正文中的 `mailto:` 链接可直接在 MailX 内打开写信。 ([#386](https://github.com/GuqierMcl/MailX/pull/386))
+- Add an optional "Download recent inbox messages in advance" switch under Settings → Mail → Enhancements to prefetch recent small messages and attachments in the background after syncing IMAP and Exchange inboxes. / 在「设置 → 邮件 → 增强」中新增可选的「提前下载近期收件箱邮件」开关，在 IMAP 与 Exchange 收件箱同步后后台预下载近期小型邮件及附件，点开即可立即阅读。 ([#403](https://github.com/GuqierMcl/MailX/pull/403))
+- Split font size settings under Settings → Appearance into independent pixel steppers for Interface text (14–20 px) and Message text (12–20 px). / 在「设置 → 外观」中将字号设置拆分为独立的「界面文字」（14–20 px）与「邮件文字」（12–20 px）像素步进调节。 ([#433](https://github.com/GuqierMcl/MailX/pull/433))
+
+### ✨ Optimization
+
+- Press `Cmd/Ctrl+A` (or choose Edit → Select All) directly in any message list to enter multi-select and select all messages in the current view without clicking a row first. / 支持在邮件列表中直接按 `Cmd/Ctrl+A`（或通过菜单「编辑 → 全选」）进入多选并全选当前视图中的邮件，无需先手动勾选单封邮件。 ([#434](https://github.com/GuqierMcl/MailX/pull/434))
+- Pin the green offline-ready check to the right edge of the subject line in message lists so it aligns cleanly in a single vertical column. / 将邮件列表主题行的绿色离线圆勾固定右对齐，纵向排成整齐的一列，不再随主题长短左右偏移。 ([#452](https://github.com/GuqierMcl/MailX/pull/452))
+- Display in-app update release notes in the current interface language with detailed download progress and a command-palette shortcut, and highlight the title-bar update icon in sky blue while available or downloading and emerald green when ready to restart. / 应用内更新说明现按当前界面语言单语展示，补充详细下载进度与命令面板快捷入口，并将标题栏更新图标按状态区分显示为天蓝色（有可用更新或下载中）与翠绿色（已就绪待重启）。 ([#380](https://github.com/GuqierMcl/MailX/pull/380), [#381](https://github.com/GuqierMcl/MailX/pull/381))
+
+### 🩹 Fixed
+
+- Fix iCloud and other IMAP mailboxes getting stuck on "Sync ran into a problem and will retry automatically" when server unread searches return stale UIDs that no longer exist in the folder. / 修复 iCloud 等 IMAP 邮箱在服务器未读搜索返回已失效的旧邮件记录时反复停留在「同步遇到问题，会自动重试」的问题。 ([#417](https://github.com/GuqierMcl/MailX/pull/417), [#438](https://github.com/GuqierMcl/MailX/pull/438))
+- Fix long attachment filenames split across folded MIME header lines gaining stray spaces inside file extensions (such as `.pd f`), restoring proper display and saving for both new and already cached messages. / 修复较长附件文件名跨 MIME 头部折行时扩展名混入多余空格（如 `.pd f`）导致显示和保存异常的问题，对已缓存的历史邮件同样生效。 ([#434](https://github.com/GuqierMcl/MailX/pull/434))
+- Fix thin or blurry interface text and centered dialogs on 1x macOS and 1x–1.25x Windows displays, and improve Chinese fallback font rendering on low-DPI Windows screens. / 修复 1x macOS 与 1x–1.25x Windows 非高分屏上界面文字偏细发虚及居中弹窗模糊的问题，并改善低分屏 Windows 上的中文字体显示效果。 ([#428](https://github.com/GuqierMcl/MailX/pull/428))
+
 ## [0.7.1] - 2026-12-06
 
 ### 🚀 Feature
@@ -488,7 +515,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/GuqierMcl/MailX/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/GuqierMcl/MailX/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/GuqierMcl/MailX/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/GuqierMcl/MailX/compare/v0.6.0...v0.6.1

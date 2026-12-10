@@ -4,7 +4,8 @@ use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
 use mail_parser::{Address, MessageParser};
 
 use crate::imap::RemoteHeader;
-use crate::mail::MailAddress;
+use crate::mail::category::{ClassificationInput, classify_message};
+use crate::mail::{MailAddress, MailCategory};
 
 /// Parsed metadata before the storage layer assigns its local message identity.
 /// Deliberately not Debug: headers must never enter diagnostic output.
@@ -32,6 +33,9 @@ pub(crate) struct MessageRecord {
     pub is_flagged: bool,
     pub flags: Vec<String>,
     pub has_attachment: bool,
+    pub detected_category: MailCategory,
+    pub is_code_candidate: bool,
+    pub list_unsubscribe: Option<String>,
 }
 
 /// Malformed or absent fields degrade independently; no message rejects a batch.
@@ -53,15 +57,52 @@ pub(crate) fn parse_header(
         .map(|date| date.with_timezone(&Utc))
         .or(sent_at)
         .unwrap_or(sync_time);
+    let subject = parsed
+        .as_ref()
+        .and_then(|message| message.subject())
+        .unwrap_or_default()
+        .to_owned();
+    let from_name = from.as_ref().and_then(|address| address.name.clone());
+    let from_address = from.map(|address| address.address).unwrap_or_default();
+    let in_reply_to = parsed
+        .as_ref()
+        .and_then(|message| thread_ids(message.in_reply_to()).into_iter().next());
+    let list_unsubscribe_stored = parsed
+        .as_ref()
+        .and_then(crate::mail::unsubscribe::extract_list_unsubscribe);
+    let list_unsubscribe = parsed
+        .as_ref()
+        .and_then(|message| header_text(message, "List-Unsubscribe"));
+    let list_id = parsed
+        .as_ref()
+        .and_then(|message| header_text(message, "List-Id"));
+    let precedence = parsed
+        .as_ref()
+        .and_then(|message| header_text(message, "Precedence"));
+    let auto_submitted = parsed
+        .as_ref()
+        .and_then(|message| header_text(message, "Auto-Submitted"));
+    let auto_response_suppress = parsed
+        .as_ref()
+        .and_then(|message| header_text(message, "X-Auto-Response-Suppress"));
+    let (detected_category, is_code_candidate) = classify_message(ClassificationInput {
+        from_address: &from_address,
+        from_name: from_name.as_deref(),
+        subject: &subject,
+        list_unsubscribe: list_unsubscribe.as_deref(),
+        list_id: list_id.as_deref(),
+        precedence: precedence.as_deref(),
+        auto_submitted: auto_submitted.as_deref(),
+        auto_response_suppress: auto_response_suppress.as_deref(),
+        in_reply_to_present: in_reply_to.is_some(),
+    });
     MessageRecord {
         uid: remote.uid,
         original_message_id: parsed
             .as_ref()
             .and_then(|message| compatibility.original_message_id(message)),
         sent_identity_policy: compatibility.policy_key(),
-        in_reply_to: parsed
-            .as_ref()
-            .and_then(|message| thread_ids(message.in_reply_to()).into_iter().next()),
+        in_reply_to,
         references_header: parsed
             .as_ref()
             .map(|message| thread_ids(message.references()).join(" "))
@@ -70,13 +111,9 @@ pub(crate) fn parse_header(
             .as_ref()
             .and_then(|message| message.message_id())
             .map(str::to_owned),
-        subject: parsed
-            .as_ref()
-            .and_then(|message| message.subject())
-            .unwrap_or_default()
-            .to_owned(),
-        from_name: from.as_ref().and_then(|address| address.name.clone()),
-        from_address: from.map(|address| address.address).unwrap_or_default(),
+        subject,
+        from_name,
+        from_address,
         to_addresses: addresses(parsed.as_ref().and_then(|message| message.to())),
         cc_addresses: addresses(parsed.as_ref().and_then(|message| message.cc())),
         reply_to_addresses: addresses(parsed.as_ref().and_then(|message| message.reply_to())),
@@ -93,7 +130,30 @@ pub(crate) fn parse_header(
             .any(|flag| flag.eq_ignore_ascii_case("\\Flagged")),
         flags: remote.flags.clone(),
         has_attachment: parsed.as_ref().is_some_and(looks_like_attachment),
+        detected_category,
+        is_code_candidate,
+        list_unsubscribe: list_unsubscribe_stored,
     }
+}
+
+fn header_text(message: &mail_parser::Message<'_>, name: &str) -> Option<String> {
+    message
+        .headers()
+        .iter()
+        .find(|header| header.name().eq_ignore_ascii_case(name))
+        .and_then(|header| {
+            let raw = message
+                .raw_message
+                .get(header.offset_start as usize..header.offset_end as usize)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(|s| s.trim().to_owned());
+            raw.or_else(|| match header.value() {
+                mail_parser::HeaderValue::Text(text) => Some(text.trim().to_owned()),
+                mail_parser::HeaderValue::TextList(list) => Some(list.join(" ").trim().to_owned()),
+                _ => None,
+            })
+        })
+        .filter(|value| !value.is_empty())
 }
 
 /// Metadata of a message file imported from disk: its own headers are the only

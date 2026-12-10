@@ -7,8 +7,12 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import { useDocumentVisible } from './use-document-visible'
 
-/** Taller than this and the field scrolls inside: about six lines. */
-const MAX_HEIGHT = 144
+/** Taller than this (`max-h-36` = `9rem`, about six lines) and the field scrolls inside. */
+const MAX_HEIGHT_REM = 9
+
+function maxFieldHeight() {
+  return MAX_HEIGHT_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+}
 
 /** Enter that is really part of typing (IME composition) must not send. */
 const composing = (event: KeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229
@@ -55,14 +59,34 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
+    const maxHeight = maxFieldHeight()
     const before = element.offsetHeight
     element.style.height = 'auto'
-    const next = Math.min(element.scrollHeight, MAX_HEIGHT)
+    const next = Math.min(element.scrollHeight, maxHeight)
     if (before > 0) element.style.height = `${before}px`
     void element.offsetHeight
     element.style.height = `${next}px`
-    element.style.overflowY = element.scrollHeight > MAX_HEIGHT ? 'auto' : 'hidden'
+    element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden'
   }, [text])
+
+  // Re-fit an already-mounted input when the root interface font size changes in Settings.
+  useLayoutEffect(() => {
+    let fontSize = document.documentElement.style.fontSize
+    const observer = new MutationObserver(() => {
+      const nextFontSize = document.documentElement.style.fontSize
+      if (nextFontSize === fontSize) return
+      fontSize = nextFontSize
+      const element = field.current
+      if (!element) return
+      const maxHeight = maxFieldHeight()
+      element.style.height = 'auto'
+      const next = Math.min(element.scrollHeight, maxHeight)
+      element.style.height = `${next}px`
+      element.style.overflowY = element.scrollHeight > maxHeight ? 'auto' : 'hidden'
+    })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    return () => observer.disconnect()
+  }, [])
 
   const submit = () => {
     if (!canSend) return
@@ -97,7 +121,7 @@ export function ChatInput({ working, onSend, onStop, onEscape, inputRef, placeho
           onChange={(event) => { if (!working) setText(event.target.value) }}
           onKeyDown={onKeyDown}
           className={cn(
-            'block max-h-36 min-h-11 w-full resize-none bg-transparent py-[11px] pr-13 pl-4 text-[0.9375rem] leading-[22px] outline-none placeholder:text-muted-foreground',
+            'block max-h-36 min-h-11 w-full resize-none bg-transparent py-2.75 pr-13 pl-4 text-[0.9375rem] leading-[1.375rem] outline-none placeholder:text-muted-foreground',
             !reduced && 'transition-[height] duration-200 ease-(--ease-out-soft)',
             working && 'text-muted-foreground',
           )}

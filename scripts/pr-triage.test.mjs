@@ -44,6 +44,44 @@ describe("pr-triage", () => {
     ).toEqual(["area:sync", "area:compose", "area:mcp", "ci"]);
 
     expect(inferPrAreaLabels(["docs/guides/zh-CN/writing.md"])).toEqual(["website", "documentation"]);
+    expect(inferPrAreaLabels(["mobile-ffi/src/lib.rs"])).toEqual([
+      "platform:ios",
+      "platform:android",
+    ]);
+    expect(inferPrAreaLabels(["mobile/modules/mailx-core/ios/MailxCoreModule.swift"])).toEqual([
+      "platform:ios",
+    ]);
+    expect(inferPrAreaLabels(["mobile/modules/mailx-core/android/MailxCoreModule.kt"])).toEqual([
+      "platform:android",
+    ]);
+    expect(inferPrAreaLabels(["server/src/main.rs"])).toEqual(["platform:server"]);
+    expect(inferPrAreaLabels(["Dockerfile", ".dockerignore", "compose.example.yaml"])).toEqual([
+      "platform:server",
+    ]);
+    expect(inferPrAreaLabels(["compose.yml"])).toEqual(["platform:server"]);
+    expect(
+      inferPrAreaLabels([
+        "host-rpc/src/accounts.rs",
+        "host-rpc/src/sync/mod.rs",
+        "host-rpc/src/drafts.rs",
+        "host-rpc/src/emails.rs",
+        "host-rpc/src/compose_assist.rs",
+      ]),
+    ).toEqual(["area:accounts", "area:sync", "area:compose", "area:reading", "area:ai"]);
+    expect(
+      inferPrAreaLabels([
+        "host-rpc/src/identities.rs",
+        "host-rpc/src/outbox.rs",
+        "host-rpc/src/signatures.rs",
+        "host-rpc/src/templates.rs",
+      ]),
+    ).toEqual(["area:compose"]);
+    expect(
+      inferPrAreaLabels(["host-rpc/src/translation.rs", "host-rpc/src/action_items.rs"]),
+    ).toEqual(["area:reading"]);
+    expect(inferPrAreaLabels(["host-rpc/src/ai.rs", "host-rpc/src/assistant.rs"])).toEqual([
+      "area:ai",
+    ]);
   });
 
   test("inferPrSizeLabel ignores lockfiles and generated outputs", () => {

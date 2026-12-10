@@ -134,4 +134,23 @@ describe('list selection', () => {
     expect(result.current.count).toBe(SELECTION_LIMIT)
     expect(result.current.truncated).toBe(true)
   })
+
+  it('can enter implicit selection mode via selectAll directly, and stays inactive when nothing is selectable', async () => {
+    const { result } = setup()
+    expect(result.current.active).toBe(false)
+    await act(() => result.current.selectAll(async () => ({ items: [], truncated: false })))
+    expect(result.current.active).toBe(false)
+
+    await act(() => result.current.selectAll(async () => ({
+      items: list.map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly }) => ({ id, accountId, folderId, isRead, isStarred, archived, localOnly })),
+      truncated: false,
+    })))
+    expect(result.current.active).toBe(true)
+    expect(result.current.count).toBe(5)
+    expect(result.current.allSelected).toBe(true)
+
+    // Implicit session exits automatically once every picked row is dropped.
+    act(() => result.current.drop(list.map((row) => row.id)))
+    expect(result.current.active).toBe(false)
+  })
 })

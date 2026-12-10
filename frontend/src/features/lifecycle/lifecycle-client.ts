@@ -1,6 +1,7 @@
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { ApiResult } from '@/generated/accounts'
+import { onDesktopShell } from '@/lib/host'
 import { clientFailure, MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import type { WindowPlatform } from '@/features/window-chrome/window-host'
 import type { CommandId } from '@/features/app-menu/model'
@@ -45,7 +46,7 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 }
 
 export function createDesktopLifecycleClient(): LifecycleClient | null {
-  if (!isTauri()) return null
+  if (!onDesktopShell()) return null
   return {
     getSnapshot: () => call<LifecycleSnapshot>('app_get_lifecycle'),
     onSnapshot: (listener) => getCurrentWebviewWindow().listen<LifecycleSnapshot>('mailx://lifecycle', ({ payload }) => listener(payload)),

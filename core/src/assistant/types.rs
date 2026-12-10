@@ -14,6 +14,17 @@ pub const MAX_MESSAGE_CHARS: usize = 20_000;
 /// Most selected emails a chat message can be about.
 pub const MAX_CONTEXT_EMAILS: usize = 20;
 
+/// Which assistant module a run or consent request belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantPurpose {
+    /// Interactive chat with tool use.
+    #[default]
+    Chat,
+    /// Summaries (Now one-liner, email summaries), action-item extraction and compose assist.
+    Summary,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartRun {
@@ -372,6 +383,8 @@ pub enum ToolUndo {
     /// Flags before the call, for the existing flag command. A field is
     /// `None` when the call did not change it.
     Flags { restore: Vec<FlagRestore> },
+    /// Inverse local tag operations for each email changed by `mail_tags`.
+    Tags { restore: Vec<TagRestore> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -380,6 +393,14 @@ pub struct FlagRestore {
     pub email_id: String,
     pub is_read: Option<bool>,
     pub is_starred: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRestore {
+    pub email_id: String,
+    pub add_tag_ids: Vec<String>,
+    pub remove_tag_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -500,6 +521,10 @@ pub enum OrganizeChange {
     Flags {
         is_read: Option<bool>,
         is_starred: Option<bool>,
+    },
+    Tags {
+        add: Vec<String>,
+        remove: Vec<String>,
     },
     Refresh,
 }

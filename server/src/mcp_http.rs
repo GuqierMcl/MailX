@@ -24,10 +24,12 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::stream;
 use http::{HeaderMap, StatusCode, header};
-use mailx_core::tools::{Audience, Grant, Principal, RequestContext, ToolDescriptor, Tools};
+use mailx_core::tools::{Audience, Grant, Principal, RequestContext, Tools};
+use mailx_mcp_server::TOOL_PREFIX;
+use mailx_mcp_server::wire::to_tool;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, InitializeResult, ListToolsResult, MetaObject,
-    ServerCapabilities, Tool, ToolAnnotations,
+    CallToolResult, ContentBlock, Implementation, InitializeResult, ListToolsResult,
+    ServerCapabilities, Tool,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -43,7 +45,6 @@ use crate::config::McpOAuthMode;
 use crate::state::AppState;
 use crate::tenant_manager::UserRuntime;
 
-const TOOL_PREFIX: &str = "mailx_";
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 const SESSION_TTL: Duration = Duration::from_secs(3600);
@@ -304,9 +305,10 @@ async fn authenticate_mcp(
 
     let raw_token = raw_token.trim();
     if raw_token.starts_with("mxmcp_") {
+        let token = raw_token.to_owned();
         let verified = state
-            .auth
-            .verify_mcp_token(raw_token)
+            .run_auth(move |auth| auth.verify_mcp_token(&token))
+            .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         let Some((token_id, user_id)) = verified else {
             return Err(unauthorized_mcp(
@@ -333,9 +335,10 @@ async fn authenticate_mcp(
     if state.config.mcp_oauth_mode == McpOAuthMode::Builtin
         && raw_token.starts_with(MCP_OAUTH_ACCESS_TOKEN_PREFIX)
     {
+        let token = raw_token.to_owned();
         let outcome = state
-            .auth
-            .verify_mcp_oauth_access_token(raw_token)
+            .run_auth(move |auth| auth.verify_mcp_oauth_access_token(&token))
+            .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
         let (token_id, user_id, scope) = match outcome {
             VerifyMcpOAuthTokenOutcome::Valid {
@@ -420,13 +423,18 @@ async fn authenticate_mcp(
     };
 
     let scoped_subject = oidc.scoped_subject(&identity.subject);
-    let user_id = match state.auth.resolve_or_provision_oidc_user(
-        &scoped_subject,
-        &identity.email,
-        &identity.display_name,
-        &identity.role,
-        false,
-    ) {
+    let user_id = match state
+        .run_auth(move |auth| {
+            auth.resolve_or_provision_oidc_user(
+                &scoped_subject,
+                &identity.email,
+                &identity.display_name,
+                &identity.role,
+                false,
+            )
+        })
+        .await
+    {
         Ok(uid) => uid,
         Err(AuthError::AccountDisabled) => {
             return Err((
@@ -967,53 +975,6 @@ fn build_catalog(tools: &Tools, allow_trash: bool) -> Vec<Tool> {
         .collect()
 }
 
-fn to_tool(descriptor: &ToolDescriptor) -> Tool {
-    let mut meta = Map::new();
-    meta.insert(
-        "mailx/requiredActions".to_owned(),
-        serde_json::to_value(&descriptor.required_actions).unwrap_or(Value::Null),
-    );
-    meta.insert(
-        "mailx/limits".to_owned(),
-        serde_json::to_value(descriptor.limits).unwrap_or(Value::Null),
-    );
-    meta.insert(
-        "mailx/writesLocalData".to_owned(),
-        json!(descriptor.annotations.writes_local_data),
-    );
-    meta.insert(
-        "mailx/writesServerData".to_owned(),
-        json!(descriptor.annotations.writes_server_data),
-    );
-    Tool::new(
-        format!("{TOOL_PREFIX}{}", descriptor.id),
-        descriptor.description,
-        Arc::new(
-            descriptor
-                .input_schema
-                .as_object()
-                .cloned()
-                .unwrap_or_default(),
-        ),
-    )
-    .with_title(descriptor.title)
-    .with_raw_output_schema(Arc::new(
-        descriptor
-            .output_schema
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    ))
-    .with_annotations(
-        ToolAnnotations::new()
-            .read_only(descriptor.annotations.read_only)
-            .destructive(descriptor.annotations.destructive)
-            .idempotent(descriptor.annotations.idempotent)
-            .open_world(descriptor.annotations.open_world),
-    )
-    .with_meta(MetaObject(meta))
-}
-
 fn sanitize_client_label(raw: &str, max_chars: usize) -> String {
     raw.chars()
         .filter(|c| !c.is_control())
@@ -1292,9 +1253,13 @@ mod tests {
     }
 
     async fn provision_and_enable(state: &Arc<AppState>, sub: &str, email: &str) -> String {
+        let sub = sub.to_owned();
+        let email = email.to_owned();
         let user_id = state
-            .auth
-            .resolve_or_provision_oidc_user(sub, email, "", "user", false)
+            .run_auth(move |auth| {
+                auth.resolve_or_provision_oidc_user(&sub, &email, "", "user", false)
+            })
+            .await
             .unwrap();
         let runtime = state.tenants.get_or_open(&user_id).await.unwrap();
         runtime.settings.set_mcp_enabled(true).unwrap();
@@ -1551,9 +1516,10 @@ mod tests {
         assert_eq!(browser_cookie.status(), StatusCode::UNAUTHORIZED);
         let _ = response_body(browser_cookie).await;
 
+        let static_user = user_a.clone();
         let static_token = state
-            .auth
-            .create_mcp_token(&user_a, "oauth coexistence", None)
+            .run_auth(move |auth| auth.create_mcp_token(&static_user, "oauth coexistence", None))
+            .await
             .unwrap();
         let (status, _, body) = initialize(&app, &static_token.token).await;
         assert_eq!(status, StatusCode::OK);

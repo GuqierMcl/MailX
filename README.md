@@ -24,7 +24,7 @@ English | [简体中文](README.zh-CN.md)
 
 ### Unified Inbox & Reliable Sending
 
-- **Every account, one inbox** — Add as many mailboxes as you like and read them together. Gmail, iCloud, Outlook, Microsoft 365, self-hosted Exchange, QQ Mail, and 163 work out of the box; any other IMAP/SMTP server can be added manually.
+- **Every account, one inbox** — Add as many mailboxes as you like and read them together. Gmail, iCloud, Outlook, Microsoft 365, self-hosted Exchange, QQ Mail, and 163 work out of the box; any other IMAP/SMTP server can be added manually. POP3 mailboxes can be added manually too, receive-only or with their own outgoing server.
 - **Fast and light** — Built on a Rust core and the system WebView, with no bundled browser engine. MailX opens straight into locally cached mail without waiting on the network.
 - **Writing and sending you can trust** — A dedicated composer window supports rich text, attachments, pasted screenshots, and continuous draft saving. Sends go through a queue with optional undo, automatic retries for eligible failures, and protection against resending mail the server may already have accepted.
 - **At home on your desktop** — IMAP IDLE for prompt inbox updates, new-mail notifications, an unread badge on the app icon, background operation, launch at login, in-app updates, light/dark themes, and an English/Chinese interface.
@@ -111,6 +111,14 @@ Check each release for available Windows ARM64 and Linux packages. For releases 
 
 The macOS build is signed with a Developer ID and notarized, so it opens normally after download. The Windows and Linux builds are not code-signed yet, so your system may block the first launch; the install notes in each release explain how to open them. The macOS, Windows and AppImage builds can update themselves from within the app. These builds have not been verified on every platform yet.
 
+### Homebrew (macOS)
+
+Install the notarized macOS app with [Homebrew](https://brew.sh/) on Apple silicon or Intel:
+
+```sh
+brew install --cask mailx
+```
+
 For account setup, sending, MCP and upgrade precautions, see the [getting started guide](docs/guides/README.md).
 
 ### Build from source
@@ -142,7 +150,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | --- | --- | --- |
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
-| Mail connections & updates | Your mail servers; GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); auto-download can be disabled |
+| Mail connections & updates | Your mail servers (sync, send, on-demand reading, and optional recent inbox prefetch on desktop); GitHub (launch & hourly update checks) | Per-account SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled |
 | Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |

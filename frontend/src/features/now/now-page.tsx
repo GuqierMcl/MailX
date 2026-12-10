@@ -1,5 +1,4 @@
 import { t } from '@/i18n'
-import { useTranslation } from 'react-i18next'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
@@ -22,16 +21,16 @@ import { signInNeeded } from '@/features/accounts/sign-in-state'
 import { emailQuery } from '@/features/mail/format'
 import type { Mailbox } from '@/features/mail/mailbox'
 import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from '@/features/mail/use-verification-codes'
-import { daySegment, lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
-import { occasionOn } from './calendar'
-import { useNowAmbientMode, useNowAmbientScene } from './ambient-preference'
+import { lineContext, lineKey, localDay, type LineContext, type NowKey } from './greeting'
+import { useAmbientContext } from './ambient/context'
+import { NowAmbient } from './ambient/now-ambient'
+import { useNowAmbientMode, useNowAmbientScene } from './ambient/preference'
 import { useNowMailActions } from './use-now-mail-actions'
 import { nowSuggestions } from './now-suggestions'
-import { useDayClock, useFirstVisitToday, useLastVisit, useMinuteClock } from './visit'
+import { useFirstVisitToday, useLastVisit, useMinuteClock } from './visit'
 import { entranceMode, motionProps } from './motion'
 import { useFreshCodes } from './use-fresh-codes'
 import { GreetingIcon } from './greeting-icon'
-import { NowAmbient } from './now-ambient'
 import { relativeTime } from './relative-time'
 import { dayStarts, syncSummary } from './activity'
 import { SummaryLine } from './summary-line'
@@ -51,6 +50,8 @@ import { useModuleOrder } from './modules/use-module-order'
 
 /** The unified inbox with the Unread filter, newest first, as the workbench asks for it. */
 const UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, limit: UNREAD_ROWS })
+/** Unread priority mail in the unified inbox, surfaced ahead of general unread mail. */
+const PRIORITY_UNREAD_QUERY = emailQuery({ folderRole: 'inbox', archive: 'exclude', unread: true, priority: true, limit: UNREAD_ROWS })
 /** Compact secondary modules that can pair side-by-side on wide screens when adjacent. */
 const PAIRABLE_MODULES = new Set<NowModuleId>(['drafts', 'attachments'])
 
@@ -66,6 +67,10 @@ export type NowPageProps = {
   onSelectMailbox: (mailbox: Mailbox) => void
   /** The unified inbox with the Unread filter on. */
   onOpenUnread: () => void
+  /** The unified inbox with the Priority filter on. */
+  onOpenPriority?: () => void
+  /** The unified inbox drilled into a Focused Inbox category sub-view. */
+  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
   onOpenAccount: (accountId: string) => void
@@ -95,10 +100,9 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
-  const { i18n } = useTranslation()
-  const language = i18n.language
-  const now = useDayClock()
+export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+  const ambientContext = useAmbientContext()
+  const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
   const since = useLastVisit()
   const firstToday = useFirstVisitToday()
@@ -133,7 +137,16 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     getNextPageParam: () => null,
     placeholderData: keepPreviousData,
   })
-  useInboxRefresh(folders, syncStates, unreadList.refetch)
+  const priorityUnreadList = useInfiniteQuery({
+    queryKey: mailKeys.emails(sources, PRIORITY_UNREAD_QUERY),
+    queryFn: () => client.listEmails(PRIORITY_UNREAD_QUERY),
+    initialPageParam: null as string | null,
+    getNextPageParam: () => null,
+    placeholderData: keepPreviousData,
+  })
+  const refetchUnread = unreadList.refetch
+  const refetchPriorityUnread = priorityUnreadList.refetch
+  useInboxRefresh(folders, syncStates, () => Promise.all([refetchUnread(), refetchPriorityUnread()]))
 
   // Nothing but the backdrop until both answers are in (or failed), so the
   // greeting never moves once shown; after that it stays.
@@ -178,15 +191,24 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
       return folder && folder.countsKnown ? [{ account, folder, unread: folder.unreadCount }] : []
     })
     : []
-  const unreadRows = (unreadList.data?.pages[0]?.items ?? []).slice(0, UNREAD_ROWS)
+  const priorityItems = priorityUnreadList.data?.pages[0]?.items ?? []
+  const priorityIds = new Set(priorityItems.map((email) => email.id))
+  const unreadRows = [
+    ...priorityItems,
+    ...(unreadList.data?.pages[0]?.items ?? []).filter((email) => !priorityIds.has(email.id)),
+  ].slice(0, UNREAD_ROWS)
+  const focusedInboxOn = settings.data?.settings.mail.focusedInbox ?? true
+  const inboxRows = focusedInboxOn && data?.focusedUnread !== undefined ? data.focusedUnread : unreadRows
+  const categoryUnread = focusedInboxOn ? data?.categoryUnread : undefined
   const starredUnread = data?.starredUnread ?? 0
+  const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
   const attachments = data?.recentAttachments ?? []
   const moduleData: NowData = {
     attention,
     draftCount,
     codes,
-    inbox: { newMail, unread, starredUnread, rows: unreadRows, accountUnread },
+    inbox: { newMail, unread, starredUnread, priorityUnread, categoryUnread, rows: inboxRows, accountUnread },
     attachments,
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
@@ -194,15 +216,14 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   }
   const sync = syncSummary(accounts, syncStates)
 
-  const segment = daySegment(now)
-  const occasion = occasionOn(now, language)
   const [ambientMode] = useNowAmbientMode()
   const [ambientScene] = useNowAmbientScene()
   const [inConversation, setInConversation] = useState(openConversation)
   const mailActions = useNowMailActions(client)
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
-    && starredUnread === 0 && codes.length === 0 && attachments.length === 0
+    && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
+    && codes.length === 0 && attachments.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
   const name = (accounts.find((account) => account.id === defaultId) ?? accounts[0])?.senderName?.trim() || null
@@ -252,7 +273,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     client,
     folders,
     mailActions,
-    actions: { onSelectMailbox, onOpenUnread, onOpenContact, onOpenAccount, onOpenEmail },
+    actions: { onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail },
   }
   // A failed overview is reported once, where its first module would be.
   const overviewFailed = overview.isError && data === undefined
@@ -320,7 +341,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
 
   return (
     <div data-slot="now-page" className="relative min-h-0 flex-1 overflow-hidden bg-background">
-      <NowAmbient segment={segment} scene={ambientScene} occasion={occasion} mode={ambientMode} dimmed={inConversation} />
+      <NowAmbient context={ambientContext} scene={ambientScene} mode={ambientMode} dimmed={inConversation} />
       <NowChatShell
         client={client}
         chat={chat}

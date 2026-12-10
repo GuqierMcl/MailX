@@ -279,6 +279,58 @@ impl MailxCore {
         Ok(outcome)
     }
 
+    /// Archives every visible inbox message matching `request` in one
+    /// undoable batch, without the 500-item selection cap.
+    pub fn archive_inbox_category(
+        &self,
+        request: crate::mail::ArchiveInboxCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<ArchiveOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
+        let changed = service.archive_inbox_category(
+            request.category,
+            request.account_id.as_deref(),
+            request.focused_only,
+            mark_read,
+        )?;
+        registry.invalidate(&changed.touched_keys);
+        snooze_registry.invalidate(&changed.touched_keys);
+        let undo_token = if !changed.entries.is_empty() {
+            Some(registry.add(changed.entries))
+        } else {
+            None
+        };
+        let outcome = ArchiveOutcome {
+            processed_count: changed.processed_count,
+            changed_count: changed.effects.changed_count,
+            undo_token: undo_token.clone(),
+            skipped_ids: changed.skipped_ids,
+        };
+        drop(snooze_registry);
+        drop(registry);
+        drop(service);
+        for account in changed.wake_accounts {
+            self.sync.changes_waiting(&account);
+        }
+        self.snooze.wake();
+        self.emit_mail_state(
+            changed.effects,
+            source,
+            MailStateChangeKind::Archive,
+            undo_token,
+        );
+        Ok(outcome)
+    }
+
     /// Trusted host action: restores only this operation's changed keys. A
     /// later operation on any of them invalidates the entire short-lived token.
     pub fn undo_archive(&self, token: &str) -> Result<(), AppError> {
@@ -315,6 +367,103 @@ impl MailxCore {
             None,
         );
         Ok(())
+    }
+
+    pub fn list_mail_tags(&self) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.accounts()?.list_mail_tags()
+    }
+
+    pub(crate) fn list_mail_tags_for_accounts(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.accounts()?.list_mail_tags_for_accounts(account_ids)
+    }
+
+    pub(crate) fn find_mail_tag_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailTag>, AppError> {
+        self.accounts()?.find_mail_tag_by_id_or_name(identifier)
+    }
+
+    pub(crate) fn next_tag_preset_color(&self) -> Result<String, AppError> {
+        self.accounts()?.next_tag_preset_color()
+    }
+
+    pub fn create_mail_tag(
+        &self,
+        request: &crate::mail::CreateMailTagRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        let tag = self.accounts()?.create_mail_tag(request)?;
+        self.emit_tags_catalog_changed(source);
+        Ok(tag)
+    }
+
+    pub fn update_mail_tag(
+        &self,
+        request: &crate::mail::UpdateMailTagRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        let tag = self.accounts()?.update_mail_tag(request)?;
+        self.emit_tags_catalog_changed(source);
+        Ok(tag)
+    }
+
+    pub fn delete_mail_tag(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
+        self.accounts()?.delete_mail_tag(id)?;
+        self.emit_tags_catalog_changed(source);
+        Ok(())
+    }
+
+    pub fn reorder_mail_tags(
+        &self,
+        tag_ids: &[String],
+        source: MailChangeSource,
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        let tags = self.accounts()?.reorder_mail_tags(tag_ids)?;
+        self.emit_tags_catalog_changed(source);
+        Ok(tags)
+    }
+
+    pub fn set_email_tags(
+        &self,
+        request: &crate::mail::SetEmailTagsRequest,
+        partial: bool,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::SetEmailTagsOutcome, AppError> {
+        let (outcome, _) = self.set_email_tags_with_restores(request, partial, source)?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn set_email_tags_with_restores(
+        &self,
+        request: &crate::mail::SetEmailTagsRequest,
+        partial: bool,
+        source: MailChangeSource,
+    ) -> Result<
+        (
+            crate::mail::SetEmailTagsOutcome,
+            Vec<crate::storage::tags::TagRestoreEntry>,
+        ),
+        AppError,
+    > {
+        let changed = self.accounts()?.set_email_tags(request, partial)?;
+        self.emit_mail_state(changed.effects, source, MailStateChangeKind::Tags, None);
+        Ok((changed.outcome, changed.restores))
+    }
+
+    fn emit_tags_catalog_changed(&self, source: MailChangeSource) {
+        self.events
+            .emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: Vec::new(),
+                email_ids: Vec::new(),
+                source,
+                kind: MailStateChangeKind::Tags,
+                changed_count: 1,
+                undo_token: None,
+            }));
     }
 
     pub(super) fn emit_mail_state(

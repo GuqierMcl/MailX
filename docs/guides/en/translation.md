@@ -26,7 +26,7 @@ Pick your preferred service and default target language under **Settings → Tra
 
 - **Works out of the box (default)**: **Microsoft Translate** and **Google Translate** need no sign-up or key. They use the same channel as browser translation, which has no official uptime guarantee and can occasionally slow down or stop working.
 - **Use your own key**: for steadier service and clear privacy terms, choose **DeepL**, **Microsoft Translator** or **Google Cloud Translation** and paste your own key. Once saved, the key is never shown again; use **Test** to verify it works.
-- **Use an AI model**: if you have connected an AI provider, you can choose **AI model** for translations that pay closer attention to tone and context.
+- **Use an AI model**: if you have connected an AI provider, you can choose **AI model** for translations that pay closer attention to tone and context, and pick the translation model and reasoning level right below.
 
 ## Privacy and notes
 

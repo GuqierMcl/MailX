@@ -1,8 +1,22 @@
 import { Fragment, useMemo } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Calendar03Icon, Cancel01Icon, Clock01Icon } from '@hugeicons/core-free-icons'
+import {
+  Add01Icon,
+  Archive02Icon,
+  Calendar03Icon,
+  Cancel01Icon,
+  Clock01Icon,
+  Folder01Icon,
+  MailOpen01Icon,
+  News01Icon,
+  Notification03Icon,
+  RefreshIcon,
+  Tag01Icon,
+  Tick02Icon,
+  UserIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { EmailSummary } from '@/generated/accounts'
+import type { EmailSummary, MailCategory } from '@/generated/accounts'
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -15,6 +29,7 @@ import { t } from '@/i18n'
 import { formatScheduledTime } from './format'
 import { emailMenuActions, type EmailMenuCallbacks } from './email-menu-actions'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+import { TagDot } from './tag-badge'
 
 type EmailContextMenuContentProps = EmailMenuCallbacks & {
   email: EmailSummary
@@ -24,20 +39,116 @@ type EmailContextMenuContentProps = EmailMenuCallbacks & {
   finalFocus?: React.ComponentProps<typeof ContextMenuContent>['finalFocus']
 }
 
-/** The popup of the message list's right-click menu, for one message. */
+/** The popup of the message list's right-click menu, for one message or category group row. */
 export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callbacks }: EmailContextMenuContentProps) {
   useTranslation()
-  const groups = emailMenuActions(email, callbacks)
+  const categoryGroup = email.categoryGroup ?? null
+  const groups = useMemo(() => (categoryGroup ? [] : emailMenuActions(email, callbacks)), [categoryGroup, email, callbacks])
   const canSnooze = Boolean(
-    !email.localOnly
+    !categoryGroup
+    && !email.localOnly
     && !email.senderGroup
     && callbacks.onSnooze
     && (callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email)),
   )
   const baseNow = useMemo(() => openedAt ?? new Date(), [openedAt])
   const presets = useMemo(() => (canSnooze ? buildSnoozePresets(baseNow) : []), [canSnooze, baseNow])
+
+  if (categoryGroup && (categoryGroup.category === 'notifications' || categoryGroup.category === 'newsletters')) {
+    const category = categoryGroup.category
+    const catIcon = category === 'notifications' ? Notification03Icon : News01Icon
+    const openLabel = category === 'notifications' ? t('mail:openCategoryNotifications') : t('mail:openCategoryNewsletters')
+    return (
+      <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-44">
+        {callbacks.onOpenCategory && (
+          <ContextMenuItem onClick={() => callbacks.onOpenCategory?.(category)}>
+            <HugeiconsIcon icon={catIcon} />
+            {openLabel}
+          </ContextMenuItem>
+        )}
+        {(callbacks.onMarkCategoryRead || callbacks.onArchiveCategory) && callbacks.onOpenCategory && (
+          <ContextMenuSeparator />
+        )}
+        {callbacks.onMarkCategoryRead && (
+          <ContextMenuItem
+            disabled={categoryGroup.unread === 0}
+            onClick={() => callbacks.onMarkCategoryRead?.(category, categoryGroup.unread)}
+          >
+            <HugeiconsIcon icon={MailOpen01Icon} />
+            {t('mail:markAllRead')}
+          </ContextMenuItem>
+        )}
+        {callbacks.onArchiveCategory && (
+          <ContextMenuItem onClick={() => callbacks.onArchiveCategory?.(category)}>
+            <HugeiconsIcon icon={Archive02Icon} />
+            {t('mail:archiveAllInCategory')}
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    )
+  }
+
   const snoozeGroupIndex = groups.findIndex((group) =>
     group.some((action) => action.kind === 'archive' || action.kind === 'unarchive' || action.kind === 'move' || action.kind === 'saveToLocal'),
+  )
+  const contactGroupIndex = groups.findIndex((group) =>
+    group.some((action) =>
+      action.kind === 'viewContact'
+      || action.kind === 'aggregate'
+      || action.kind === 'unaggregate'
+      || action.kind === 'priority'
+      || action.kind === 'unpriority'
+      || action.kind === 'blockSender'
+      || action.kind === 'unblockSender',
+    ),
+  )
+  const senderBlocked = callbacks.isBlocked?.(email) ?? Boolean(email.isBlocked)
+  const canCategorize = Boolean(
+    !email.localOnly
+    && !senderBlocked
+    && !callbacks.isOwnSender?.(email)
+    && email.from.address.trim() !== ''
+    && callbacks.onSetSenderCategory,
+  )
+  const senderCategory = canCategorize
+    ? (callbacks.getSenderCategory?.(email) ?? { effective: email.category ?? 'personal', override: null })
+    : null
+  const categoryOptions: { value: MailCategory; label: string; icon: typeof UserIcon }[] = [
+    { value: 'personal', label: t('mail:categoryPersonal'), icon: UserIcon },
+    { value: 'notifications', label: t('mail:categoryNotifications'), icon: Notification03Icon },
+    { value: 'newsletters', label: t('mail:categoryNewsletters'), icon: News01Icon },
+  ]
+  const categorySubmenu = canCategorize && senderCategory && (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <HugeiconsIcon icon={Folder01Icon} />
+        {t('mail:categorizeAs')}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent data-email-context-menu="" className="w-44">
+        {categoryOptions.map((opt) => (
+          <ContextMenuItem
+            key={opt.value}
+            onClick={() => callbacks.onSetSenderCategory?.(email, opt.value)}
+            className="justify-between"
+          >
+            <span className="flex items-center gap-2">
+              <HugeiconsIcon icon={opt.icon} className="size-4" />
+              <span>{opt.label}</span>
+            </span>
+            {senderCategory.effective === opt.value && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+          </ContextMenuItem>
+        ))}
+        {senderCategory.override !== null && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => callbacks.onSetSenderCategory?.(email, null)}>
+              <HugeiconsIcon icon={RefreshIcon} />
+              {t('mail:categoryResetAuto')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
   )
 
   const snoozeSubmenu = canSnooze && (
@@ -46,7 +157,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
         <HugeiconsIcon icon={Clock01Icon} />
         {email.snoozedUntil ? t('mail:snoozeChange') : t('mail:snooze')}
       </ContextMenuSubTrigger>
-      <ContextMenuSubContent className="w-56">
+      <ContextMenuSubContent data-email-context-menu="" className="w-56">
         {presets.map((preset) => (
           <ContextMenuItem
             key={preset.id}
@@ -78,8 +189,46 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     </ContextMenuSub>
   )
 
+  const canTag = Boolean(!categoryGroup && !email.senderGroup && (callbacks.onToggleTag || callbacks.onOpenTagPicker))
+  const tagList = callbacks.tags ?? []
+  const tagsSubmenu = canTag && (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <HugeiconsIcon icon={Tag01Icon} />
+        {t('mail:tagsAction')}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="w-48">
+        {tagList.map((tag) => {
+          const attached = Boolean(email.tagIds?.includes(tag.id))
+          return (
+            <ContextMenuItem
+              key={tag.id}
+              onClick={() => callbacks.onToggleTag?.(email, tag.id, !attached)}
+              className="justify-between"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <TagDot color={tag.color} />
+                <span className="truncate">{tag.name}</span>
+              </span>
+              {attached && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 shrink-0 text-primary" />}
+            </ContextMenuItem>
+          )
+        })}
+        {callbacks.onOpenTagPicker && (
+          <>
+            {tagList.length > 0 && <ContextMenuSeparator />}
+            <ContextMenuItem onClick={() => callbacks.onOpenTagPicker?.(email)}>
+              <HugeiconsIcon icon={Add01Icon} />
+              {tagList.length > 0 ? t('mail:tagMenuManageOrCreate') : t('mail:tagMenuCreate')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  )
+
   return (
-    <ContextMenuContent aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-40">
+    <ContextMenuContent data-email-context-menu="" aria-label={t('mail:messageMenu')} finalFocus={finalFocus} className="min-w-40">
       {groups.map((group, index) => (
         <Fragment key={group[0].kind}>
           {index > 0 && <ContextMenuSeparator />}
@@ -98,13 +247,22 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
               {index === snoozeGroupIndex && (action.kind === 'archive' || action.kind === 'unarchive') && snoozeSubmenu}
             </Fragment>
           ))}
+          {index === contactGroupIndex && categorySubmenu}
           {index === snoozeGroupIndex && !group.some((action) => action.kind === 'archive' || action.kind === 'unarchive') && snoozeSubmenu}
+          {index === snoozeGroupIndex && tagsSubmenu}
         </Fragment>
       ))}
-      {snoozeGroupIndex < 0 && snoozeSubmenu && (
+      {contactGroupIndex < 0 && categorySubmenu && (
+        <>
+          {groups.length > 0 && <ContextMenuSeparator />}
+          {categorySubmenu}
+        </>
+      )}
+      {snoozeGroupIndex < 0 && (snoozeSubmenu || tagsSubmenu) && (
         <>
           {groups.length > 0 && <ContextMenuSeparator />}
           {snoozeSubmenu}
+          {tagsSubmenu}
         </>
       )}
     </ContextMenuContent>

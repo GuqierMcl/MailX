@@ -48,6 +48,7 @@ pub(crate) mod sequenced;
 pub(crate) mod signatures;
 pub(crate) mod snoozes;
 pub(crate) mod summaries;
+pub(crate) mod tags;
 pub(crate) mod templates;
 pub(crate) mod translations;
 
@@ -194,8 +195,11 @@ impl Storage {
         let backend = MailBackend::resolve_db(protocol_kind.as_deref(), &legacy)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
         // POP3's ability to send depends on the account, not the protocol: the
-        // optional SMTP row is the only evidence. Server deletion stays off
-        // until the POP3 worker and its UIDL ledger are wired (Phase 4 T9).
+        // optional SMTP row is the only evidence. `supports_server_delete`
+        // stays off even though a POP3 account may delete from its maildrop:
+        // that deletion is the serial worker's own two-phase `DELE` over the
+        // UIDL ledger, never an IMAP/EWS write-back plan, so telling the
+        // write-back loop it could delete would be wrong.
         let capabilities = match backend {
             MailBackend::Pop3 => {
                 let has_smtp: bool = conn.query_row(
@@ -746,6 +750,11 @@ impl Storage {
         if current != journal.expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
+        // Whether this save moves the account to another mailbox source, which
+        // decides below what of the previous mailbox's history still applies.
+        let source_changed = existing
+            .as_ref()
+            .is_some_and(|(_, previous)| previous != &account.mailbox_source_id);
         if current.is_none() {
             let sync_window = account
                 .sync_window
@@ -754,7 +763,6 @@ impl Storage {
             tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
         } else {
             let previous_source = &existing.as_ref().unwrap().1;
-            let source_changed = previous_source != &account.mailbox_source_id;
             if source_changed {
                 Self::check_source_switch_guard_in(
                     &tx,
@@ -857,7 +865,19 @@ impl Storage {
         }
         // A UIDL/TOP probe describes the server, not the settings the user
         // just saved, so it survives the rewrite of the connection rows below.
+        // The first-sync stamp belongs to this mailbox's history and survives
+        // too; moving to another server starts a new mailbox, where the
+        // one-time option may apply again.
         let pop3_probe = Storage::pop3_probe_in(&tx, &account.id)?;
+        let pop3_initial_sync = if source_changed {
+            None
+        } else {
+            Storage::pop3_initial_sync_completed_at_in(&tx, &account.id)?
+        };
+        let pop3_carried = crate::storage::pop3::Pop3Carried {
+            probe: pop3_probe,
+            initial_sync_completed_at: pop3_initial_sync.as_deref(),
+        };
         tx.execute(
             "DELETE FROM mail_connections WHERE account_id=?1",
             [&account.id],
@@ -898,7 +918,7 @@ impl Storage {
                     smtp.as_ref(),
                     &account.authentication.receive().id,
                     smtp_profile.as_deref(),
-                    pop3_probe,
+                    pop3_carried,
                 )?;
                 // POP3 has no folder commands: the account's Inbox, Sent and
                 // Trash are created here, in the same transaction, and are

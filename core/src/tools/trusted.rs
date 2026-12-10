@@ -9,6 +9,14 @@ pub struct PreviousFlags {
     pub is_starred: bool,
 }
 
+/// Inverse tag operations for one message, so the UI can undo a `mail_tags` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviousEmailTags {
+    pub email_id: String,
+    pub add_tag_ids: Vec<String>,
+    pub remove_tag_ids: Vec<String>,
+}
+
 /// Side results of one call, from [`Tools::call_traced`](super::Tools::call_traced).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustedOutput {
@@ -18,4 +26,6 @@ pub struct TrustedOutput {
     /// For `mail_flags`: the flags of each checked message before the
     /// call (messages that were not changed are included).
     pub previous_flags: Vec<PreviousFlags>,
+    /// For `mail_tags`: inverse tag edits for each message whose tags changed.
+    pub tag_restores: Vec<PreviousEmailTags>,
 }

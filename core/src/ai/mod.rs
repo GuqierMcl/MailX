@@ -10,11 +10,11 @@ pub(crate) mod reasoning;
 pub mod settings;
 pub mod target;
 pub mod thinking;
-pub use thinking::{ModelThinking, ThinkingCapabilities, ThinkingLevel};
+pub use thinking::{AiThinkingOverride, ModelThinking, ThinkingCapabilities, ThinkingLevel};
 pub(crate) mod validation;
 
 pub use catalog::{AiCatalog, AiCatalogProvider};
 pub use icons::AiProviderIcon;
 pub use models::{AiModel, AiModelSource, AiTestResult};
-pub use settings::{AiConnection, AiModelRef, AiProtocol, AiSettings};
+pub use settings::{AiConnection, AiModelConfig, AiModelRef, AiProtocol, AiSettings};
 pub use target::AiModelTarget;

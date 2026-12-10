@@ -227,6 +227,38 @@ impl BlobStore {
         self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES))
     }
 
+    /// Best-effort bounded read of a blob's leading bytes (for lazy header inspection
+    /// without reading large attachment payloads). Returns `None` on any error.
+    pub(crate) fn read_header_prefix(
+        &self,
+        reference: &StoredBlob,
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        if !valid_hash(&reference.sha256) || max_bytes == 0 {
+            return None;
+        }
+        let _files = self.files.lock().ok()?;
+        check_directory(&self.root).ok()?;
+        let shard = self.root.join(&reference.sha256[..2]);
+        check_directory(&shard).ok()?;
+        let path = shard.join(&reference.sha256);
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() != reference.size
+        {
+            return None;
+        }
+        let limit = (max_bytes as u64).min(reference.size);
+        let mut prefix = Vec::with_capacity(limit.min(65_536) as usize);
+        File::open(&path)
+            .ok()?
+            .take(limit)
+            .read_to_end(&mut prefix)
+            .ok()?;
+        Some(prefix)
+    }
+
     fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
@@ -667,12 +699,37 @@ impl Storage {
         &self,
         id: &str,
     ) -> Result<Option<(String, String, bool)>, AppError> {
-        Ok(self.db.query_row(
-            &format!("SELECT m.subject, m.received_at, m.is_read {} AND m.id = ?1 AND f.role = 'inbox'",
-                super::messages::VISIBLE_MESSAGES),
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?)
+        Ok(self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT m.subject, m.received_at, m.is_read {} AND m.id = ?1 AND f.role = 'inbox' AND NOT ({})",
+                    super::messages::VISIBLE_MESSAGES,
+                    super::messages::blocked_sql!()
+                ),
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {
+        let Some(blocked) = self
+            .db
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN ({}) THEN 1 ELSE 0 END \
+                     FROM messages m WHERE m.id = ?1",
+                    super::messages::blocked_sql!()
+                ),
+                [message_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        Ok(blocked)
     }
 
     /// The UI may inspect old/read mail in any visible server folder. This
@@ -869,6 +926,7 @@ impl Storage {
                 remote_images_blocked,
                 truncated,
                 parts,
+                list_unsubscribe: None,
             },
             sanitizer_version,
             authoritative: retention == BodyRetention::Authoritative,
@@ -1120,8 +1178,13 @@ impl Storage {
         // The header-based guess becomes the real answer: any listed non-inline part.
         let has_attachment = rendered.parts.iter().any(|part| !part.is_inline);
         tx.execute(
-            "UPDATE messages SET preview = ?2, preview_state = 'ready', body_state = 'ready', body_failure = NULL, has_attachment = ?3 WHERE id = ?1",
-            params![identity.message_id, preview, has_attachment],
+            "UPDATE messages SET preview = ?2, preview_state = 'ready', body_state = 'ready', body_failure = NULL, has_attachment = ?3, list_unsubscribe = COALESCE(?4, NULLIF(list_unsubscribe, ''), '') WHERE id = ?1",
+            params![
+                identity.message_id,
+                preview,
+                has_attachment,
+                rendered.list_unsubscribe
+            ],
         )?;
         super::search_index::refresh_message(&tx, &identity.message_id)?;
         tx.commit()?;

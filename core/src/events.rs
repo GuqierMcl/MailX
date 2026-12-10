@@ -61,6 +61,35 @@ pub enum CoreEvent {
     AssistantConversationsChanged(crate::assistant::ConversationsChanged),
 }
 
+impl CoreEvent {
+    /// The transport event name for this event.
+    ///
+    /// Hosts deliver the same events over different transports — Tauri IPC for
+    /// the desktop, SSE for the web host — but the name is part of the shared
+    /// contract: the frontend's `HOST_EVENTS` table and both hosts' listeners
+    /// must agree. Keeping it here means a new variant fails to compile until
+    /// a name is chosen, instead of silently going unnamed in one host.
+    pub fn wire_name(&self) -> &'static str {
+        match self {
+            Self::AccountRemoved(_) => "mailx://account-removed",
+            Self::Sync(_) => "mailx://sync-state",
+            Self::Backfill(_) => "mailx://backfill",
+            Self::FlagWriteBack(_) => "mailx://flags",
+            Self::MailStateChanged(_) => "mailx://mail-state-changed",
+            Self::Deletions(_) => "mailx://deletions",
+            Self::Moves(_) => "mailx://moves",
+            Self::Previews(_) => "mailx://email-previews",
+            Self::NewMail(_) => "mailx://new-mail",
+            Self::SnoozeDue(_) => "mailx://snooze-due",
+            Self::Outbox(_) => "mailx://outbox",
+            Self::DraftChanged(_) => "mailx://drafts",
+            Self::SentCopies(_) => "mailx://sent-copies",
+            Self::Assistant(_) => "mailx://assistant",
+            Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
+        }
+    }
+}
+
 /// Origin is selected by the trusted caller, never from mail content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +110,8 @@ pub enum MailStateChangeKind {
     Unsnooze,
     UndoSnooze,
     SnoozeAwakened,
+    SenderRule,
+    Tags,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's
@@ -164,6 +195,11 @@ pub struct NewMailMessage {
     pub subject: String,
     /// RFC 3339 timestamp.
     pub received_at: String,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
+    #[ts(as = "Option<bool>", optional)]
+    pub in_main_list: bool,
 }
 
 /// One snoozed inbox message whose reminder time has arrived.
@@ -175,6 +211,9 @@ pub struct SnoozeDueItem {
     pub account_name: String,
     pub from: MailAddress,
     pub subject: String,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_priority: bool,
 }
 
 /// One or more snoozed messages woke back into Inbox together.
@@ -188,16 +227,21 @@ pub struct SnoozeDue {
 
 impl SnoozeDue {
     /// Filters items under the user's notification settings for desktop delivery.
-    /// Returns `None` when notifications are disabled or every due item belongs
-    /// to a muted account.
+    /// Returns `None` when notifications are disabled or every item is suppressed
+    /// by muted accounts, muted senders, or `priority_only`.
     pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<SnoozeDue> {
         if !settings.enabled || self.count == 0 {
             return None;
         }
+        let priority_only = settings.effective_scope() == crate::NotificationScope::PriorityOnly;
         let mut items: Vec<SnoozeDueItem> = self
             .items
             .iter()
-            .filter(|item| !settings.muted_accounts.contains(&item.account_id))
+            .filter(|item| {
+                !settings.muted_accounts.contains(&item.account_id)
+                    && !settings.is_sender_muted(&item.from.address)
+                    && (!priority_only || item.is_priority)
+            })
             .cloned()
             .collect();
         if items.is_empty() {
@@ -253,8 +297,9 @@ impl SnoozeDue {
 
 impl NewMail {
     /// What may leave the core under the user's notification settings, for
-    /// every host alike: `None` when notifications are off or the account is
-    /// muted; without sender and subject when previews are off.
+    /// every host alike: `None` when notifications are off, the account is
+    /// muted, or every arrival is from a muted sender; without sender and
+    /// subject when previews are off.
     pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<NewMail> {
         if !settings.enabled
             || self.count == 0
@@ -262,7 +307,27 @@ impl NewMail {
         {
             return None;
         }
+        let scope = settings.effective_scope();
+        let scoped = scope != crate::NotificationScope::All;
         let mut delivered = self.clone();
+        if (!settings.muted_senders.is_empty() || scoped) && !delivered.messages.is_empty() {
+            let before = delivered.messages.len();
+            delivered.messages.retain(|message| {
+                let scope_ok = match scope {
+                    crate::NotificationScope::All => true,
+                    crate::NotificationScope::MainList => message.in_main_list,
+                    crate::NotificationScope::PriorityOnly => message.is_priority,
+                };
+                !settings.is_sender_muted(&message.from.address) && scope_ok
+            });
+            let filtered = before.saturating_sub(delivered.messages.len()) as u32;
+            delivered.count = delivered.count.saturating_sub(filtered);
+            if delivered.count == 0 || delivered.messages.is_empty() {
+                return None;
+            }
+        } else if scoped && delivered.messages.is_empty() {
+            return None;
+        }
         if !settings.show_preview {
             delivered.messages.clear();
         }
@@ -367,6 +432,8 @@ mod tests {
             },
             subject: subject.into(),
             received_at: "2026-10-22T08:00:00.000Z".into(),
+            is_priority: false,
+            in_main_list: true,
         }
     }
 
@@ -442,5 +509,137 @@ mod tests {
         let text = serde_json::to_string(&hidden).unwrap();
         assert!(!text.contains("Lin") && !text.contains("周报"), "{text}");
         assert_eq!(hidden.summary(), ("工作".into(), "1 封新邮件".into()));
+    }
+
+    #[test]
+    fn delivery_filters_muted_senders_in_single_and_mixed_batches() {
+        let muted_settings = NotificationSettings {
+            muted_senders: vec!["lin@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        let one_muted = mail(1, vec![message("e", Some("Lin"), "LIN@x.io", "周报")]);
+        assert_eq!(one_muted.for_delivery(&muted_settings), None);
+
+        let all_muted = mail(
+            2,
+            vec![
+                message("1", Some("Lin"), "lin@x.io", "a"),
+                message("2", Some("Lin"), "lin@x.io", "b"),
+            ],
+        );
+        assert_eq!(all_muted.for_delivery(&muted_settings), None);
+
+        let mixed = mail(
+            3,
+            vec![
+                message("1", Some("Lin"), "lin@x.io", "muted"),
+                message("2", Some("Bob"), "bob@x.io", "kept 1"),
+                message("3", Some("Lin"), "LIN@x.io", "muted 2"),
+            ],
+        );
+        let kept = mixed.for_delivery(&muted_settings).unwrap();
+        assert_eq!(kept.count, 1);
+        assert_eq!(kept.messages.len(), 1);
+        assert_eq!(kept.messages[0].email_id, "2");
+        assert_eq!(kept.summary(), ("Bob".into(), "kept 1".into()));
+
+        let private_muted = NotificationSettings {
+            show_preview: false,
+            ..muted_settings
+        };
+        let private_kept = mixed.for_delivery(&private_muted).unwrap();
+        assert_eq!(private_kept.count, 1);
+        assert!(private_kept.messages.is_empty());
+        assert_eq!(private_kept.summary(), ("工作".into(), "1 封新邮件".into()));
+    }
+
+    #[test]
+    fn delivery_filters_by_priority_only_setting() {
+        let priority_only = NotificationSettings {
+            priority_only: true,
+            muted_senders: vec!["muted-vip@x.io".into()],
+            ..NotificationSettings::default()
+        };
+        let msg =
+            |id: &str, name: Option<&str>, address: &str, subject: &str, is_priority: bool| {
+                NewMailMessage {
+                    is_priority,
+                    ..message(id, name, address, subject)
+                }
+            };
+        let batch = mail(
+            3,
+            vec![
+                msg("1", Some("Regular"), "reg@x.io", "regular", false),
+                msg(
+                    "2",
+                    Some("Muted VIP"),
+                    "muted-vip@x.io",
+                    "muted priority",
+                    true,
+                ),
+                msg("3", Some("Boss"), "boss@x.io", "urgent", true),
+            ],
+        );
+        let delivered = batch.for_delivery(&priority_only).unwrap();
+        assert_eq!(delivered.count, 1);
+        assert_eq!(delivered.messages.len(), 1);
+        assert_eq!(delivered.messages[0].email_id, "3");
+        assert_eq!(delivered.summary(), ("Boss".into(), "urgent".into()));
+
+        let non_priority = mail(1, vec![msg("4", Some("Regular"), "reg@x.io", "fyi", false)]);
+        assert_eq!(non_priority.for_delivery(&priority_only), None);
+
+        let snooze_due = SnoozeDue {
+            count: 2,
+            items: vec![
+                SnoozeDueItem {
+                    email_id: "s1".into(),
+                    account_id: "a1".into(),
+                    account_name: "工作".into(),
+                    from: MailAddress {
+                        name: Some("Regular".into()),
+                        address: "reg@x.io".into(),
+                    },
+                    subject: "later".into(),
+                    is_priority: false,
+                },
+                SnoozeDueItem {
+                    email_id: "s2".into(),
+                    account_id: "a1".into(),
+                    account_name: "工作".into(),
+                    from: MailAddress {
+                        name: Some("Boss".into()),
+                        address: "boss@x.io".into(),
+                    },
+                    subject: "important".into(),
+                    is_priority: true,
+                },
+            ],
+        };
+        let kept_snooze = snooze_due.for_delivery(&priority_only).unwrap();
+        assert_eq!(kept_snooze.count, 1);
+        assert_eq!(kept_snooze.items.len(), 1);
+        assert_eq!(kept_snooze.items[0].email_id, "s2");
+    }
+
+    #[test]
+    fn delivery_filters_by_main_list_scope() {
+        let main_only = NotificationSettings {
+            scope: crate::NotificationScope::MainList,
+            ..NotificationSettings::default()
+        };
+        let personal = message("1", Some("Alice"), "alice@x.io", "Hi");
+        let folded = NewMailMessage {
+            in_main_list: false,
+            ..message("2", Some("Digest"), "digest@x.io", "Weekly")
+        };
+        let batch = mail(2, vec![personal.clone(), folded.clone()]);
+        let delivered = batch.for_delivery(&main_only).unwrap();
+        assert_eq!(delivered.count, 1);
+        assert_eq!(delivered.messages.len(), 1);
+        assert_eq!(delivered.messages[0].email_id, "1");
+
+        assert_eq!(mail(1, vec![folded]).for_delivery(&main_only), None);
     }
 }

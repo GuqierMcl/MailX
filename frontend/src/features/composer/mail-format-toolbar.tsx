@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -199,7 +199,7 @@ export function MailFormatToolbar({
   }))
 
   const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !popup.current?.contains(event.target) && !toolbarEl.current?.contains(event.target)) {

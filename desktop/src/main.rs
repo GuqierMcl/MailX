@@ -16,12 +16,14 @@ mod diagnostics;
 mod eventkit;
 mod fonts;
 mod identities;
+mod inbox_prefetch;
 mod lifecycle;
 mod locale;
 mod mcp;
 mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
+mod rpc_bridge;
 mod secret_split;
 mod secret_store;
 mod secret_vault;
@@ -58,23 +60,6 @@ impl mailx_core::EventSink for DesktopEvents {
         Some(self.diagnostics.clone())
     }
 }
-
-/// Pushed to the main window whenever an account's sync state changes.
-const SYNC_STATE_EVENT: &str = "mailx://sync-state";
-const BACKFILL_EVENT: &str = "mailx://backfill";
-/// Pushed after a read / starred write-back round, for refreshing markers and
-/// telling the user a star stayed on this device.
-const FLAG_EVENT: &str = "mailx://flags";
-const DELETIONS_EVENT: &str = "mailx://deletions";
-const MOVES_EVENT: &str = "mailx://moves";
-const MAIL_STATE_EVENT: &str = "mailx://mail-state-changed";
-const SNOOZE_DUE_EVENT: &str = "mailx://snooze-due";
-
-/// List previews fetched for rows the main window asked about.
-const PREVIEWS_EVENT: &str = "mailx://email-previews";
-
-/// An account's local sent copies changed; Sent lists refetch.
-const SENT_COPIES_EVENT: &str = "mailx://sent-copies";
 
 fn main() {
     // A copy or undo action reaching a fresh process has nothing to act on;
@@ -166,10 +151,11 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
+                        inbox_prefetch::after_sync(&handle, sync_state);
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SYNC_STATE_EVENT,
+                            event.wire_name(),
                             sync_state,
                         );
                     }
@@ -177,7 +163,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            FLAG_EVENT,
+                            event.wire_name(),
                             written,
                         );
                     }
@@ -185,7 +171,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            MAIL_STATE_EVENT,
+                            event.wire_name(),
                             change,
                         );
                     }
@@ -193,7 +179,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            DELETIONS_EVENT,
+                            event.wire_name(),
                             deleted,
                         );
                     }
@@ -201,26 +187,26 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            MOVES_EVENT,
+                            event.wire_name(),
                             moved,
                         );
                     }
                     mailx_core::CoreEvent::Previews(previews) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            PREVIEWS_EVENT,
+                            event.wire_name(),
                             previews,
                         );
                     }
                     mailx_core::CoreEvent::SentCopies(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SENT_COPIES_EVENT,
+                            event.wire_name(),
                             changed,
                         );
                     }
                     mailx_core::CoreEvent::Outbox(change) => {
-                        compose::emit_outbox(&handle, change);
+                        compose::emit_outbox(&handle, event.wire_name(), change);
                         let app = settings_handle.clone();
                         let outbox_id = change.outbox_id.clone();
                         notifications::send_result(
@@ -252,10 +238,10 @@ fn main() {
                         {
                             protocol.revoke_account(&removed.account_id);
                         }
-                        compose::emit_account_removed(&handle, removed);
+                        compose::emit_account_removed(&handle, event.wire_name(), removed);
                     }
                     mailx_core::CoreEvent::DraftChanged(change) => {
-                        compose::emit_draft(&handle, change);
+                        compose::emit_draft(&handle, event.wire_name(), change);
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
@@ -271,7 +257,7 @@ fn main() {
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            SNOOZE_DUE_EVENT,
+                            event.wire_name(),
                             due,
                         );
                         notifications::snooze_due(
@@ -285,8 +271,8 @@ fn main() {
                     // compose run's events go only to the window that has its
                     // draft: its composer window, else the main window's
                     // inline composer.
-                    mailx_core::CoreEvent::Assistant(event) => {
-                        let target = event
+                    mailx_core::CoreEvent::Assistant(assistant_event) => {
+                        let target = assistant_event
                             .draft_id
                             .as_deref()
                             .and_then(window_access::parse_draft_id)
@@ -295,22 +281,22 @@ fn main() {
                             .unwrap_or_else(|| window_chrome::MAIN_WINDOW.to_owned());
                         let _ = handle.emit_to(
                             EventTarget::webview_window(target),
-                            assistant::EVENT,
-                            event,
+                            event.wire_name(),
+                            assistant_event,
                         );
                     }
                     // Saved conversations changed; the history list refetches.
                     mailx_core::CoreEvent::AssistantConversationsChanged(changed) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            assistant::CONVERSATIONS_EVENT,
+                            event.wire_name(),
                             changed,
                         );
                     }
                     mailx_core::CoreEvent::Backfill(tasks) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            BACKFILL_EVENT,
+                            event.wire_name(),
                             tasks,
                         );
                     }
@@ -420,6 +406,7 @@ fn main() {
             commands::links_open,
             commands::links_copy,
             commands::links_open_context,
+            commands::links_kind,
             commands::links_open_external,
             commands::sync_states,
             commands::sync_refresh,
@@ -432,12 +419,21 @@ fn main() {
             commands::emails_move,
             commands::emails_undo_move,
             commands::emails_archive,
+            commands::emails_archive_category,
             commands::emails_unarchive,
             commands::emails_set_flags,
             commands::emails_mark_scope_read,
             commands::emails_select,
+            commands::emails_set_tags,
+            commands::tags_list,
+            commands::tags_create,
+            commands::tags_update,
+            commands::tags_delete,
+            commands::tags_reorder,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
+            commands::contacts_list_sender_rules,
+            commands::contacts_set_sender_rule,
             commands::contacts_suggest,
             commands::emails_undo_archive,
             commands::emails_snooze,
@@ -464,6 +460,8 @@ fn main() {
             commands::ai_state,
             commands::ai_save_connection,
             commands::ai_remove_connection,
+            commands::ai_save_model,
+            commands::ai_remove_model,
             commands::ai_set_default_model,
             commands::ai_set_translation_model,
             commands::ai_set_route,

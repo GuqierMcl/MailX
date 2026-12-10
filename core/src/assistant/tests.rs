@@ -192,6 +192,7 @@ impl Fx {
                 base_url: format!("{}/v1/", server.http.url()),
                 use_proxy: false,
                 api_key: Some(SecretValue::new("sk-test".into())),
+                headers: None,
                 verify: false,
             })
             .await
@@ -1653,6 +1654,7 @@ async fn changing_the_connection_or_its_address_invalidates_the_consent_but_the_
             base_url: format!("{}/v2/", fx.server.http.url()),
             use_proxy: false,
             api_key: None,
+            headers: None,
             verify: false,
         })
         .await
@@ -1676,6 +1678,7 @@ async fn changing_the_connection_or_its_address_invalidates_the_consent_but_the_
             base_url: format!("{}/v1/", fx.server.http.url()),
             use_proxy: false,
             api_key: None,
+            headers: None,
             verify: false,
         })
         .await
@@ -2524,6 +2527,7 @@ async fn no_provider_gets_a_thinking_switch_and_the_summary_keeps_its_cap() {
             base_url: format!("{}/v1/", fx.server.http.url()),
             use_proxy: false,
             api_key: None,
+            headers: None,
             verify: false,
         })
         .await
@@ -2544,6 +2548,94 @@ async fn no_provider_gets_a_thinking_switch_and_the_summary_keeps_its_cap() {
     assert_eq!(fx.chat_and_wait("hello").await.state, RunState::Completed);
     let chat = fx.request(1);
     assert!(chat.get("thinking").is_none(), "{chat}");
+}
+
+#[tokio::test]
+async fn summary_model_routes_and_consents_independently_from_chat() {
+    let fx = Fx::new().await;
+    let second = fx
+        .ai
+        .save_connection(SaveAiConnection {
+            id: None,
+            provider_id: "openai".into(),
+            name: "Summary Provider".into(),
+            protocol: AiProtocol::OpenaiCompatible,
+            base_url: format!("{}/v1/", fx.server.http.url()),
+            use_proxy: false,
+            api_key: Some(SecretValue::new("sk-summary".into())),
+            headers: None,
+            verify: false,
+        })
+        .await
+        .unwrap()
+        .connection_id;
+    fx.ai
+        .save_model(crate::SaveAiModel {
+            connection_id: second.clone(),
+            model: crate::AiModelConfig {
+                id: "o3-mini".into(),
+                name: Some("O3 Mini".into()),
+                context_length: Some(128_000),
+                output_length: Some(8_192),
+                tool_call: Some(true),
+                thinking: Some(crate::AiThinkingOverride::Effort {
+                    levels: vec![
+                        crate::ThinkingLevel::Low,
+                        crate::ThinkingLevel::Medium,
+                        crate::ThinkingLevel::High,
+                    ],
+                }),
+            },
+        })
+        .await
+        .unwrap();
+    let saved_model = fx
+        .ai
+        .list_models(&second, crate::AiModelSource::Local)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.id == "o3-mini")
+        .expect("saved custom summary model");
+    let scope = saved_model
+        .reasoning
+        .as_ref()
+        .expect("reasoning metadata")
+        .scope
+        .clone();
+    let mut summary_ref = model_ref(&second, "o3-mini", Some(128_000));
+    summary_ref.reasoning = saved_model.reasoning;
+    fx.configure(|a| {
+        a.summary_model = Some(summary_ref);
+        a.summary_reasoning = Some(std::collections::BTreeMap::from([(
+            scope,
+            crate::ThinkingLevel::High,
+        )]));
+    });
+
+    // Second connection has not been consented for summaries yet.
+    fx.model(vec![say("Quiet day."), say("Chat reply.")]);
+    let awaiting = fx.assistant.start(summary_request()).await.unwrap();
+    assert_eq!(awaiting.state, RunState::AwaitingConsent);
+    assert_eq!(fx.requests(), 0);
+
+    // Granting summary consent unblocks summaries on the second connection with its reasoning.
+    fx.assistant
+        .grant_consent_for(AssistantPurpose::Summary)
+        .await
+        .unwrap();
+    let started = fx.assistant.start(summary_request()).await.unwrap();
+    assert_eq!(fx.finished(&started.run_id).await.text, "Quiet day.");
+    let summary_req = fx.request(0);
+    assert_eq!(summary_req["model"], "o3-mini");
+    assert_eq!(summary_req["reasoning_effort"], "high");
+
+    // Chat still routes to the chat/default model on the first connection.
+    assert_eq!(fx.chat_and_wait("hello").await.state, RunState::Completed);
+    let chat_req = fx.request(1);
+    assert_eq!(chat_req["model"], "m");
+    assert!(chat_req.get("reasoning_effort").is_none(), "{chat_req}");
 }
 
 #[tokio::test]
@@ -4102,4 +4194,52 @@ async fn an_edit_is_saved_over_the_old_message_and_reads_back_without_it() {
         })
         .collect();
     assert_eq!(texts, ["first", "a1", "second, reworded", "a2, again"]);
+}
+
+#[tokio::test]
+async fn mail_tags_confirms_and_reports_tag_undo() {
+    let fx = Fx::new().await;
+    fx.configure(|a| a.organize = AssistantMode::Ask);
+    let args = json!({
+        "emailIds": [fx.emails[0]],
+        "addTags": ["待回复"],
+        "createMissing": true
+    });
+    fx.model(vec![calls(&[("c1", "mail_tags", args)]), say("Tagged.")]);
+    let started = fx.chat("tag this as to reply").await;
+    let asked = pending(&fx.assistant, &started.run_id).await;
+    assert_eq!(asked.request.action, ConfirmAction::Organize);
+    assert_eq!(asked.request.tool, "mail_tags");
+    assert_eq!(
+        asked.request.details,
+        ConfirmationDetails::Organize {
+            change: OrganizeChange::Tags {
+                add: vec!["待回复".into()],
+                remove: vec![],
+            },
+            count: 1,
+            subjects: vec![fx.subject(0)],
+        }
+    );
+
+    fx.assistant
+        .respond(&started.run_id, &asked.request_id, true)
+        .unwrap();
+    let snapshot = fx.finished(&started.run_id).await;
+    assert_eq!(snapshot.state, RunState::Completed);
+    assert_eq!(snapshot.tools[0].status, ToolStatus::Done);
+    match &snapshot.tools[0].summary {
+        ToolActivitySummary::Changed {
+            count,
+            undo: Some(ToolUndo::Tags { restore }),
+            ..
+        } => {
+            assert_eq!(*count, 1);
+            assert_eq!(restore.len(), 1);
+            assert_eq!(restore[0].email_id, fx.emails[0]);
+            assert_eq!(restore[0].remove_tag_ids.len(), 1);
+            assert!(restore[0].add_tag_ids.is_empty());
+        }
+        other => panic!("expected Changed summary with ToolUndo::Tags, got {other:?}"),
+    }
 }

@@ -3,9 +3,11 @@ import { t } from '@/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, ComposeOpenMode, DraftKind, OutboxChanged } from '@/generated/accounts'
+import type { ComposePrefill } from '@/features/mail/mailto'
 import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { canSend } from '@/features/accounts/account-status'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
 import type { InlineComposer } from './use-inline-composer'
@@ -23,7 +25,7 @@ export function useOutbox(client: MailxClient) {
 }
 
 /** How one open was asked for. `flip`: Shift-click, so this once the other place than the setting. `accountId`: override the sender account. */
-export type OpenIntent = { flip?: boolean; accountId?: string }
+export type OpenIntent = { flip?: boolean; accountId?: string; prefill?: Partial<ComposePrefill> }
 
 /**
  * The intent of a click: Shift with the mouse flips the open mode (sending.md
@@ -81,9 +83,17 @@ export function useComposeActions(
 
   const compose = useCallback((intent?: OpenIntent) => run(async () => {
     const requested = intent?.accountId ?? contextAccountId
-    const known = requested && accounts.some((account) => account.id === requested) ? requested : null
+    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot
+    // send, so a new draft never starts on it; the core picks a sender instead.
+    const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null
     const draft = await client.createDraft({
-      accountId: known, to: [], cc: [], bcc: [], subject: '', bodyHtml: '', clientMutationId: crypto.randomUUID(),
+      accountId: known,
+      to: intent?.prefill?.to ?? [],
+      cc: intent?.prefill?.cc ?? [],
+      bcc: intent?.prefill?.bcc ?? [],
+      subject: intent?.prefill?.subject ?? '',
+      bodyHtml: intent?.prefill?.bodyHtml ?? '',
+      clientMutationId: crypto.randomUUID(),
     })
     return draft.id
   }, intent), [accounts, client, contextAccountId, run])

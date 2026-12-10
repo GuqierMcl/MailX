@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { Folder } from '@/generated/accounts'
+import type { Account, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -15,6 +15,22 @@ export type MoveItem = { id: string; accountId: string; folderId: string; localO
 
 /** The picker's question: which messages, and what to do when it closes. */
 export type MoveRequest = { items: MoveItem[]; settle?: BatchSettle }
+
+/**
+ * Where an account can file mail: on its server folders, between its own
+ * local folders, or nowhere. POP3 and the local container have no server
+ * folder to move into, so a move there only ever lands in a local folder.
+ */
+export type MoveAbility = 'server' | 'local' | 'none'
+
+/** The move ability of an account, from the connection it uses. */
+export function accountMoveAbility(account: Account | undefined): MoveAbility {
+  if (!account) return 'none'
+  if ('ews' in account) return 'none'
+  if ('pop3' in account) return 'local'
+  if ('imap' in account) return 'server'
+  return 'local'
+}
 
 // The core's window is a few seconds; never let a skewed clock close the toast at once.
 const MAX_UNDO_TOAST_MS = 60_000
@@ -47,25 +63,36 @@ function rememberTarget(accountId: string, folderId: string) {
   } catch { /* Optional memory. */ }
 }
 
-/** Folders a message of `accountId` can be moved to: selectable, not Drafts, not where every item already is. */
-export function moveTargets(folders: Folder[], accountId: string, items: Pick<MoveItem, 'folderId'>[]): Folder[] {
+/**
+ * Folders a message of `accountId` can be moved to: selectable, not Drafts,
+ * not where every item already is, and on the side the account can file into.
+ * A local target is a folder of the account itself (its own Sent and Trash,
+ * or a folder of the local container); a server target is a folder the
+ * account's server holds.
+ */
+export function moveTargets(folders: Folder[], accountId: string, items: Pick<MoveItem, 'folderId'>[], ability: MoveAbility = 'server'): Folder[] {
+  if (ability === 'none') return []
+  const wantOrigin = ability === 'local' ? 'local' : 'remote'
   const sources = new Set(items.map((item) => item.folderId))
   return folders.filter((folder) => folder.accountId === accountId && folder.selectable && folder.role !== 'drafts'
+    && folder.origin === wantOrigin
     && !(sources.size === 1 && sources.has(folder.id)))
 }
 
 /**
- * Whether these messages can be moved together: server messages of one
- * account, outside Drafts, with somewhere to go. Exchange accounts cannot move
- * yet (`ews` decides it).
+ * Whether these messages can be moved together: messages of one account,
+ * outside Drafts and outside local sent copies, with somewhere to go, and an
+ * account whose folders can take a move at all. Exchange accounts cannot move
+ * mail yet, and a POP3 or local account only moves between its local folders.
  */
-export function canMove(items: MoveItem[], folders: Folder[], isEws: (accountId: string) => boolean): boolean {
+export function canMove(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
   const server = items.filter((item) => !item.localOnly)
   if (server.length === 0) return false
   const account = server[0].accountId
-  if (isEws(account) || server.some((item) => item.accountId !== account)) return false
+  const ability = abilityOf(account)
+  if (ability === 'none' || server.some((item) => item.accountId !== account)) return false
   if (server.some((item) => folders.find((folder) => folder.id === item.folderId)?.role === 'drafts')) return false
-  return moveTargets(folders, account, server).length > 0
+  return moveTargets(folders, account, server, ability).length > 0
 }
 
 /** The account's inbox, for "move back to inbox" from Trash. */
@@ -74,10 +101,24 @@ export function inboxOf(folders: Folder[], accountId: string): Folder | undefine
 }
 
 /**
- * Moves server messages to another folder of their account with a few
- * seconds to take it back. The messages show in the target at once; the core
- * only touches the server once the undo window passes. `onLeft` runs for each
- * moved message so the reader can let go of one that left the current view.
+ * Whether these messages can go back to their account's inbox: every one is
+ * Trash mail of the same account, and that account has an inbox. An account
+ * that cannot move mail at all (Exchange) has none.
+ */
+export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityOf: (accountId: string) => MoveAbility): boolean {
+  const movable = items.filter((item) => !item.localOnly)
+  const account = movable[0]?.accountId
+  if (!account || movable.length === 0 || movable.length !== items.length) return false
+  if (abilityOf(account) === 'none' || movable.some((item) => item.accountId !== account)) return false
+  if (!movable.every((item) => folders.find((folder) => folder.id === item.folderId)?.role === 'trash')) return false
+  return Boolean(inboxOf(folders, account))
+}
+
+/**
+ * Moves messages to another folder of their account. A server folder waits out
+ * a few seconds and can be taken back; a local folder is done at once. The
+ * messages show in the target at once either way. `onLeft` runs for each moved
+ * message so the reader can let go of one that left the current view.
  */
 export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (email: { id: string }) => void) {
   const queryClient = useQueryClient()
@@ -126,13 +167,26 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       for (const id of done) latest.current.onLeft({ id })
       refresh()
       const name = folderLabel(target)
+      // Back from Trash into the inbox reads as a restore, not a filing move.
+      const restoring = target.role === 'inbox' && items.every((item) =>
+        latest.current.folders.find((folder) => folder.id === item.folderId)?.role === 'trash')
       const title = failed.length > 0
         ? t('mail:movePartial', { count: done.length, failed: failed.length, folder: name })
-        : done.length > 1 ? t('mail:movedMany', { count: done.length, folder: name }) : t('mail:movedTo', { folder: name })
-      toast.info(title, {
-        timeout: undoTimeout(moved.undoUntil),
-        action: { label: t('mail:undo'), onClick: () => void undo(moved.batchId) },
-      })
+        : restoring
+          ? t('mail:restoredToInbox')
+          : done.length > 1 ? t('mail:movedMany', { count: done.length, folder: name }) : t('mail:movedTo', { folder: name })
+      const description = moved.serverCopiesGone > 0
+        ? t('mail:restoreServerCopiesGone', { count: moved.serverCopiesGone })
+        : undefined
+      // A move between local folders is already done: there is nothing to take
+      // back, so the toast only reports it.
+      toast.info(title, moved.undoable
+        ? {
+            description,
+            timeout: undoTimeout(moved.undoUntil),
+            action: { label: t('mail:undo'), onClick: () => void undo(moved.batchId) },
+          }
+        : { description, timeout: undoTimeout(moved.undoUntil) })
       settle?.({ done, failed })
     } catch (error) {
       toast.error(t('mail:moveFailed'), { description: errorText(error) })

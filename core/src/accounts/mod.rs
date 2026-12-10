@@ -302,7 +302,22 @@ impl AccountService {
         let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
         snapshot.local_folder_source_policy = request.local_folder_source_policy;
         snapshot.confirm_authoritative_destroy = request.confirm_authoritative_destroy;
-        if old.account.mailbox_source_id != snapshot.account.mailbox_source_id {
+        let source_changed = old.account.mailbox_source_id != snapshot.account.mailbox_source_id;
+        // The first-sync stamp is a record of a completed round, not input, so
+        // validation drops it. Report what storage actually keeps: the same
+        // save writes it back untouched, and only a new mailbox source clears
+        // it. Otherwise a settings save would make the spent one-time option
+        // look available again.
+        if let MailConnection::Pop3 { pop3, .. } = &mut snapshot.account.connection {
+            pop3.initial_sync_completed_at = if source_changed {
+                None
+            } else {
+                self.storage
+                    .pop3_connection(&request.account_id)?
+                    .and_then(|stored| stored.pop3.initial_sync_completed_at)
+            };
+        }
+        if source_changed {
             self.storage.check_source_switch_guard(
                 &old.account.id,
                 &old.account.mailbox_source_id,
@@ -1035,6 +1050,10 @@ fn validate_pop3_endpoint(
     connection: &mut Pop3Connection,
     default_username: &str,
 ) -> Result<(), AppError> {
+    // The first-sync completion stamp is a record of a sync round, not a
+    // setting: whatever a client sends is dropped, and the stored stamp is
+    // what the account reports.
+    connection.initial_sync_completed_at = None;
     validate_host(&mut connection.host, "pop3.host")?;
     if connection.port == 0 {
         return Err(AppError::validation("pop3.port"));
@@ -1068,6 +1087,16 @@ fn validate_pop3_endpoint(
                 return Err(AppError::validation("pop3.leaveOnServerDays"));
             }
         }
+    }
+    // "Keep everything on the server" and "delete there when I delete here"
+    // contradict each other. Refuse the pair rather than save a switch the
+    // account would never act on.
+    if connection.leave_on_server == LeaveOnServerPolicy::KeepForever
+        && connection.delete_on_server_when_deleted_locally
+    {
+        return Err(AppError::validation(
+            "pop3.deleteOnServerWhenDeletedLocally",
+        ));
     }
     Ok(())
 }

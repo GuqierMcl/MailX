@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Draft, DraftChanged } from '@/generated/accounts'
+import type { Draft, DraftChanged, OutboxItem } from '@/generated/accounts'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { t } from '@/i18n'
-import { DraftDetail } from './compose-details'
+import { DraftDetail, OutboxDetail } from './compose-details'
 import { DraftBodyPreview } from './draft-body-preview'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
@@ -153,5 +153,72 @@ describe('saved draft rich body preview', () => {
     render(<DraftBodyPreview client={client} draft={saved.current} onRefresh={vi.fn()} />)
     const frame = await screen.findByTitle(bodyTitle)
     expect(new URL(frame.getAttribute('src')!).searchParams.get('scheme')).toBe(mailTheme === 'follow' ? 'dark' : null)
+  })
+
+  it('forwards confirmed mailto body links from DraftDetail and OutboxDetail with accountId', async () => {
+    const { client, saved, emitLink } = setup()
+    client.openLink.mockResolvedValue({ mailto: 'mailto:lin@example.com?subject=Follow%20up' })
+    const onDraftMailto = vi.fn()
+    const first = render(
+      <DraftDetail
+        client={client}
+        draftId={saved.current.id}
+        accounts={[account]}
+        onEdit={vi.fn()}
+        onMailto={onDraftMailto}
+        onGone={vi.fn()}
+      />,
+    )
+    fireEvent.load(await screen.findByTitle(bodyTitle))
+    emitLink({ requestId: 'draft-mailto' })
+    await waitFor(() => expect(onDraftMailto).toHaveBeenCalledExactlyOnceWith(
+      'mailto:lin@example.com?subject=Follow%20up',
+      account.id,
+    ))
+    first.unmount()
+
+    const outboxItem: OutboxItem = {
+      id: 'outbox-1',
+      draftId: saved.current.id,
+      accountId: account.id,
+      senderEmailAddress: account.emailAddress,
+      messageId: '<msg-1@example.com>',
+      subject: saved.current.subject,
+      recipients: ['lin@example.com'],
+      recipientCount: 1,
+      state: 'queued',
+      notBefore: '2026-11-07T00:05:00Z',
+      scheduledAt: null,
+      dataStartedAt: null,
+      attempts: 0,
+      nextAttemptAt: null,
+      firstQueuedAt: '2026-11-07T00:00:00Z',
+      error: null,
+      acceptedAt: null,
+      serverReply: null,
+      serverCopyMessageId: null,
+      copyStatus: 'notNeeded',
+      copyError: null,
+      resolution: null,
+      supersededBy: null,
+      createdAt: '2026-11-07T00:00:00Z',
+      updatedAt: '2026-11-07T00:00:00Z',
+    }
+    const onOutboxMailto = vi.fn()
+    render(
+      <OutboxDetail
+        client={client}
+        item={outboxItem}
+        accounts={[account]}
+        onEdit={vi.fn()}
+        onMailto={onOutboxMailto}
+      />,
+    )
+    fireEvent.load(await screen.findByTitle(bodyTitle))
+    emitLink({ documentToken: 'draft-token-2', requestId: 'outbox-mailto' })
+    await waitFor(() => expect(onOutboxMailto).toHaveBeenCalledExactlyOnceWith(
+      'mailto:lin@example.com?subject=Follow%20up',
+      account.id,
+    ))
   })
 })

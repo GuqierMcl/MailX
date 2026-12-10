@@ -8,6 +8,7 @@ use std::fmt;
 
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+mod blocked_image;
 mod css;
 mod html;
 mod image_layout;
@@ -60,6 +61,8 @@ pub struct Rendered {
     pub remote_images_blocked: u32,
     pub truncated: bool,
     pub parts: Vec<RenderedPart>,
+    /// Sanitized `List-Unsubscribe` header extracted from raw MIME, if valid.
+    pub list_unsubscribe: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -130,7 +133,8 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
             continue;
         }
         let content_id = entity.part.content_id().map(normalize_cid);
-        let filename = entity.part.attachment_name().map(str::to_owned);
+        let mime_type = mime_type(entity.part);
+        let filename = part_filename(entity.part, &mime_type);
         references.push(html::PartReference {
             part_index: entity.index,
             content_id: content_id.clone(),
@@ -141,7 +145,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
             part_index: entity.index,
             content_id,
             filename,
-            mime_type: mime_type(entity.part),
+            mime_type,
             size: part_bytes(entity.part).len() as u64,
             is_inline: is_inline(entity.part),
         });
@@ -151,6 +155,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
     // the MIME tree is available; the result is an ordinary part slot.
     let sanitized_html =
         sanitized_html.map(|html| html::resolve_part_references(&html, &references));
+    let list_unsubscribe = crate::mail::unsubscribe::extract_list_unsubscribe(&message);
     Ok(Rendered {
         plain_text,
         sanitized_html,
@@ -158,6 +163,7 @@ pub fn render(raw: &[u8], message_id: &str) -> Result<Rendered, RenderError> {
         remote_images_blocked,
         truncated,
         parts,
+        list_unsubscribe,
     })
 }
 
@@ -313,12 +319,20 @@ pub fn attachment_contents(raw: &[u8]) -> Result<Vec<DecodedAttachment>, RenderE
     Ok(entities(&message)?
         .into_iter()
         .filter(listed_attachment)
-        .map(|entity| DecodedAttachment {
-            file_name: entity.part.attachment_name().map(str::to_owned),
-            mime_type: mime_type(entity.part),
-            bytes: part_bytes(entity.part).to_vec(),
+        .map(|entity| {
+            let mime_type = mime_type(entity.part);
+            DecodedAttachment {
+                file_name: part_filename(entity.part, &mime_type),
+                mime_type,
+                bytes: part_bytes(entity.part).to_vec(),
+            }
         })
         .collect())
+}
+
+fn part_filename(part: &mail_parser::MessagePart<'_>, mime_type: &str) -> Option<String> {
+    part.attachment_name()
+        .map(|name| crate::mail::filename::repair_folded_extension(name, mime_type))
 }
 
 pub(crate) fn parse(raw: &[u8]) -> Result<Message<'_>, RenderError> {

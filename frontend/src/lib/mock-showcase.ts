@@ -313,6 +313,10 @@ Lena Fischer`,
     text: 'This week: what changed for local-first apps over the past year, a short guide to sync conflicts, and five tools worth a look.',
     hoursAgo: 20,
     read: true,
+    unsubscribe: {
+      webUrl: 'https://example.net/newsletter/unsubscribe?list=weekly-byte',
+      mailtoUrl: 'mailto:unsubscribe@example.net?subject=unsubscribe',
+    },
   },
   {
     account: PERSONAL,

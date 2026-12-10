@@ -21,6 +21,26 @@ import type { RunTool } from './use-assistant-run'
 
 async function runUndo(client: MailxClient, undo: ToolUndo) {
   if (undo.type === 'archive') return client.undoArchive(undo.token)
+  if (undo.type === 'tags') {
+    const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[] }>()
+    for (const item of undo.restore) {
+      const addTagIds = [...item.addTagIds].sort()
+      const removeTagIds = [...item.removeTagIds].sort()
+      const key = `${addTagIds.join(',')}|${removeTagIds.join(',')}`
+      const group = groups.get(key) ?? { addTagIds, removeTagIds, emailIds: [] }
+      group.emailIds.push(item.emailId)
+      groups.set(key, group)
+    }
+    await Promise.all(
+      [...groups.values()].map((group) =>
+        client.setEmailTags(
+          { emailIds: group.emailIds, addTagIds: group.addTagIds, removeTagIds: group.removeTagIds },
+          true,
+        ),
+      ),
+    )
+    return
+  }
   // Each flag goes back to the value it had, in as few calls as there are distinct values.
   const groups = new Map<string, { flag: 'read' | 'starred'; value: boolean; ids: string[] }>()
   for (const item of undo.restore) {

@@ -338,6 +338,39 @@ describe('add account wizard', () => {
     expect(client.createAccount).not.toHaveBeenCalled()
   })
 
+  it('adds a POP3 mailbox through its own step without IMAP or SMTP endpoints', async () => {
+    const { client, dialog, onCreated } = renderDialog(testClient(), [])
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'POP3' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+
+    // The POP3 step asks only for the receive server and its password.
+    expect(within(dialog).getByLabelText('POP3 主机')).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('IMAP 主机')).not.toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('SMTP 主机')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('switch', { name: '用 SMTP 发信' })).not.toBeChecked()
+
+    for (const [label, value] of Object.entries({
+      '邮箱地址': 'old@pop3.example.com', 'POP3 主机': 'pop3.example.com', '收信密码': 'synthetic-secret',
+    })) fireEvent.change(within(dialog).getByLabelText(label), { target: { value } })
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+    await within(dialog).findByLabelText('账号名称')
+    await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    const config = client.createAccount.mock.calls[0][0].config as Record<string, unknown>
+    expect(config).toMatchObject({
+      emailAddress: 'old@pop3.example.com', providerId: 'pop3', backend: 'pop3',
+      pop3: {
+        host: 'pop3.example.com', port: 995, tls: 'implicit', username: 'old@pop3.example.com',
+        leaveOnServer: 'keepForever', deleteOnServerWhenDeletedLocally: false,
+      },
+      authentication: { kind: 'password', mode: 'pop3', password: { action: 'replace', value: 'synthetic-secret' }, smtpPassword: null },
+    })
+    expect(config).not.toHaveProperty('imap')
+    expect(config).not.toHaveProperty('smtp')
+  })
+
   it('updates the 139 authorization-code guidance when switching languages', async () => {
     const { dialog } = renderDialog()
     await chooseProvider(dialog, MAIL_139_PROVIDER)

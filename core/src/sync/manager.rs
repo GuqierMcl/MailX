@@ -26,7 +26,7 @@ use super::{
 use crate::accounts::AccountService;
 use crate::accounts::sync_plan::PlanError;
 use crate::error::{AppError, ErrorCode};
-use crate::events::{CoreEvent, Events, NewMail, NewMailMessage};
+use crate::events::{CoreEvent, Events, NewMailMessage};
 use crate::imap::{self, ImapError, Session};
 use crate::net::NetError;
 use crate::settings::SyncWindow;
@@ -345,16 +345,16 @@ impl Shared {
             return;
         }
         let id = token.account_id.clone();
-        let Ok(account) = with_store(self, token, move |service| service.get(&id)).await else {
+        let account_id = token.account_id.clone();
+        let Ok(Some(mail)) = with_store(self, token, move |service| {
+            let account = service.get(&id)?;
+            service.prepare_new_mail(&account_id, account.display_name, arrivals)
+        })
+        .await
+        else {
             return;
         };
-        let count = arrivals.len() as u32;
-        self.events.emit(&CoreEvent::NewMail(NewMail {
-            account_id: token.account_id.clone(),
-            account_name: account.display_name,
-            count,
-            messages: arrivals,
-        }));
+        self.events.emit(&CoreEvent::NewMail(mail));
     }
 
     fn begin_round(&self, token: &WorkerToken) {

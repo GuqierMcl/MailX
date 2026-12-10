@@ -89,6 +89,7 @@ async fn run_with(
         protocol,
         base_url: &base,
         key: Some("sk-test"),
+        extra_headers: &[],
         route,
     };
     let mut events = Vec::new();
@@ -912,6 +913,7 @@ async fn a_server_that_never_answers_times_out_at_first_byte() {
         protocol: OPENAI,
         base_url: &base,
         key: None,
+        extra_headers: &[],
         route: &route,
     };
     let messages = user("hi");
@@ -963,6 +965,7 @@ async fn dropping_the_stream_mid_way_closes_the_connection() {
         protocol: OPENAI,
         base_url: &base,
         key: None,
+        extra_headers: &[],
         route: &route,
     };
     let messages = user("hi");
@@ -1017,6 +1020,7 @@ fn the_endpoint_debug_output_hides_the_key() {
         protocol: OPENAI,
         base_url: "http://x",
         key: Some("sk-secret"),
+        extra_headers: &[],
         route: &route,
     };
     assert!(!format!("{endpoint:?}").contains("sk-secret"));

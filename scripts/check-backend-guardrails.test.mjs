@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  FRONTEND_CORE_RPC_CLIENT_PATH,
   TEMPORARY_MAIL_BACKEND_ALLOWLIST,
   checkBackendGuardrails,
+  checkHostRpcGuardrails,
   collectWorkspaceRustFiles,
+  parseCoreRpcClientCommands,
+  parseSharedRpcCommands,
 } from "./lib/backend-guardrails.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
@@ -11,13 +16,20 @@ const repoRoot = resolve(import.meta.dirname, "..");
 describe("backend guardrails", () => {
   test("current repository passes guardrail checks with no stale allowlist entries", () => {
     const files = collectWorkspaceRustFiles(repoRoot);
-    const result = checkBackendGuardrails(files);
+    const coreRpcClientSource = readFileSync(
+      resolve(repoRoot, FRONTEND_CORE_RPC_CLIENT_PATH),
+      "utf8",
+    );
+    const result = checkBackendGuardrails(files, { coreRpcClientSource });
     expect(result.violations).toEqual([]);
     expect(result.staleAllowlist).toEqual([]);
     expect(result.ok).toBe(true);
+    expect(result.sharedCommandCount).toBeGreaterThan(100);
+    expect(result.frontendCommandCount).toBe(result.sharedCommandCount);
     expect(TEMPORARY_MAIL_BACKEND_ALLOWLIST.size).toBe(0);
     expect(files.some((file) => file.path.startsWith("desktop/src/"))).toBe(true);
     expect(files.some((file) => file.path.startsWith("mcp-server/src/"))).toBe(true);
+    expect(files.some((file) => file.path === "host-rpc/src/lib.rs")).toBe(true);
   });
 
   test("rejects bare SQL mail_backend selects, parameterized filters, and literals outside allowlist", () => {
@@ -188,5 +200,256 @@ describe("backend guardrails", () => {
     expect(result.ok).toBe(false);
     expect(result.violations).toHaveLength(1);
     expect(result.violations[0].line).toBe(7);
+  });
+});
+
+describe("host-rpc anti-drift guardrails", () => {
+  const sampleHostRpcLib = [
+    "pub const SHARED_RPC_COMMANDS: &[&str] = &[",
+    '    "accounts_list",',
+    '    "emails_get",',
+    '    "settings_get",',
+    "];",
+  ].join("\n");
+
+  test("rejects duplicate shared RPC match arms in server and mobile-ffi while ignoring comments and cfg(test)", () => {
+    const result = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      hostFiles: [
+        {
+          path: "server/src/api/rpc.rs",
+          content: [
+            "pub fn dispatch(command: &str) {",
+            "    match command {",
+            '        // "accounts_list" => {}',
+            '        "accounts_list" => {}',
+            '        "host_only" | "emails_get" => {}',
+            "        _ => {}",
+            "    }",
+            "}",
+            "#[cfg(test)]",
+            "mod tests {",
+            '    fn t(c: &str) { match c { "settings_get" => {} _ => {} } }',
+            "}",
+          ].join("\n"),
+        },
+        {
+          path: "mobile-ffi/src/commands.rs",
+          content: [
+            "pub fn dispatch(command: &str) {",
+            "    match command {",
+            '        "settings_get" => {}',
+            '        "host_status" => {}',
+            "        _ => {}",
+            "    }",
+            "}",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.violations).toEqual([
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 4,
+        text: '"accounts_list" => {}',
+      },
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 5,
+        text: '"host_only" | "emails_get" => {}',
+      },
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "mobile-ffi/src/commands.rs",
+        line: 3,
+        text: '"settings_get" => {}',
+      },
+    ]);
+  });
+
+  test("rejects forbidden desktop-only command stubs anywhere in server/src or mobile-ffi/src", () => {
+    const result = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      hostFiles: [
+        {
+          path: "server/src/api/rpc.rs",
+          content: [
+            "pub fn dispatch(command: &str) {",
+            "    match command {",
+            '        "autostart_get" | "autostart_set" => {}',
+            '        "mcp_diagnose" => {}',
+            '        "settings_clear_download_directory" => {}',
+            "        _ => {}",
+            "    }",
+            "}",
+          ].join("\n"),
+        },
+        {
+          path: "mobile-ffi/src/other.rs",
+          content: [
+            "pub fn handle(cmd: &str) {",
+            "    match cmd {",
+            '        "updater_check" => {}',
+            '        "window_get_chrome" => {}',
+            "        _ => {}",
+            "    }",
+            "}",
+          ].join("\n"),
+        },
+        {
+          path: "desktop/src/commands.rs",
+          content: 'fn ok(c: &str) { match c { "autostart_get" => {} _ => {} } }\n',
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.violations.map((v) => `${v.rule}@${v.path}:${v.line}`)).toEqual([
+      "host-forbidden-desktop-rpc@server/src/api/rpc.rs:3",
+      "host-forbidden-desktop-rpc@server/src/api/rpc.rs:4",
+      "host-forbidden-desktop-rpc@server/src/api/rpc.rs:5",
+      "host-forbidden-desktop-rpc@mobile-ffi/src/other.rs:3",
+      "host-forbidden-desktop-rpc@mobile-ffi/src/other.rs:4",
+    ]);
+  });
+
+  test("rejects if-chain == and != comparisons against command/cmd identifiers in server and mobile-ffi", () => {
+    const result = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      hostFiles: [
+        {
+          path: "server/src/api/rpc.rs",
+          content: [
+            "pub fn dispatch(command: &str) {",
+            '    if command == "accounts_list" {}',
+            '    if "window_get_chrome" == command {}',
+            "}",
+          ].join("\n"),
+        },
+        {
+          path: "mobile-ffi/src/commands.rs",
+          content: [
+            "pub fn dispatch(cmd: &str) {",
+            '    if cmd != "autostart_get" {}',
+            '    if "emails_get" == cmd {}',
+            "}",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.violations).toEqual([
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 2,
+        text: 'if command == "accounts_list" {}',
+      },
+      {
+        rule: "host-forbidden-desktop-rpc",
+        path: "server/src/api/rpc.rs",
+        line: 3,
+        text: 'if "window_get_chrome" == command {}',
+      },
+      {
+        rule: "host-forbidden-desktop-rpc",
+        path: "mobile-ffi/src/commands.rs",
+        line: 2,
+        text: 'if cmd != "autostart_get" {}',
+      },
+      {
+        rule: "host-duplicate-shared-rpc",
+        path: "mobile-ffi/src/commands.rs",
+        line: 3,
+        text: 'if "emails_get" == cmd {}',
+      },
+    ]);
+  });
+
+  test("enforces bidirectional command parity between host-rpc SHARED_RPC_COMMANDS and frontend core-rpc-client.ts", () => {
+    const matchingClient = [
+      "export interface RpcTransport {",
+      "  call<T>(command: string, args?: Record<string, unknown>): Promise<T>",
+      "}",
+      "export function createCoreRpcMethods({ call }: RpcTransport) {",
+      "  return {",
+      "    // call('commented_out_cmd')",
+      "    listAccounts: () => call<Account[]>('accounts_list'),",
+      "    getEmail: (emailId: string) =>",
+      "      call<'a' | 'b'>(",
+      '        "emails_get",',
+      "        { emailId },",
+      "      ),",
+      "    getSettings: () => call('settings_get'),",
+      "  }",
+      "}",
+    ].join("\n");
+
+    const okResult = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      coreRpcClientSource: matchingClient,
+    });
+    expect(okResult.ok).toBe(true);
+    expect(okResult.violations).toEqual([]);
+    expect(okResult.sharedCommandCount).toBe(3);
+    expect(okResult.frontendCommandCount).toBe(3);
+
+    const driftedClient = [
+      "export function createCoreRpcMethods({ call }: RpcTransport) {",
+      "  return {",
+      "    listAccounts: () => call<Account[]>('accounts_list'),",
+      "    typo: () => call<void>('accounts_typo_cmd'),",
+      "    desktopOnly: () => call<void>('autostart_get'),",
+      "  }",
+      "}",
+    ].join("\n");
+
+    const driftedResult = checkHostRpcGuardrails({
+      hostRpcLibSource: sampleHostRpcLib,
+      coreRpcClientSource: driftedClient,
+    });
+    expect(driftedResult.ok).toBe(false);
+    expect(driftedResult.violations).toEqual([
+      {
+        rule: "frontend-core-rpc-unknown",
+        path: FRONTEND_CORE_RPC_CLIENT_PATH,
+        line: 4,
+        text: "typo: () => call<void>('accounts_typo_cmd'),",
+      },
+      {
+        rule: "frontend-core-rpc-unknown",
+        path: FRONTEND_CORE_RPC_CLIENT_PATH,
+        line: 5,
+        text: "desktopOnly: () => call<void>('autostart_get'),",
+      },
+      {
+        rule: "frontend-core-rpc-missing",
+        path: "host-rpc/src/lib.rs",
+        line: 3,
+        text: `Missing in ${FRONTEND_CORE_RPC_CLIENT_PATH}: "emails_get"`,
+      },
+      {
+        rule: "frontend-core-rpc-missing",
+        path: "host-rpc/src/lib.rs",
+        line: 4,
+        text: `Missing in ${FRONTEND_CORE_RPC_CLIENT_PATH}: "settings_get"`,
+      },
+    ]);
+
+    expect([...parseSharedRpcCommands(sampleHostRpcLib).keys()]).toEqual([
+      "accounts_list",
+      "emails_get",
+      "settings_get",
+    ]);
+    expect(parseCoreRpcClientCommands(matchingClient).map((c) => c.command)).toEqual([
+      "accounts_list",
+      "emails_get",
+      "settings_get",
+    ]);
   });
 });

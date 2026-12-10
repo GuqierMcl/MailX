@@ -95,15 +95,15 @@ describe('isolated body, inline links and image policy', () => {
 
   it('keeps the document readable after a link fails and clears the notice when a link opens', async () => {
     const { client, emit } = setup()
-    let resolveFirst!: () => void
-    client.openLink.mockReturnValueOnce(new Promise<void>((resolve) => { resolveFirst = resolve }))
+    let resolveFirst!: (outcome: { mailto: string | null }) => void
+    client.openLink.mockReturnValueOnce(new Promise<{ mailto: string | null }>((resolve) => { resolveFirst = resolve }))
     client.openLink.mockRejectedValueOnce(new Error('open failed'))
     render(<BodyDocument client={client} emailId="one" />)
     const body = await frame()
     emit('token-1', 'slow-request')
     emit('token-1')
     expect(await screen.findByRole('alert')).toHaveTextContent('无法打开此链接。')
-    await act(async () => resolveFirst())
+    await act(async () => resolveFirst({ mailto: null }))
     expect(screen.getByRole('alert')).toHaveTextContent('无法打开此链接。')
     expect(screen.getByTitle('邮件 HTML 正文')).toBe(body)
     emit('token-1', 'next-request')
@@ -337,37 +337,169 @@ describe('isolated body, inline links and image policy', () => {
     expect(screen.getByLabelText('远程图片提示')).toBeInTheDocument()
   })
 
-  it('checking alone and closing never fetch or save; reopening asks again', async () => {
+  it('loads once on primary click without saving settings, and reopening asks again', async () => {
     const { client } = setup()
-    const { rerender } = render(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    const { rerender } = render(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
     await frame()
-    await userEvent.click(screen.getByRole('checkbox', { name: '不再提示' }))
-    expect(client.updateSettings).not.toHaveBeenCalled()
+    expect(screen.queryByRole('checkbox', { name: '不再提示' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '关闭远程图片提示' }))
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(1)
-    rerender(<BodyDocument client={client} emailId="two" />)
+    rerender(<BodyDocument client={client} emailId="two" senderAddress="bob@example.com" />)
     await frame()
-    rerender(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    rerender(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
     await frame()
     expect(await screen.findByLabelText('远程图片提示')).toBeInTheDocument()
     expect(client.updateSettings).not.toHaveBeenCalled()
   })
 
-  it('persists automatic loading only after a successful checked load', async () => {
+  it('persists sender and domain trust from the split button only after a successful save', async () => {
     const { client } = setup()
-    render(<BodyDocument client={client} emailId="one" hasRemoteImages />)
+    render(<BodyDocument client={client} emailId="one" senderAddress="Alice@News.Example.com" hasRemoteImages />)
     await frame()
     client.updateSettings.mockRejectedValueOnce(new Error('disk error'))
-    await userEvent.click(screen.getByRole('checkbox', { name: '不再提示' }))
-    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任 alice@news.example.com' }))
     expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
     expect(client.prepareBody).toHaveBeenCalledTimes(1)
-    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任 @news.example.com' }))
     await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
     expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'automatic', senderAvatars: false } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: {
+        remoteImages: 'ask',
+        senderAvatars: false,
+        trustedImageSenders: [],
+        trustedImageDomains: ['news.example.com'],
+      },
+    })
     expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('automatically loads images for trusted senders and domains in ask mode, but still respects blocked senders and never policy', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'ask',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+
+    const { rerender } = render(<BodyDocument client={client} emailId="one" senderAddress="VIP@one.example" hasRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('one', true)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    rerender(<BodyDocument client={client} emailId="two" senderAddress="news@trusted.example" hasRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('two', true)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    // Locally blocked sender always overrides trusted whitelist.
+    rerender(<BodyDocument client={client} emailId="three" senderAddress="news@trusted.example" hasRemoteImages forceBlockRemoteImages />)
+    await frame()
+    expect(client.prepareBody).toHaveBeenLastCalledWith('three', false)
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+
+    // Never policy overrides trusted whitelist too.
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      revision: initial.revision + 1,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'never',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+    const { client: neverClient } = setup()
+    neverClient.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'never',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@one.example'],
+          trustedImageDomains: ['trusted.example'],
+        },
+      },
+    })
+    render(<BodyDocument client={neverClient} emailId="four" senderAddress="vip@one.example" hasRemoteImages />)
+    await waitFor(() => expect(neverClient.prepareBody).toHaveBeenCalledWith('four', false))
+  })
+
+  it('persists automatic policy when choosing allow-all from the split button only after a successful save', async () => {
+    const { client } = setup()
+    const initial = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...initial,
+      settings: {
+        ...initial.settings,
+        security: {
+          remoteImages: 'ask',
+          senderAvatars: false,
+          trustedImageSenders: ['vip@keep.example'],
+          trustedImageDomains: ['keep.example'],
+        },
+      },
+    })
+    render(<BodyDocument client={client} emailId="one" senderAddress="alice@news.example.com" hasRemoteImages />)
+    await frame()
+    client.updateSettings.mockRejectedValueOnce(new Error('disk error'))
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '始终信任所有来源' }))
+    await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: {
+        remoteImages: 'automatic',
+        senderAvatars: false,
+        trustedImageSenders: ['vip@keep.example'],
+        trustedImageDomains: ['keep.example'],
+      },
+    })
+    expect(screen.queryByLabelText('远程图片提示')).not.toBeInTheDocument()
+  })
+
+  it('offers only global allow-all in dropdown when senderAddress is missing or malformed', async () => {
+    const { client } = setup()
+    render(<BodyDocument client={client} emailId="one" senderAddress="malformed-address" hasRemoteImages />)
+    await frame()
+    expect(screen.getByRole('button', { name: '加载图片' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '更多图片加载选项' }))
+    expect(await screen.findByRole('menuitem', { name: '始终信任所有来源' })).toBeInTheDocument()
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+    await waitFor(() => expect(client.prepareBody).toHaveBeenLastCalledWith('one', true))
+    expect(client.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('hides persistent trust dropdown when settings failed to load so saved preferences cannot be overwritten', async () => {
+    const { client } = setup()
+    client.getSettings.mockRejectedValue(new Error('settings unreadable'))
+    render(<BodyDocument client={client} emailId="one" senderAddress="alice@example.com" hasRemoteImages />)
+    await frame()
+    expect(screen.getByRole('button', { name: '加载图片' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更多图片加载选项' })).not.toBeInTheDocument()
   })
 
   it.each(['automatic', 'never'] as const)('obeys %s without a prompt', async (policy) => {
@@ -654,6 +786,71 @@ describe('auto-height body document and feedback guard', () => {
     await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
   })
 
+  it('routes confirmed mailto body links to onMailto instead of leaving the app', async () => {
+    const client = testClient()
+    let serial = 0
+    client.prepareBody.mockImplementation(async () => ({ documentToken: `token-${++serial}` }))
+    const listeners = new Set<(event: BodyLinkRequest) => void>()
+    client.onLinkRequest.mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener) } })
+    client.openLink.mockResolvedValue({ mailto: 'mailto:alice@example.com?subject=Hi' })
+    const onMailto = vi.fn()
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    await frame()
+
+    act(() => {
+      listeners.forEach((listener) => listener({
+        emailId: 'one', documentToken: 'token-1', requestId: 'req-mailto', index: 3, url: 'mailto:alice@example.com?subject=Hi',
+      }))
+    })
+
+    await waitFor(() => expect(onMailto).toHaveBeenCalledExactlyOnceWith('mailto:alice@example.com?subject=Hi'))
+  })
+
+  it('shows compose and copy email address in context menu for mailto links', async () => {
+    const { client } = setup()
+    const successToast = vi.spyOn(toast, 'success').mockImplementation(() => '')
+    const onMailto = vi.fn()
+    client.linkKind.mockResolvedValue({ kind: 'mailto' })
+    client.copyLink.mockResolvedValue({ kind: 'mailto' })
+    client.openContextLink.mockResolvedValue({ mailto: 'mailto:alice@example.com' })
+
+    render(<BodyDocument client={client} emailId="one" onMailto={onMailto} />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+
+    expect(await screen.findByRole('menuitem', { name: '撰写邮件' })).toBeInTheDocument()
+    const copyEmailItem = await screen.findByRole('menuitem', { name: '复制邮箱地址' })
+    expect(screen.queryByRole('menuitem', { name: '打开链接' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '复制链接' })).not.toBeInTheDocument()
+
+    fireEvent.click(copyEmailItem)
+    await waitFor(() => expect(client.copyLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(successToast).toHaveBeenCalledWith('已复制邮箱地址'))
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-menu', kind: 'link', index: 4, x: 24, y: 32, selection: '' },
+      }))
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '撰写邮件' }))
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledWith({
+      emailId: 'one', index: 4, documentToken: 'token-1',
+    }))
+    await waitFor(() => expect(onMailto).toHaveBeenCalledWith('mailto:alice@example.com'))
+  })
+
   it('opens the link menu before iframe load finishes, reports copy/open failures, and copies selection text', async () => {
     const { client } = setup()
     const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')
@@ -709,6 +906,18 @@ describe('auto-height body document and feedback guard', () => {
       })
       fireEvent.click(await screen.findByRole('menuitem', { name: '打开链接' }))
       expect(await screen.findByText('无法打开此链接。')).toBeInTheDocument()
+
+      // Window scroll immediately after the menu commits dismisses it without waiting on passive effects.
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', {
+          origin: 'null',
+          source: iframe.contentWindow,
+          data: { type: 'mailx:body-link-menu', kind: 'link', index: 0, x: 20, y: 20, selection: '' },
+        }))
+      })
+      await screen.findByRole('menuitem', { name: '复制链接' })
+      act(() => { window.dispatchEvent(new Event('scroll')) })
+      await waitFor(() => expect(screen.queryByRole('menu', { name: '链接菜单' })).not.toBeInTheDocument())
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
       else Reflect.deleteProperty(navigator, 'clipboard')

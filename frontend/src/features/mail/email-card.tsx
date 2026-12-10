@@ -4,13 +4,14 @@ import { t } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
+import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, SnippetSegment, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
 import { SnoozePopover } from './snooze-picker'
+import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
@@ -131,6 +132,10 @@ type EmailCardProps = {
   onPointerHoverStart?: (emailId: string, point: { x: number; y: number }) => void
   /** Tells the list the pointer left this row. */
   onPointerHoverEnd?: (emailId: string) => void
+  /** Local tags lookup for fixed-height row micro-pills. */
+  tagsById?: ReadonlyMap<string, MailTag>
+  /** When viewing a single tag view, hide that tag's own micro-pill on rows. */
+  activeTagId?: string | null
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
   onSelect: (intent: RowClick) => void
 }
@@ -138,25 +143,27 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onSnooze, onUnsnooze, canSnooze, snoozedView = false, weekStartsOn = 'monday', onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
   // In a sent view the row is about who the mail went to. The avatar follows
   // the same person, so it never shows the account owner on every row.
   const counterpart = sentView ? email.to.addresses[0] ?? email.from : email.from
   // While picking messages the opened-message highlight and the quick actions step aside.
-  // A group row stands for a whole sender: it opens a list, never a message, so it has
+  // A group row stands for a whole sender or category: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
-  const avatarSelectable = canSelect && !group
-  const selected = opened && !selectionMode && !group
-  const canChangeFlags = !selectionMode && !group && Boolean(onFlag) && !email.localOnly
-  const canChangeArchive = !selectionMode && !group && !snoozedView && Boolean(onArchive && !email.localOnly && canArchive?.(email))
-  const canChangeSnooze = !selectionMode && !group && Boolean(onSnooze && !email.localOnly && (canSnooze?.(email) ?? canArchive?.(email)))
-  const canQuickUnsnooze = !selectionMode && !group && snoozedView && Boolean(onUnsnooze && email.snoozedUntil && !email.localOnly)
-  const canDelete = !selectionMode && !group && Boolean(onDelete) && !email.localOnly
-  const canRemoveLocal = !selectionMode && !group && Boolean(onRemoveLocal) && email.localOnly
-  const proposedCode = !selectionMode && !group && !email.localOnly ? readyVerificationCode(verification?.status(email.id)) : null
+  const categoryGroup = email.categoryGroup ?? null
+  const isGroup = Boolean(group || categoryGroup)
+  const avatarSelectable = canSelect && !isGroup
+  const selected = opened && !selectionMode && !isGroup
+  const canChangeFlags = !selectionMode && !isGroup && Boolean(onFlag) && !email.localOnly
+  const canChangeArchive = !selectionMode && !isGroup && !snoozedView && Boolean(onArchive && !email.localOnly && canArchive?.(email))
+  const canChangeSnooze = !selectionMode && !isGroup && Boolean(onSnooze && !email.localOnly && (canSnooze?.(email) ?? canArchive?.(email)))
+  const canQuickUnsnooze = !selectionMode && !isGroup && snoozedView && Boolean(onUnsnooze && email.snoozedUntil && !email.localOnly)
+  const canDelete = !selectionMode && !isGroup && Boolean(onDelete) && !email.localOnly
+  const canRemoveLocal = !selectionMode && !isGroup && Boolean(onRemoveLocal) && email.localOnly
+  const proposedCode = !selectionMode && !isGroup && !email.localOnly ? readyVerificationCode(verification?.status(email.id)) : null
   const hasActions = canChangeFlags || canChangeArchive || canChangeSnooze || canQuickUnsnooze || canDelete || canRemoveLocal || Boolean(proposedCode)
   const [actionsMounted, setActionsMounted] = useState(false)
   const [actionsVisible, setActionsVisible] = useState(false)
@@ -343,15 +350,27 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     />
   )
   // A starred message keeps a small star beside its subject, whatever the preview setting.
-  const starMarker = email.isStarred && !group && (
+  const starMarker = email.isStarred && !isGroup && (
     <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />
+  )
+  const priorityMarker = email.isPriority && !email.isBlocked && !isGroup && (
+    <HugeiconsIcon icon={FlashIcon} aria-label={t('mail:prioritySender')} className="size-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />
   )
   // In a view spanning accounts the owning mailbox is named after the sender,
   // shown as a leading vertical color bar, or marked by a badge on the avatar.
-  const mailboxNameMode = account && !group && mailboxLabel === 'name'
-  const mailboxBar = account && !group && mailboxLabel === 'bar'
-  const mailboxBadge = account && !group && mailboxLabel === 'icon'
+  const mailboxNameMode = account && !isGroup && mailboxLabel === 'name'
+  const mailboxBar = account && !isGroup && mailboxLabel === 'bar'
+  const mailboxBadge = account && !isGroup && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
+  const categoryTitle = categoryGroup
+    ? t(categoryGroup.category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')
+    : null
+  const categorySendersLine = categoryGroup && categoryGroup.senders.length > 0
+    ? categoryGroup.senders.join(t('mail:categorySenderSeparator'))
+    : null
+  const categoryPreviewLine = categoryGroup
+    ? [email.subject || t('mail:noSubject'), previewText(email)].filter(Boolean).join(' — ')
+    : null
   const hideTime = hasActions && (actionsVisible || snoozeMenuOpen)
   return (
     <div
@@ -414,13 +433,14 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         if ((event.target as HTMLElement).closest('[data-row-action]')) return
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
-      data-picked={selectionMode && !group && picked ? '' : undefined}
+      data-picked={selectionMode && !isGroup && picked ? '' : undefined}
       data-menu-open={menuOpen || snoozeMenuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
+      data-category-group={categoryGroup ? categoryGroup.category : undefined}
       data-density={listDensity}
       className={cn(
         'mail-row group/row absolute inset-x-3 cursor-pointer rounded-lg text-left text-sm transition-colors focus-within:bg-foreground/5',
-        selectionMode && !group
+        selectionMode && !isGroup
           ? 'mail-pick has-focus-visible:outline-2 has-focus-visible:outline-ring has-focus-visible:-outline-offset-1'
           : 'hover:bg-foreground/5',
         (menuOpen || snoozeMenuOpen) && 'bg-foreground/5',
@@ -501,6 +521,23 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.75} className="size-4" />
               </span>
             </span>
+          ) : categoryGroup ? (
+            <span
+              aria-hidden
+              data-slot="category-group-icon"
+              className={cn(
+                'flex items-center justify-center rounded-full',
+                listDensity === 'compact' ? 'size-7' : 'size-8',
+                categoryGroup.category === 'notifications'
+                  ? 'bg-blue-500/12 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
+                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400',
+              )}
+            >
+              <HugeiconsIcon
+                icon={categoryGroup.category === 'notifications' ? Notification03Icon : News01Icon}
+                className="size-4"
+              />
+            </span>
           ) : (
             <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
           )}
@@ -520,11 +557,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         </span>
         <button
           type="button"
-          data-email-id={group ? undefined : email.id}
-          role={selectionMode && !group ? 'checkbox' : undefined}
-          aria-checked={selectionMode && !group ? picked : undefined}
+          data-email-id={isGroup ? undefined : email.id}
+          role={selectionMode && !isGroup ? 'checkbox' : undefined}
+          aria-checked={selectionMode && !isGroup ? picked : undefined}
           aria-description={dateGroupLabel}
-          aria-label={group ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread }) : undefined}
+          aria-label={categoryGroup
+            ? t(categoryGroup.unread > 0 ? 'mail:categoryGroupLabelUnread' : 'mail:categoryGroupLabel', {
+                name: categoryTitle,
+                total: categoryGroup.total,
+                unread: categoryGroup.unread,
+              })
+            : group
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: displayName(email.from), total: group.total, unread: group.unread })
+              : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
           {(mailboxBar || mailboxBadge) && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
@@ -534,8 +579,21 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 {/* Sender first; in cross-account name mode, sender + mailbox flow as one
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
-                  <span className={cn('font-normal', mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate')}>{sentView ? recipientsLabel(email.to) : displayName(email.from)}</span>
-                  {group && (
+                  <span className={cn(
+                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
+                    mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
+                  )}>
+                    {categoryTitle ?? (sentView ? recipientsLabel(email.to) : displayName(email.from))}
+                  </span>
+                  {categoryGroup && (
+                    <>
+                      <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: categoryGroup.total })}</span>
+                      {categoryGroup.unread > 0 && (
+                        <span className="shrink-0 text-xs text-blue-600 dark:text-blue-400">{t('mail:senderGroupUnread', { count: categoryGroup.unread })}</span>
+                      )}
+                    </>
+                  )}
+                  {group && !categoryGroup && (
                     <>
                       <span className="shrink-0 text-xs text-muted-foreground">{t('mail:senderGroupCount', { count: group.total })}</span>
                       {group.unread > 0 && (
@@ -553,18 +611,18 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     />
                   )}
                 </span>
-                {email.localOnly && !group && <LocalOnlyMarker className="shrink-0" />}
-                {email.archived && !group && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
-                {email.snoozePending && !group && (
+                {email.localOnly && !isGroup && <LocalOnlyMarker className="shrink-0" />}
+                {email.archived && !isGroup && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
+                {email.snoozePending && !isGroup && (
                   <span
                     data-slot="snooze-awakened-badge"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
                   >
                     <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
                     <span>{t('mail:snoozeAwakenedBadge')}</span>
                   </span>
                 )}
-                {email.snoozedUntil && !snoozedView && !group && (
+                {email.snoozedUntil && !snoozedView && !isGroup && (
                   <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
                     <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
                     <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
@@ -572,19 +630,33 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex items-center gap-1.5 text-xs text-foreground/75', group && 'pr-5')}>
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+                {priorityMarker}
                 {starMarker}
-                <span className="truncate">{email.subject || t('mail:noSubject')}</span>
-                {email.hasAttachment && (
+                {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
+                <span className="min-w-0 truncate">
+                  {categoryGroup
+                    ? categorySendersLine
+                      ? previewLines === 'none'
+                        ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
+                        : categorySendersLine
+                      : (email.subject || t('mail:noSubject'))
+                    : (email.subject || t('mail:noSubject'))}
+                </span>
+                {!categoryGroup && email.hasAttachment && (
                   <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
-                {showOfflineMarker && !group && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="shrink-0" />}
+                {showOfflineMarker && !isGroup && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="ml-auto shrink-0" />}
               </div>
             </div>
             {/* The slot is always reserved, even without a preview, so every row has one height. */}
             {previewLines !== 'none' && (
-              <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', group && 'pr-5')}>
-                {email.matchSnippet ? <SnippetText segments={email.matchSnippet} /> : previewText(email)}
+              <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground', isGroup && 'pr-5')}>
+                {categoryGroup
+                  ? categoryPreviewLine
+                  : email.matchSnippet
+                    ? <SnippetText segments={email.matchSnippet} />
+                    : previewText(email)}
               </p>
             )}
           </div>
@@ -592,7 +664,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         {/* A fixed narrow strip, the same on every row so the dots line up. It only
             shows the unread dot; read rows leave it empty. */}
         <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
-          {(group ? group.unread > 0 : !email.isRead) && (
+          {(categoryGroup ? categoryGroup.unread > 0 : group ? group.unread > 0 : !email.isRead) && (
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
           )}
         </div>
@@ -670,7 +742,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             </div>
           )}
         </div>
-        {group && (
+        {isGroup && (
           // Out of the flow, so the row keeps the height of any other row.
           <HugeiconsIcon icon={ArrowRight01Icon} aria-hidden className={cn('pointer-events-none absolute right-2 size-4 text-muted-foreground', density.groupArrow)} />
         )}

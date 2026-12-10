@@ -1,12 +1,14 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:bundle": "vite build",
     "lint": "eslint .",
+    "lint:ci": "eslint . --cache --cache-location node_modules/.tmp/.eslintcache",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false",
     "tauri": "tauri",

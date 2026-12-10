@@ -13,7 +13,7 @@
   --app-font-sans: "Inter Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI",
     "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
   --titlebar-height: 2.5rem;
-  font-synthesis: none;
+  font-synthesis: weight;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -90,7 +90,38 @@
   --now-icon-night: oklch(0.55 0.1 275);
 }
 
+:root[data-os='windows'] {
+  --app-font-sans: "Inter Variable", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+}
+
 body { margin: 0; min-width: 320px; }
+
+/* macOS drops its stem darkening on grayscale text once `antialiased` is set, so
+   on 1x screens every glyph loses weight: measured in this app's webview at 1x,
+   the ink comes out about 15% lighter in light mode and about 32% lighter in dark
+   mode, where the darkening is applied more strongly. A hairline stroke puts the
+   weight back, instead of switching smoothing modes by density, which flashes
+   after every fade-in. The stroke reaches each text element rather than sitting on
+   the root: `em` and `currentColor` both resolve where they are declared, so a
+   root rule would give white text on a dark surface a black outline at the root's
+   size. Both values were measured against the default rendering at 11–18px and at
+   600 weight, and land within 2% of it; icons, emoji and Retina screens are
+   unaffected. `data-os` is set for the desktop shell only, where this was
+   verified. */
+@media (min-resolution: 1dppx) and (max-resolution: 1.5dppx) {
+  :root[data-os='macos'] * { -webkit-text-stroke: 0.014em currentColor; }
+  :root[data-os='macos'].dark * { -webkit-text-stroke: 0.034em currentColor; }
+}
+
+/* Windows DirectWrite keeps ClearType hinting and must not receive `-webkit-text-stroke`
+   (which drops glyphs to grayscale path outlines), but 11–12px secondary gray text
+   loses contrast across RGB subpixels at 100%–125% scaling. Capped at 1.3dppx so
+   150% 4K displays keep the standard palette. */
+@media (min-resolution: 1dppx) and (max-resolution: 1.3dppx) {
+  :root[data-os='windows'] { --muted-foreground: oklch(0.49 0 0); }
+  :root[data-os='windows'].dark { --muted-foreground: oklch(0.75 0 0); }
+}
 
 /* Match both search gutters to the space needed by the busier side, even when
    a page temporarily has fewer actions. Windows adds four 46px caption buttons. */
@@ -429,6 +460,23 @@ html[data-translucent].dark .app-canvas {
   color: color-mix(in oklab, var(--account-color) 55%, var(--muted-foreground));
 }
 
+/* Local user mail tag primitives driven by --tag-color: borderless light-tinted
+   pills and dots that preserve contrast in both light and dark themes. */
+.mail-tag-dot {
+  background-color: var(--tag-color);
+}
+.dark .mail-tag-dot {
+  background-color: color-mix(in oklab, var(--tag-color) 84%, white);
+}
+.mail-tag-pill {
+  background-color: color-mix(in oklab, var(--tag-color) 12%, transparent);
+  color: color-mix(in oklab, var(--tag-color) 78%, var(--foreground));
+}
+.dark .mail-tag-pill {
+  background-color: color-mix(in oklab, var(--tag-color) 20%, transparent);
+  color: color-mix(in oklab, var(--tag-color) 64%, white);
+}
+
 /* Base UI hides native scrollbars under its own with an injected <style> tag,
    which the desktop CSP blocks; main.tsx disables the tag and these rules
    take its place. Without them scroll areas show two scrollbars. */
@@ -656,7 +704,7 @@ html[data-translucent].dark .app-canvas {
   .startup-logo-glow {
     opacity: 0.5;}}
 
-/* The Now page's celestial backdrop: calm, clearly visible transform/opacity motion, paused when hidden or static. */
+/* The Now page's ambient backdrop: calm transform/opacity motion, paused when hidden or static. */
 .now-ambient-enter {
   animation: now-ambient-enter 480ms var(--ease-decel) both;}
 .now-ambient-breathe {

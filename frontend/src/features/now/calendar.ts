@@ -21,22 +21,35 @@ const LUNAR_FESTIVALS: Record<string, Holiday> = {
 }
 
 let lunarFormat: Intl.DateTimeFormat | null | undefined
+const zonedLunarFormats = new Map<string, Intl.DateTimeFormat | null>()
 
 /** The formatter, or null where the runtime has no Chinese calendar. */
-function chineseCalendar(): Intl.DateTimeFormat | null {
-  if (lunarFormat !== undefined) return lunarFormat
-  try {
-    const format = new Intl.DateTimeFormat('en-u-ca-chinese', { month: 'numeric', day: 'numeric' })
-    lunarFormat = format.resolvedOptions().calendar === 'chinese' ? format : null
-  } catch {
-    lunarFormat = null
+function chineseCalendar(timeZone?: string): Intl.DateTimeFormat | null {
+  if (!timeZone) {
+    if (lunarFormat !== undefined) return lunarFormat
+    try {
+      const format = new Intl.DateTimeFormat('en-u-ca-chinese', { month: 'numeric', day: 'numeric' })
+      lunarFormat = format.resolvedOptions().calendar === 'chinese' ? format : null
+    } catch {
+      lunarFormat = null
+    }
+    return lunarFormat
   }
-  return lunarFormat
+  if (zonedLunarFormats.has(timeZone)) return zonedLunarFormats.get(timeZone) ?? null
+  let resolved: Intl.DateTimeFormat | null
+  try {
+    const format = new Intl.DateTimeFormat('en-u-ca-chinese', { timeZone, month: 'numeric', day: 'numeric' })
+    resolved = format.resolvedOptions().calendar === 'chinese' ? format : null
+  } catch {
+    resolved = null
+  }
+  zonedLunarFormats.set(timeZone, resolved)
+  return resolved
 }
 
 /** Month and day in the Chinese calendar; `leap` for a leap month ("5bis"). Null when unavailable. */
-export function lunarDate(date: Date): { month: number; day: number; leap: boolean } | null {
-  const format = chineseCalendar()
+export function lunarDate(date: Date, timeZone?: string): { month: number; day: number; leap: boolean } | null {
+  const format = chineseCalendar(timeZone)
   if (!format) return null
   try {
     const parts = format.formatToParts(date)
@@ -110,16 +123,20 @@ export function solarTermDate(year: number, term: SolarTerm): { month: number; d
   return { month: Math.floor(index / 2) + 1, day }
 }
 
-/** The solar term that falls on this local date, if any. */
-export function solarTermOn(date: Date): SolarTerm | null {
-  const year = date.getFullYear()
-  const month = date.getMonth() + 1
+/** The solar term that falls on the given calendar date (`month` 1–12, `day` 1–31), if any. */
+export function solarTermForYmd(year: number, month: number, day: number): SolarTerm | null {
+  if (month < 1 || month > 12) return null
   for (const index of [(month - 1) * 2, (month - 1) * 2 + 1]) {
     const term = TERMS[index][0]
     const at = solarTermDate(year, term)
-    if (at && at.month === month && at.day === date.getDate()) return term
+    if (at && at.month === month && at.day === day) return term
   }
   return null
+}
+
+/** The solar term that falls on this local date, if any. */
+export function solarTermOn(date: Date): SolarTerm | null {
+  return solarTermForYmd(date.getFullYear(), date.getMonth() + 1, date.getDate())
 }
 
 /** What a local date is, if anything: a holiday, or (for Chinese interfaces only) a solar term. */

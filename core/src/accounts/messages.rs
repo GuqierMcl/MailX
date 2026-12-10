@@ -124,6 +124,25 @@ impl AccountService {
         self.storage.overview_starred_unread()
     }
 
+    pub(crate) fn overview_priority_unread(&self) -> Result<u32, AppError> {
+        self.storage.overview_priority_unread()
+    }
+
+    pub(crate) fn overview_focused_unread(
+        &self,
+        code_cutoff: &str,
+        limit: u32,
+    ) -> Result<Vec<EmailSummary>, AppError> {
+        self.storage.overview_focused_unread(code_cutoff, limit)
+    }
+
+    pub(crate) fn overview_category_unread(
+        &self,
+        code_cutoff: &str,
+    ) -> Result<crate::mail::CategoryUnreadCounts, AppError> {
+        self.storage.overview_category_unread(code_cutoff)
+    }
+
     pub(crate) fn overview_code_sources(
         &self,
         after: &str,
@@ -474,6 +493,9 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
     if let Some(folder_id) = &query.folder_id {
         validate_uuid(folder_id, "folderId")?;
     }
+    if let Some(tag_id) = &query.tag_id {
+        validate_uuid(tag_id, "tagId")?;
+    }
     if query.keep_ids.len() > MAX_KEEP_IDS {
         return Err(AppError::validation("keepIds"));
     }
@@ -556,6 +578,64 @@ impl AccountService {
             .set_messages_flags(message_ids, is_read, is_starred)
     }
 
+    pub fn list_mail_tags(&self) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.list_mail_tags()
+    }
+
+    pub(crate) fn list_mail_tags_for_accounts(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.list_mail_tags_for_accounts(account_ids)
+    }
+
+    pub(crate) fn find_mail_tag_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailTag>, AppError> {
+        self.storage.find_mail_tag_by_id_or_name(identifier)
+    }
+
+    pub(crate) fn next_tag_preset_color(&self) -> Result<String, AppError> {
+        self.storage.next_tag_preset_color()
+    }
+
+    pub fn create_mail_tag(
+        &mut self,
+        request: &crate::mail::CreateMailTagRequest,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        self.storage.create_mail_tag(request)
+    }
+
+    pub fn update_mail_tag(
+        &mut self,
+        request: &crate::mail::UpdateMailTagRequest,
+    ) -> Result<crate::mail::MailTag, AppError> {
+        self.storage.update_mail_tag(request)
+    }
+
+    pub fn delete_mail_tag(&mut self, id: &str) -> Result<(), AppError> {
+        self.storage.delete_mail_tag(id)
+    }
+
+    pub fn reorder_mail_tags(
+        &mut self,
+        tag_ids: &[String],
+    ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        self.storage.reorder_mail_tags(tag_ids)
+    }
+
+    pub(crate) fn set_email_tags(
+        &mut self,
+        request: &crate::mail::SetEmailTagsRequest,
+        partial: bool,
+    ) -> Result<crate::storage::tags::TagMutation, AppError> {
+        for id in &request.email_ids {
+            validate_email_id(id).map_err(|_| AppError::validation("emailIds"))?;
+        }
+        self.storage.set_email_tags(request, partial)
+    }
+
     pub(crate) fn mark_scope_read(
         &mut self,
         scope: &crate::mail::MarkReadScope,
@@ -615,5 +695,9 @@ impl AccountService {
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {
         self.storage.mark_folder_flaggable(folder_id)
+    }
+
+    pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {
+        self.storage.is_message_sender_blocked(message_id)
     }
 }

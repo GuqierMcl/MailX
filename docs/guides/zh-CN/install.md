@@ -11,6 +11,7 @@ description: 在 macOS、Windows 和 Linux 上安装 MailX，并保持版本最�
 
 - **Apple 芯片**（M 系列）与 **Intel 芯片**对应不同的安装包。不确定怎么选？点屏幕左上角的苹果菜单 → **关于本机**，看“芯片”或“处理器”一栏。
 - 安装包已通过 Apple 公证，下载后可以直接打开。
+- 如果你使用 [Homebrew](https://brew.sh/)，也可以在终端运行 `brew install --cask mailx` 安装（会自动匹配 Apple 芯片或 Intel）。
 
 ### Windows
 

@@ -31,7 +31,7 @@ describe('settings dialog', () => {
     expect(await screen.findByRole('option', { name: '自动加载' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('option', { name: '永不加载' }))
     await waitFor(() => expect(select).toHaveTextContent('永不加载'))
-    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: false } })
+    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] } })
   })
 
   it('shows what the assistant may do and the custom instructions on the AI page', async () => {
@@ -47,7 +47,46 @@ describe('settings dialog', () => {
     const toggle = await screen.findByRole('switch', { name: '显示发件人头像' })
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: true } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] } })
+  })
+
+  it('adds, validates, and removes trusted remote-image senders and domains on the security page', async () => {
+    const { client, dialog } = renderDialog(testClient(), { section: 'security' })
+    const input = await within(dialog).findByRole('textbox', { name: '添加已信任的发件人或域名' })
+    const addButton = within(dialog).getByRole('button', { name: '添加' })
+
+    // Invalid input shows validation feedback and does not save.
+    await userEvent.type(input, 'not valid')
+    await userEvent.click(addButton)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('请输入完整的邮箱地址')
+    expect(client.updateSettings).not.toHaveBeenCalled()
+
+    // Adding a sender persists trustedImageSenders.
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Alice@Example.com')
+    await userEvent.click(addButton)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+    }))
+    expect(await within(dialog).findByText('alice@example.com')).toBeInTheDocument()
+
+    // Adding a domain strips leading @ and persists trustedImageDomains.
+    await userEvent.type(input, '@News.Example.org')
+    await userEvent.click(addButton)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: ['news.example.org'] },
+    }))
+    expect(await within(dialog).findByText('@news.example.org')).toBeInTheDocument()
+
+    // Removing entries updates settings cleanly.
+    await userEvent.click(within(dialog).getByRole('button', { name: '移除 @news.example.org' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+    }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '移除 alice@example.com' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] },
+    }))
   })
 
   it('clears the image cache on request and reports the result', async () => {
@@ -68,7 +107,10 @@ describe('settings dialog', () => {
   it('shows a visible title and keeps navigation on narrow windows', () => {
     const { dialog } = renderDialog()
     expect(within(dialog).getByRole('heading', { name: '设置' })).toBeVisible()
-    for (const name of ['外观', '发信', '联系人', '增强', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['外观', '收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    const mailGroup = within(dialog).getByTestId('settings-nav-group-mail')
+    const mailNavLabels = within(mailGroup).getAllByRole('button').map((button) => button.textContent)
+    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '联系人', '标签', '本机存储', '隐私与安全'])
     // Signatures live on the Compose page, and About is the entry at the foot of the navigation.
     expect(within(dialog).queryByRole('button', { name: '签名' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: '安全性' })).not.toBeInTheDocument()
@@ -218,6 +260,53 @@ describe('settings dialog', () => {
     })
   })
 
+  it('steps interface and mail font sizes independently within their bounds and resets each', async () => {
+    const client = testClient()
+    renderDialog(client, { section: 'appearance' })
+
+    const uiSpin = await screen.findByRole('spinbutton', { name: '界面字号' })
+    const mailSpin = screen.getByRole('spinbutton', { name: '邮件字号' })
+    expect(uiSpin).toHaveAttribute('aria-valuenow', '16')
+    expect(mailSpin).toHaveAttribute('aria-valuenow', '14')
+    expect(screen.getByRole('button', { name: '恢复默认界面字号' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '恢复默认邮件字号' })).toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: '增大界面字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 17, mailFontSize: 14 },
+    }))
+    expect(screen.getByRole('spinbutton', { name: '界面字号' })).toHaveAttribute('aria-valuenow', '17')
+    expect(screen.getByRole('spinbutton', { name: '邮件字号' })).toHaveAttribute('aria-valuenow', '14')
+
+    // Keyboard End jumps straight to the 20px ceiling and disables the + button.
+    const activeUiSpin = screen.getByRole('spinbutton', { name: '界面字号' })
+    activeUiSpin.focus()
+    await userEvent.keyboard('{End}')
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 20, mailFontSize: 14 },
+    }))
+    expect(screen.getByRole('button', { name: '增大界面字号' })).toBeDisabled()
+
+    // Adjust mail font size independently down to its 12px floor.
+    const activeMailSpin = screen.getByRole('spinbutton', { name: '邮件字号' })
+    activeMailSpin.focus()
+    await userEvent.keyboard('{Home}')
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 20, mailFontSize: 12 },
+    }))
+    expect(screen.getByRole('button', { name: '减小邮件字号' })).toBeDisabled()
+
+    // Reset buttons restore each default independently.
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认界面字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, interfaceFontSize: 16, mailFontSize: 12 },
+    }))
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认邮件字号' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: DEFAULT_APPEARANCE,
+    }))
+  })
+
   it('saves the mail body dark mode choice', async () => {
     const client = testClient()
     renderDialog(client, { section: 'appearance' })
@@ -272,9 +361,9 @@ describe('settings dialog', () => {
 
   it('offers conversation order with the newest at the bottom by default', async () => {
     const client = testClient()
-    renderDialog(client, { section: 'appearance' })
+    renderDialog(client, { section: 'receiving' })
     const group = await screen.findByRole('radiogroup', { name: '对话内的邮件顺序' })
-    expect(within(group).getByRole('radio', { name: '最新在下' })).toBeChecked()
+    await waitFor(() => expect(within(group).getByRole('radio', { name: '最新在下' })).toBeChecked())
     await userEvent.click(within(group).getByRole('radio', { name: '最新在上' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
       appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst' },
@@ -345,7 +434,7 @@ describe('settings dialog', () => {
 
   it('lets the user configure the global default history sync window', async () => {
     const client = testClient()
-    renderDialog(client, { section: 'mailEnhancements' })
+    renderDialog(client, { section: 'receiving' })
     const select = await screen.findByRole('combobox', { name: '默认同步范围' })
     expect(select).toHaveTextContent('最近 30 天')
     await userEvent.click(select)

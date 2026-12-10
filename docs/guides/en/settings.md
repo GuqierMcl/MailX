@@ -11,14 +11,18 @@ Under **Settings → Appearance**:
 
 - **Theme and accent color**: follow your system theme or pick light/dark mode, and choose a custom accent color.
 - **Message list**: switch between **Split view** and **Single pane**, toggle **Group by date**, pick the **First day of the week**, adjust **List density** (Compact / Default / Comfortable), toggle **Show dividers**, set **Message preview lines**, and choose whether multi-account views identify each mailbox by name, a leading color bar, or a small account icon.
-- **Fonts**: interface and message text use the system defaults. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
+- **Fonts and sizes**: interface text (interface font size `14`–`20 px` and interface font) and message text (message font size `12`–`20 px` and message font) are configured separately, use sensible defaults out of the box, and can each be reset in one click. Open **Interface font** or **Message font** to search and pick any installed family, or go back to **Default font**. If the font list cannot be read, you can still type family names, separated by commas.
 - **Now**: bring back hidden sections, or switch to a fixed order and drag sections where you want them.
+- **Local tags**: under **Settings → Mail → Tags**, create tags, edit their names and colors, delete tags (without deleting mail), and reorder them for the sidebar by dragging or using the arrow buttons.
 
 ## Notifications and unread badge
 
 Under **Settings → Notifications**:
 
 - **Show notification contents**: shows senders, subjects and quick-copy verification code buttons in system notifications. Turn this off if you prefer private notifications on lock screens or during screen sharing.
+- **Mute notifications and sender rules**: click a sender’s address in a message header and turn off **New mail notifications** to silence desktop alerts and verification code prompts from that sender; you can also jump directly from **Settings → Notifications → Muted senders** to **Settings → Contacts** to manage **Priority**, **Categories**, **Grouped**, **Muted**, and **Blocked** rules.
+- **New mail notification scope**: choose under **Settings → Notifications** whether alerts fire for **All new mail** (default), **Main list only** (silencing folded Notifications and Newsletters), or **Priority senders only** (which also limits tray flashing and automatic verification code copying).
+- **Focused Inbox and unread count scope**: under **Settings → Mail → Receiving**, toggle **Enable Focused Inbox** (on by default) and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
 - **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count.
 - **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window. Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
 
@@ -57,10 +61,12 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `/` | Search mail |
 | `E` | Archive (or move back to inbox) |
 | `V` | Move to folder |
+| `L` | Tag message |
 | `S` | Add or remove star |
 | `U` | Mark read or unread |
 | `#` / `Delete` | Delete message |
 | `R` / `A` / `F` | Reply / Reply all / Forward |
+| `Cmd/Ctrl + A` | Select all messages in the list |
 | `Cmd/Ctrl + B` | Collapse or expand the sidebar |
 | `Cmd/Ctrl + J` | Open or close the AI assistant (or AI writing menu while composing) |
 | `Cmd/Ctrl + ,` | Open Settings |

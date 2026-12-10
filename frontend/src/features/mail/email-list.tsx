@@ -1,12 +1,33 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowLeft01Icon, InboxIcon, Search01Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, ListDensity, MailboxLabel, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import {
+  Archive02Icon,
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  CheckmarkSquare02Icon,
+  InboxIcon,
+  MailOpen01Icon,
+  MoreHorizontalIcon,
+  News01Icon,
+  Notification03Icon,
+  Search01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
+import type { Account, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines, WeekStartsOn } from '@/generated/accounts'
+import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -24,6 +45,7 @@ import { AccountTag } from '@/features/accounts/account-mark'
 import { EmailContextMenuContent } from './email-context-menu'
 import type { EmailMenuCallbacks, MoveMenu, RespondKind } from './email-menu-actions'
 import { SelectionHeader, type SelectionActions } from './selection-header'
+import { TagDot } from './tag-badge'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
 import type { ListSelection } from './use-list-selection'
@@ -32,7 +54,7 @@ import { usePreviewRequests } from './use-preview-requests'
 import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 
-export type ListFilter = 'all' | 'unread'
+export type ListFilter = 'all' | 'unread' | 'priority'
 
 export type ListSyncStatus = {
   phase: 'waiting' | 'syncing' | 'idle' | 'failed'
@@ -49,6 +71,24 @@ export type ContactHeading = {
   onBack: () => void
 }
 
+/** Shown in the header while drilled into a Focused Inbox category sub-view (Notifications / Newsletters). */
+export type CategoryHeading = {
+  category: 'notifications' | 'newsletters'
+  title: string
+  backTitle: string
+  unreadCount: number
+  countsKnown?: boolean
+  onBack: () => void
+  onMarkAllRead?: () => void
+  onArchiveAll?: () => void
+}
+
+/** Header switcher between Focused Inbox and Classic flat list on Inbox views. */
+export type FocusedInboxControl = {
+  enabled: boolean
+  onChange: (enabled: boolean) => void
+}
+
 type SearchableDateGroup = Exclude<DateGroup, 'future'>
 
 export type HistoryCoveragePrompt = {
@@ -61,7 +101,26 @@ export type HistoryCoveragePrompt = {
   onAdjustSyncRange?: () => void
 }
 
-type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'> & {
+type EmailListProps = Pick<
+  EmailMenuCallbacks,
+  | 'onViewContact'
+  | 'onAggregate'
+  | 'isAggregated'
+  | 'onSetPriority'
+  | 'isPriority'
+  | 'onBlockSender'
+  | 'onUnblockSender'
+  | 'isBlocked'
+  | 'isOwnSender'
+  | 'getSenderCategory'
+  | 'onSetSenderCategory'
+  | 'onOpenCategory'
+  | 'onMarkCategoryRead'
+  | 'onArchiveCategory'
+  | 'tags'
+  | 'onToggleTag'
+  | 'onOpenTagPicker'
+> & {
   swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
@@ -71,12 +130,18 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   accountName?: string
   /** Set in the contact view: back button and the contact's name replace the plain title. */
   contact?: ContactHeading
+  /** Set in a category sub-view: back button, category title, and batch read/archive actions. */
+  categoryHeading?: CategoryHeading
+  /** Set on base Inbox views: turns the header title into a Focused / Classic switcher menu. */
+  focusedInboxControl?: FocusedInboxControl
   /** Where the list starts scrolling, in px; used to come back to a remembered position. */
   initialScrollTop?: number
   /** Reports the scroll offset as the user scrolls. */
   onScrollOffset?: (offset: number) => void
   /** A sent-role view (a Sent folder or the unified Sent): rows name the recipients, not the sender. */
   sentView?: boolean
+  /** The local Blocked Senders view: offers Unblock and hides the priority filter. */
+  blockedView?: boolean
   /** The snoozed view: sorted ascending by due time, showing reminder times instead of date buckets. */
   snoozedView?: boolean
   emails: EmailSummary[]
@@ -141,6 +206,13 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
   selection?: ListSelection
   /** What the selection header does with the picked messages. */
   selectionActions?: SelectionActions
+  /** Current tag when showing a local tag view (shows colored dot + total count and hides this tag on rows). */
+  activeTag?: MailTag | null
+  /** Local tags catalog for list row micro-pills and right-click tagging. */
+  tags?: MailTag[]
+  tagsById?: ReadonlyMap<string, MailTag>
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => void
+  onOpenTagPicker?: (email: EmailSummary) => void
   /** Scrolls this row into view; a new object each time it is asked (keyboard moves). */
   reveal?: RevealRequest | null
   historyCoverage?: HistoryCoveragePrompt
@@ -149,18 +221,48 @@ type EmailListProps = Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' |
 /** A request to bring a row into view; `seq` repeats a request for the same row. */
 export type RevealRequest = { id: string; seq: number }
 
+const HEADER_FOLD_CATEGORY_ACTIONS_WIDTH = 440
+const HEADER_FOLD_SELECT_WIDTH = 340
+
 export function EmailList(props: EmailListProps) {
   useTranslation()
-  const { title, account, accountName, contact, filter, onFilterChange, selection, selectionActions } = props
+  const { title, account, accountName, contact, categoryHeading, focusedInboxControl, activeTag, filter, onFilterChange, selection, selectionActions, sentView = false, blockedView = false, emails } = props
+  const headerRef = useRef<HTMLDivElement>(null)
+  const [headerWidth, setHeaderWidth] = useState(0)
+
+  useEffect(() => {
+    const node = headerRef.current
+    if (!node) return
+    const update = () => setHeaderWidth(node.clientWidth)
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth
+      setHeaderWidth(Math.floor(width))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
   const selecting = Boolean(selection?.active && selectionActions)
-  useSelectionKeys(selecting ? selection : undefined, selectionActions)
+  const hasAccountSubtitle = Boolean(account || accountName)
+  const showPriorityFilter = !sentView && !blockedView && !categoryHeading && !activeTag
+  const hasCategoryActions = Boolean(categoryHeading && !contact && (categoryHeading.onMarkAllRead || categoryHeading.onArchiveAll))
+  const canEnterSelection = Boolean(selection && selectionActions)
+  // `headerWidth === 0` (jsdom / before layout): keep all buttons inline.
+  const foldCategoryActions = hasCategoryActions && headerWidth > 0 && headerWidth < HEADER_FOLD_CATEGORY_ACTIONS_WIDTH
+  const foldSelect = canEnterSelection && headerWidth > 0 && headerWidth < HEADER_FOLD_SELECT_WIDTH
+  const hasHeaderOverflow = foldCategoryActions || foldSelect
+  const markAllReadDisabled = Boolean(categoryHeading && categoryHeading.countsKnown !== false && categoryHeading.unreadCount === 0)
+  const hasSelectableEmails = emails.some((email) => !email.senderGroup && !email.categoryGroup)
+  useSelectionKeys(headerRef, selection, selectionActions, hasSelectableEmails)
   return (
     <Tabs
       value={filter}
       onValueChange={(value) => onFilterChange(value as ListFilter)}
       className="flex h-full min-h-0 flex-col gap-0"
     >
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+      <div ref={headerRef} className="flex h-12 shrink-0 items-center gap-2 px-3">
         {selecting && selection && selectionActions ? (
           <>
             <h1 className="sr-only">{title}</h1>
@@ -168,23 +270,158 @@ export function EmailList(props: EmailListProps) {
           </>
         ) : (
           <>
-            {contact ? <ContactTitle contact={contact} /> : (
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <h1 className="min-w-0 truncate text-base font-semibold">{title}</h1>
-                {account ? (
-                  <AccountTag name={account.displayName} color={account.color} title={account.emailAddress} variant="pill" className="min-w-0 shrink" />
+            {contact ? (
+              <ContactTitle contact={contact} />
+            ) : categoryHeading ? (
+              <CategoryTitle heading={categoryHeading} account={account} accountName={accountName} />
+            ) : (
+              <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                {focusedInboxControl ? (
+                  <h1 className="-ml-1.5 flex min-w-0 text-base leading-tight font-semibold">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        data-slot="inbox-mode-trigger"
+                        aria-label={t('mail:inboxViewModeMenu')}
+                        className={cn(
+                          'flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-base leading-tight font-semibold transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                          hasAccountSubtitle ? 'py-0.5' : 'py-1',
+                        )}
+                      >
+                        <span className="min-w-0 truncate" title={title}>{title}</span>
+                        <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-40">
+                        <DropdownMenuItem
+                          onClick={() => focusedInboxControl.onChange(true)}
+                          className="justify-between"
+                        >
+                          <span>{t('mail:focusedInboxTitle')}</span>
+                          {focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => focusedInboxControl.onChange(false)}
+                          className="justify-between"
+                        >
+                          <span>{t('mail:classicInboxTitle')}</span>
+                          {!focusedInboxControl.enabled && <HugeiconsIcon icon={Tick02Icon} className="size-4 shrink-0 text-primary" />}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </h1>
+                ) : activeTag ? (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <TagDot color={activeTag.color} className="size-2.5" />
+                    <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={`${activeTag.name} · ${t('mail:tagTotalCount', { count: activeTag.totalCount })}`}>{activeTag.name}</h1>
+                    <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{activeTag.totalCount}</span>
+                  </div>
                 ) : (
-                  accountName && <span className="min-w-0 shrink truncate text-xs font-normal text-muted-foreground">{accountName}</span>
+                  <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={title}>{title}</h1>
+                )}
+                {account ? (
+                  <AccountTag
+                    name={account.displayName}
+                    color={account.color}
+                    title={account.emailAddress}
+                    variant="inline"
+                    showFallbackBar={false}
+                    className="max-w-full self-start text-[11px] leading-tight"
+                  />
+                ) : (
+                  accountName && (
+                    <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+                      {accountName}
+                    </span>
+                  )
                 )}
               </div>
             )}
-            {selection && selectionActions && (
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={selection.enter}>{t('mail:select')}</Button>
-            )}
-            <TabsList className={selection && selectionActions ? undefined : 'ml-auto'}>
-              <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
-              <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>
-            </TabsList>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {!foldCategoryActions && hasCategoryActions && categoryHeading && (
+                <>
+                  {categoryHeading.onMarkAllRead && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="px-2 text-xs"
+                      disabled={markAllReadDisabled}
+                      onClick={categoryHeading.onMarkAllRead}
+                    >
+                      <HugeiconsIcon icon={MailOpen01Icon} className="size-3.5" aria-hidden />
+                      <span>{t('mail:markAllReadShort')}</span>
+                    </Button>
+                  )}
+                  {categoryHeading.onArchiveAll && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="px-2 text-xs"
+                      disabled={emails.length === 0}
+                      onClick={categoryHeading.onArchiveAll}
+                    >
+                      <HugeiconsIcon icon={Archive02Icon} className="size-3.5" aria-hidden />
+                      <span>{t('mail:archiveAllShort')}</span>
+                    </Button>
+                  )}
+                </>
+              )}
+              {!foldSelect && selection && selectionActions && (
+                <Button variant="ghost" size="sm" onClick={selection.enter}>{t('mail:select')}</Button>
+              )}
+              {hasHeaderOverflow && (
+                <DropdownMenu>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={(
+                        <DropdownMenuTrigger
+                          render={<Button type="button" variant="ghost" size="icon" aria-label={t('mail:moreActions')} />}
+                        />
+                      )}
+                    >
+                      <HugeiconsIcon icon={MoreHorizontalIcon} />
+                    </TooltipTrigger>
+                    <TooltipContent>{t('mail:moreActions')}</TooltipContent>
+                  </Tooltip>
+                  <DropdownMenuContent align="end" className="w-44">
+                    {foldCategoryActions && categoryHeading && (
+                      <>
+                        {categoryHeading.onMarkAllRead && (
+                          <DropdownMenuItem
+                            disabled={markAllReadDisabled}
+                            onClick={categoryHeading.onMarkAllRead}
+                          >
+                            <HugeiconsIcon icon={MailOpen01Icon} />
+                            <span>{t('mail:markAllReadShort')}</span>
+                          </DropdownMenuItem>
+                        )}
+                        {categoryHeading.onArchiveAll && (
+                          <DropdownMenuItem
+                            disabled={emails.length === 0}
+                            onClick={categoryHeading.onArchiveAll}
+                          >
+                            <HugeiconsIcon icon={Archive02Icon} />
+                            <span>{t('mail:archiveAllShort')}</span>
+                          </DropdownMenuItem>
+                        )}
+                      </>
+                    )}
+                    {foldCategoryActions && foldSelect && <DropdownMenuSeparator />}
+                    {foldSelect && selection && selectionActions && (
+                      <DropdownMenuItem onClick={selection.enter}>
+                        <HugeiconsIcon icon={CheckmarkSquare02Icon} />
+                        <span>{t('mail:select')}</span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+              <TabsList>
+                <TabsTrigger value="all">{t('mail:all')}</TabsTrigger>
+                <TabsTrigger value="unread">{t('mail:unread')}</TabsTrigger>
+                {showPriorityFilter && <TabsTrigger value="priority">{t('mail:priorityFilter')}</TabsTrigger>}
+              </TabsList>
+            </div>
           </>
         )}
       </div>
@@ -196,51 +433,138 @@ export function EmailList(props: EmailListProps) {
   )
 }
 
+/** Back button, then the category icon + title (+ optional single-account tag). */
+function CategoryTitle({
+  heading,
+  account,
+  accountName,
+}: {
+  heading: CategoryHeading
+  account?: Pick<Account, 'displayName' | 'emailAddress' | 'color'> | null
+  accountName?: string
+}) {
+  const icon = heading.category === 'notifications' ? Notification03Icon : News01Icon
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <IconButton
+        className="-ml-1.5 shrink-0"
+        label={t('mail:backTo', { title: heading.backTitle })}
+        onClick={heading.onBack}
+      >
+        <HugeiconsIcon icon={ArrowLeft01Icon} />
+      </IconButton>
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <HugeiconsIcon
+            icon={icon}
+            aria-hidden
+            className={cn(
+              'size-4 shrink-0',
+              heading.category === 'notifications'
+                ? 'text-blue-600 dark:text-blue-400'
+                : 'text-emerald-700 dark:text-emerald-400',
+            )}
+          />
+          <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={heading.title}>{heading.title}</h1>
+        </div>
+        {account ? (
+          <AccountTag
+            name={account.displayName}
+            color={account.color}
+            title={account.emailAddress}
+            variant="inline"
+            showFallbackBar={false}
+            className="max-w-full self-start text-[11px] leading-tight"
+          />
+        ) : (
+          accountName && (
+            <span className="max-w-full min-w-0 self-start truncate text-[11px] leading-tight font-normal text-muted-foreground" title={accountName}>
+              {accountName}
+            </span>
+          )
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Back button, then the contact's name with the address muted under it. */
 function ContactTitle({ contact }: { contact: ContactHeading }) {
   const name = contact.name?.trim() || null
   return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="-ml-1 max-w-28 shrink-0 px-2"
-        aria-label={t('mail:backTo', { title: contact.backTitle })}
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <IconButton
+        className="-ml-1.5 shrink-0"
+        label={t('mail:backTo', { title: contact.backTitle })}
         onClick={contact.onBack}
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
-        <span className="truncate">{contact.backTitle}</span>
-      </Button>
+      </IconButton>
       <div className="flex min-w-0 flex-col leading-tight">
         <h1 className="truncate text-base font-semibold" title={name ?? contact.address}>{name ?? contact.address}</h1>
         {name && <p className="truncate text-xs text-muted-foreground" title={contact.address}>{contact.address}</p>}
       </div>
-    </>
+    </div>
   )
 }
 
-/** Esc leaves selection mode; Cmd/Ctrl+A selects everything in scope, outside text fields. */
-function useSelectionKeys(selection: ListSelection | undefined, actions: SelectionActions | undefined) {
+/** Esc leaves selection mode; Cmd/Ctrl+A selects everything in scope, outside text fields and the reader. */
+function useSelectionKeys(
+  containerRef: React.RefObject<HTMLElement | null>,
+  selection: ListSelection | undefined,
+  actions: SelectionActions | undefined,
+  hasSelectableEmails: boolean,
+) {
+  const active = Boolean(selection?.active)
   const exit = selection?.exit
   const selectAll = actions?.onSelectAll
-  useEffect(() => {
+  const enabled = Boolean(exit && selectAll)
+  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!exit || !selectAll) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (escapeBelongsToSomethingElse(event)) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        exit()
-      } else if (event.key.toLowerCase() === 'a' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-        event.preventDefault()
-        selectAll()
-      }
+    const inEditableOrAssistant = (el: Element | null) =>
+      Boolean(el?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [data-slot="assistant-island"]'))
+    const inReader = (node: Node | null) => {
+      const el = node instanceof Element ? node : node?.parentElement ?? null
+      return Boolean(el?.closest('[data-slot="workbench-reader"]'))
     }
+    if (event.defaultPrevented || event.isComposing) return
+    if (containerRef.current?.closest('[inert]')) return
+    if (event.key === 'Escape') {
+      if (!active || escapeBelongsToSomethingElse(event)) return
+      event.preventDefault()
+      exit()
+      return
+    }
+    if (event.key.toLowerCase() !== 'a' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+      return
+    }
+    const target = event.target instanceof Element ? event.target : null
+    const focused = document.activeElement
+    if (inEditableOrAssistant(target) || inEditableOrAssistant(focused)) return
+    if (document.querySelector('[role="dialog"][data-open], [data-slot="popover-content"][data-open], [role="listbox"], [role="alertdialog"][data-open]')) {
+      return
+    }
+    const openMenus = Array.from(document.querySelectorAll('[role="menu"]'))
+    if (openMenus.some((menu) => !menu.hasAttribute('data-email-context-menu') && !menu.closest('[data-email-context-menu]'))) {
+      return
+    }
+    if (!active) {
+      const domSelection = window.getSelection()
+      const hasReaderSelection = Boolean(domSelection && !domSelection.isCollapsed && inReader(domSelection.anchorNode))
+      if (inReader(target) || inReader(focused) || hasReaderSelection) return
+    }
+    event.preventDefault()
+    if (active || hasSelectableEmails) selectAll()
+  })
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const onKeyDown = (event: KeyboardEvent) => handleKeyDown(event)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [exit, selectAll])
+  }, [enabled])
 }
 
-function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, sentView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -278,7 +602,7 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       ? t('mail:folderSyncQueued')
       : t('mail:headersWillAppear')
   const searching = Boolean(search || hasDateFilter)
-  const filtered = searching || filter === 'unread'
+  const filtered = searching || filter === 'unread' || filter === 'priority'
   // A local folder has no server to wait for; say what can actually be done there.
   const localEmpty = localFolderRole === 'trash'
     ? { title: t('mail:localTrashEmpty'), description: t('mail:localTrashEmptyHint') }
@@ -292,9 +616,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{localEmpty?.title ?? syncTitle}</EmptyTitle>
-          <EmptyDescription>{localEmpty?.description ?? syncDescription}</EmptyDescription>
-          {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
+          <EmptyTitle>{blockedView ? t('mail:noBlockedMail') : localEmpty?.title ?? syncTitle}</EmptyTitle>
+          <EmptyDescription>{blockedView ? t('mail:noBlockedMailHint') : localEmpty?.description ?? syncDescription}</EmptyDescription>
+          {!blockedView && !localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
       </Empty>
     )
@@ -306,8 +630,8 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
           <EmptyMedia variant="icon">
             <HugeiconsIcon icon={searching ? Search01Icon : InboxIcon} />
           </EmptyMedia>
-          <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : t('mail:noMailYet')}</EmptyTitle>
-          <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : t('mail:newMailWillAppear')}</EmptyDescription>
+          <EmptyTitle>{searching ? t('mail:noMatchingMail') : filter === 'unread' ? t('mail:noUnreadMail') : filter === 'priority' ? t('mail:noPriorityMail') : t('mail:noMailYet')}</EmptyTitle>
+          <EmptyDescription>{searching ? t('mail:tryAnotherSearch') : filter === 'priority' ? t('mail:noPriorityMailHint') : t('mail:newMailWillAppear')}</EmptyDescription>
           {!localEmpty && syncStatus.phase !== 'idle' && <EmptyDescription>{syncTitle} {syncDescription}</EmptyDescription>}
           {!localEmpty && syncStatus.windowCapped && <EmptyDescription>{t('mail:syncCoverageLimited')}</EmptyDescription>}
         </EmptyHeader>
@@ -326,6 +650,9 @@ function EmailRows({ swipe, moving, contact, initialScrollTop, onScrollOffset, o
       selection={selection}
       verification={verification}
       viewingContact={contact?.address ?? null} onViewContact={onViewContact} onAggregate={onAggregate} isAggregated={isAggregated}
+      onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
+      getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
+      activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker}
       initialScrollTop={initialScrollTop} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
       hasDateFilter={hasDateFilter} onDateGroup={onDateGroup}
@@ -422,9 +749,31 @@ type VirtualRowsProps = {
   onDateGroup?: (group: SearchableDateGroup) => void
   swipe?: InboxSwipe
   moving?: MoveMenu
-} & Pick<EmailMenuCallbacks, 'onViewContact' | 'onAggregate' | 'isAggregated'>
+} & Pick<
+  EmailMenuCallbacks,
+  | 'onViewContact'
+  | 'onAggregate'
+  | 'isAggregated'
+  | 'onSetPriority'
+  | 'isPriority'
+  | 'onBlockSender'
+  | 'onUnblockSender'
+  | 'isBlocked'
+  | 'isOwnSender'
+  | 'getSenderCategory'
+  | 'onSetSenderCategory'
+  | 'onOpenCategory'
+  | 'onMarkCategoryRead'
+  | 'onArchiveCategory'
+  | 'tags'
+  | 'onToggleTag'
+  | 'onOpenTagPicker'
+> & {
+  activeTagId?: string | null
+  tagsById?: ReadonlyMap<string, MailTag>
+}
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, onSelect, onLoadMore, selection, viewingContact, onViewContact, onAggregate, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -592,17 +941,20 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
 
   // Report the scroll offset so the caller can come back to it later.
-  useEffect(() => {
+  const reportScrollOffset = useEffectEvent((offset: number) => {
+    onScrollOffset?.(offset)
+  })
+  useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
     const onScroll = () => {
-      onScrollOffset?.(viewport.scrollTop)
+      reportScrollOffset(viewport.scrollTop)
       const hovered = hoveredRowRef.current
       if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
     return () => viewport.removeEventListener('scroll', onScroll)
-  }, [onScrollOffset])
+  }, [])
 
   // Row heights follow density, preview setting and root font size (rem), so a change
   // to any of them drops the cached sizes.
@@ -649,7 +1001,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       const row = rows[item.index]
       return 'email' in row ? [row.email] : []
     })
-    .filter((email) => !email.senderGroup && !email.localOnly)
+    .filter((email) => !email.senderGroup && !email.categoryGroup && !email.localOnly)
     .map((email) => ({ emailId: email.id, bodyState: email.bodyState })))
   const codeTargets = useMemo(() => JSON.parse(codeTargetsKey) as VerificationTarget[], [codeTargetsKey])
   const requestCodes = verification?.requestVisible
@@ -659,6 +1011,12 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   // Outside selection mode a plain click opens; Cmd/Ctrl or Shift starts picking
   // with only that row. Inside, a click toggles and Shift picks the range.
   const clickRow = (email: EmailSummary, intent: RowClick) => {
+    if (email.categoryGroup) {
+      if (!selection?.active && (email.categoryGroup.category === 'notifications' || email.categoryGroup.category === 'newsletters')) {
+        onOpenCategory?.(email.categoryGroup.category)
+      }
+      return
+    }
     // A group row opens the sender's list; it is not a message, so it never opens in the
     // reader nor takes part in picking (picking mode ignores it).
     if (email.senderGroup) {
@@ -676,8 +1034,9 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const isRowHighlighted = (target: Extract<ListRow, { email: EmailSummary }>) => {
     const { email } = target
     if (email.id === menuOpenId) return true
-    if (selection?.active) return !email.senderGroup && selection.isSelected(email.id)
-    return !email.senderGroup && email.id === selectedId
+    const grouped = Boolean(email.senderGroup || email.categoryGroup)
+    if (selection?.active) return !grouped && selection.isSelected(email.id)
+    return !grouped && email.id === selectedId
   }
 
   return (
@@ -692,7 +1051,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       )}
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
-        open={menu?.open ?? false}
+        open={!menuDisabled && (menu?.open ?? false)}
         onOpenChange={(open) => setMenu((current) => current && {
           ...current,
           open,
@@ -787,7 +1146,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   snoozedView={snoozedView}
                   weekStartsOn={weekStartsOn}
                   account={accounts?.find((account) => account.id === email.accountId) ?? null}
-                  selected={!email.senderGroup && email.id === selectedId}
+                  selected={!email.senderGroup && !email.categoryGroup && email.id === selectedId}
                   listDensity={listDensity}
                   previewLines={previewLines}
                   mailboxLabel={mailboxLabel}
@@ -809,6 +1168,8 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   registerHover={registerHover}
                   onPointerHoverStart={onPointerHoverStart}
                   onPointerHoverEnd={onPointerHoverEnd}
+                  tagsById={tagsById}
+                  activeTagId={activeTagId}
                   onSelect={(intent) => clickRow(email, intent)}
                 />
                 {showDivider && (
@@ -828,23 +1189,37 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
           <EmailContextMenuContent
             email={menu.email}
             openedAt={menu.openedAt}
-            // A group row is no single message: only its contact items are offered.
-            onOpen={menu.email.senderGroup ? undefined : onSelect}
-            onRespond={menu.email.senderGroup ? undefined : onRespond}
-            onFlag={menu.email.senderGroup ? undefined : onFlag}
-            onArchive={menu.email.senderGroup ? undefined : onArchive}
-            onSnooze={menu.email.senderGroup ? undefined : onSnooze}
-            onUnsnooze={menu.email.senderGroup ? undefined : onUnsnooze}
-            onOpenCustomSnooze={menu.email.senderGroup ? undefined : onOpenCustomSnooze}
+            // A group row is no single message: only its contact or category items are offered.
+            onOpen={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onSelect}
+            onRespond={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onRespond}
+            onFlag={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onFlag}
+            onArchive={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onArchive}
+            onSnooze={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onSnooze}
+            onUnsnooze={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onUnsnooze}
+            onOpenCustomSnooze={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onOpenCustomSnooze}
             canSnooze={canSnooze}
-            onDelete={menu.email.senderGroup ? undefined : onDelete}
-            onRemoveLocal={menu.email.senderGroup ? undefined : onRemoveLocal}
+            onDelete={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onDelete}
+            onRemoveLocal={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onRemoveLocal}
             canArchive={canArchive}
-            {...(menu.email.senderGroup ? {} : moving)}
+            {...(menu.email.senderGroup || menu.email.categoryGroup ? {} : moving)}
             // Rows of a Sent view show recipients, not senders: no contact items there.
-            onViewContact={sentView ? undefined : onViewContact}
-            onAggregate={sentView ? undefined : onAggregate}
+            onViewContact={sentView || menu.email.categoryGroup ? undefined : onViewContact}
+            onAggregate={sentView || menu.email.categoryGroup ? undefined : onAggregate}
             isAggregated={menu.email.senderGroup ? () => true : isAggregated}
+            onSetPriority={sentView || menu.email.categoryGroup ? undefined : onSetPriority}
+            isPriority={isPriority}
+            onBlockSender={sentView || menu.email.categoryGroup ? undefined : onBlockSender}
+            onUnblockSender={sentView || menu.email.categoryGroup ? undefined : onUnblockSender}
+            isBlocked={isBlocked}
+            isOwnSender={isOwnSender}
+            getSenderCategory={sentView || menu.email.categoryGroup ? undefined : getSenderCategory}
+            onSetSenderCategory={sentView || menu.email.categoryGroup ? undefined : onSetSenderCategory}
+            onOpenCategory={onOpenCategory}
+            onMarkCategoryRead={onMarkCategoryRead}
+            onArchiveCategory={onArchiveCategory}
+            tags={menu.email.senderGroup || menu.email.categoryGroup ? undefined : tags}
+            onToggleTag={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onToggleTag}
+            onOpenTagPicker={menu.email.senderGroup || menu.email.categoryGroup ? undefined : onOpenTagPicker}
             viewingContact={viewingContact}
             finalFocus={() => {
               // Back to where focus was (the row, after Shift+F10 or the menu key);

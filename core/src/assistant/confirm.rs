@@ -84,7 +84,7 @@ pub(crate) fn build(
             let item = scoped_outbox(core, grant, arguments)?;
             (ConfirmAction::CancelSend, outbox_details(item, false))
         }
-        "mail_flags" | "mail_archive" | "accounts_refresh_sync" => (
+        "mail_flags" | "mail_archive" | "mail_tags" | "accounts_refresh_sync" => (
             ConfirmAction::Organize,
             organize_details(core, grant, tool, arguments)?,
         ),
@@ -277,6 +277,30 @@ fn organize_details(
             Some(false) => OrganizeChange::Unarchive,
             _ => OrganizeChange::Archive,
         },
+        "mail_tags" => {
+            let resolve_labels = |key: &str| -> Vec<String> {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .take(20)
+                    .map(|raw| {
+                        core.find_mail_tag_by_id_or_name(raw)
+                            .ok()
+                            .flatten()
+                            .map_or_else(|| clip(raw, crate::MAX_TAG_NAME_CHARS), |tag| tag.name)
+                    })
+                    .collect()
+            };
+            OrganizeChange::Tags {
+                add: resolve_labels("addTags"),
+                remove: resolve_labels("removeTags"),
+            }
+        }
         "accounts_refresh_sync" => OrganizeChange::Refresh,
         _ => OrganizeChange::Flags {
             is_read: arguments.get("isRead").and_then(Value::as_bool),

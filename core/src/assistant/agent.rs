@@ -19,8 +19,9 @@ use super::{
     prompt,
     summary::{self, SUMMARY_OUTPUT_CAP},
     types::{
-        ChatContext, ConfirmAction, ConfirmOutcome, ConfirmationRequest, FinishedReason,
-        FlagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
+        AssistantPurpose, ChatContext, ConfirmAction, ConfirmOutcome, ConfirmationRequest,
+        FinishedReason, FlagRestore, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus,
+        ToolUndo,
     },
     view,
 };
@@ -194,11 +195,13 @@ async fn model_turn(
 ) -> Result<Turn, ErrorCode> {
     let target = &ready.target;
     let origin = origin(target);
+    let extra_headers = target.exposed_headers();
     let endpoint = Endpoint {
         thinking: target.thinking.as_ref(),
         protocol: target.protocol,
         base_url: &target.binding.base_url,
         key: Some(target.key.expose_secret()),
+        extra_headers: &extra_headers,
         route: &target.route,
     };
     let request = ChatRequest {
@@ -318,7 +321,7 @@ async fn chat_loop(
     for turn_number in 1..=MAX_TURNS {
         // Settings are read again every turn: a switched-off assistant, a
         // revoked consent or another model applies at once.
-        let ready = match inner.gate().await {
+        let ready = match inner.gate(AssistantPurpose::Chat).await {
             Ok(Gate::Ready(ready)) => ready,
             Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
             Err(error) => return Outcome::Failed(error.code),
@@ -823,6 +826,9 @@ fn summarize(
         "mail_folders" => ToolActivitySummary::Found {
             count: count(output.get("folders")),
         },
+        "tags_list" => ToolActivitySummary::Found {
+            count: count(output.get("tags")),
+        },
         "draft_list" => ToolActivitySummary::Found {
             count: count(output.get("drafts")),
         },
@@ -880,6 +886,25 @@ fn summarize(
                 .clone()
                 .map(|token| ToolUndo::Archive { token }),
         },
+        "mail_tags" => {
+            let restore: Vec<TagRestore> = trusted
+                .tag_restores
+                .iter()
+                .map(|entry| TagRestore {
+                    email_id: entry.email_id.clone(),
+                    add_tag_ids: entry.add_tag_ids.clone(),
+                    remove_tag_ids: entry.remove_tag_ids.clone(),
+                })
+                .collect();
+            ToolActivitySummary::Changed {
+                count: output
+                    .get("changedCount")
+                    .and_then(Value::as_u64)
+                    .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+                email_ids: strings(input.get("emailIds")),
+                undo: (!restore.is_empty()).then_some(ToolUndo::Tags { restore }),
+            }
+        }
         "draft_create" | "draft_reply" => ToolActivitySummary::Draft {
             draft_id: text(output, "draftId", 64),
             subject: text(output, "subject", 200),
@@ -907,7 +932,7 @@ pub(crate) async fn summary(inner: Arc<Inner>, run_id: String, input: String, ke
 }
 
 async fn summary_turn(inner: &Arc<Inner>, run_id: &str, input: String, key: String) -> Outcome {
-    let ready = match inner.gate().await {
+    let ready = match inner.gate(AssistantPurpose::Summary).await {
         Ok(Gate::Ready(ready)) => ready,
         Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
         Err(error) => return Outcome::Failed(error.code),
@@ -972,7 +997,7 @@ pub(crate) async fn email_summary(inner: Arc<Inner>, run_id: String, job: EmailS
 }
 
 async fn email_summary_turn(inner: &Arc<Inner>, run_id: &str, job: EmailSummaryJob) -> Outcome {
-    let ready = match inner.gate().await {
+    let ready = match inner.gate(AssistantPurpose::Summary).await {
         Ok(Gate::Ready(ready)) => ready,
         Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
         Err(error) => return Outcome::Failed(error.code),
@@ -1050,7 +1075,7 @@ async fn extract_action_items_turn(
     run_id: &str,
     job: ActionItemsJob,
 ) -> Outcome {
-    let ready = match inner.gate().await {
+    let ready = match inner.gate(AssistantPurpose::Summary).await {
         Ok(Gate::Ready(ready)) => ready,
         Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
         Err(error) => return Outcome::Failed(error.code),
@@ -1111,7 +1136,7 @@ pub(crate) async fn compose(inner: Arc<Inner>, run_id: String, system: String, i
 }
 
 async fn compose_turn(inner: &Arc<Inner>, run_id: &str, system: &str, input: String) -> Outcome {
-    let ready = match inner.gate().await {
+    let ready = match inner.gate(AssistantPurpose::Summary).await {
         Ok(Gate::Ready(ready)) => ready,
         Ok(Gate::NeedsConsent) => return Outcome::NeedsConsent,
         Err(error) => return Outcome::Failed(error.code),
@@ -1230,6 +1255,7 @@ mod tests {
                         is_starred: false,
                     },
                 ],
+                tag_restores: Vec::new(),
             },
         );
         assert_eq!(

@@ -1242,10 +1242,24 @@ impl Session {
             .await
     }
 
-    pub(crate) async fn search_uids(&mut self, requested: &[u32]) -> Result<Vec<u32>, ImapError> {
+    pub(crate) async fn search_uids(
+        &mut self,
+        requested: &[u32],
+        uid_validity: u32,
+    ) -> Result<Vec<u32>, ImapError> {
         let query = format!("UID SEARCH UID {}", nonempty_uid_set(requested)?);
-        self.search(&query, None, Some(requested), ImapSearchKind::Uids)
-            .await
+        let mut mailbox = MailboxInfo {
+            uid_validity,
+            uid_next: None,
+            exists: None,
+        };
+        self.search(
+            &query,
+            Some(&mut mailbox),
+            Some(requested),
+            ImapSearchKind::Uids,
+        )
+        .await
     }
 
     async fn search(
@@ -1328,6 +1342,12 @@ impl Session {
                 "inconclusive APPEND identity search".into(),
             ));
         }
+        if kind == ImapSearchKind::Uids && uid_validity_changed {
+            emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
+            return Err(ImapError::Mailbox(
+                "UIDVALIDITY changed during UID search".into(),
+            ));
+        }
         if batches.is_empty() && !confirmed_empty && uid_validity_changed {
             emit(ImapDiagnosticOutcome::MissingEnumeration, 0);
             return Err(ImapError::Mailbox(
@@ -1373,7 +1393,7 @@ impl Session {
         // rejects, and one such message would fail every retry of its batch.
         // Attachments are inferred from CONTENT-TYPE / CONTENT-DISPOSITION.
         let mut fields =
-            "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES"
+            "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS"
                 .to_owned();
         for field in self.compatibility.extra_header_fields() {
             fields.push(' ');
@@ -2297,7 +2317,7 @@ mod tests {
     #[tokio::test]
     async fn header_fetch_uses_the_actual_endpoints_compatibility_fields() {
         let header = b"Message-ID: <rewritten@qq.com>\r\nX-OQ-MSGID: <original@vip.qq.com>\r\n\r\n";
-        let fields = "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES X-OQ-MSGID";
+        let fields = "DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS X-OQ-MSGID";
         let response = format!(
             "* 1 FETCH (UID 42 FLAGS (\\Seen) BODY[HEADER.FIELDS ({fields})] {{{}}}\r\n{})\r\n{{tag}} OK\r\n",
             header.len(),
@@ -2393,7 +2413,7 @@ mod tests {
             ("STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)".into(), "* STATUS INBOX (MESSAGES 3 UNSEEN 2 UIDNEXT 43 UIDVALIDITY 9)\r\n{tag} OK\r\n".into()),
             ("EXAMINE \"INBOX\"".into(), "* 3 EXISTS\r\n* OK [UIDVALIDITY 9] valid\r\n* OK [UIDNEXT 43] next\r\n{tag} OK [READ-ONLY]\r\n".into()),
             ("UID SEARCH SINCE 18-Sep-2026".into(), "* SEARCH 42 7 19\r\n{tag} OK\r\n".into()),
-            ("UID FETCH 42 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES)])".into(), response),
+            ("UID FETCH 42 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES LIST-UNSUBSCRIBE LIST-ID PRECEDENCE AUTO-SUBMITTED X-AUTO-RESPONSE-SUPPRESS)])".into(), response),
             ("UID FETCH 42 (UID FLAGS)".into(), "* 1 FETCH (UID 42 FLAGS (\\Seen))\r\n{tag} OK\r\n".into()),
             ("LOGOUT".into(), "{tag} OK\r\n".into()),
         ]).await;
@@ -2553,7 +2573,13 @@ mod tests {
         );
         assert!(session.search_flagged(nonempty).await.unwrap().is_empty());
         assert!(session.search_unseen(nonempty).await.unwrap().is_empty());
-        assert!(session.search_uids(&[7]).await.unwrap().is_empty());
+        assert!(
+            session
+                .search_uids(&[7], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         server.await.unwrap();
     }
 
@@ -2665,8 +2691,20 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(session.search_uids(&[19]).await.unwrap().is_empty());
-        assert_eq!(session.search_uids(&[19, 20]).await.unwrap(), [20]);
+        assert!(
+            session
+                .search_uids(&[19], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            session
+                .search_uids(&[19, 20], UNKNOWN_MAILBOX.uid_validity)
+                .await
+                .unwrap(),
+            [20]
+        );
         assert_eq!(session.fetch_flags(&[19, 20]).await.unwrap().len(), 1);
         assert_eq!(session.retry_flags(&[19]).await.unwrap().len(), 1);
         assert!(session.retry_flags(&[19]).await.is_err());
