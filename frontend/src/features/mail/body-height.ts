@@ -6,6 +6,8 @@
  * global listeners, and never relies on a document capability token in postMessage.
  */
 
+import type { BodyImageSource } from '@/lib/mailx-client'
+
 export const MIN_AUTO_HEIGHT = 48
 export const MAX_AUTO_HEIGHT = 16_000
 export const FALLBACK_AUTO_HEIGHT = 400
@@ -13,6 +15,60 @@ export const AUTOSIZE_TIMEOUT_MS = 1500
 /** Feedback-loop constant-step drift must occur within this window to trip (avoids locking on slow multi-image loads). */
 export const DRIFT_WINDOW_MS = 2000
 const MAX_MENU_SELECTION_CHARS = 1_000_000
+const MAX_IMAGE_ALT_CHARS = 200
+const MAX_GALLERY_IMAGES = 50
+const MAX_HEIGHT_CACHE_ENTRIES = 240
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+const bodyHeightCaches = new WeakMap<object, Map<string, number>>()
+
+function cacheForClient(client: object): Map<string, number> {
+  let cache = bodyHeightCaches.get(client)
+  if (!cache) {
+    cache = new Map<string, number>()
+    bodyHeightCaches.set(client, cache)
+  }
+  return cache
+}
+
+export function bodyHeightCacheKey(emailId: string, translation?: string): string {
+  return `${emailId}:${translation ?? 'orig'}`
+}
+
+export function getCachedBodyHeight(client: object, key: string): number | null {
+  const cache = bodyHeightCaches.get(client)
+  if (!cache) return null
+  const cached = cache.get(key)
+  if (cached === undefined) return null
+  // Refresh LRU order.
+  cache.delete(key)
+  cache.set(key, cached)
+  return cached
+}
+
+export function rememberBodyHeight(client: object, key: string, height: number): void {
+  if (!Number.isFinite(height) || height < MIN_AUTO_HEIGHT) return
+  const cache = cacheForClient(client)
+  const normalized = Math.min(MAX_AUTO_HEIGHT, Math.ceil(height))
+  if (cache.has(key)) cache.delete(key)
+  cache.set(key, normalized)
+  while (cache.size > MAX_HEIGHT_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+export function clearBodyHeightCache(client: object): void {
+  bodyHeightCaches.get(client)?.clear()
+}
 
 export type BodyHeightPayload = {
   height: number
@@ -27,11 +83,22 @@ export type BodyLinkMenuPayload = {
   selection: string
 }
 
+export type BodyImageGalleryItem = {
+  source: BodyImageSource
+  alt: string
+}
+
+export type BodyImageOpenPayload = {
+  activeIndex: number
+  items: BodyImageGalleryItem[]
+}
+
 export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
   onLinkMenu?: (payload: BodyLinkMenuPayload) => void
   onDismissMenu?: () => void
+  onImageOpen?: (payload: BodyImageOpenPayload) => void
 }
 
 export function postBodyHeightAck(target: Window | null | undefined, overflow: 'hidden' | 'auto') {
@@ -82,6 +149,31 @@ function onWindowMessage(event: MessageEvent) {
       if (candidate !== entry) candidate.onDismissMenu?.()
     }
     entry.onLinkMenu?.({ kind, index, x, y, selection })
+    return
+  }
+  if (data.type === 'mailx:body-image-open') {
+    const rawItems = data.items
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return
+    const items: BodyImageGalleryItem[] = []
+    for (const candidate of rawItems.slice(0, MAX_GALLERY_IMAGES)) {
+      if (!candidate || typeof candidate !== 'object') continue
+      const record = candidate as Record<string, unknown>
+      const alt = typeof record.alt === 'string' ? record.alt.slice(0, MAX_IMAGE_ALT_CHARS) : ''
+      if (record.kind === 'part' && typeof record.cid === 'string' && record.cid.length > 0 && !hasControlChar(record.cid)) {
+        items.push({ source: { kind: 'part', cid: record.cid }, alt })
+      } else if (
+        (record.kind === 'partIndex' || record.kind === 'remote')
+        && typeof record.index === 'number'
+        && Number.isSafeInteger(record.index)
+        && record.index >= 0
+      ) {
+        items.push({ source: { kind: record.kind, index: record.index }, alt })
+      }
+    }
+    if (items.length === 0) return
+    const rawIndex = typeof data.activeIndex === 'number' && Number.isSafeInteger(data.activeIndex) ? data.activeIndex : 0
+    const activeIndex = Math.min(Math.max(rawIndex, 0), items.length - 1)
+    entry.onImageOpen?.({ activeIndex, items })
     return
   }
   if (data.type !== 'mailx:body-height') return

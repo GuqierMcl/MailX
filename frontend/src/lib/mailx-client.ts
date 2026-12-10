@@ -204,6 +204,11 @@ export interface AutostartSnapshot {
   available: boolean
 }
 
+export type BodyImageSource =
+  | { kind: 'part'; cid: string }
+  | { kind: 'partIndex'; index: number }
+  | { kind: 'remote'; index: number }
+
 export type AttachmentSaveOutcome =
   | {
       status: 'saved'
@@ -430,6 +435,10 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
+  attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Main window. Validated raster image bound to an active body document token for the lightbox. */
+  bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -905,6 +914,22 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    async attachmentImagePreview(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('attachments_preview_image', { emailId, attachmentId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    async bodyImagePreview({ emailId, documentToken, source }) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('emails_preview_body_image', { emailId, documentToken, source })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
 
     // --- Desktop Event Transport & Body Sandbox ---
     // The desktop host delivers events over IPC with no resumable stream.

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
@@ -19,11 +19,13 @@ import {
   MailOpen01Icon,
   MailReply01Icon,
   MailReplyAll01Icon,
+  Moon02Icon,
   MoreHorizontalIcon,
   SortByDown02Icon,
   SortByUp02Icon,
   StarIcon,
   StarOffIcon,
+  Sun02Icon,
   Tag01Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
@@ -94,6 +96,11 @@ export type ReaderToolbarProps = {
   aiSummary?: EmailSummaryState
   actionItems?: EmailActionItemsState
   threadControls?: ReaderToolbarThreadControls
+  /** Optional dark-mode original-light toggle for HTML email bodies. */
+  lightPreview?: {
+    active: boolean
+    onToggle: () => void
+  }
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
   report: (area: UiArea) => void
@@ -185,6 +192,7 @@ export function ReaderToolbar({
   aiSummary,
   actionItems,
   threadControls,
+  lightPreview,
   pinnedRight,
   report,
 }: ReaderToolbarProps) {
@@ -203,11 +211,12 @@ export function ReaderToolbar({
   const hasTagging = Boolean(tags && onToggleTag && onCreateAndApplyTag)
   const hasAiSummary = Boolean(aiSummary?.available && summary)
   const hasTranslation = Boolean(translation?.available && !localOnly && summary)
+  const hasLightPreview = Boolean(lightPreview && summary)
   const hasExpandAll = Boolean(threadControls?.canExpandAll)
   const hasThreadOrder = Boolean(threadControls?.onThreadOrderChange)
   const showSnoozeControl = !localOnly
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = actionsAreaRef.current
     if (!node) return
     const update = () => setAvailableWidth(node.clientWidth)
@@ -231,14 +240,15 @@ export function ReaderToolbar({
     // Tier 2: Read/Unread + Star + Tags (Tags also applies to local-only copies)
     const t2Slots = (localOnly ? 0 : 2) + (hasTagging ? 1 : 0)
     const t2 = t2Slots > 0 ? t2Slots * ICON_SLOT_PX + GROUP_GAP_PX : 0
-    // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, ExpandAll, ThreadOrder
+    // Tier 1 (lowest priority — first to collapse): AI Summary, Translation, Light preview toggle, ExpandAll, ThreadOrder
     let t1 = 0
     if (hasAiSummary) t1 += ICON_SLOT_PX + GROUP_GAP_PX
     if (hasTranslation) t1 += TRANSLATION_SLOT_PX + GROUP_GAP_PX
+    if (hasLightPreview) t1 += ICON_SLOT_PX
     if (hasExpandAll) t1 += ICON_SLOT_PX
     if (hasThreadOrder) t1 += ICON_SLOT_PX
     return { 1: t1, 2: t2, 3: t3, 4: t4 }
-  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasExpandAll, hasThreadOrder])
+  }, [localOnly, onRemoveLocal, canMoveToInbox, canMove, canSave, canExport, hasTagging, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder])
 
   const minTier = computeMinVisibleTier(availableWidth, tierWidths)
   const showT4 = minTier <= 4
@@ -247,7 +257,7 @@ export function ReaderToolbar({
   const showT1 = minTier <= 1
 
   const hasTier2 = !localOnly || hasTagging
-  const hasCollapsedTier1 = !showT1 && (hasAiSummary || hasTranslation || hasExpandAll || hasThreadOrder)
+  const hasCollapsedTier1 = !showT1 && (hasAiSummary || hasTranslation || hasLightPreview || hasExpandAll || hasThreadOrder)
   const hasCollapsedTier2 = !showT2 && hasTier2
   const hasCollapsedTier3 = !showT3
   const hasCollapsedTier4 = !showT4
@@ -392,8 +402,18 @@ export function ReaderToolbar({
             <TranslationToolbarGroup translation={translation} />
           </FailureBoundary>
         )}
-        {showT1 && (hasExpandAll || hasThreadOrder) && (
+        {showT1 && (hasLightPreview || hasExpandAll || hasThreadOrder) && (
           <div className="flex shrink-0 items-center gap-1 not-first:ml-2">
+            {hasLightPreview && lightPreview && (
+              <IconButton
+                label={lightPreview.active ? t('mail:restoreDarkMode') : t('mail:viewInLightMode')}
+                aria-pressed={lightPreview.active}
+                onClick={lightPreview.onToggle}
+                className={lightPreview.active ? 'text-amber-500 hover:text-amber-500' : undefined}
+              >
+                <HugeiconsIcon icon={lightPreview.active ? Moon02Icon : Sun02Icon} />
+              </IconButton>
+            )}
             {hasExpandAll && threadControls && (
               <IconButton
                 label={threadControls.allExpanded ? t('mail:threadCollapseAll') : t('mail:threadExpandAll')}
@@ -611,6 +631,12 @@ export function ReaderToolbar({
                     <FailureBoundary area="translation" onFailure={report} resetKey={summary?.id}>
                       <CollapsedTranslationMenuItem translation={translation} />
                     </FailureBoundary>
+                  )}
+                  {hasLightPreview && lightPreview && (
+                    <DropdownMenuItem onClick={lightPreview.onToggle}>
+                      <HugeiconsIcon icon={lightPreview.active ? Moon02Icon : Sun02Icon} />
+                      <span>{lightPreview.active ? t('mail:restoreDarkMode') : t('mail:viewInLightMode')}</span>
+                    </DropdownMenuItem>
                   )}
                   {hasExpandAll && threadControls && (
                     <DropdownMenuItem onClick={threadControls.onToggleExpandAll}>

@@ -798,5 +798,22 @@
   "removeTagName": "Remove tag {{name}}",
   "tagSaveFailed": "Could not save tag",
   "tagDeleteFailed": "Could not delete tag",
-  "tagApplyFailed": "Could not update tags"
+  "tagApplyFailed": "Could not update tags",
+  "quickReply": "Reply to this message",
+  "quickReplyAll": "Reply all to this message",
+  "quickForward": "Forward this message",
+  "viewInLightMode": "View message in light mode",
+  "restoreDarkMode": "Restore dark background",
+  "locationLabel": "Location: ",
+  "headerDetailsToggle": "Details",
+  "previewAttachment": "Preview attachment {{filename}}",
+  "imagePreviewTitle": "Image preview",
+  "closeImagePreview": "Close image preview",
+  "loadingImage": "Loading image",
+  "imageLoadFailed": "Unable to preview this image",
+  "zoomIn": "Zoom in",
+  "zoomOut": "Zoom out",
+  "resetZoom": "Reset zoom",
+  "previousImage": "Previous image",
+  "nextImage": "Next image"
 }

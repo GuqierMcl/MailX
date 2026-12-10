@@ -1,0 +1,430 @@
+import { useCallback, useMemo, useState, type Ref } from 'react'
+import { useTranslation } from 'react-i18next'
+import type {
+  Account,
+  AttachmentDisplay,
+  ConversationPage,
+  EmailDetail,
+  EmailSummary,
+  Folder,
+  MailTag,
+  ThreadOrder,
+  WeekStartsOn,
+} from '@/generated/accounts'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { AddonValue, ClearedAddon } from '@/components/addon-value'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
+import type { OpenIntent } from '@/features/outbox/use-compose'
+import { t } from '@/i18n'
+import { useAddonSlot } from '@/lib/addon-slot'
+import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
+import { ActionItemDialog } from './action-items/action-item-dialog'
+import type { EmailActionItemsState } from './action-items/use-email-action-items'
+import type { AddressActions } from './address-popover'
+import type { BodyDownloadQueue } from './body-download-queue'
+import type { SavedThreadUiState, ThreadMode } from './conversation-state'
+import { ConversationView, type ActiveCardBody } from './conversation-view'
+import type { MoveMenu } from './email-menu-actions'
+import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
+import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
+import type { EmailSummaryState } from './summary/use-email-summary'
+import type { EmailTranslation } from './translation/use-email-translation'
+import { canArchive } from './use-archive-email'
+import { useBodyEnvironment } from './use-body-environment'
+import { useCloseOnEscape } from './use-close-on-escape'
+import type { OpenedEmail } from './use-email-body'
+import { canSnoozeEmail } from './use-snooze-email'
+import type { VerificationCodes } from './use-verification-codes'
+
+const MAX_LIGHT_PREVIEW_IDS = 100
+
+export type MailReaderPaneProps = {
+  client: MailxClient
+  opened: OpenedEmail | null
+  fallbackSummary: EmailSummary | null
+  activeBody: ActiveCardBody
+  identity: string
+  accounts: Account[]
+  folders: Folder[]
+  downloadQueue: BodyDownloadQueue
+  attachmentDisplay?: AttachmentDisplay
+  threaded: boolean
+  conversationPending?: boolean
+  threadPage: ConversationPage | null
+  threadSession: { sessionId: number; anchorId: string; entryId: string } | null
+  threadMode: ThreadMode
+  threadOrder: ThreadOrder
+  onThreadModeChange: (mode: ThreadMode) => void
+  onThreadOrderChange: (order: ThreadOrder) => void
+  savedThreadState?: SavedThreadUiState
+  onSaveThreadState?: (state: SavedThreadUiState) => void
+  onActivateInThread: (message: EmailSummary) => void
+  onMarkReadInThread: (message: EmailSummary) => void
+  autoMarkAsRead?: boolean | null
+  hidden?: boolean
+  backButton?: Ref<HTMLButtonElement>
+  onClose: () => void
+  onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
+  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onDelete: (email: EmailSummary) => void
+  onRemoveLocal: (email: EmailSummary) => void
+  onArchive: (email: EmailSummary, archive: boolean) => void
+  onSnooze: (email: EmailSummary, until: Date) => void
+  onUnsnooze: (email: EmailSummary) => void
+  weekStartsOn?: WeekStartsOn
+  moving?: MoveMenu
+  onRequestPreviews: (ids: string[]) => void
+  translation?: EmailTranslation
+  aiSummary?: EmailSummaryState
+  verification?: VerificationCodes
+  onAskAi?: () => void
+  onOpenAiSettings?: () => void
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string, accountId?: string) => void
+  tags?: MailTag[]
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
+  onSelectTag?: (tagId: string) => void
+}
+
+/**
+ * Persistent reader shell for `Workbench`: mounts a single un-keyed
+ * `ReaderToolbar` across every single-message and conversation transition so
+ * switching threads or toggling Single/Conversation never unmounts the toolbar,
+ * never flashes overflow button recalculations, and renders Frame 0 headers
+ * immediately from cached `EmailSummary`.
+ */
+export function MailReaderPane({
+  client,
+  opened,
+  fallbackSummary,
+  activeBody,
+  identity,
+  accounts,
+  folders,
+  downloadQueue,
+  attachmentDisplay,
+  threaded,
+  conversationPending = false,
+  threadPage,
+  threadSession,
+  threadMode,
+  threadOrder,
+  onThreadModeChange,
+  onThreadOrderChange,
+  savedThreadState,
+  onSaveThreadState,
+  onActivateInThread,
+  onMarkReadInThread,
+  autoMarkAsRead = true,
+  hidden = false,
+  backButton,
+  onClose,
+  onFlag,
+  onRespond,
+  onDelete,
+  onRemoveLocal,
+  onArchive,
+  onSnooze,
+  onUnsnooze,
+  weekStartsOn,
+  moving,
+  onRequestPreviews,
+  translation,
+  aiSummary,
+  verification,
+  onAskAi,
+  onOpenAiSettings,
+  addressActions,
+  onMailto,
+  tags,
+  tagsById,
+  tagBusy,
+  onToggleTag,
+  onCreateAndApplyTag,
+  onSelectTag,
+}: MailReaderPaneProps) {
+  useTranslation()
+  const report = reportFailureTo(client)
+  const actionSlot = useAddonSlot<EmailActionItemsState>()
+  const { dark: bodyDark } = useBodyEnvironment(client)
+  const [threadControls, setThreadControls] = useState<ReaderToolbarThreadControls | null>(null)
+  const [confirmRemoveLocal, setConfirmRemoveLocal] = useState<EmailSummary | null>(null)
+  const [forceLightIds, setForceLightIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [wasThreaded, setWasThreaded] = useState(threaded)
+  if (!opened && wasThreaded) {
+    setWasThreaded(false)
+  } else if (opened && !conversationPending && wasThreaded !== threaded) {
+    setWasThreaded(threaded)
+  }
+
+  const toggleForceLight = useCallback((emailId: string) => {
+    setForceLightIds((current) => {
+      const next = new Set(current)
+      if (next.has(emailId)) {
+        next.delete(emailId)
+      } else {
+        next.add(emailId)
+        while (next.size > MAX_LIGHT_PREVIEW_IDS) {
+          const oldest = next.values().next().value
+          if (oldest === undefined) break
+          next.delete(oldest)
+        }
+      }
+      return next
+    })
+  }, [])
+
+  const isThreadView = Boolean(threaded && threadPage && threadSession && opened && threadMode === 'thread')
+  const holdThreadChrome = Boolean(opened && wasThreaded && conversationPending && threadMode === 'thread')
+  const waitingThreadResolution = Boolean(holdThreadChrome && !activeBody.error && !isThreadView)
+  const activeEmail: EmailDetail | null = opened && activeBody.email?.summary.id === opened.id ? activeBody.email : null
+  let activeSummary: EmailSummary | null = fallbackSummary
+  if (activeEmail) {
+    activeSummary = activeEmail.summary
+  } else if (isThreadView && threadPage && opened) {
+    activeSummary = threadPage.messages.find((m) => m.id === opened.id)
+      ?? threadPage.messages[threadPage.messages.length - 1]
+      ?? fallbackSummary
+  }
+
+  const open = Boolean(opened) || Boolean(activeSummary) || Boolean(activeBody.error)
+  useCloseOnEscape(open && !hidden, onClose)
+
+  const owningAccount = useMemo(
+    () => (opened ? accounts.find((account) => account.id === opened.accountId) ?? null : null),
+    [accounts, opened],
+  )
+  const activeLocalOnly = activeSummary?.localOnly === true
+  const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
+  const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
+
+  const lightPreview = useMemo(() => {
+    if (!bodyDark || !activeSummary || !activeEmail?.body?.hasHtml) return undefined
+    const targetId = activeSummary.id
+    return {
+      active: forceLightIds.has(targetId),
+      onToggle: () => toggleForceLight(targetId),
+    }
+  }, [activeEmail?.body?.hasHtml, activeSummary, bodyDark, forceLightIds, toggleForceLight])
+
+  const pinnedRight = (threaded && threadPage) || holdThreadChrome ? (
+    <div className="flex shrink-0 items-center gap-2">
+      {threadMode === 'single' && threadPage && (
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {t('mail:threadCount', { count: threadPage.messages.length })}
+        </span>
+      )}
+      <Tabs className="ml-0.5 shrink-0" value={threadMode} onValueChange={(value) => onThreadModeChange(value as ThreadMode)}>
+        <TabsList aria-label={t('mail:threadViewLabel')}>
+          <TabsTrigger value="single">{t('mail:threadViewSingle')}</TabsTrigger>
+          <TabsTrigger value="thread">{t('mail:threadViewConversation')}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </div>
+  ) : undefined
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <FailureBoundary area="actionItems" onFailure={report} resetKey={activeSummary?.id ?? null} fallback={() => <ClearedAddon slot={actionSlot} />}>
+        <ActionItemsSource slot={actionSlot} client={client} email={activeEmail} summaryWorking={aiSummary?.phase === 'working'} />
+      </FailureBoundary>
+
+      {open && (
+        <FailureBoundary area="readingPane" onFailure={report}>
+          <AddonValue slot={actionSlot}>{(actionItems) => (
+            <ReaderToolbar
+              summary={activeSummary}
+              backButton={backButton}
+              onClose={onClose}
+              onFlag={onFlag}
+              onRespond={(kind, intent) => {
+                const targetId = activeSummary?.id ?? opened?.id
+                if (targetId) onRespond(targetId, kind, intent)
+              }}
+              onDelete={onDelete}
+              onRemoveLocal={activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined}
+              onArchive={activeArchivable ? onArchive : undefined}
+              onSnooze={activeSnoozable ? onSnooze : undefined}
+              onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+              weekStartsOn={weekStartsOn}
+              moving={moving}
+              tags={tags}
+              tagBusy={tagBusy}
+              onToggleTag={onToggleTag}
+              onCreateAndApplyTag={onCreateAndApplyTag}
+              translation={translation}
+              aiSummary={aiSummary}
+              actionItems={actionItems ?? undefined}
+              threadControls={isThreadView || holdThreadChrome ? (threadControls ?? undefined) : undefined}
+              lightPreview={lightPreview}
+              pinnedRight={pinnedRight}
+              report={report}
+            />
+          )}</AddonValue>
+        </FailureBoundary>
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col">
+        {isThreadView && threadPage && threadSession && opened ? (
+          <FailureBoundary
+            area="readingPane"
+            onFailure={report}
+            resetKey={`thread:${threadSession.sessionId}`}
+            fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
+          >
+            <AddonValue slot={actionSlot}>{(actionItems) => (
+              <ConversationView
+                key={`thread-body:${threadSession.sessionId}`}
+                hideToolbar
+                onThreadControlsChange={setThreadControls}
+                externalActionItems={actionItems}
+                forceLightIds={forceLightIds}
+                onToggleForceLight={toggleForceLight}
+                attachmentDisplay={attachmentDisplay}
+                page={threadPage}
+                entryId={threadSession.entryId}
+                activeMessageId={opened.id}
+                activeBody={activeBody}
+                identity={identity}
+                selfAddress={owningAccount?.emailAddress ?? null}
+                providerId={owningAccount?.providerId ?? null}
+                accounts={accounts}
+                folders={folders}
+                client={client}
+                downloadQueue={downloadQueue}
+                threadOrder={threadOrder}
+                onThreadOrderChange={onThreadOrderChange}
+                hidden={hidden}
+                backButton={backButton}
+                savedState={savedThreadState}
+                onSaveState={onSaveThreadState}
+                onModeChange={onThreadModeChange}
+                onActivate={onActivateInThread}
+                onClose={onClose}
+                onFlag={onFlag}
+                onMarkRead={onMarkReadInThread}
+                autoMarkAsRead={autoMarkAsRead}
+                onRespond={onRespond}
+                onDelete={onDelete}
+                onRemoveLocal={onRemoveLocal}
+                onArchive={onArchive}
+                onSnooze={onSnooze}
+                onUnsnooze={onUnsnooze}
+                weekStartsOn={weekStartsOn}
+                moving={moving}
+                onRequestPreviews={onRequestPreviews}
+                translation={translation}
+                aiSummary={aiSummary}
+                verification={verification}
+                onAskAi={onAskAi}
+                onOpenAiSettings={onOpenAiSettings}
+                addressActions={addressActions}
+                onMailto={onMailto}
+                tags={tags}
+                tagsById={tagsById}
+                tagBusy={tagBusy}
+                onToggleTag={onToggleTag}
+                onCreateAndApplyTag={onCreateAndApplyTag}
+                onSelectTag={onSelectTag}
+              />
+            )}</AddonValue>
+          </FailureBoundary>
+        ) : waitingThreadResolution ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
+            {activeSummary && (
+              <div className="mx-auto flex w-full max-w-4xl flex-col gap-1 px-1">
+                <h2 className="min-w-0 text-base leading-snug font-semibold break-words">
+                  {activeSummary.subject || t('mail:noSubject')}
+                </h2>
+              </div>
+            )}
+          </div>
+        ) : (
+          <FailureBoundary
+            area="readingPane"
+            onFailure={report}
+            resetKey={`${opened?.id ?? ''}:${identity}`}
+            fallback={(retry) => <ErrorNotice layout="centered" message={t('mail:readingPaneFailed')} actionLabel={t('mail:retry')} onAction={retry} />}
+          >
+            <AddonValue slot={actionSlot}>{(actionItems) => (
+              <EmailView
+                hideToolbar
+                externalActionItems={actionItems}
+                attachmentDisplay={attachmentDisplay}
+                verification={verification}
+                hidden={hidden}
+                backButton={backButton}
+                client={client}
+                onFlag={onFlag}
+                onClose={onClose}
+                email={activeEmail}
+                fallbackSummary={fallbackSummary}
+                accounts={accounts}
+                folders={folders}
+                providerId={owningAccount?.providerId ?? null}
+                loading={opened !== null && activeBody.loading}
+                error={opened ? activeBody.error : null}
+                downloading={activeBody.downloading}
+                onDownload={activeBody.onDownload}
+                forceLight={activeSummary ? forceLightIds.has(activeSummary.id) : false}
+                onToggleForceLight={activeSummary ? () => toggleForceLight(activeSummary.id) : undefined}
+                onRespond={(kind, intent) => {
+                  if (opened) onRespond(opened.id, kind, intent)
+                }}
+                onRemoveLocal={onRemoveLocal}
+                translation={translation}
+                aiSummary={aiSummary}
+                onAskAi={onAskAi}
+                onOpenAiSettings={onOpenAiSettings}
+                onDelete={onDelete}
+                moving={moving}
+                onArchive={activeArchivable ? onArchive : undefined}
+                onSnooze={activeSnoozable ? onSnooze : undefined}
+                onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+                weekStartsOn={weekStartsOn}
+                addressActions={addressActions}
+                onMailto={onMailto ? (url) => onMailto(url, activeEmail?.summary.accountId ?? opened?.accountId) : undefined}
+                tags={tags}
+                tagsById={tagsById}
+                tagBusy={tagBusy}
+                onToggleTag={onToggleTag}
+                onCreateAndApplyTag={onCreateAndApplyTag}
+                onSelectTag={onSelectTag}
+              />
+            )}</AddonValue>
+          </FailureBoundary>
+        )}
+      </div>
+
+      {activeEmail && (
+        <AddonValue slot={actionSlot}>{(actionItems) => actionItems && (
+          <FailureBoundary area="actionItems" onFailure={report} resetKey={activeEmail.summary.id}>
+            <ActionItemDialog
+              client={client}
+              emailSummary={activeEmail.summary}
+              item={actionItems.editingItem}
+              onClose={actionItems.closeDialog}
+              onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+            />
+          </FailureBoundary>
+        )}</AddonValue>
+      )}
+      {confirmRemoveLocal && (
+        <RemoveLocalCopyDialog
+          open
+          onOpenChange={(next) => { if (!next) setConfirmRemoveLocal(null) }}
+          onConfirm={() => {
+            const target = confirmRemoveLocal
+            setConfirmRemoveLocal(null)
+            onRemoveLocal(target)
+          }}
+        />
+      )}
+    </div>
+  )
+}

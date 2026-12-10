@@ -1,0 +1,447 @@
+import { useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { HugeiconsIcon } from '@hugeicons/react'
+import {
+  ArrowDown01Icon,
+  Forward01Icon,
+  MailReply01Icon,
+  MailReplyAll01Icon,
+  StarIcon,
+} from '@hugeicons/core-free-icons'
+import type { Account, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { IconButton } from '@/components/icon-button'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import { t } from '@/i18n'
+import type { MailxClient } from '@/lib/mailx-client'
+import { cn } from '@/lib/utils'
+import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { PriorityMarkerSlot } from './blocked-sender-banner'
+import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
+import { LocalOnlyMarker } from './local-only-marker'
+import { ReceivedAs } from './received-as'
+import { SenderAvatar } from './sender-avatar'
+import { ReaderTagChips } from './tag-badge'
+import { UnsubscribeButton } from './unsubscribe-button'
+
+function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: string; expandable: boolean } | null {
+  const all = [...to, ...cc]
+  if (all.length === 0) return null
+  const first = all[0].name?.trim() || all[0].address
+  if (all.length === 1) return { text: first, expandable: false }
+  return {
+    text: `${first} ${t('mail:threadRecipientsMore', { count: all.length - 1 })}`,
+    expandable: true,
+  }
+}
+
+type EmailLocationInfo = {
+  accountName: string | null
+  accountColor: string | null
+  folderLabel: string | null
+}
+
+function localizedFolderName(folder: Folder | undefined, summary: EmailSummary): string | null {
+  if (summary.archived) return t('mail:archived')
+  if (summary.snoozedUntil) return t('mail:snoozedView')
+  if (!folder) return null
+  switch (folder.role) {
+    case 'inbox': return t('mail:inbox')
+    case 'sent': return t('mail:sent')
+    case 'junk': return t('mail:junk')
+    case 'trash': return t('mail:trash')
+    case 'drafts': return t('mail:drafts')
+    default: return folder.name || null
+  }
+}
+
+function resolveEmailLocation(
+  summary: EmailSummary,
+  accounts?: Account[],
+  folders?: Folder[],
+): EmailLocationInfo | null {
+  const account = accounts?.find((item) => item.id === summary.accountId)
+  const folder = folders?.find((item) => item.id === summary.folderId)
+  const accountName = account?.displayName?.trim() || account?.emailAddress?.trim() || null
+  const folderLabel = localizedFolderName(folder, summary)
+  if (!accountName && !folderLabel) return null
+  return {
+    accountName,
+    accountColor: account?.color ?? null,
+    folderLabel,
+  }
+}
+
+export function MessageCardSurface({
+  active = false,
+  highlightActive = false,
+  className,
+  children,
+}: {
+  active?: boolean
+  highlightActive?: boolean
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={cn(
+        'flex flex-col overflow-hidden rounded-xl bg-card transition-shadow',
+        highlightActive && active
+          ? 'shadow-sm ring-1 ring-primary/30 dark:ring-primary/40'
+          : 'shadow-[0_1px_3px_rgb(0_0_0/0.04)] ring-1 ring-border/60 dark:shadow-none dark:ring-white/[0.08]',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * Unified compact single-line message header shared by single-message cards and
+ * expanded conversation cards. Distinct `Reply-To` and `ReceivedAs` hints stay
+ * visible without expanding; clicking the recipient summary reveals full
+ * From / To / Cc / Reply-To / ReceivedAs and mailbox/folder location.
+ */
+export function MessageCardHeader({
+  summary,
+  email,
+  client,
+  report,
+  mine = false,
+  timeFormat = 'list',
+  showInlineStar = false,
+  showCardTags = false,
+  accounts,
+  folders,
+  addressActions,
+  onMailto,
+  tagsById,
+  tagBusy,
+  onToggleTag,
+  onSelectTag,
+  onActivate,
+  onHeaderClick,
+  setImageDetailsSlot,
+  trailingActions,
+}: {
+  summary: EmailSummary
+  email: EmailDetail | null
+  client: MailxClient
+  report: (area: import('@/generated/accounts').UiArea) => void
+  mine?: boolean
+  timeFormat?: 'list' | 'full'
+  showInlineStar?: boolean
+  showCardTags?: boolean
+  accounts?: Account[]
+  folders?: Folder[]
+  addressActions?: AddressActions
+  onMailto?: (mailtoUrl: string) => void
+  tagsById?: ReadonlyMap<string, MailTag>
+  tagBusy?: boolean
+  onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
+  onSelectTag?: (tagId: string) => void
+  onActivate?: () => void
+  onHeaderClick?: (event: React.MouseEvent<HTMLDivElement>) => void
+  setImageDetailsSlot: (el: HTMLSpanElement | null) => void
+  trailingActions?: ReactNode
+}) {
+  useTranslation()
+  const [expandedForId, setExpandedForId] = useState<string | null>(null)
+  const recipientsOpen = expandedForId === summary.id
+  const localOnly = summary.localOnly === true
+  const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
+  const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
+  const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
+  const location = resolveEmailLocation(summary, accounts, folders)
+  const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))
+
+  return (
+    <>
+      <div
+        data-card-header="true"
+        className="flex items-center gap-3 px-4 pt-3 pb-2"
+        onClick={onHeaderClick}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+          <SenderAvatar sender={summary.from} accountId={summary.accountId} size="default" />
+          <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
+            <div className="flex max-w-[50%] min-w-0 shrink-0 items-baseline text-sm font-medium">
+              <AddressBoundary
+                client={client}
+                address={summary.from}
+                label={senderLabel}
+                resetKey={summary.id}
+                className="truncate"
+              >
+                <AddressChip
+                  client={client}
+                  accountId={summary.accountId}
+                  address={summary.from}
+                  label={senderLabel}
+                  variant="sender"
+                  actions={addressActions}
+                  onOpen={onActivate}
+                />
+              </AddressBoundary>
+            </div>
+            {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
+            {!mine && !localOnly && (
+              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                <UnsubscribeButton
+                  client={client}
+                  accountId={summary.accountId}
+                  unsubscribe={email?.unsubscribe}
+                  localOnly={localOnly}
+                  isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                  onMailto={onMailto ? (url) => onMailto(url) : undefined}
+                  className="self-center"
+                />
+              </FailureBoundary>
+            )}
+            {localOnly && <LocalOnlyMarker />}
+            {canExpandDetails && (
+              <button
+                type="button"
+                aria-expanded={recipientsOpen}
+                aria-label={recipientsOpen ? t('mail:threadHideRecipients') : t('mail:threadShowRecipients')}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onActivate?.()
+                  setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
+                }}
+                className="group/recipients inline-flex min-w-0 items-center gap-0.5 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+              >
+                {recipients ? (
+                  <>
+                    <span className="shrink-0">{t('mail:toLabel')}</span>
+                    <span className="truncate text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/recipients:underline dark:text-blue-400 dark:decoration-blue-400/70">
+                      {recipients.text}
+                    </span>
+                  </>
+                ) : (
+                  <span>{t('mail:headerDetailsToggle')}</span>
+                )}
+                <HugeiconsIcon
+                  icon={ArrowDown01Icon}
+                  aria-hidden="true"
+                  className={cn('size-3 shrink-0 opacity-70 transition-transform duration-150', recipientsOpen && 'rotate-180')}
+                />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {showInlineStar && summary.isStarred && !localOnly && (
+            <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
+          )}
+          <span ref={setImageDetailsSlot} className="flex shrink-0 items-center gap-1 empty:hidden" />
+          <time
+            dateTime={summary.receivedAt}
+            title={formatFullTime(summary.receivedAt)}
+            className="px-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+          >
+            {timeFormat === 'full' ? formatFullTime(summary.receivedAt) : formatListTime(summary.receivedAt)}
+          </time>
+          {trailingActions}
+        </div>
+      </div>
+
+      {showCardTags && (
+        <div className="px-4 pb-1 pl-[52px] empty:hidden">
+          <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+            <ReaderTagChips
+              tagIds={summary.tagIds}
+              tagsById={tagsById}
+              busy={tagBusy}
+              onSelectTag={onSelectTag}
+              onRemoveTag={onToggleTag ? (tagId) => { void onToggleTag(summary, tagId, false) } : undefined}
+            />
+          </FailureBoundary>
+        </div>
+      )}
+
+      {/* Surface distinct Reply-To and alias ReceivedAs even when details stay collapsed. */}
+      {!recipientsOpen && email && (
+        <div className="flex flex-col gap-0.5 px-4 pb-1.5 pl-[52px] text-xs text-muted-foreground empty:hidden [&:not(:has(*))]:hidden">
+          {replyToAddresses.length > 0 && (
+            <AddressListRow
+              label={t('mail:replyToLabel')}
+              addresses={replyToAddresses}
+              client={client}
+              accountId={summary.accountId}
+              actions={addressActions}
+              onOpen={onActivate}
+              resetKey={summary.id}
+            />
+          )}
+          <ReceivedAs email={email} client={client} />
+        </div>
+      )}
+
+      {/* Expandable full sender, recipients, reply-to, delivery alias, and mailbox location. */}
+      {recipientsOpen && email && (
+        <div className="flex flex-col gap-0.5 px-4 pb-2.5 pl-[52px] text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-baseline">
+            <AddressBoundary
+              client={client}
+              address={summary.from}
+              resetKey={summary.id}
+              className="max-w-full truncate"
+            >
+              <AddressChip
+                client={client}
+                accountId={summary.accountId}
+                address={summary.from}
+                variant="sender"
+                actions={addressActions}
+                onOpen={onActivate}
+              />
+            </AddressBoundary>
+          </div>
+          <AddressListRow
+            label={t('mail:toLabel')}
+            addresses={email.to}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={onActivate}
+            resetKey={summary.id}
+          />
+          <AddressListRow
+            label={t('mail:ccLabel')}
+            addresses={email.cc}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={onActivate}
+            resetKey={summary.id}
+          />
+          <AddressListRow
+            label={t('mail:replyToLabel')}
+            addresses={replyToAddresses}
+            client={client}
+            accountId={summary.accountId}
+            actions={addressActions}
+            onOpen={onActivate}
+            resetKey={summary.id}
+          />
+          <ReceivedAs email={email} client={client} />
+          {location && (
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0">{t('mail:locationLabel')}</span>
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                {location.accountColor && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-2.5 w-0.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: location.accountColor }}
+                  />
+                )}
+                <span className="truncate text-foreground/80">
+                  {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
+                </span>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+/**
+ * Unified soft status container that groups reader status strips (verification
+ * codes, action items, translation bar) without stacking separate heavy boxes.
+ * Collapses to zero layout space when none of its slots render content.
+ */
+export function ReaderStatusBand({
+  children,
+  className,
+}: {
+  children: ReactNode
+  className?: string
+}) {
+  return (
+    <div
+      data-slot="reader-status-band"
+      className={cn(
+        'mx-4 flex flex-col overflow-hidden rounded-lg bg-muted empty:hidden [&:not(:has(*))]:hidden',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  )
+}
+
+/**
+ * Quiet bottom-of-card quick-reply strip.
+ * Single messages and the last expanded message in a thread display subtle
+ * labeled pills (omitting Reply All when there is at most one recipient);
+ * intermediate historical cards in a thread keep compact icon buttons.
+ */
+export function CardQuickReplyBar({
+  variant,
+  recipientCount = 0,
+  onRespond,
+}: {
+  variant: 'pills' | 'icons'
+  recipientCount?: number
+  onRespond: (kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+}) {
+  useTranslation()
+  if (variant === 'icons') {
+    return (
+      <div className="flex items-center justify-end gap-0.5 px-3 pt-0.5 pb-2.5 text-muted-foreground">
+        <IconButton label={t('mail:quickReply')} onClick={(event) => onRespond('reply', openIntent(event))}>
+          <HugeiconsIcon icon={MailReply01Icon} />
+        </IconButton>
+        <IconButton label={t('mail:quickReplyAll')} onClick={(event) => onRespond('replyAll', openIntent(event))}>
+          <HugeiconsIcon icon={MailReplyAll01Icon} />
+        </IconButton>
+        <IconButton label={t('mail:quickForward')} onClick={(event) => onRespond('forward', openIntent(event))}>
+          <HugeiconsIcon icon={Forward01Icon} />
+        </IconButton>
+      </div>
+    )
+  }
+
+  const showReplyAll = recipientCount > 1
+  const pillClass = 'inline-flex h-7 items-center gap-1.5 rounded-full bg-muted/60 px-3 text-xs font-medium text-foreground/85 transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none dark:bg-white/[0.06] dark:hover:bg-white/[0.11]'
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 px-4 pt-1 pb-3">
+      <button
+        type="button"
+        aria-label={t('mail:quickReply')}
+        onClick={(event) => onRespond('reply', openIntent(event))}
+        className={pillClass}
+      >
+        <HugeiconsIcon icon={MailReply01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <span>{t('mail:reply')}</span>
+      </button>
+      {showReplyAll && (
+        <button
+          type="button"
+          aria-label={t('mail:quickReplyAll')}
+          onClick={(event) => onRespond('replyAll', openIntent(event))}
+          className={pillClass}
+        >
+          <HugeiconsIcon icon={MailReplyAll01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span>{t('mail:replyAll')}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={t('mail:quickForward')}
+        onClick={(event) => onRespond('forward', openIntent(event))}
+        className={pillClass}
+      >
+        <HugeiconsIcon icon={Forward01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <span>{t('mail:forward')}</span>
+      </button>
+    </div>
+  )
+}

@@ -6,6 +6,7 @@ import { errorText } from '@/i18n/errors'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
 import { clientFailureCode } from '@/lib/mailx-client'
 import { languageName, TRANSLATION_PROVIDER_NAMES } from './languages'
 import { DetectedLanguageItems } from './translation-toolbar'
@@ -19,13 +20,13 @@ const KEYLESS_FAILURES: string[] = ['translationUnavailable', 'translationRateLi
  * progress, what is showing, or why it failed. It has the same height and look
  * as the remote-images notice, so nothing moves when its content changes.
  */
-export function TranslationBar({ translation }: { translation: EmailTranslation }) {
+export function TranslationBar({ translation, embedded = false }: { translation: EmailTranslation; embedded?: boolean }) {
   useTranslation()
   const { status, phase, error } = translation
   const translated = status?.translation ?? null
   const target = translation.target ? languageName(translation.target) : ''
   const shell = (children: React.ReactNode) => (
-    <div role="status" aria-label={t('mail:translationBarLabel')} className="flex h-9 w-full shrink-0 items-center gap-3 rounded-md bg-muted px-3 text-xs">
+    <div role="status" aria-label={t('mail:translationBarLabel')} className={cn('flex h-9 w-full shrink-0 items-center gap-3 bg-muted px-3 text-xs', !embedded && 'rounded-md')}>
       {children}
     </div>
   )

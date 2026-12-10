@@ -1485,3 +1485,81 @@ async fn resolve_link_returns_real_url_only_for_active_bound_documents() {
         ErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn preview_image_resolves_bound_parts_and_enforces_token_and_remote_policy() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let token = protocol
+        .prepare(&core, ids[0].clone())
+        .await
+        .unwrap()
+        .document_token;
+
+    let image = protocol
+        .preview_image(
+            &core,
+            &ids[0],
+            &token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Ask,
+        )
+        .await
+        .expect("bound inline cid image previews");
+    assert_eq!(image.mime_type, "image/png");
+    assert!(image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Cross-email, control chars, and ungranted remote image requests fail closed.
+    for (id, source, policy) in [
+        (
+            ids[1].as_str(),
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Part {
+                cid: "bad\ncid".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Ask,
+        ),
+        (
+            ids[0].as_str(),
+            BodyImageSource::Remote { index: 0 },
+            mailx_core::RemoteImagePolicy::Never,
+        ),
+    ] {
+        let err = protocol
+            .preview_image(&core, id, &token, source, policy)
+            .await
+            .err()
+            .expect("unauthorized preview rejected");
+        assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    // Releasing the token immediately revokes image preview access.
+    protocol.release(&ids[0], &token).unwrap();
+    let err = protocol
+        .preview_image(
+            &core,
+            &ids[0],
+            &token,
+            BodyImageSource::Part {
+                cid: "pixel".into(),
+            },
+            mailx_core::RemoteImagePolicy::Automatic,
+        )
+        .await
+        .err()
+        .expect("released token rejected");
+    assert_eq!(err.code, ErrorCode::NotFound);
+}

@@ -1118,6 +1118,67 @@ pub(crate) async fn attachments_reveal(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentImagePreviewArgs {
+    email_id: String,
+    attachment_id: String,
+}
+
+/// Returns a validated, static raster preview (JPEG or PNG) of an image
+/// attachment from the local raw copy for the in-app lightbox.
+#[tauri::command]
+pub(crate) async fn attachments_preview_image(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, AppError> {
+    authorize(&window, "attachments_preview_image")?;
+    let args = parse::<AttachmentImagePreviewArgs>(request.body())?;
+    let core = state.core()?;
+    let image = core
+        .attachment_image_preview(args.email_id, args.attachment_id)
+        .await?;
+    Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BodyImagePreviewArgs {
+    email_id: String,
+    document_token: String,
+    source: crate::body_protocol::BodyImageSource,
+}
+
+/// Returns a validated raster image bound to an active body document token for
+/// the main-window in-app lightbox.
+#[tauri::command]
+pub(crate) async fn emails_preview_body_image(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, AppError> {
+    authorize(&window, "emails_preview_body_image")?;
+    let args = parse::<BodyImagePreviewArgs>(request.body())?;
+    let core = state.core()?;
+    let policy = state
+        .settings(|store| store.get())
+        .await
+        .map(|snapshot| snapshot.settings.security.remote_images)
+        .unwrap_or(mailx_core::RemoteImagePolicy::Never);
+    let image = protocol
+        .preview_image(
+            &core,
+            &args.email_id,
+            &args.document_token,
+            args.source,
+            policy,
+        )
+        .await?;
+    Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowPerformArgs {
     action: WindowAction,

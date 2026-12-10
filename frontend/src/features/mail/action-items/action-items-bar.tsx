@@ -33,14 +33,14 @@ function formatCompactTime(item: DetectedActionItem): string | null {
  * First-hit guidance banner shown above the body when L1 detects date/action
  * cues and the user has a usable AI model but has not enabled auto-extraction.
  */
-export function ActionItemsPromptBanner({ state }: { state: EmailActionItemsState }) {
+export function ActionItemsPromptBanner({ state, embedded = false }: { state: EmailActionItemsState; embedded?: boolean }) {
   useTranslation()
   if (!state.showPromptBanner) return null
   return (
     <div
       role="status"
       aria-label={t('mail:actionItemsPromptBanner')}
-      className="flex h-9 w-full shrink-0 items-center gap-2 rounded-md bg-muted px-3 text-xs"
+      className={cn('flex h-9 w-full shrink-0 items-center gap-2 bg-muted px-3 text-xs', !embedded && 'rounded-md')}
     >
       <AiMark className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 truncate">{t('mail:actionItemsPromptText')}</span>
@@ -72,12 +72,14 @@ export function ActionItemsBar({
   state,
   client,
   suppressGlow = false,
+  embedded = false,
   onOpenSettings,
 }: {
   state: EmailActionItemsState
   client: MailxClient
   /** True when another AI surface in the same view (e.g. summary card) owns the single glow slot. */
   suppressGlow?: boolean
+  embedded?: boolean
   onOpenSettings: () => void
 }) {
   useTranslation()
@@ -108,7 +110,7 @@ export function ActionItemsBar({
           glow && 'opacity-[0.28]',
         )}
       />
-      <div className="flex flex-col gap-1.5 rounded-md bg-muted/60 px-3 py-2 text-xs">
+      <div className={cn('flex flex-col gap-1.5 bg-muted px-3 py-2 text-xs', !embedded && 'rounded-md')}>
       {working && (
         <div className="flex items-center gap-2 text-muted-foreground">
           <AiMark className="size-3.5 shrink-0" />

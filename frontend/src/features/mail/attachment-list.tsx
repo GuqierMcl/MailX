@@ -1,17 +1,21 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
+import { FailureBoundary } from '@/components/failure-boundary'
+import { reportFailureTo } from '@/lib/report-failure'
 import type { AttachmentDisplay, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
 import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
+import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
 
 type SaveState =
   | { kind: 'idle' }
@@ -72,12 +76,15 @@ function SavedStatus({ state, onReveal, className }: {
   )
 }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full' }: {
+type PreviewAttachmentItem = LightboxImageItem & { attachment: AttachmentSummary }
+
+export function AttachmentList({ client, emailId, attachments, mode = 'full', className }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
   /** Everything the message lists; inline images are shown in the body, not here. */
   attachments: AttachmentSummary[]
+  className?: string
 }) {
   useTranslation()
   const settings = useSettings(client)
@@ -85,12 +92,41 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full' }: 
     settings.data?.settings.general.downloadDirectory
     && !settings.data.settings.general.askDownloadLocation,
   )
-  const listed = attachments.filter((attachment) => !attachment.isInline)
+  const listed = useMemo(() => attachments.filter((attachment) => !attachment.isInline), [attachments])
+  const previewableImages = useMemo<PreviewAttachmentItem[]>(() => {
+    if (!client.attachmentImagePreview) return []
+    return listed
+      .filter((attachment) => isPreviewableImageAttachment(attachment))
+      .map((attachment) => ({
+        id: attachment.id,
+        label: attachment.filename || t('mail:unnamedAttachment'),
+        canSave: true,
+        attachment,
+      }))
+  }, [client.attachmentImagePreview, listed])
+
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [save, setSave] = useSaveState()
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+
+  const loadAttachmentImage = useCallback(async (item: PreviewAttachmentItem) => {
+    if (!client.attachmentImagePreview) throw new Error('unavailable')
+    return client.attachmentImagePreview(emailId, item.attachment.id)
+  }, [client, emailId])
+
+  const saveFromLightbox = useCallback(async (item: PreviewAttachmentItem) => {
+    try {
+      const outcome = await client.saveAttachment(emailId, item.attachment.id)
+      setSave(toSavedState(outcome))
+    } catch (error) {
+      setSave({ kind: 'failed', failure: clientFailure(error) })
+    }
+  }, [client, emailId, setSave])
+
   if (listed.length === 0) return null
+
   const pack = async (ids: string[]) => {
     if (!ids.length || save.kind === 'saving') return
     setSave({ kind: 'saving' })
@@ -107,54 +143,102 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full' }: 
       setSave({ kind: 'failed', failure: clientFailure(error) })
     })
   }
-  const items = <ul className="flex flex-wrap gap-2">
-    {listed.map((attachment) => (
-      <AttachmentItem key={attachment.id} client={client} emailId={emailId} attachment={attachment} directSave={directSave} />
-    ))}
-  </ul>
+  const openPreview = (attachmentId: string) => {
+    const idx = previewableImages.findIndex((item) => item.id === attachmentId)
+    if (idx >= 0) setPreviewIndex(idx)
+  }
+
+  const items = (
+    <ul className="flex flex-wrap gap-2">
+      {listed.map((attachment) => {
+        const canPreview = previewableImages.some((item) => item.id === attachment.id)
+        return (
+          <AttachmentItem
+            key={attachment.id}
+            client={client}
+            emailId={emailId}
+            attachment={attachment}
+            directSave={directSave}
+            onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
+          />
+        )
+      })}
+    </ul>
+  )
   const count = t('mail:attachmentCount', { count: listed.length })
   return (
-    <section className="flex max-h-36 shrink-0 flex-col gap-2 overflow-auto p-4" aria-label={t('mail:attachments')}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+    <section className={cn('flex shrink-0 flex-col gap-2 px-4 py-2', className)} aria-label={t('mail:attachments')}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
         <h3 className="font-medium text-muted-foreground">{count}</h3>
-        {mode !== 'full' && <span>· {t('mail:attachmentsTotal', { size: formatSize(listed.reduce((sum, file) => sum + file.size, 0)) })}</span>}
-        <Button size="xs" variant="outline" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map(a => a.id))}>
+        {mode !== 'full' && (
+          <span className="text-muted-foreground">
+            · {t('mail:attachmentsTotal', { size: formatSize(listed.reduce((sum, file) => sum + file.size, 0)) })}
+          </span>
+        )}
+        <Button size="xs" variant="ghost" className="h-6 bg-muted/60 px-2 hover:bg-muted" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map((a) => a.id))}>
           {save.kind === 'saving' ? t('mail:saving') : t('mail:saveZip')}
         </Button>
         <Popover open={selecting} onOpenChange={setSelecting}>
-          <PopoverTrigger render={<Button size="xs" variant="ghost" />}>{t('mail:chooseAttachments')}</PopoverTrigger>
+          <PopoverTrigger render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:chooseAttachments')}</PopoverTrigger>
           <PopoverContent side="top" align="end" aria-label={t('mail:chooseAttachments')}>
             <div className="max-h-48 overflow-auto">
-              {listed.map(a => <label key={a.id} className="flex items-center gap-2 py-1">
-                <input type="checkbox" checked={selected.includes(a.id)} onChange={e => setSelected(e.target.checked ? [...selected, a.id] : selected.filter(id => id !== a.id))} />
-                <span className="break-all">{a.filename || t('mail:unnamedAttachment')}</span>
-              </label>)}
+              {listed.map((a) => (
+                <label key={a.id} className="flex items-center gap-2 py-1">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(a.id)}
+                    onChange={(e) => setSelected(e.target.checked ? [...selected, a.id] : selected.filter((id) => id !== a.id))}
+                  />
+                  <span className="break-all">{a.filename || t('mail:unnamedAttachment')}</span>
+                </label>
+              ))}
             </div>
             <Button size="sm" disabled={!selected.length || save.kind === 'saving'} onClick={() => void pack(selected)}>{t('mail:saveZip')}</Button>
           </PopoverContent>
         </Popover>
-        {mode === 'compact' && <Button size="xs" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? t('mail:hideFiles') : t('mail:showFiles')}</Button>}
-        {mode === 'hover' && <Popover>
-          <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" />}>{t('mail:showFiles')}</PopoverTrigger>
-          <PopoverContent side="top" align="end" className="max-h-60 w-80 max-w-(--available-width) overflow-auto" aria-label={count}>{items}</PopoverContent>
-        </Popover>}
+        {mode === 'compact' && (
+          <Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? t('mail:hideFiles') : t('mail:showFiles')}
+          </Button>
+        )}
+        {mode === 'hover' && (
+          <Popover>
+            <PopoverTrigger openOnHover render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:showFiles')}</PopoverTrigger>
+            <PopoverContent side="top" align="end" className="max-h-60 w-80 max-w-(--available-width) overflow-auto" aria-label={count}>{items}</PopoverContent>
+          </Popover>
+        )}
       </div>
       {(mode === 'full' || (mode === 'compact' && expanded)) && items}
       {save.kind === 'failed' && <span role="alert" className="text-xs text-destructive">{errorText(save.failure)}</span>}
       {save.kind === 'saved' && <SavedStatus state={save} onReveal={reveal} />}
       {save.kind === 'started' && <DownloadStarted />}
+      {previewableImages.length > 0 && (
+        <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={emailId}>
+          <ImageLightbox
+            open={previewIndex !== null}
+            onOpenChange={(next) => { if (!next) setPreviewIndex(null) }}
+            items={previewableImages}
+            initialIndex={previewIndex ?? 0}
+            loadBytes={loadAttachmentImage}
+            onSaveItem={saveFromLightbox}
+          />
+        </FailureBoundary>
+      )}
     </section>
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave }: {
+function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
+  onPreview?: () => void
 }) {
   useTranslation()
   const filename = attachment.filename || t('mail:unnamedAttachment')
+  const displayFilename = middleTruncateFilename(filename)
+  const visual = classifyAttachmentVisual(attachment)
   const [state, setState] = useSaveState()
   const busy = state.kind === 'saving'
   const save = (prompt?: boolean) => {
@@ -172,37 +256,69 @@ function AttachmentItem({ client, emailId, attachment, directSave }: {
     })
   }
   const icon = state.kind === 'saved' ? Tick02Icon : state.kind === 'failed' ? Alert02Icon : Download04Icon
+  const labelContent = (
+    <>
+      <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
+      <span className="min-w-0 truncate font-medium text-foreground" title={filename}>{displayFilename}</span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">{formatSize(attachment.size)}</span>
+    </>
+  )
   return (
-    <li className="flex flex-col gap-1">
-      <div className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs">
-        <HugeiconsIcon icon={Attachment01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-60 break-all">{filename}</span>
-        <span className="text-muted-foreground">{formatSize(attachment.size)}</span>
-        <button
-          type="button"
-          onClick={() => save(false)}
-          disabled={busy}
-          aria-label={t('mail:saveAttachment', { filename })}
-          title={directSave ? t('mail:saveToDefaultFolder') : t('mail:saveTo')}
-          className={cn(
-            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
-            state.kind === 'failed' && 'text-destructive',
-          )}
-        >
-          {busy ? <Spinner className="size-3.5" aria-label={t('mail:saving')} /> : <HugeiconsIcon icon={icon} className="size-3.5" />}
-        </button>
-        {directSave && (
+    <li className="flex max-w-full flex-col gap-1">
+      <div className="flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]">
+        {onPreview ? (
           <button
             type="button"
-            onClick={() => save(true)}
-            disabled={busy}
-            aria-label={t('mail:saveAttachmentAs', { filename })}
-            title={t('mail:saveTo')}
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
+            onClick={onPreview}
+            aria-label={t('mail:previewAttachment', { filename })}
+            title={filename}
+            className="flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
+            {labelContent}
           </button>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2">
+            {labelContent}
+          </div>
         )}
+        <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
+          {onPreview && (
+            <button
+              type="button"
+              onClick={onPreview}
+              aria-label={t('mail:imagePreviewTitle')}
+              title={t('mail:imagePreviewTitle')}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => save(false)}
+            disabled={busy}
+            aria-label={t('mail:saveAttachment', { filename })}
+            title={directSave ? t('mail:saveToDefaultFolder') : t('mail:saveTo')}
+            className={cn(
+              'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
+              state.kind === 'failed' && 'text-destructive',
+            )}
+          >
+            {busy ? <Spinner className="size-3.5" aria-label={t('mail:saving')} /> : <HugeiconsIcon icon={icon} className="size-3.5" />}
+          </button>
+          {directSave && (
+            <button
+              type="button"
+              onClick={() => save(true)}
+              disabled={busy}
+              aria-label={t('mail:saveAttachmentAs', { filename })}
+              title={t('mail:saveTo')}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
+            >
+              <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
+            </button>
+          )}
+        </div>
       </div>
       {state.kind === 'saved' && <SavedStatus state={state} onReveal={reveal} className="px-1" />}
       {state.kind === 'started' && <DownloadStarted className="px-1" />}
