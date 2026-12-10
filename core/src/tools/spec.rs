@@ -245,15 +245,16 @@ pub struct ToolCall<'a> {
     attachment_export_dir: Option<&'a Path>,
     resources: RefCell<Vec<String>>,
     trusted: RefCell<TrustedOutput>,
-    catalog: Vec<CatalogTool>,
+    catalog: Vec<CatalogTool<'a>>,
 }
 
 /// One tool as `mail_help` lists it: what this caller may use, in listed order.
 #[derive(Clone, Debug)]
-pub struct CatalogTool {
+pub struct CatalogTool<'a> {
     pub id: &'static str,
     pub title: &'static str,
     pub summary: String,
+    pub input_schema: &'a Value,
 }
 
 impl ToolCall<'_> {
@@ -278,7 +279,7 @@ impl ToolCall<'_> {
     }
 
     /// The tools this caller may use, for `mail_help`.
-    pub fn catalog(&self) -> &[CatalogTool] {
+    pub fn catalog(&self) -> &[CatalogTool<'_>] {
         &self.catalog
     }
 
@@ -597,6 +598,7 @@ impl Tools {
                 id: e.spec.id,
                 title: e.spec.title,
                 summary: e.spec.summary(),
+                input_schema: &e.spec.input_schema,
             })
             .collect();
         // Hosts may send null for a tool without arguments.
