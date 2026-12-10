@@ -150,6 +150,7 @@ GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEE
 
 - **凭据隔离**：`CNB_TOKEN` 放在独立的 GitHub **`cnb-mirror` 环境**中（部署策略仅放行 `main` 分支与 `v*` 标签，需包含仓库代码读写与触发构建权限 `repo-cnb-trigger:rw`），与持有代码签名和更新器私钥的 `release` 环境完全隔离。两个镜像工作流均校验 `github.repository == 'GuqierMcl/MailX'`，防止 fork 误推。
 - **代码与标签同步**（`.github/workflows/sync-cnb.yml`）：推送 `v*` 标签、删除分支 / 标签、每 6 小时定时以及手动 `Run workflow` 时，强制单向同步全部分支与标签到 CNB。
+- **AtomGit 与 Gitee 代码镜像**（`.github/workflows/sync-atomgit.yml`、`.github/workflows/sync-gitee.yml`）：与 `sync-cnb.yml` 采用相同的触发条件、串行并发锁与全分支/标签强推机制，分别通过独立的 `atomgit-mirror`（`ATOMGIT_TOKEN`）与 `gitee-mirror`（`GITEE_TOKEN`）环境（均仅放行 `main` 与 `v*`）单向同步纯代码到 `https://atomgit.com/GuqierMcl/MailX` 与 `https://gitee.com/GuqierMcl/MailX`，不同步 Release 安装包。
 - **Release 与产物同步**（`.github/workflows/sync-cnb-release.yml` + `.cnb.yml` + `scripts/sync-cnb-release.mjs`）：
   - 在 GitHub Release 触发 `published` / `unpublished` / `released` / `edited` / `deleted` 事件时自动运行，或通过 Actions 页手动 `Run workflow`（输入 `tag` 与可选 `overwrite`）补同步历史版本、修复偶发上传失败。草稿本身绝不会同步到 CNB；但将已发布的版本退回草稿或删除时，工作流会自动在 CNB 上将其降级为 `prerelease` 并将 CNB 的 `latest` 恢复为当前 GitHub Latest（未曾镜像到 CNB 的普通草稿编辑会直接跳过，不触发 CNB 构建）。
   - GitHub Actions 先把最新 `main` 与目标标签推到 CNB，再调用 CNB OpenAPI 触发 `.cnb.yml` 中的 `api_trigger_mirror_release` 流水线并轮询等待完成；大文件传输完全在 CNB 构建机内网侧执行（使用 CNB 临时注入的 `$CNB_TOKEN`），避免跨境上传限速。
