@@ -33,7 +33,29 @@
     "placeholderEmails": "问问选中的邮件",
     "placeholderDraft": "问问这份草稿",
     "selected_other": "已选 {{count}} 封邮件",
-    "dropView": "不带上这项"
+    "dropView": "不带上这项",
+    "capsuleHints": {
+      "mail": {
+        "important": "看看今天收到了哪些重要信",
+        "needReply": "找找有哪些邮件在等我回复",
+        "deadlines": "检查即将到期的截止日期"
+      },
+      "email": {
+        "keyPoints": "提炼这封邮件的核心要点",
+        "todo": "看看有什么待办或截止日期",
+        "reply": "让 AI 帮你起草一封回复"
+      },
+      "emails": {
+        "summarize": "总结这几封邮件的重点",
+        "needReply": "找出其中需要回复的邮件",
+        "todos": "从这些邮件里整理出待办"
+      },
+      "draft": {
+        "review": "帮我检查或润色这份草稿",
+        "typos": "看看有没有遗漏或错别字",
+        "subject": "给这份草稿起个合适主题"
+      }
+    }
   },
   "chat": {
     "placeholder": "问问你的邮件",

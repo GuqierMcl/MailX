@@ -34,7 +34,29 @@
     "placeholderDraft": "Ask about this draft",
     "selected_one": "{{count}} selected email",
     "selected_other": "{{count}} selected emails",
-    "dropView": "Leave this out"
+    "dropView": "Leave this out",
+    "capsuleHints": {
+      "mail": {
+        "important": "See today's important mail",
+        "needReply": "Find mail awaiting a reply",
+        "deadlines": "Check upcoming deadlines"
+      },
+      "email": {
+        "keyPoints": "Summarize the key points",
+        "todo": "Find todos or deadlines",
+        "reply": "Draft a reply with AI"
+      },
+      "emails": {
+        "summarize": "Summarize key points here",
+        "needReply": "Find emails needing reply",
+        "todos": "Turn these into a to-do list"
+      },
+      "draft": {
+        "review": "Review or polish this draft",
+        "typos": "Check for gaps or typos",
+        "subject": "Suggest a clear subject line"
+      }
+    }
   },
   "chat": {
     "placeholder": "Ask about your mail",
