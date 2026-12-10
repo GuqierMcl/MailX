@@ -153,6 +153,7 @@ type EmailListProps = Pick<
   syncStatus: ListSyncStatus
   /** The open mailbox is a local folder, which never syncs; its empty copy differs. */
   localFolderRole?: 'trash' | 'other'
+  emptyProfile?: boolean
   hasMore: boolean
   loadingMore: boolean
   refreshing: boolean
@@ -567,7 +568,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, initialScrollTop, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const metrics = DENSITY_METRICS[listDensity]
   const pending = loading && emails.length === 0
@@ -612,6 +613,13 @@ function EmailRows({ swipe, moving, contact, activeTag, tags, tagsById, onToggle
     : localFolderRole === 'other'
       ? { title: t('mail:localFolderNoMail'), description: t('mail:localFolderNoMailHint') }
       : null
+  if (emails.length === 0 && emptyProfile) {
+    return (
+      <Empty>
+        <EmptyHeader><EmptyTitle>{t('profiles:emptyProfile')}</EmptyTitle></EmptyHeader>
+      </Empty>
+    )
+  }
   if (emails.length === 0 && !filtered) {
     return (
       <Empty>

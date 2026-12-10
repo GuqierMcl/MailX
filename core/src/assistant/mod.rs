@@ -548,6 +548,7 @@ impl Assistant {
         let query = MailOverviewQuery {
             since: since.clone(),
             day_starts,
+            account_ids: None,
         };
         let core = inner.core.clone();
         let overview = tokio::task::spawn_blocking(move || core.mail_overview(&query))

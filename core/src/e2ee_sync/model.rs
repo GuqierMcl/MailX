@@ -1,9 +1,10 @@
 //! Wire types, public DTOs (`ts-rs`), and configuration models for E2EE sync & backup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+use uuid::Uuid;
 
 use crate::accounts::types::SecretUpdate;
 use crate::error::AppError;
@@ -421,6 +422,19 @@ pub(crate) struct StoredSyncConfig {
     /// Maps `local_account_id -> canonical_vault_account_id` when two devices
     /// independently added the same `(email, backend, host)` before syncing.
     pub account_id_aliases: BTreeMap<String, String>,
+    /// Cloud account IDs omitted when projecting the last received profiles
+    /// onto this device. Keep them across edits until the profile can show them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles_projection: Option<StoredProfilesProjection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredProfilesProjection {
+    pub vault_id: String,
+    pub unavailable_accounts: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub retired_accounts: BTreeSet<Uuid>,
 }
 
 fn default_secret_update() -> SecretUpdate {
@@ -873,6 +887,8 @@ pub mod record_kinds {
     pub const PREF_TRANSLATION: &str = "pref_translation";
     pub const PREF_ASSISTANT: &str = "pref_assistant";
     pub const PREF_NOW: &str = "pref_now";
+    pub const PREF_PROFILES: &str = "pref_profiles";
+    pub const PROFILES_KEY: &str = "pref_profiles:singleton";
     pub const PREF_AI: &str = "pref_ai";
     pub const SECRET_ACCOUNT: &str = "secret_account";
     pub const SECRET_IDENTITY_SMTP: &str = "secret_identity_smtp";
@@ -899,6 +915,7 @@ pub mod record_kinds {
                 | PREF_TRANSLATION
                 | PREF_ASSISTANT
                 | PREF_NOW
+                | PREF_PROFILES
                 | PREF_AI
                 | SECRET_ACCOUNT
                 | SECRET_IDENTITY_SMTP
@@ -925,7 +942,9 @@ pub mod record_kinds {
             }
             MAIL_TAG | SENDER_RULE => categories.organize,
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
-            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_AI => categories.preferences,
+            | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
+                categories.preferences
+            }
             _ => false,
         }
     }

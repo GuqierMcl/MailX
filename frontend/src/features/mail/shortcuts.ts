@@ -6,7 +6,7 @@
  */
 
 import type { ParseKeys } from 'i18next'
-import { isMac } from '@/lib/host'
+import { isMac, onDesktopShell } from '@/lib/host'
 
 export type ShortcutGroup = 'browse' | 'act' | 'respond'
 /** A message key of the `mail` namespace. */
@@ -19,7 +19,7 @@ export type SingleKeyShortcutId =
   | 'reply' | 'replyAll' | 'forward'
 
 /** Shortcuts with a modifier, or Esc: listed only, each is handled by its own component. */
-type FixedShortcutId = 'searchModifier' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'compose' | 'settings'
+type FixedShortcutId = 'searchModifier' | 'switchProfile' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'compose' | 'settings'
 
 export type ShortcutDefinition = {
   id: SingleKeyShortcutId | FixedShortcutId
@@ -44,6 +44,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'close', keys: [['Esc']], group: 'browse', labelKey: 'mail:shortcutClose', singleKey: false },
   { id: 'search', keys: [['/']], group: 'browse', labelKey: 'mail:shortcutSearch', singleKey: true, match: ['/'] },
   { id: 'searchModifier', keys: [[MOD_KEY, 'K']], group: 'browse', labelKey: 'mail:shortcutPalette', singleKey: false },
+  ...(onDesktopShell() ? [{ id: 'switchProfile', keys: [[MOD_KEY, '1–6']], group: 'browse', labelKey: 'mail:shortcutProfile', singleKey: false } satisfies ShortcutDefinition] : []),
   { id: 'sidebar', keys: [[MOD_KEY, 'B']], group: 'browse', labelKey: 'mail:shortcutSidebar', singleKey: false },
   { id: 'settings', keys: [[MOD_KEY, ',']], group: 'browse', labelKey: 'mail:openSettings', singleKey: false },
   { id: 'assistant', keys: [[MOD_KEY, 'J']], group: 'browse', labelKey: 'mail:shortcutAssistant', singleKey: false },

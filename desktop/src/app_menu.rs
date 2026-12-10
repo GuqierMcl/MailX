@@ -709,6 +709,30 @@ mod macos {
         let focused = focused_window(app);
         let state = app.state::<State>();
         let Ok(menus) = state.lock() else { return };
+        if id.starts_with("switchProfile:") {
+            if focused
+                .as_ref()
+                .is_none_or(|window| window.label() != MAIN_WINDOW)
+            {
+                return;
+            }
+            // AppKit's check items toggle on activation. Profiles are mutually
+            // exclusive and the check follows the saved selection, even if a
+            // command is rejected or selects the already active profile.
+            if let Some((slot, group)) = menus
+                .built
+                .as_ref()
+                .and_then(|built| built.groups.iter().find(|slot| slot.id == "view"))
+                .zip(
+                    menus
+                        .displayed
+                        .as_ref()
+                        .and_then(|groups| groups.iter().find(|group| group.id == "view")),
+                )
+            {
+                let _ = apply(&slot.handles, &group.items);
+            }
+        }
         let is_enabled =
             |groups: &[Group]| groups.iter().any(|group| item_enabled(&group.items, id));
         let enabled = menus.displayed.as_deref().is_some_and(is_enabled)

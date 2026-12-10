@@ -22,7 +22,6 @@ use super::messages::{
     verification_code_cutoff,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::mail::MailCategory;
 
 /// The most messages one request may archive or unarchive.
 pub(crate) const MAX_ARCHIVE_BATCH: usize = 500;
@@ -372,13 +371,10 @@ impl Storage {
         Ok(change)
     }
 
-    /// Archives every visible inbox message matching `category` (and optionally
-    /// `account_id` and `focused_only`) in a single undoable batch.
+    /// Archives every visible inbox message matching the request in a single undoable batch.
     pub(crate) fn archive_inbox_category(
         &mut self,
-        category: MailCategory,
-        account_id: Option<&str>,
-        focused_only: bool,
+        request: &crate::mail::ArchiveInboxCategoryRequest,
         mark_read: bool,
     ) -> Result<ArchiveChange, AppError> {
         let backends = if mark_read {
@@ -387,9 +383,17 @@ impl Storage {
             None
         };
         let tx = self.db.transaction()?;
-        let mut values: Vec<rusqlite::types::Value> = vec![category.as_db_str().to_owned().into()];
+        let account_ids = request
+            .account_ids
+            .as_ref()
+            .map(super::encode)
+            .transpose()?;
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            request.category.as_db_str().to_owned().into(),
+            account_ids.into(),
+        ];
         let mut extra = String::new();
-        if let Some(aid) = account_id {
+        if let Some(aid) = &request.account_id {
             let exists: bool = tx
                 .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
                 .query_row([aid], |r| r.get(0))?;
@@ -397,9 +401,9 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::NotFound));
             }
             extra.push_str(" AND m.account_id = ?");
-            values.push(aid.to_owned().into());
+            values.push(aid.clone().into());
         }
-        if focused_only {
+        if request.focused_only {
             extra.push_str(&format!(" AND NOT {}", in_main_list_sql!()));
             values.push(verification_code_cutoff().into());
         }
@@ -417,7 +421,8 @@ impl Storage {
                AND NOT {}
                AND NOT {}
                AND NOT {}
-               AND {} = ?{extra}",
+               AND {} = ?1
+               AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
             archived_sql!(),
             snoozed_sql!(),
             blocked_sql!(),

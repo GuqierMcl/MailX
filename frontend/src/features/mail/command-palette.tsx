@@ -102,6 +102,8 @@ export type CommandPaletteProps = {
   showBlocked?: boolean
   /** Local mail tags shown as jump targets. */
   tags?: MailTag[]
+  profileCommands?: { id: string; title: string; run: () => void; preferExactMatch?: boolean }[]
+  syncAccounts?: Account[]
 }
 
 type Entry = { id: string; title: string; keywords?: string; color?: string | null; icon: Parameters<typeof HugeiconsIcon>[0]['icon']; run: () => void; keepOpen?: boolean }
@@ -126,7 +128,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false, tags = [],
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -174,7 +176,7 @@ function PaletteBody({
     queryKey: [...mailKeys.all, 'palette', sourceIdentity, query],
     queryFn: () => client.listEmails(query),
     enabled: previewEnabled,
-    placeholderData: (previous) => previous,
+    placeholderData: (previous, prior) => prior?.queryKey[2] === sourceIdentity ? previous : undefined,
   })
 
   const close = () => onOpenChange(false)
@@ -325,7 +327,7 @@ function PaletteBody({
       title: t('mail:syncAllAccounts'),
       keywords: 'sync refresh 刷新',
       icon: RefreshIcon,
-      run: () => accounts.forEach((account) => void client.refreshSync(account.id).catch(() => undefined)),
+      run: () => syncAccounts.forEach((account) => void client.refreshSync(account.id).catch(() => undefined)),
     }] : []),
     ...(shell ? [{
       id: 'cmd:nav',
@@ -338,11 +340,13 @@ function PaletteBody({
   ]
 
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
-  const shownCommands = commands.filter((entry) => matches(trimmed, entry))
+  const profileEntries = profileCommands.map((profile) => ({ ...profile, icon: SidebarLeftIcon, keywords: 'profile 账号组' }))
+  const exactSwitch = profileEntries.find((entry) => entry.preferExactMatch && entry.title.toLowerCase() === trimmed.toLowerCase())
+  const shownCommands = [...commands, ...profileEntries].filter((entry) => entry !== exactSwitch && matches(trimmed, entry))
   const mails = previewEnabled ? results.data?.items ?? [] : []
   // The search item is always offered, so this only reports that nothing else matched.
   const nothingElse = trimmed !== '' && debounced === trimmed && !results.isFetching &&
-    mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
+    !exactSwitch && mails.length === 0 && shownJumps.length === 0 && shownCommands.length === 0
 
   const entryItem = (entry: Entry) => (
     <CommandItem key={entry.id} value={entry.id} onSelect={entry.keepOpen ? entry.run : act(entry.run)}>
@@ -373,6 +377,7 @@ function PaletteBody({
         </>}
       />
       <CommandList>
+        {exactSwitch && <CommandGroup>{entryItem(exactSwitch)}</CommandGroup>}
         {!trimmed && draftChanged && <CommandGroup heading={t('mail:search')}>
           <CommandItem value="search:draft" onSelect={act(() => onApplySearch(draft))}>
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />

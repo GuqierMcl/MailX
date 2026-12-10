@@ -23,7 +23,9 @@ mod overview;
 mod sent_copies;
 
 pub(crate) use backfill::BackfillFolderJob;
-pub(crate) use overview::{CodeSource, NewMailRows, SenderCount, SentRecipient, TopSender};
+pub(crate) use overview::{
+    CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, TopSender,
+};
 
 /// The folder a message shows in: where it is moving to, else where it is.
 macro_rules! shown_folder {

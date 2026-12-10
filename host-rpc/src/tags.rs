@@ -2,9 +2,16 @@
 use mailx_core::{
     AppError, CreateMailTagRequest, MailChangeSource, ReorderMailTagsRequest, UpdateMailTagRequest,
 };
+use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{EmptyArgs, HostRpcContext, IdArgs, WriteArgs, parse_args, to_json};
+use crate::{HostRpcContext, IdArgs, WriteArgs, parse_args, to_json};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListTagsArgs {
+    account_ids: Option<Vec<String>>,
+}
 
 pub async fn dispatch<C: HostRpcContext>(
     ctx: &C,
@@ -14,8 +21,13 @@ pub async fn dispatch<C: HostRpcContext>(
     match command {
         "tags_list" => Some(
             async {
-                let _: EmptyArgs = parse_args(payload)?;
-                to_json(ctx.run_core(|core| core.list_mail_tags()).await?)
+                let args: ListTagsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.list_mail_tags_for_accounts(args.account_ids.as_deref())
+                    })
+                    .await?,
+                )
             }
             .await,
         ),

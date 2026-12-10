@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor, within } from '@/test/render'
+import { act, cleanup, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AiState, AssistantEvent, AssistantEventKind, EmailPage, MailOverview, RunSnapshot } from '@/generated/accounts'
@@ -28,14 +28,16 @@ const event = (seq: number, kind: AssistantEventKind, runId = 'r1'): AssistantEv
 
 function Harness({ props }: { props: NowPageProps }) {
   const [open, setOpen] = useState(true)
+  const [accountIds, setAccountIds] = useState(props.accountIds)
   return <>
     <button type="button" onClick={() => setOpen(false)}>leave</button>
-    {open && <NowPage {...props} />}
+    <button type="button" onClick={() => setAccountIds([account.id])}>Work profile</button>
+    {open && <NowPage {...props} accountIds={accountIds} />}
   </>
 }
 
 /** The Now page with an assistant whose events the test sends by hand. */
-function setup({ ai = ready, assistant = {}, start = [snapshot()] }: { ai?: AiState; assistant?: Partial<{ enabled: boolean }>; start?: Array<RunSnapshot | Error> } = {}) {
+function setup({ ai = ready, assistant = {}, start = [snapshot()], accountIds }: { accountIds?: string[]; ai?: AiState; assistant?: Partial<{ enabled: boolean }>; start?: Array<RunSnapshot | Error> } = {}) {
   const client = testClient([account])
   client.getMailOverview.mockResolvedValue(empty)
   client.listEmails.mockResolvedValue(noMail)
@@ -58,7 +60,7 @@ function setup({ ai = ready, assistant = {}, start = [snapshot()] }: { ai?: AiSt
     return next
   })
   const props: NowPageProps = {
-    client, accounts: [account], folders: [], syncStates: {}, draftCount: 0, outbox: [],
+    client, accounts: [account], accountIds, folders: [], syncStates: {}, draftCount: 0, outbox: [],
     verification: { status: () => undefined, busy: () => false, copied: () => false, copy: vi.fn(), requestVisible: () => undefined },
     onSelectMailbox: vi.fn(), onOpenUnread: vi.fn(), onOpenContact: vi.fn(), onOpenAccount: vi.fn(), onOpenEmail: vi.fn(),
   }
@@ -85,11 +87,30 @@ const reduceMotion = (reduce: boolean) => {
 }
 
 afterEach(() => {
+  cleanup()
   localStorage.clear()
   vi.restoreAllMocks()
 })
 
 describe('Now page: AI summary line', () => {
+  it('leaves the local preset in a profile without starting the global summary', async () => {
+    const { client } = setup({ accountIds: [account.id] })
+    await settled()
+    expect(client.assistantStart).not.toHaveBeenCalled()
+  })
+
+  it('cancels an all-accounts run whose ID arrives after switching profiles', async () => {
+    const { client } = setup()
+    let started!: (run: RunSnapshot) => void
+    client.assistantStart.mockReturnValueOnce(new Promise((resolve) => { started = resolve }))
+    await settled()
+    await waitFor(() => expect(client.assistantStart).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByRole('button', { name: 'Work profile' }))
+    await act(async () => started(snapshot()))
+    await waitFor(() => expect(client.assistantCancel).toHaveBeenCalledWith('r1'))
+    expect(workingLine()).not.toBeInTheDocument()
+  })
+
   it('starts one summary run with the page\'s own since and dayStarts once the overview is in', async () => {
     const { client } = setup()
     await settled()

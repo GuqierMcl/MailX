@@ -37,6 +37,8 @@ class TestResizeObserver {
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 Element.prototype.scrollIntoView = vi.fn()
 Element.prototype.getAnimations = vi.fn(() => [])
+Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
 
 // jsdom has no layout. Scroll-area viewports report a large box so virtualized lists
 // render every row of a small dataset; other elements keep reporting nothing.

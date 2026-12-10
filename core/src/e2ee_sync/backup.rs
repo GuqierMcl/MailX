@@ -15,7 +15,9 @@ use crate::error::{AppError, ErrorCode};
 use crate::secrets::SecretStore;
 use crate::settings::SettingsStore;
 
-use super::collector::{apply_remote_winners, collect_local_records, preview_remote_document};
+use super::collector::{
+    ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
+};
 use super::crypto::{
     KdfParams, KeySlot, SUPPORTED_FORMAT_VERSION, VaultDek, decrypt_blob, encrypt_blob,
     unwrap_dek_with_passphrase, wrap_dek_with_passphrase,
@@ -102,7 +104,7 @@ fn export_backup_bytes_with_vault(
         &categories,
         &no_aliases,
         now_ms,
-        false,
+        ProfileTransfer::Backup,
     )?;
 
     let device_id = service.storage().ensure_e2ee_sync_state()?.device_id;
@@ -246,6 +248,7 @@ pub fn import_backup_bytes(
     let prior_records = service.storage().list_e2ee_sync_records()?;
     let prior_pending = service.storage().list_e2ee_pending()?;
 
+    let mut account_aliases = BTreeMap::new();
     let winners: Vec<_> = match strategy {
         E2eeMergeStrategy::PreferLocal => {
             // Check actual live local entities rather than `e2ee_sync_records`
@@ -254,9 +257,9 @@ pub fn import_backup_bytes(
             let local_accounts = service.storage().export_synced_accounts()?;
             let local_account_ids: std::collections::HashSet<String> =
                 local_accounts.iter().map(|(a, _)| a.id.clone()).collect();
-            let local_account_dedups: std::collections::HashSet<_> = local_accounts
+            let local_account_dedups: std::collections::HashMap<_, _> = local_accounts
                 .iter()
-                .map(|(a, _)| crate::storage::e2ee_sync::account_dedup_key(a))
+                .map(|(a, _)| (crate::storage::e2ee_sync::account_dedup_key(a), &a.id))
                 .collect();
             let local_identities = service.storage().export_synced_identities()?;
             let local_identity_ids: std::collections::HashSet<String> =
@@ -333,7 +336,7 @@ pub fn import_backup_bytes(
                 .ok();
                 let exists_locally = match env.kind.as_str() {
                     super::model::record_kinds::ACCOUNT => {
-                        let dup = plain
+                        let local_id = plain
                             .as_deref()
                             .and_then(|p| {
                                 serde_json::from_slice::<
@@ -341,15 +344,22 @@ pub fn import_backup_bytes(
                                 >(p)
                                 .ok()
                             })
-                            .is_some_and(|a| {
-                                local_account_ids.contains(&a.id)
-                                    || local_account_dedups
-                                        .contains(&crate::storage::e2ee_sync::account_dedup_key(&a))
+                            .and_then(|a| {
+                                if local_account_ids.contains(&a.id) {
+                                    Some(a.id)
+                                } else {
+                                    local_account_dedups
+                                        .get(&crate::storage::e2ee_sync::account_dedup_key(&a))
+                                        .map(|id| (*id).clone())
+                                }
                             });
-                        if dup {
+                        if let Some(local_id) = local_id {
                             skipped_account_ids.insert(env.id.clone());
+                            account_aliases.insert(local_id, env.id.clone());
+                            true
+                        } else {
+                            false
                         }
-                        dup
                     }
                     super::model::record_kinds::SECRET_ACCOUNT => {
                         local_account_ids.contains(&env.id) || skipped_account_ids.contains(&env.id)
@@ -419,7 +429,6 @@ pub fn import_backup_bytes(
         }
     };
 
-    let no_aliases = BTreeMap::new();
     let report = apply_remote_winners(
         service,
         settings,
@@ -429,8 +438,8 @@ pub fn import_backup_bytes(
         &winners,
         &blobs,
         &categories,
-        &no_aliases,
-        true,
+        &account_aliases,
+        ProfileTransfer::Backup,
     )?;
 
     // Restore Cloud Sync's tracking tables so backup-archive ephemeral keys never
@@ -545,3 +554,6 @@ fn write_safety_snapshot_file(data_dir: &Path, bytes: &[u8]) -> Result<(), AppEr
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod profiles_tests;

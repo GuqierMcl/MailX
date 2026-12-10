@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod assistant;
 mod now;
+mod profiles;
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
@@ -28,6 +29,7 @@ use assistant::{canonical_address, repair_assistant};
 
 use now::repair_now;
 pub use now::{NowArrangement, NowSettings};
+pub use profiles::{MailProfile, ProfilesSettings, ProfilesSettingsPatch};
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_FILE_NAME: &str = "settings.json.bak";
@@ -1464,6 +1466,8 @@ pub struct SettingsPatch {
     pub assistant: Option<AssistantSettings>,
     #[ts(optional)]
     pub now: Option<NowSettings>,
+    #[ts(optional)]
+    pub profiles: Option<ProfilesSettingsPatch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1481,6 +1485,7 @@ pub struct AppSettings {
     pub translation: TranslationSettings,
     pub assistant: AssistantSettings,
     pub now: NowSettings,
+    pub profiles: ProfilesSettings,
     /// Only the AI commands change it; `SettingsPatch` has no such field. The
     /// interface reads it through `ai_state`, so it is not part of the
     /// generated settings type.
@@ -1606,6 +1611,7 @@ impl AppSettings {
             compose,
             mcp: self.mcp,
             now: self.now.normalized(),
+            profiles: self.profiles.normalized()?,
             translation: self.translation.normalized()?,
             assistant: self.assistant.normalized()?,
             ai: self.ai.normalized()?,
@@ -1679,6 +1685,7 @@ impl AppSettings {
             compose,
             mcp: self.mcp,
             now: self.now.normalized(),
+            profiles: self.profiles.normalized().unwrap_or_default(),
             translation: self.translation.sanitized(),
             assistant: self.assistant.sanitized(),
             ai: self.ai.sanitized(),
@@ -2004,6 +2011,10 @@ impl SettingsStore {
                 None => state.settings.assistant.clone(),
             },
             now: patch.now.unwrap_or_else(|| state.settings.now.clone()),
+            profiles: match patch.profiles {
+                Some(profiles) => profiles.merge(&state.settings.profiles)?,
+                None => state.settings.profiles.clone(),
+            },
             ai: state.settings.ai.clone(),
         }
         .normalized()?;
@@ -2015,6 +2026,28 @@ impl SettingsStore {
             recovered: false,
         };
         Ok((previous_security, state.snapshot(self.system_locale)))
+    }
+
+    /// Removes a deleted account from profiles and clears that sender default.
+    pub fn remove_account_from_profiles(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<SettingsSnapshot>, AppError> {
+        let account_id =
+            Uuid::parse_str(account_id).map_err(|_| AppError::validation("accountId"))?;
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        if !settings.profiles.remove_account(account_id) {
+            return Ok(None);
+        }
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(Some(state.snapshot(self.system_locale)))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
@@ -2420,6 +2453,11 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 settings.remove("now");
             }
         }
+        if settings.get("profiles").is_some_and(|profiles| {
+            serde_json::from_value::<ProfilesSettings>(profiles.clone()).is_err()
+        }) {
+            settings.remove("profiles");
+        }
         if let Some(assistant) = settings.get_mut("assistant") {
             if assistant.is_object() {
                 repair_assistant(assistant);
@@ -2511,6 +2549,9 @@ fn write_file(directory: &Path, settings: &AppSettings) -> Result<(), AppError> 
     })
     .map_err(|_| AppError::new(ErrorCode::Internal))?;
     text.push('\n');
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(storage_error());
+    }
     let temporary = directory.join(format!(".{SETTINGS_FILE_NAME}.{}.tmp", Uuid::new_v4()));
     let result = (|| {
         let mut file = OpenOptions::new()

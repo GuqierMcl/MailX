@@ -141,11 +141,12 @@ pub use settings::{
     ComposeOpenMode, ComposeSettings, GeneralSettings, INTERFACE_FONT_SIZE_DEFAULT,
     INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, LayoutSettings, LayoutSettingsPatch,
     ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX, MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS,
-    MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationScope, NotificationSettings,
-    NotificationSound, NowArrangement, NowSettings, PreviewLines, ReadingMode, RemoteImagePolicy,
-    SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot,
-    SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadOrder,
-    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+    MailProfile, MailSettings, MailTheme, MailboxLabel, McpSettings, NotificationScope,
+    NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
+    ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
+    ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
+    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
+    UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};

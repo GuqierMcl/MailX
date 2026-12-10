@@ -35,7 +35,9 @@ use self::backup::{
     export_backup_bytes, import_backup_bytes, preview_backup_bytes,
     write_local_safety_snapshot_with_vault_slots,
 };
-use self::collector::{apply_remote_winners, collect_local_records, preview_remote_document};
+use self::collector::{
+    ProfileTransfer, apply_remote_winners, collect_local_records, preview_remote_document,
+};
 use self::crypto::{
     DocumentEnvelopeMeta, FORMAT_NAME, KdfParams, SUPPORTED_FORMAT_VERSION, VaultDek,
     compute_document_mac, decrypt_blob, encrypt_blob, unwrap_dek_with_passphrase,
@@ -1182,6 +1184,11 @@ impl CloudSyncManager {
                 } else {
                     previous.config.account_id_aliases.clone()
                 },
+                profiles_projection: if location_changed {
+                    None
+                } else {
+                    row.config.profiles_projection.clone()
+                },
             };
             if location_changed {
                 if let Some(old_vid) = row.vault_id.take() {
@@ -1503,6 +1510,7 @@ impl CloudSyncManager {
                             let _ = self.secrets.delete(&dek_secret_key(&old_vid));
                         }
                         row.config.account_id_aliases.clear();
+                        row.config.profiles_projection = None;
                         row.last_remote_etag = None;
                         row.last_remote_updated_at = None;
                         row.last_synced_hlc = None;
@@ -1557,7 +1565,7 @@ impl CloudSyncManager {
                 &state_row.config.categories,
                 &no_aliases,
                 now_ms,
-                true,
+                ProfileTransfer::Cloud(None),
             )?
         };
 
@@ -1753,6 +1761,7 @@ impl CloudSyncManager {
             row.config.auto_sync = false;
             row.config.last_remote_meta = None;
             row.config.account_id_aliases.clear();
+            row.config.profiles_projection = None;
             row.last_remote_etag = None;
             row.last_remote_updated_at = None;
             row.last_synced_hlc = None;
@@ -1902,7 +1911,7 @@ impl CloudSyncManager {
                 &decrypted_blobs,
                 &categories,
                 &state_row.config.account_id_aliases,
-                true,
+                ProfileTransfer::Cloud(Some(&doc.records)),
             )?;
 
             let is_live_in_remote =
@@ -2432,6 +2441,9 @@ impl CloudSyncManager {
 
             let now_ms = now_utc_ms();
             let settings = self.settings_store();
+            let remote_profiles = remote_doc
+                .as_ref()
+                .and_then(|doc| doc.records.get(record_kinds::PROFILES_KEY));
             let (collected, local_passthrough) = {
                 let svc = lock_service(&self.service);
                 let c = collect_local_records(
@@ -2443,9 +2455,16 @@ impl CloudSyncManager {
                     &state_row.config.categories,
                     &state_row.config.account_id_aliases,
                     now_ms,
-                    true,
+                    ProfileTransfer::Cloud(remote_doc.as_ref().map(|doc| &doc.records)),
                 )?;
-                let pt = svc.storage().list_e2ee_passthrough()?;
+                let mut pt = svc.storage().list_e2ee_passthrough()?;
+                if state_row.config.categories.preferences
+                    && pt
+                        .get(record_kinds::PROFILES_KEY)
+                        .is_some_and(|env| env.schema_version <= collector::CURRENT_SCHEMA_VERSION)
+                {
+                    pt.remove(record_kinds::PROFILES_KEY);
+                }
                 (c, pt)
             };
 
@@ -2460,6 +2479,17 @@ impl CloudSyncManager {
                 &state_row.device_id,
                 initial_join.then_some(&collected.untracked_keys),
             );
+
+            // A previously unavailable mailbox may have arrived even if the
+            // canonical profile record itself did not change.
+            if strategy == E2eeMergeStrategy::Merge
+                && let Some(remote) = remote_profiles
+                && collected.records.get(record_kinds::PROFILES_KEY) == Some(remote)
+            {
+                merge_out
+                    .remote_winners
+                    .push((record_kinds::PROFILES_KEY.to_owned(), remote.clone()));
+            }
 
             // Under `PreferLocal`, ensure other devices actually converge to local
             // state by advancing HLCs past remote records and tombstoning enabled
@@ -2589,7 +2619,7 @@ impl CloudSyncManager {
                     &decrypted_blobs,
                     &state_row.config.categories,
                     &state_row.config.account_id_aliases,
-                    true,
+                    ProfileTransfer::Cloud(Some(&merge_out.merged_records)),
                 )?;
                 total_applied = total_applied.saturating_add(report.applied_records);
                 if report.settings_revision.is_some() {
@@ -2620,6 +2650,7 @@ impl CloudSyncManager {
                     let svc = lock_service(&self.service);
                     let mut row = svc.storage().ensure_e2ee_sync_state()?;
                     row.vault_id = None;
+                    row.config.profiles_projection = None;
                     row.last_remote_etag = None;
                     row.last_remote_updated_at = None;
                     row.last_synced_hlc = None;
@@ -3040,6 +3071,7 @@ mod integration_tests {
     use super::*;
     use crate::accounts::types::*;
     use crate::secrets::test_support::MemorySecrets;
+    use crate::settings::{MailProfile, ProfilesSettingsPatch, SettingsPatch};
     use tempfile::TempDir;
 
     fn make_imap_account_request(email: &str, tls: TlsMode) -> CreateAccountRequest {
@@ -3079,6 +3111,310 @@ mod integration_tests {
                 route: RouteInput::Direct,
             },
         }
+    }
+
+    #[test]
+    fn cloud_profiles_remap_accounts_keep_local_selection_and_recover_missing_memberships() {
+        let source_dir = TempDir::new().unwrap();
+        let source_secrets = Arc::new(MemorySecrets::default());
+        let mut source = AccountService::open(source_dir.path(), source_secrets.clone()).unwrap();
+        let source_settings = SettingsStore::open(source_dir.path()).unwrap();
+        let shared = source
+            .create(make_imap_account_request(
+                "work@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let missing = source
+            .create(make_imap_account_request(
+                "other@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let shared_id = Uuid::parse_str(&shared.id).unwrap();
+        let missing_id = Uuid::parse_str(&missing.id).unwrap();
+        let work_id = Uuid::new_v4();
+        let personal_id = Uuid::new_v4();
+        let work = MailProfile {
+            id: work_id,
+            name: "Work".into(),
+            color: "#2563eb".into(),
+            account_ids: vec![shared_id, missing_id],
+            default_sender_account_id: Some(missing_id),
+        };
+        let personal = MailProfile {
+            id: personal_id,
+            name: "Personal".into(),
+            account_ids: vec![shared_id],
+            default_sender_account_id: None,
+            ..work.clone()
+        };
+        let slots = vec![Some(personal_id), None, Some(work_id)];
+        source_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![work, personal.clone()]),
+                    shortcut_slots: Some(slots.clone()),
+                    active_profile_id: Some(Some(work_id)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let receiver_dir = TempDir::new().unwrap();
+        let receiver_secrets = Arc::new(MemorySecrets::default());
+        let mut receiver =
+            AccountService::open(receiver_dir.path(), receiver_secrets.clone()).unwrap();
+        let receiver_settings = SettingsStore::open(receiver_dir.path()).unwrap();
+        let receiver_shared = receiver
+            .create(make_imap_account_request(
+                "work@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_shared_id = Uuid::parse_str(&receiver_shared.id).unwrap();
+        receiver_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![MailProfile {
+                        account_ids: vec![receiver_shared_id],
+                        ..personal
+                    }]),
+                    active_profile_id: Some(Some(personal_id)),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "profiles-test-vault";
+        let no_aliases = BTreeMap::new();
+        let categories = model::E2eeSyncCategories {
+            accounts: false,
+            secrets: false,
+            compose_assets: false,
+            organize: false,
+            preferences: true,
+        };
+        let collected = collect_local_records(
+            &source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let key = record_kinds::PROFILES_KEY;
+        let doc = finalize_document(
+            &dek,
+            vault_id.to_owned(),
+            HlcTimestamp::zero().encode(),
+            None,
+            now_utc_ms(),
+            "profile-source".to_owned(),
+            E2eeDocumentSource::CloudSync,
+            Vec::new(),
+            collected.records,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let remote = &doc.records[key];
+        let plaintext = crypto::decrypt_record(
+            &dek,
+            vault_id,
+            key,
+            &remote.kind,
+            &remote.id,
+            &remote.hlc,
+            remote.deleted,
+            remote.schema_version,
+            &remote.nonce_b64,
+            &remote.ciphertext_b64,
+        )
+        .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+        assert!(payload.get("activeProfileId").is_none());
+        assert_eq!(payload["profiles"][0]["defaultSenderAccountId"], missing.id);
+
+        let mut aliases = BTreeMap::from([(receiver_shared.id, shared.id)]);
+        let apply_profiles =
+            |receiver: &mut AccountService,
+             aliases: &BTreeMap<String, String>,
+             record: &model::SyncRecordEnvelope,
+             manifest: Option<&BTreeMap<String, model::SyncRecordEnvelope>>| {
+                apply_remote_winners(
+                    receiver,
+                    &receiver_settings,
+                    &*receiver_secrets,
+                    &dek,
+                    vault_id,
+                    &[(key.to_owned(), record.clone())],
+                    &BTreeMap::new(),
+                    &categories,
+                    aliases,
+                    ProfileTransfer::Cloud(manifest),
+                )
+                .unwrap()
+            };
+        apply_profiles(&mut receiver, &aliases, remote, None);
+        let partial = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(partial.active_profile_id, Some(personal_id));
+        assert_eq!(partial.shortcut_slots, slots);
+        assert_eq!(partial.profiles[0].account_ids, vec![receiver_shared_id]);
+        assert_eq!(partial.profiles[0].default_sender_account_id, None);
+
+        let local = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        assert_eq!(
+            &local.records[key], remote,
+            "do not publish a lossy projection"
+        );
+        assert!(
+            apply_profiles(&mut receiver, &aliases, remote, None)
+                .settings_revision
+                .is_none()
+        );
+
+        let receiver_new = receiver
+            .create(make_imap_account_request(
+                "other@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let receiver_new_id = Uuid::parse_str(&receiver_new.id).unwrap();
+        aliases.insert(receiver_new.id, missing.id.clone());
+
+        let mut renamed = partial.profiles.clone();
+        renamed[1].name = "Family".to_owned();
+        receiver_settings
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(renamed),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let edited = collect_local_records(
+            &receiver,
+            &receiver_settings,
+            &*receiver_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&doc.records)),
+        )
+        .unwrap();
+        let edited_profile_record = &edited.records[key];
+        let applied_to_source = apply_remote_winners(
+            &mut source,
+            &source_settings,
+            &*source_secrets,
+            &dek,
+            vault_id,
+            &[(key.to_owned(), edited_profile_record.clone())],
+            &BTreeMap::new(),
+            &categories,
+            &no_aliases,
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        assert!(applied_to_source.settings_revision.is_some());
+        let source_profiles = source_settings.get().unwrap().settings.profiles;
+        assert_eq!(source_profiles.profiles[1].name, "Family");
+        assert_eq!(source_profiles.profiles[0].account_ids.len(), 2);
+        assert_eq!(
+            source_profiles.profiles[0].default_sender_account_id,
+            Some(missing_id)
+        );
+        assert_eq!(source_profiles.active_profile_id, Some(work_id));
+
+        apply_profiles(&mut receiver, &aliases, edited_profile_record, None);
+        let restored = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(restored.profiles[0].account_ids.len(), 2);
+        assert_eq!(
+            restored.profiles[0].default_sender_account_id,
+            Some(receiver_new_id)
+        );
+        assert_eq!(restored.active_profile_id, Some(personal_id));
+
+        let tombstone_key = format!("account:{}", missing.id);
+        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+            &dek,
+            vault_id,
+            &tombstone_key,
+            record_kinds::ACCOUNT,
+            &missing.id,
+            &remote.hlc,
+            true,
+            collector::CURRENT_SCHEMA_VERSION,
+            b"",
+        )
+        .unwrap();
+        let retired_manifest = BTreeMap::from([(
+            tombstone_key.clone(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::ACCOUNT.to_owned(),
+                id: missing.id,
+                schema_version: collector::CURRENT_SCHEMA_VERSION,
+                hlc: remote.hlc.clone(),
+                deleted: true,
+                deleted_at_ms: Some(now_utc_ms()),
+                nonce_b64,
+                ciphertext_b64,
+            },
+        )]);
+        apply_profiles(
+            &mut receiver,
+            &aliases,
+            edited_profile_record,
+            Some(&retired_manifest),
+        );
+        let retired = receiver_settings.get().unwrap().settings.profiles;
+        assert_eq!(retired.profiles[0], partial.profiles[0]);
+        assert_eq!(retired.profiles[1].name, "Family");
+        assert_eq!(retired.shortcut_slots, slots);
+        assert_eq!(
+            receiver.list().unwrap().len(),
+            2,
+            "keep cached mail accounts"
+        );
+        assert!(
+            receiver
+                .storage()
+                .list_e2ee_sync_records()
+                .unwrap()
+                .iter()
+                .all(|row| row.record_key != tombstone_key),
+            "the account is outside the enabled sync categories"
+        );
+
+        // The manifest no longer contains the expired tombstone, but this
+        // device has already observed it and must not revive the membership.
+        apply_profiles(
+            &mut receiver,
+            &aliases,
+            edited_profile_record,
+            Some(&BTreeMap::new()),
+        );
+        assert_eq!(receiver_settings.get().unwrap().settings.profiles, retired);
     }
 
     #[test]
@@ -3431,7 +3767,27 @@ mod integration_tests {
 
         let mut req_alice_a = make_imap_account_request("alice@example.test", TlsMode::Implicit);
         req_alice_a.config.display_name = "Alice (From A)".into();
-        core_a.create_account(req_alice_a).unwrap();
+        let alice_a = core_a.create_account(req_alice_a).unwrap();
+        let alice_a_id = Uuid::parse_str(&alice_a.id).unwrap();
+        let work = MailProfile {
+            id: Uuid::new_v4(),
+            name: "Work".into(),
+            color: "#2563eb".into(),
+            account_ids: vec![alice_a_id],
+            default_sender_account_id: Some(alice_a_id),
+        };
+        let slots = vec![None, Some(work.id)];
+        let settings_a = core_a.e2ee_sync().settings_store();
+        settings_a
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(vec![work.clone()]),
+                    shortcut_slots: Some(slots.clone()),
+                    active_profile_id: Some(Some(work.id)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
         core_a
             .create_mail_tag(
                 &crate::mail::CreateMailTagRequest {
@@ -3581,6 +3937,25 @@ mod integration_tests {
             alice_b.display_name, "Alice (From A)",
             "first-join Merge should adopt established remote account fields over untracked local copy"
         );
+        let alice_b_id = Uuid::parse_str(&alice_b.id).unwrap();
+        assert_ne!(alice_b_id, alice_a_id);
+        let profiles_b = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .profiles;
+        assert_eq!(profiles_b.active_profile_id, None);
+        assert_eq!(profiles_b.shortcut_slots, slots);
+        assert_eq!(
+            profiles_b.profiles,
+            [MailProfile {
+                account_ids: vec![alice_b_id],
+                default_sender_account_id: Some(alice_b_id),
+                ..work.clone()
+            }]
+        );
         let tags_b: Vec<String> = core_b
             .list_mail_tags()
             .unwrap()
@@ -3596,6 +3971,9 @@ mod integration_tests {
             .expect("Device A follow-up sync must not deadlock")
             .unwrap();
         assert_eq!(status_a2.phase, E2eeSyncPhase::Idle);
+        let profiles_a = settings_a.get().unwrap().settings.profiles;
+        assert_eq!(profiles_a.active_profile_id, Some(work.id));
+        assert_eq!(profiles_a.profiles, [work]);
         let accts_a = core_a.accounts_list().unwrap();
         assert_eq!(
             accts_a.len(),

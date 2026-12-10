@@ -2,7 +2,7 @@ import { t } from '@/i18n'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
-import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, CodeCandidate, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { IconButton } from '@/components/icon-button'
@@ -59,6 +59,7 @@ export type NowPageProps = {
   client: MailxClient
   /** In the user's display order. */
   accounts: Account[]
+  accountIds?: string[] | null
   folders: Folder[]
   syncStates: Record<string, AccountSyncState>
   draftCount: number
@@ -100,7 +101,7 @@ function readAiPromptDismissed(): boolean {
   try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
 }
 
-export function NowPage({ client, accounts, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
+export function NowPage({ client, accounts, accountIds, folders, syncStates, draftCount, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onOpenDraft, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
   const ambientContext = useAmbientContext()
   const { now, language, segment } = ambientContext
   const minute = useMinuteClock()
@@ -123,26 +124,28 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
   const chatOn = chat !== null && assistant.usable
   // Recomputed when the day clock passes midnight; the key changes with it.
   const starts = dayStarts(now)
+  const profileScoped = accountIds != null
+  const scopeKey = JSON.stringify(accountIds ?? null)
   const overview = useQuery({
-    queryKey: mailKeys.overview(since, starts),
-    queryFn: () => client.getMailOverview({ since, dayStarts: starts }),
-    placeholderData: keepPreviousData,
+    queryKey: [...mailKeys.overview(since, starts), scopeKey],
+    queryFn: () => client.getMailOverview({ since, dayStarts: starts, ...(profileScoped ? { accountIds } : {}) }),
+    placeholderData: (previous, query) => query?.queryKey.at(-1) === scopeKey ? previous : undefined,
   })
   // Under the mail list keys, so read marks, deletions and sync rounds update it like any list.
   const sources = JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort())
+  const unreadQuery = profileScoped ? { ...UNREAD_QUERY, accountIds } : UNREAD_QUERY
+  const priorityQuery = profileScoped ? { ...PRIORITY_UNREAD_QUERY, accountIds } : PRIORITY_UNREAD_QUERY
   const unreadList = useInfiniteQuery({
-    queryKey: mailKeys.emails(sources, UNREAD_QUERY),
-    queryFn: () => client.listEmails(UNREAD_QUERY),
+    queryKey: mailKeys.emails(sources, unreadQuery),
+    queryFn: () => client.listEmails(unreadQuery),
     initialPageParam: null as string | null,
     getNextPageParam: () => null,
-    placeholderData: keepPreviousData,
   })
   const priorityUnreadList = useInfiniteQuery({
-    queryKey: mailKeys.emails(sources, PRIORITY_UNREAD_QUERY),
-    queryFn: () => client.listEmails(PRIORITY_UNREAD_QUERY),
+    queryKey: mailKeys.emails(sources, priorityQuery),
+    queryFn: () => client.listEmails(priorityQuery),
     initialPageParam: null as string | null,
     getNextPageParam: () => null,
-    placeholderData: keepPreviousData,
   })
   const refetchUnread = unreadList.refetch
   const refetchPriorityUnread = priorityUnreadList.refetch
@@ -155,7 +158,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
 
   const data = overview.data
   // The AI sentence starts once the overview is in, for the same period the page shows.
-  const summary = useNowSummary({ client, ready: data !== undefined, since, dayStarts: starts })
+  const summary = useNowSummary({ client, enabled: !profileScoped, ready: data !== undefined, since, dayStarts: starts })
   const freshCodes = useFreshCodes(data?.verificationCodes ?? [])
   const freshCandidates = useFreshCodes(data?.codeCandidates ?? [])
   useCodeTargets(verification, [...freshCodes, ...freshCandidates])
@@ -270,6 +273,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
     sinceTime,
     verification,
     contactAccountId: accounts[0]?.id ?? '',
+    accountIds,
     client,
     folders,
     mailActions,
@@ -346,6 +350,7 @@ export function NowPage({ client, accounts, folders, syncStates, draftCount, out
         client={client}
         chat={chat}
         usable={assistant.usable}
+        globalMailScope={profileScoped}
         service={assistant.service}
         summary={chatSummary}
         suggestions={suggestions}

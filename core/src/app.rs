@@ -416,6 +416,13 @@ impl MailxCore {
         if patch.compose.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_COMPOSE, "singleton", false);
         }
+        if patch
+            .profiles
+            .as_ref()
+            .is_some_and(|p| p.profiles.is_some() || p.shortcut_slots.is_some())
+        {
+            self.notify_profiles_dirty();
+        }
         if patch.translation.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_TRANSLATION, "singleton", false);
         }
@@ -425,6 +432,15 @@ impl MailxCore {
         if patch.now.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_NOW, "singleton", false);
         }
+    }
+
+    /// Called after saving profile definitions or slots, including account removal.
+    pub fn notify_profiles_dirty(&self) {
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::PREF_PROFILES,
+            "singleton",
+            false,
+        );
     }
 
     /// Marks AI settings (and optionally one connection's secret) dirty.

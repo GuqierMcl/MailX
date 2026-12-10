@@ -65,6 +65,10 @@ pub struct ArchiveInboxCategoryRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub account_id: Option<String>,
+    /// Omit for all accounts. An empty list matches no accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub account_ids: Option<Vec<String>>,
     /// When true, archive only folded items (excluding main-list passthrough items).
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]

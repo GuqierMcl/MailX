@@ -1,4 +1,5 @@
 {
+  "assistantAllAccounts": "The assistant can use mail from any authorized account.",
   "greeting": {
     "earlyMorning": "Good morning",
     "morning": "Good morning",

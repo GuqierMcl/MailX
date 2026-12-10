@@ -453,11 +453,13 @@ impl Storage {
     pub(crate) fn mark_scope_read(
         &mut self,
         scope: &MarkReadScope,
+        account_ids: Option<&[String]>,
     ) -> Result<(u32, ArchiveEffects, BTreeSet<String>), AppError> {
         let backends = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         let timestamp = now();
 
+        let account_ids = account_ids.map(|ids| super::encode(&ids)).transpose()?;
         let target_ids: Vec<String> = match scope {
             MarkReadScope::Folder { folder_id } => {
                 let root: Option<(String, String, String)> = tx
@@ -513,6 +515,7 @@ impl Storage {
                          WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
                            AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
                            AND f.id IN (SELECT value FROM json_each(?3))
+                           AND (?4 IS NULL OR m.account_id IN (SELECT value FROM json_each(?4)))
                            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                            AND NOT {}
                            AND NOT {}
@@ -522,8 +525,10 @@ impl Storage {
                         blocked_sql!()
                     );
                     let mut stmt = tx.prepare(&sql)?;
-                    stmt.query_map(params![account_id, source_id, encoded], |r| r.get(0))?
-                        .collect::<Result<Vec<_>, _>>()?
+                    stmt.query_map(params![account_id, source_id, encoded, account_ids], |r| {
+                        r.get(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
                 }
             }
             MarkReadScope::Account { account_id } => {
@@ -543,6 +548,7 @@ impl Storage {
                      WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
                        AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
                        AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
+                       AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT {}
                        AND NOT {}",
@@ -550,7 +556,7 @@ impl Storage {
                     blocked_sql!()
                 );
                 let mut stmt = tx.prepare(&sql)?;
-                stmt.query_map(params![account_id, source_id], |r| r.get(0))?
+                stmt.query_map(params![account_id, source_id, account_ids], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?
             }
             MarkReadScope::Archived { account_id } => {
@@ -562,6 +568,7 @@ impl Storage {
                           AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE m.remote_state = 'present' AND m.is_read = 0
                        AND f.selectable = 1 AND f.role = 'inbox' AND f.origin = 'remote'
+                       AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                        AND {}
@@ -569,7 +576,7 @@ impl Storage {
                     archived_sql!(),
                     blocked_sql!()
                 );
-                let mut values: Vec<Value> = Vec::new();
+                let mut values: Vec<Value> = vec![account_ids.clone().into()];
                 if let Some(aid) = account_id {
                     let exists: bool = tx
                         .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
@@ -577,7 +584,7 @@ impl Storage {
                     if !exists {
                         return Err(AppError::new(ErrorCode::NotFound));
                     }
-                    sql.push_str(" AND m.account_id = ?1");
+                    sql.push_str(" AND m.account_id = ?2");
                     values.push(aid.clone().into());
                 }
                 let mut stmt = tx.prepare(&sql)?;
@@ -609,10 +616,11 @@ impl Storage {
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE m.remote_state = 'present' AND m.is_read = 0
                        AND f.selectable = 1 AND f.origin = 'remote' AND f.role = ?1
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id){role_guards}"
                 );
                 let mut stmt = tx.prepare(&sql)?;
-                stmt.query_map([role.as_db_str()], |r| r.get(0))?
+                stmt.query_map(params![role.as_db_str(), account_ids], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?
             }
             MarkReadScope::InboxCategory {
@@ -620,7 +628,10 @@ impl Storage {
                 account_id,
                 focused_only,
             } => {
-                let mut values: Vec<Value> = vec![category.as_db_str().to_owned().into()];
+                let mut values: Vec<Value> = vec![
+                    category.as_db_str().to_owned().into(),
+                    account_ids.clone().into(),
+                ];
                 let mut extra = String::new();
                 if let Some(aid) = account_id {
                     let exists: bool = tx
@@ -648,7 +659,8 @@ impl Storage {
                        AND NOT {}
                        AND NOT {}
                        AND NOT {}
-                       AND {} = ?{extra}",
+                       AND {} = ?1
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
                     archived_sql!(),
                     snoozed_sql!(),
                     blocked_sql!(),
@@ -682,11 +694,12 @@ impl Storage {
                            AND mt.mailbox_source_id = m.mailbox_source_id
                            AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
                            AND mt.tag_id = ?1
-                       )",
+                       )
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))",
                     blocked_sql!()
                 );
                 let mut stmt = tx.prepare(&sql)?;
-                stmt.query_map([&tag_id], |r| r.get(0))?
+                stmt.query_map(params![tag_id, account_ids], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?
             }
         };

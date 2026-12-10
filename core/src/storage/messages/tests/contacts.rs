@@ -684,9 +684,12 @@ fn blocked_and_priority_filters_cover_lists_conversations_and_mark_scope_read() 
 
     // `mark_scope_read` on Inbox leaves blocked messages unread, while Junk marks them read.
     f.service
-        .mark_scope_read(&crate::mail::MarkReadScope::UnifiedRole {
-            role: FolderRole::Inbox,
-        })
+        .mark_scope_read(
+            &crate::mail::MarkReadScope::UnifiedRole {
+                role: FolderRole::Inbox,
+            },
+            None,
+        )
         .unwrap();
     let blocked_after_inbox_mark = rows(
         &f,
@@ -699,9 +702,12 @@ fn blocked_and_priority_filters_cover_lists_conversations_and_mark_scope_read() 
     assert!(blocked_after_inbox_mark.iter().all(|row| !row.is_read));
 
     f.service
-        .mark_scope_read(&crate::mail::MarkReadScope::UnifiedRole {
-            role: FolderRole::Junk,
-        })
+        .mark_scope_read(
+            &crate::mail::MarkReadScope::UnifiedRole {
+                role: FolderRole::Junk,
+            },
+            None,
+        )
         .unwrap();
     let junk_after = rows(
         &f,

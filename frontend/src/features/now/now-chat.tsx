@@ -58,11 +58,12 @@ function Pill({ onClick, children, className }: { onClick: () => void; children:
  * views (`useViewSwap`); reduced motion swaps at once. The input is mounted once outside both, so its
  * text and focus ride through the change.
  */
-export function NowChatShell({ client, chat, usable, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, children }: {
+export function NowChatShell({ client, chat, usable, globalMailScope, service, summary, suggestions = [], onConversationChange, onOpenEmail, onOpenDraft, accounts, folders, onSelectMailbox, focusToken = 0, openConversation = false, children }: {
   client: MailxClient
   /** Null where no conversation is kept (no provider): the page is then just the overview. */
   chat: AssistantChat | null
   usable: boolean
+  globalMailScope?: boolean
   /** The connection's name, for the consent dialog. */
   service: string
   /** The one-line summary the conversation view keeps at its top (greeting and counts). */
@@ -386,6 +387,7 @@ export function NowChatShell({ client, chat, usable, service, summary, suggestio
                 <ChatInput working={busy} onSend={(message) => { setTyping(false); setSuggestionsOpen(false); send(message) }} onStop={chat.stop} onEscape={leave} inputRef={setInput} restore={restore} />
               </div>
             </div>
+            {globalMailScope && chat.toolsAvailable && <p className="px-4 pt-2 text-xs text-muted-foreground">{t('now:assistantAllAccounts')}</p>}
             {!chat.toolsAvailable && <p className="pointer-events-auto px-4 pt-2 text-xs text-muted-foreground">{t('ai:chat.noTools')}</p>}
           </div>
         </div>

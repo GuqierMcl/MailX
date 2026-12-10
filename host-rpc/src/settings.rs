@@ -1,6 +1,6 @@
 //! Settings retrieval and patch commands with synchronized core/host side effects.
 
-use mailx_core::{AppError, SettingsPatch, SettingsSnapshot};
+use mailx_core::{AccountAuthenticationSummary, AppError, SettingsPatch, SettingsSnapshot};
 use serde_json::Value;
 
 use crate::{EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
@@ -14,6 +14,33 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
+    if let Some(profiles) = patch
+        .profiles
+        .as_ref()
+        .and_then(|section| section.profiles.as_ref())
+        .filter(|profiles| !profiles.is_empty())
+    {
+        let accounts = ctx.run_core(|core| core.accounts_list()).await?;
+        for profile in profiles {
+            if profile.account_ids.iter().any(|id| {
+                let id = id.to_string();
+                !accounts.iter().any(|account| {
+                    account.id == id
+                        && !matches!(account.authentication, AccountAuthenticationSummary::Local)
+                })
+            }) {
+                return Err(AppError::validation("profiles.accountIds"));
+            }
+            if profile.default_sender_account_id.is_some_and(|id| {
+                let id = id.to_string();
+                !accounts
+                    .iter()
+                    .any(|account| account.id == id && account.can_send())
+            }) {
+                return Err(AppError::validation("profiles.defaultSenderAccountId"));
+            }
+        }
+    }
     let sync_patch_for_dirty = patch.clone();
     let (previous_security, snapshot) = ctx
         .run_settings(move |store| store.patch_with_previous_security(patch))

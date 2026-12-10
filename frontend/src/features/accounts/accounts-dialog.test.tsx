@@ -24,6 +24,25 @@ function renderDialog(rows: Account[] = [exampleAccount()], target: { accountId?
 }
 
 describe('accounts dialog', () => {
+  it('distinguishes mailboxes with the same display name and identifies profiles without members or a desktop shortcut', () => {
+    const mailboxes = [exampleAccount({ displayName: 'Inbox' }), { ...second, displayName: 'Inbox' }]
+    const shared = { id: 'shared', name: 'Shared', accountIds: mailboxes.map(a => a.id), color: '#2563eb', defaultSenderAccountId: null }
+    const empty = { ...shared, id: 'empty', name: 'Empty', accountIds: [] }
+    const onEdit = vi.fn()
+    render(<AccountsDialog client={testClient(mailboxes)} target={{ section: 'profiles' }} accounts={mailboxes} syncStates={{}}
+      onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
+      profiles={{ items: [shared, empty], shortcutSlots: [null, shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
+    const profilesNav = screen.getByRole('button', { name: '邮箱分组' })
+    expect(profilesNav).toHaveAttribute('aria-current', 'page')
+    expect(profilesNav).toHaveAttribute('data-active')
+    const row = screen.getByRole('button', { name: '编辑Shared' })
+    for (const account of mailboxes) expect(row).toHaveAccessibleDescription(expect.stringContaining(account.emailAddress))
+    expect(row).toHaveAccessibleDescription(/键盘快捷键.*2/)
+    expect(screen.getByRole('button', { name: '编辑Empty' })).toHaveAccessibleDescription(/无账号.*键盘快捷键.*无/)
+    fireEvent.click(row)
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith('shared')
+  })
+
   it('keeps unsaved profile input and updates an existing field error when switching language', async () => {
     const { client, dialog } = renderDialog()
     const name = await within(dialog).findByLabelText('账号名称')

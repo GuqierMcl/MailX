@@ -270,7 +270,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
         .unwrap();
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -307,7 +307,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     assert!(f.service.body_identity(&second).is_ok());
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -420,7 +420,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     );
     assert!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .is_empty()
@@ -448,7 +448,7 @@ fn uidvalidity_reset_atomically_stales_old_generation_across_every_read() {
     );
     assert!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .is_empty()
@@ -510,7 +510,7 @@ fn cursorless_local_mail_is_readable_archivable_and_complete() {
     );
     assert_eq!(
         f.service
-            .overview_new_mail("2026-01-01T00:00:00.000Z", 10)
+            .overview_new_mail(&Default::default(), "2026-01-01T00:00:00.000Z", 10)
             .unwrap()
             .0
             .iter()
@@ -907,7 +907,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
         [],
     )
     .unwrap();
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A cursorless, inbox-less local container must not turn the answer false.
     let local_account = Uuid::new_v4().to_string();
@@ -927,7 +931,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
     .unwrap();
     f.service
         .set_test_backend(&local_account, MailBackend::Local);
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A POP3-like account also syncs but never backfills: its cursorless
     // inbox is inherently complete.
@@ -948,7 +956,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
     .unwrap();
     f.service
         .set_test_capabilities(&pop_account, MailBackend::Pop3.capabilities());
-    assert!(f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     // A synced, backfilling account still decides the answer.
     f.db.execute(
@@ -957,7 +969,11 @@ fn accounts_without_inbox_or_backfill_do_not_block_overview_history() {
         [&f.sent_id],
     )
     .unwrap();
-    assert!(!f.service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        !f.service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 }
 
 #[test]
@@ -965,7 +981,11 @@ fn an_empty_store_is_incomplete_but_a_lone_local_container_is_complete() {
     let directory = TempDir::new().unwrap();
     let mut service =
         AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
-    assert!(!service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        !service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 
     let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
     db.pragma_update(None, "foreign_keys", true).unwrap();
@@ -978,5 +998,9 @@ fn an_empty_store_is_incomplete_but_a_lone_local_container_is_complete() {
     )
     .unwrap();
     service.set_test_backend(&account, MailBackend::Local);
-    assert!(service.overview_history_complete("2026-06-01").unwrap());
+    assert!(
+        service
+            .overview_history_complete(&Default::default(), "2026-06-01")
+            .unwrap()
+    );
 }

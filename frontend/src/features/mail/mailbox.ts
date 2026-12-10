@@ -51,14 +51,14 @@ export function folderLabel(folder: Folder) {
   return ROLE_LABELS[folder.role] ?? folder.name
 }
 
-export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[]) {
+export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profileScoped = false) {
   switch (mailbox.kind) {
     case 'now': return t('mail:nowView')
-    case 'unified': return UNIFIED_TITLES[mailbox.role]
+    case 'unified': return (profileScoped ? ROLE_LABELS[mailbox.role] : null) ?? UNIFIED_TITLES[mailbox.role]
     case 'folder': return folderLabel(mailbox.folder)
     case 'starred': return t('mail:starredView')
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
-    case 'archived': return mailbox.accountId ? t('mail:archivedFolder') : t('mail:allArchived')
+    case 'archived': return mailbox.accountId || profileScoped ? t('mail:archivedFolder') : t('mail:allArchived')
     case 'blocked': return t('mail:blockedView')
     case 'tag': return tags?.find((tag) => tag.id === mailbox.tagId)?.name ?? t('mail:tagsGroup')
     case 'drafts': return t('mail:drafts')

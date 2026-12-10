@@ -201,7 +201,7 @@ fn snoozed_mail_leaves_inbox_updates_counts_and_sorts_soonest_first() {
     // Now overview excludes actively snoozed inbox mail.
     let (counts, latest) = f
         .service
-        .overview_new_mail("2026-10-01T00:00:00.000Z", 10)
+        .overview_new_mail(&Default::default(), "2026-10-01T00:00:00.000Z", 10)
         .unwrap();
     let total: u32 = counts.iter().map(|(_, count)| *count).sum();
     assert_eq!(total, 1);

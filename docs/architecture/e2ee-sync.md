@@ -59,7 +59,9 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 | **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
 | **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
 | **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
-| **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启、代理本机特化与“首次发送数据同意”以外的机器绑定项 |
+| **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启、代理本机特化与“首次发送数据同意”以外的机器绑定项 |
+
+`pref_profiles` 保存分组定义和固定快捷键 `shortcutSlots`。分组 ID 跨设备不变；邮箱成员和默认发件账号通过账号别名映射到本机账号。已删除或本机尚不存在的邮箱不会出现在本机分组中；默认发件账号不可用时回退到自动选择。云同步保留本机的 `activeProfileId`，仅在所选分组已删除时回到“全部账号”。离线 `.mailxbak` 则会保存选中的分组，恢复时选中仍然存在的分组，否则回到“全部账号”。
 
 > **关于 `secret_*` 与配置记录拆分的意义**：若设备 A 开启了“凭据与 API 密钥”，设备 B 关闭了该开关，当设备 B 修改了某账号显示名或 AI 模型列表并触发推送时，由于 `secret_*` 是独立记录，设备 B 只合并并透传远端已有的 `secret_*` 记录（不解密、不改写、不写墓碑），**绝不会把设备 A 同步的加密凭据清空**。仅当用户显式执行“清除远端已同步凭据”操作时，才为 `secret_*` 写入删除墓碑。
 

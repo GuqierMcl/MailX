@@ -5,13 +5,14 @@ import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { mailKeys, tagKeys } from '@/lib/query-client'
 
 /** Known single-folder / single-account archived unread counts at or below this run immediately. */
 export const MARK_SCOPE_READ_CONFIRM_THRESHOLD = 50
 
 export type MarkScopeReadRequest = {
   scope: MarkReadScope
+  accountIds?: string[]
   /** Human-readable target label shown in the confirmation dialog. */
   label: string
   /** Known unread count for the target; ignored when `countsKnown` is false. */
@@ -38,12 +39,13 @@ export function useMarkScopeRead(client: MailxClient) {
     busyRef.current = true
     setBusy(true)
     try {
-      const outcome = await client.markScopeRead(request.scope)
+      const outcome = request.accountIds ? await client.markScopeRead(request.scope, request.accountIds) : await client.markScopeRead(request.scope)
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all })
       if (outcome.changedCount > 0) {
         toast.success(t('mail:markedScopeRead', { count: outcome.changedCount }))
       } else {

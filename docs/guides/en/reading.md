@@ -27,6 +27,24 @@ Once your mailboxes are added, MailX syncs your recent mail and brings everythin
 
 Swipe across a message with two fingers in any mailbox folder, in Starred or in a contact’s message list. These lists share the same settings. By default, swipe right to toggle read status. Swipe left to archive an inbox message or return a locally archived message to the inbox. A direction is available only when the message supports its assigned action. Local drafts and the Outbox use their own compose actions. The row shows the action as you swipe. A little sideways drift while you scroll vertically leaves the row in place, and the gesture needs a clear horizontal movement. Slide back below the threshold to cancel. You can hold the highlighted action in place and lift your fingers to apply it. Lift-to-apply works on macOS, Windows Precision Touchpads and Linux drivers that report the end of smooth scrolling. If your device reports only scroll movement, swipe to reveal the action, then click it. On Linux, a missing end signal cancels the first preview after a pause. Swipe again to reveal the button. Under **Settings → Mail → Enhancements**, you can assign either direction to read/unread, archive, snooze, delete, star, AI summary or AI translation, or turn it off. AI actions open the message in the reader. For AI translation, select **AI model** in Translation settings.
 
+## Profiles
+
+Create a profile from the switcher at the top of the sidebar, or open **Accounts → Profiles**. Name it and pick the mailboxes to include. An account can belong to several profiles. Choose a default sending account when the group has more than one.
+
+Switch profiles to change which accounts appear in your inbox, search, drafts and Now. Counts and bulk actions follow the selected group. **All Accounts** shows every mailbox, and your last selection is restored when you reopen MailX. Deleting a profile keeps its mailboxes and messages.
+
+With encrypted preferences sync enabled, your profiles and shortcut assignments are available across devices. Each device keeps its own selected profile. Restoring a `.mailxbak` backup also restores the selected profile if it still exists, or opens **All Accounts** otherwise.
+
+In the desktop app, press **⌘1–6** on Mac or **Ctrl+1–6** on Windows and Linux to switch directly to an assigned profile. You can use the shortcut while browsing mail or inside the picker, even when a search has hidden that profile. An open draft keeps its sender and contents. While typing in a draft or another text field outside the picker, these shortcuts are inactive.
+
+The picker starts with **All Accounts**, followed by numbered profiles in shortcut order, then unassigned profiles in their saved order. Switching moves only the checkmark. On Mac, **View → Profiles** uses the same profile order and places **All Accounts** just below the numbered profiles. Opening the picker and pressing Return keeps the current profile. Typing an exact name highlights it without moving any rows. Use the arrow keys to choose another match.
+
+Choose an available number or **None** under **Keyboard Shortcut** when creating or editing a profile in the desktop app. Each number stays with its profile after renaming, reordering, or restarting. Deleting a profile frees its number. In **Accounts → Profiles**, each row shows its mailboxes and any assigned shortcut. Click the row or focus it and press **Return** to edit. To move a profile, choose **Reorder**, use its up or down button, then choose **Done**. Creating from **Manage Profiles** leaves the manager open so you can add another. **All Accounts** has no number.
+
+From the main window, press **Ctrl+K** (**⌘K** on Mac), type the full command such as **Switch to Work**, and press **Return** to switch. Typing just **Work** still searches your mail.
+
+Local folders can be opened from any profile. Your accounts keep syncing and sending queued mail in the background, and alerts follow your existing notification settings. Opening an alert for another account switches the view to **All Accounts**. In a custom profile, the assistant can still use all accounts you've authorized for it.
+
 ## Focused Inbox and smart categories
 
 MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything.

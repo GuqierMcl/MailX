@@ -195,8 +195,18 @@ impl MailxCore {
         &self,
         scope: crate::mail::MarkReadScope,
     ) -> Result<crate::mail::MarkScopeReadOutcome, AppError> {
+        self.mark_scope_read_for_accounts(scope, None)
+    }
+
+    /// Narrows the operation to the supplied accounts inside the same transaction.
+    /// `None` adds no restriction, and an empty slice matches no accounts.
+    pub fn mark_scope_read_for_accounts(
+        &self,
+        scope: crate::mail::MarkReadScope,
+        account_ids: Option<&[String]>,
+    ) -> Result<crate::mail::MarkScopeReadOutcome, AppError> {
         let mut service = self.accounts()?;
-        let (changed_count, affected, wake) = service.mark_scope_read(&scope)?;
+        let (changed_count, affected, wake) = service.mark_scope_read(&scope, account_ids)?;
         drop(service);
         for account in wake {
             self.sync.changes_waiting(&account);
@@ -296,12 +306,7 @@ impl MailxCore {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
-        let changed = service.archive_inbox_category(
-            request.category,
-            request.account_id.as_deref(),
-            request.focused_only,
-            mark_read,
-        )?;
+        let changed = service.archive_inbox_category(&request, mark_read)?;
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
@@ -373,10 +378,14 @@ impl MailxCore {
         self.accounts()?.list_mail_tags()
     }
 
-    pub(crate) fn list_mail_tags_for_accounts(
+    /// Lists all tag definitions with counts restricted to the supplied accounts.
+    pub fn list_mail_tags_for_accounts(
         &self,
         account_ids: Option<&[String]>,
     ) -> Result<Vec<crate::mail::MailTag>, AppError> {
+        for account_id in account_ids.into_iter().flatten() {
+            crate::accounts::validate_uuid(account_id, "accountIds")?;
+        }
         self.accounts()?.list_mail_tags_for_accounts(account_ids)
     }
 

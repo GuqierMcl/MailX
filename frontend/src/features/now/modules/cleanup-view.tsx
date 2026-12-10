@@ -9,13 +9,14 @@ import { SenderList } from './sender-rows'
 import type { NowRenderEnv } from './types'
 
 /** Rows of senders with piled-up unread mail, each with "mark all as read" and "view". */
-export function CleanupView({ client, senders, contactAccountId, onOpenContact }: {
+export function CleanupView({ client, accountIds, senders, contactAccountId, onOpenContact }: {
   client: MailxClient
+  accountIds?: string[] | null
   senders: OverviewSender[]
   contactAccountId: string
   onOpenContact: NowRenderEnv['actions']['onOpenContact']
 }) {
-  const { markRead, busy } = useMarkSenderRead(client)
+  const { markRead, busy } = useMarkSenderRead(client, accountIds)
   return (
     <SenderList>
       {senders.map((sender) => {

@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Layers01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -16,6 +16,9 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -33,13 +36,14 @@ import { ConnectionDetails } from './connection-details'
 import { Pop3PolicyFields } from './pop3-policy'
 import { SignInAgain } from './sign-in-again'
 import { ConnectionDialog } from './connection-dialog'
+import { MailProfilesPage, type MailProfilesManager } from './mail-profiles-page'
 import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
 
 /** Where the dialog opens; without `accountId` it selects the first account. */
-export type AccountsTarget = { accountId?: string }
+export type AccountsTarget = { accountId?: string; section?: 'profiles' }
 
 type AccountsDialogProps = {
   client: MailxClient
@@ -51,6 +55,7 @@ type AccountsDialogProps = {
   onClose: () => void
   onAccountsChanged: () => void
   onAddAccount: () => void
+  profiles?: MailProfilesManager
 }
 
 /**
@@ -58,8 +63,9 @@ type AccountsDialogProps = {
  * the right. The profile saves as it is edited; the connection is shown as a
  * summary and changed in its own dialog.
  */
-export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount }: AccountsDialogProps) {
+export function AccountsDialog({ client, target, accounts, syncStates, onClose, onAccountsChanged, onAddAccount, profiles }: AccountsDialogProps) {
   useTranslation()
+  const [showProfiles, setShowProfiles] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editingConnection, setEditingConnection] = useState<string | null>(null)
   const [connectionVersion, setConnectionVersion] = useState(0)
@@ -75,6 +81,7 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
   const [openedFor, setOpenedFor] = useState<AccountsTarget | null>(null)
   if (target !== openedFor) {
     setOpenedFor(target)
+    setShowProfiles(target?.section === 'profiles')
     if (target) setSelectedId(target.accountId ?? null)
   }
 
@@ -125,20 +132,43 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
               <SidebarContent>
                 <SidebarGroup className="py-2 md:p-2">
                   <SidebarGroupContent>
-                    <SortableAccountList accounts={visibleAccounts} activeId={activeId} syncStates={syncStates} disabled={removing}
+                    <SortableAccountList accounts={visibleAccounts} activeId={showProfiles ? null : activeId} syncStates={syncStates} disabled={removing}
                       reorderDisabled={removing || order.isPending || !settings.data}
-                      onSelect={setSelectedId} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
+                      onSelect={(id) => { setShowProfiles(false); setSelectedId(id) }} onReorder={(accountOrder) => order.mutateAsync({ accountOrder }).catch((cause: unknown) => {
                         toast.error(t('accounts:accountOrderNotSaved'), { description: errorText(cause) })
                         throw cause
                       })} />
                   </SidebarGroupContent>
                 </SidebarGroup>
+                {profiles && (
+                  <SidebarGroup className="px-2 pt-0 pb-2">
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        <SidebarMenuItem>
+                          <SidebarMenuButton
+                            type="button"
+                            isActive={showProfiles}
+                            aria-current={showProfiles ? 'page' : undefined}
+                            disabled={removing}
+                            onClick={() => setShowProfiles(true)}
+                            className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]"
+                          >
+                            <HugeiconsIcon icon={Layers01Icon} aria-hidden />
+                            <span>{t('profiles:title')}</span>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </SidebarGroup>
+                )}
               </SidebarContent>
             </Sidebar>
             <main className="flex min-h-0 min-w-0 flex-1 transform-gpu flex-col overflow-hidden bg-(--settings-canvas)">
               <div aria-hidden className="hidden h-11 shrink-0 md:block" />
               <div data-slot="accounts-detail-scroll" className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 md:pt-0">
-                {activeId ? (
+                {showProfiles && profiles ? (
+                  <MailProfilesPage accounts={visibleAccounts} manager={profiles} />
+                ) : activeId ? (
                   <AccountDetail
                     key={`${activeId}:${connectionVersion}`}
                     client={client}

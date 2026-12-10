@@ -7,19 +7,22 @@
 //! - Duplicate-account reconciliation on first merge (`email + backend + host`).
 //! - Topological application order with `e2ee_sync_pending` fallback for missing parents.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::accounts::AccountService;
+use crate::accounts::types::MailConnection;
 use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
-    AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailSettings,
-    NowSettings, SecuritySettings, SettingsStore, TranslationProviderId, TranslationSettings,
+    AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
+    MailSettings, NowSettings, ProfilesSettings, SecuritySettings, SettingsStore,
+    TranslationProviderId, TranslationSettings,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -49,10 +52,161 @@ use super::crypto::{
 };
 use super::hlc::HlcTimestamp;
 use super::model::{
-    E2eeMergePreview, E2eeSyncCategories, SyncDocument, SyncRecordEnvelope, record_kinds,
+    E2eeMergePreview, E2eeSyncCategories, StoredProfilesProjection, SyncDocument,
+    SyncRecordEnvelope, record_kinds,
 };
 
 pub const CURRENT_SCHEMA_VERSION: u16 = 1;
+
+#[derive(Clone, Copy)]
+pub(super) enum ProfileTransfer<'a> {
+    Cloud(Option<&'a BTreeMap<String, SyncRecordEnvelope>>),
+    Backup,
+}
+
+impl<'a> ProfileTransfer<'a> {
+    fn manifest(self) -> Option<&'a BTreeMap<String, SyncRecordEnvelope>> {
+        match self {
+            Self::Cloud(records) => records,
+            Self::Backup => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilePreferences<'a> {
+    profiles: &'a [MailProfile],
+    shortcut_slots: &'a [Option<Uuid>],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_profile_id: Option<Uuid>,
+}
+
+fn profile_bytes(
+    state: &ProfilesSettings,
+    transfer: ProfileTransfer<'_>,
+) -> Result<Vec<u8>, AppError> {
+    serde_json::to_vec(&ProfilePreferences {
+        profiles: &state.profiles,
+        shortcut_slots: &state.shortcut_slots,
+        active_profile_id: match transfer {
+            ProfileTransfer::Cloud(_) => None,
+            ProfileTransfer::Backup => state.active_profile_id,
+        },
+    })
+    .map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
+fn decode_profile_bytes(bytes: &[u8]) -> Result<ProfilesSettings, AppError> {
+    serde_json::from_slice::<ProfilesSettings>(bytes)
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?
+        .normalized()
+        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))
+}
+
+fn profile_mailboxes(service: &AccountService) -> Result<HashMap<Uuid, bool>, AppError> {
+    Ok(service
+        .list()?
+        .into_iter()
+        .filter(|account| !matches!(account.connection, MailConnection::Local { .. }))
+        .filter_map(|account| Some((Uuid::parse_str(&account.id).ok()?, account.can_send())))
+        .collect())
+}
+
+fn remap_profile_mailboxes(
+    mut state: ProfilesSettings,
+    mut resolve: impl FnMut(Uuid) -> Option<(Uuid, bool)>,
+) -> ProfilesSettings {
+    for profile in &mut state.profiles {
+        profile.account_ids = profile
+            .account_ids
+            .iter()
+            .filter_map(|id| resolve(*id).map(|(id, _)| id))
+            .collect();
+        profile.account_ids.sort_unstable();
+        profile.account_ids.dedup();
+        profile.default_sender_account_id = profile
+            .default_sender_account_id
+            .and_then(&mut resolve)
+            .and_then(|(id, can_send)| {
+                (can_send && profile.account_ids.contains(&id)).then_some(id)
+            });
+    }
+    state
+}
+
+fn portable_profiles(
+    state: ProfilesSettings,
+    mailboxes: &HashMap<Uuid, bool>,
+    account_aliases: &BTreeMap<String, String>,
+    tombstoned_accounts: &HashSet<String>,
+) -> ProfilesSettings {
+    remap_profile_mailboxes(state, |id| {
+        let can_send = *mailboxes.get(&id)?;
+        let id_text = id.to_string();
+        let vault_id = account_aliases.get(&id_text).unwrap_or(&id_text);
+        if tombstoned_accounts.contains(vault_id) {
+            return None;
+        }
+        Some((Uuid::parse_str(vault_id).ok()?, can_send))
+    })
+}
+
+fn preserve_unavailable_memberships(
+    portable: &mut ProfilesSettings,
+    remote: ProfilesSettings,
+    known_mailboxes: &HashSet<String>,
+    tombstoned_accounts: &HashSet<String>,
+    previous_projection: Option<&StoredProfilesProjection>,
+) {
+    let unavailable = |account_id: Uuid| {
+        let id = account_id.to_string();
+        !tombstoned_accounts.contains(&id)
+            && (!known_mailboxes.contains(&id)
+                || previous_projection.is_some_and(|projection| {
+                    projection.unavailable_accounts.contains(&account_id)
+                }))
+    };
+    let remote_by_id: HashMap<_, _> = remote.profiles.into_iter().map(|p| (p.id, p)).collect();
+    for profile in &mut portable.profiles {
+        let Some(remote) = remote_by_id.get(&profile.id) else {
+            continue;
+        };
+        profile.account_ids.extend(
+            remote
+                .account_ids
+                .iter()
+                .copied()
+                .filter(|id| unavailable(*id)),
+        );
+        profile.account_ids.sort_unstable();
+        profile.account_ids.dedup();
+        if profile.default_sender_account_id.is_none() {
+            profile.default_sender_account_id = remote
+                .default_sender_account_id
+                .filter(|id| unavailable(*id) && profile.account_ids.contains(id));
+        }
+    }
+}
+
+fn apply_manifest_account_status(
+    tombstones: &mut HashSet<String>,
+    records: Option<&BTreeMap<String, SyncRecordEnvelope>>,
+) {
+    for env in records
+        .into_iter()
+        .flat_map(BTreeMap::values)
+        .filter(|env| {
+            env.kind == record_kinds::ACCOUNT && env.schema_version <= CURRENT_SCHEMA_VERSION
+        })
+    {
+        if env.deleted {
+            tombstones.insert(env.id.clone());
+        } else {
+            tombstones.remove(&env.id);
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,7 +288,7 @@ fn ai_headers_secret_name(connection_id: &str) -> String {
 /// Collects all local Layer 1 entities matching `categories`, updates/reuses their
 /// HLCs in `e2ee_sync_records`, and encrypts each into a `SyncRecordEnvelope`.
 #[allow(clippy::too_many_arguments)]
-pub fn collect_local_records(
+pub(super) fn collect_local_records(
     service: &AccountService,
     settings: &SettingsStore,
     secrets: &dyn SecretStore,
@@ -143,7 +297,7 @@ pub fn collect_local_records(
     categories: &E2eeSyncCategories,
     account_aliases: &BTreeMap<String, String>,
     now_ms: u64,
-    include_tombstones: bool,
+    transfer: ProfileTransfer<'_>,
 ) -> Result<CollectedLocalState, AppError> {
     let storage = service.storage();
     let state_row = storage.ensure_e2ee_sync_state()?;
@@ -238,6 +392,20 @@ pub fn collect_local_records(
 
     let mut plain_entries: Vec<(String, String, Vec<u8>)> = Vec::new();
     let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let remote_profiles = transfer
+        .manifest()
+        .and_then(|records| records.get(record_kinds::PROFILES_KEY))
+        .filter(|env| {
+            env.kind == record_kinds::PREF_PROFILES
+                && env.schema_version <= CURRENT_SCHEMA_VERSION
+                && !env.deleted
+        });
+    let mut profiles_for_publication = None;
+    let previous_profile_projection = state_row
+        .config
+        .profiles_projection
+        .as_ref()
+        .filter(|projection| projection.vault_id == vault_id);
 
     // 1. Accounts & optional account secrets
     if categories.accounts || categories.secrets {
@@ -446,6 +614,77 @@ pub fn collect_local_records(
             translation.route = Default::default();
             let mut ai = s.ai.clone();
             ai.route = Default::default();
+            if matches!(transfer, ProfileTransfer::Backup)
+                || !s.profiles.profiles.is_empty()
+                || existing_rows
+                    .get(record_kinds::PROFILES_KEY)
+                    .is_some_and(|row| !row.deleted)
+            {
+                let mailboxes = profile_mailboxes(service)?;
+                let portable = portable_profiles(
+                    s.profiles.clone(),
+                    &mailboxes,
+                    account_aliases,
+                    &remotely_tombstoned_accounts,
+                );
+                let projected_bytes = profile_bytes(&portable, transfer)?;
+                if matches!(transfer, ProfileTransfer::Cloud(_))
+                    && let Some(env) = remote_profiles
+                    && let Some(row) = existing_rows.get(record_kinds::PROFILES_KEY)
+                    && !row.deleted
+                    && (row.dirty
+                        || row.hlc != env.hlc
+                        || row.payload_hash.as_deref()
+                            != Some(sha256_hex(&projected_bytes).as_str()))
+                {
+                    let mut tombstones: HashSet<_> = existing_rows
+                        .values()
+                        .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted)
+                        .map(|r| r.record_id.clone())
+                        .collect();
+                    if let Some(projection) = previous_profile_projection {
+                        tombstones.extend(projection.retired_accounts.iter().map(Uuid::to_string));
+                    }
+                    apply_manifest_account_status(&mut tombstones, transfer.manifest());
+                    tombstones.extend(
+                        existing_rows
+                            .values()
+                            .filter(|r| r.kind == record_kinds::ACCOUNT && r.deleted && r.dirty)
+                            .map(|r| r.record_id.clone()),
+                    );
+                    let known_mailboxes = mailboxes
+                        .keys()
+                        .map(|id| map_account_id(&id.to_string()))
+                        .collect();
+                    let incoming = decrypt_record(
+                        dek,
+                        vault_id,
+                        record_kinds::PROFILES_KEY,
+                        &env.kind,
+                        &env.id,
+                        &env.hlc,
+                        false,
+                        env.schema_version,
+                        &env.nonce_b64,
+                        &env.ciphertext_b64,
+                    )
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let mut merged = portable.clone();
+                    preserve_unavailable_memberships(
+                        &mut merged,
+                        decode_profile_bytes(&incoming)?,
+                        &known_mailboxes,
+                        &tombstones,
+                        previous_profile_projection,
+                    );
+                    profiles_for_publication = Some(profile_bytes(&merged, transfer)?);
+                }
+                plain_entries.push((
+                    record_kinds::PREF_PROFILES.to_owned(),
+                    "singleton".to_owned(),
+                    projected_bytes,
+                ));
+            }
 
             let pref_items: Vec<(&str, Vec<u8>)> = vec![
                 (
@@ -555,6 +794,22 @@ pub fn collect_local_records(
             untracked_keys.insert(record_key.clone());
         }
 
+        // Preserve the canonical encrypted record when the local projection
+        // is unchanged. Missing mailboxes may exist on another device, and a
+        // lossy projection must not be mistaken for a local edit.
+        if matches!(transfer, ProfileTransfer::Cloud(_))
+            && kind == record_kinds::PREF_PROFILES
+            && let Some(remote) = remote_profiles
+            && let Some(row) = existing_rows.get(&record_key)
+            && !row.deleted
+            && !row.dirty
+            && row.hlc == remote.hlc
+            && row.payload_hash.as_deref() == Some(p_hash.as_str())
+        {
+            records.insert(record_key, remote.clone());
+            continue;
+        }
+
         let hlc = match existing_rows.get(&record_key) {
             Some(row) if !row.deleted && row.payload_hash.as_deref() == Some(p_hash.as_str()) => {
                 row.hlc.clone()
@@ -571,6 +826,10 @@ pub fn collect_local_records(
             }
         };
 
+        let outgoing = (kind == record_kinds::PREF_PROFILES)
+            .then_some(profiles_for_publication.as_deref())
+            .flatten()
+            .unwrap_or(&plaintext);
         let (nonce_b64, ciphertext_b64) = encrypt_record(
             dek,
             vault_id,
@@ -580,7 +839,7 @@ pub fn collect_local_records(
             &hlc,
             false,
             CURRENT_SCHEMA_VERSION,
-            &plaintext,
+            outgoing,
         )
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
 
@@ -601,7 +860,7 @@ pub fn collect_local_records(
 
     // Carry forward tombstones from `e2ee_sync_records` (or records that existed
     // previously and were deleted locally) when syncing.
-    if include_tombstones {
+    if matches!(transfer, ProfileTransfer::Cloud(_)) {
         for (record_key, row) in &existing_rows {
             if live_keys.contains(record_key)
                 || pending_keys.contains(record_key)
@@ -751,7 +1010,7 @@ pub fn preview_remote_document(
 /// Applies winning remote record envelopes in topological order (`RemoteApply`,
 /// writing `dirty = 0` so it never feeds back into `DirtySignal`).
 #[allow(clippy::too_many_arguments)]
-pub fn apply_remote_winners(
+pub(super) fn apply_remote_winners(
     service: &mut AccountService,
     settings: &SettingsStore,
     secrets: &dyn SecretStore,
@@ -761,7 +1020,7 @@ pub fn apply_remote_winners(
     decrypted_blobs: &BTreeMap<String, Vec<u8>>,
     categories: &E2eeSyncCategories,
     account_aliases: &BTreeMap<String, String>,
-    dedup_accounts: bool,
+    transfer: ProfileTransfer<'_>,
 ) -> Result<ApplyReport, AppError> {
     let mut report = apply_remote_winners_inner(
         service,
@@ -773,8 +1032,14 @@ pub fn apply_remote_winners(
         decrypted_blobs,
         categories,
         account_aliases,
-        dedup_accounts,
+        transfer,
     )?;
+
+    if matches!(transfer, ProfileTransfer::Backup) {
+        // Existing pending records belong to the cloud vault and cannot be
+        // decrypted with an offline backup's key.
+        return Ok(report);
+    }
 
     // Replay any deferred child envelopes from `e2ee_sync_pending` whose parent
     // may have just arrived, skipping keys already attempted in this batch.
@@ -796,7 +1061,7 @@ pub fn apply_remote_winners(
             decrypted_blobs,
             categories,
             account_aliases,
-            dedup_accounts,
+            transfer,
         )?;
         report.applied_records = report
             .applied_records
@@ -825,7 +1090,7 @@ fn apply_remote_winners_inner(
     decrypted_blobs: &BTreeMap<String, Vec<u8>>,
     categories: &E2eeSyncCategories,
     account_aliases: &BTreeMap<String, String>,
-    dedup_accounts: bool,
+    transfer: ProfileTransfer<'_>,
 ) -> Result<ApplyReport, AppError> {
     if winners.is_empty() {
         return Ok(ApplyReport::default());
@@ -890,13 +1155,32 @@ fn apply_remote_winners_inner(
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
 
+    // Validate the preference before applying any of its account dependencies.
+    let incoming_profiles = decrypted
+        .iter()
+        .find(|(key, env, _)| {
+            key == record_kinds::PROFILES_KEY && env.kind == record_kinds::PREF_PROFILES
+        })
+        .map(|(key, env, plain)| {
+            let state = if env.deleted {
+                ProfilesSettings::default()
+            } else {
+                decode_profile_bytes(plain)?
+            };
+            Ok::<_, AppError>((key, env, state))
+        })
+        .transpose()?;
+
     // Build duplicate-account remap map (`remote_account_id -> local_account_id`).
     // Start with any persisted vault->local aliases, then scan by `(email, backend, host)`.
     let mut account_id_remap: HashMap<String, String> = HashMap::new();
     for (local_id, vault_acct_id) in account_aliases {
         account_id_remap.insert(vault_acct_id.clone(), local_id.clone());
     }
-    if dedup_accounts {
+    if decrypted
+        .iter()
+        .any(|(_, env, _)| env.kind == record_kinds::ACCOUNT && !env.deleted)
+    {
         let local_accounts = service.storage().export_synced_accounts()?;
         let local_by_dedup: HashMap<_, String> = local_accounts
             .iter()
@@ -1235,6 +1519,8 @@ fn apply_remote_winners_inner(
                 );
                 report.applied_records += 1;
             }
+            // Persist this tracking row only after the settings write succeeds.
+            record_kinds::PREF_PROFILES => continue,
             record_kinds::PREF_AI if !env.deleted => {
                 pref_ai = Some(
                     serde_json::from_slice(plain)
@@ -1376,7 +1662,76 @@ fn apply_remote_winners_inner(
         }
     }
 
+    let mut profile_tracking = None;
+    let mut pref_profiles = None;
+    if let Some((key, env, incoming)) = incoming_profiles {
+        let mailboxes = profile_mailboxes(service)?;
+        let mut tombstones = HashSet::new();
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            let state = service.storage().ensure_e2ee_sync_state()?;
+            tombstones.extend(
+                service
+                    .storage()
+                    .list_e2ee_sync_records()?
+                    .into_iter()
+                    .filter(|row| row.kind == record_kinds::ACCOUNT && row.deleted && !row.dirty)
+                    .map(|row| row.record_id),
+            );
+            if let Some(projection) = state
+                .config
+                .profiles_projection
+                .filter(|p| p.vault_id == vault_id)
+            {
+                tombstones.extend(projection.retired_accounts.iter().map(Uuid::to_string));
+            }
+            // Account settings can be disabled while Profiles are enabled. In
+            // that case account tombstones never enter the applied-record table.
+            apply_manifest_account_status(&mut tombstones, transfer.manifest());
+        }
+        let mut unavailable_accounts = BTreeSet::new();
+        let mut retired_accounts = BTreeSet::new();
+        let mut profiles = remap_profile_mailboxes(incoming, |id| {
+            let id_text = id.to_string();
+            if tombstones.contains(&id_text) {
+                retired_accounts.insert(id);
+                return None;
+            }
+            let local_id = if let Some(local_id) = account_id_remap.get(&id_text) {
+                Uuid::parse_str(local_id).ok()?
+            } else {
+                id
+            };
+            let Some(&can_send) = mailboxes.get(&local_id) else {
+                unavailable_accounts.insert(id);
+                return None;
+            };
+            Some((local_id, can_send))
+        });
+        let current = settings.get()?.settings.profiles;
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            profiles.active_profile_id = current.active_profile_id;
+        }
+        let profiles = profiles
+            .normalized()
+            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+        let payload_hash = sha256_hex(&profile_bytes(
+            &portable_profiles(profiles.clone(), &mailboxes, account_aliases, &tombstones),
+            transfer,
+        )?);
+        if profiles != current {
+            pref_profiles = Some(profiles);
+        }
+        profile_tracking = Some((
+            key,
+            env,
+            payload_hash,
+            unavailable_accounts,
+            retired_accounts,
+        ));
+    }
+
     // Apply all preference groups atomically to SettingsStore (preserves local-only fields).
+    let profiles_changed = pref_profiles.is_some();
     let any_pref = pref_general.is_some()
         || pref_appearance.is_some()
         || pref_mail.is_some()
@@ -1385,6 +1740,7 @@ fn apply_remote_winners_inner(
         || pref_translation.is_some()
         || pref_assistant.is_some()
         || pref_now.is_some()
+        || profiles_changed
         || pref_ai.is_some();
     if any_pref {
         let snap = settings.apply_synced_settings(|app| {
@@ -1420,11 +1776,49 @@ fn apply_remote_winners_inner(
             if let Some(v) = pref_now {
                 app.now = v;
             }
+            if let Some(mut v) = pref_profiles {
+                if matches!(transfer, ProfileTransfer::Cloud(_)) {
+                    v.active_profile_id = app.profiles.active_profile_id;
+                }
+                app.profiles = v;
+            }
             if let Some(v) = pref_ai {
                 app.ai = v;
             }
         })?;
         report.settings_revision = Some(snap.revision);
+    }
+
+    if let Some((key, env, payload_hash, unavailable_accounts, retired_accounts)) = profile_tracking
+    {
+        if matches!(transfer, ProfileTransfer::Cloud(_)) {
+            let projection = (!unavailable_accounts.is_empty() || !retired_accounts.is_empty())
+                .then(|| StoredProfilesProjection {
+                    vault_id: vault_id.to_owned(),
+                    unavailable_accounts,
+                    retired_accounts,
+                });
+            let mut state = service.storage().ensure_e2ee_sync_state()?;
+            if state.config.profiles_projection != projection {
+                state.config.profiles_projection = projection;
+                service.storage().save_e2ee_sync_state(&state)?;
+            }
+        }
+        service.storage().delete_e2ee_pending(key)?;
+        service
+            .storage()
+            .upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                record_key: key.clone(),
+                kind: env.kind.clone(),
+                record_id: env.id.clone(),
+                hlc: env.hlc.clone(),
+                deleted: env.deleted,
+                deleted_at_ms: env.deleted_at_ms,
+                dirty: false,
+                payload_hash: (!env.deleted).then_some(payload_hash),
+            })?;
+        report.applied_keys.insert(key.clone());
+        report.applied_records += u32::from(profiles_changed);
     }
 
     Ok(report)
