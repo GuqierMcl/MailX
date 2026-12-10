@@ -184,6 +184,11 @@ pub struct QueueSendRequest {
     #[serde(default)]
     #[ts(optional)]
     pub scheduled_at: Option<String>,
+    /// Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
+    /// Absent sends the message as composed.
+    #[serde(default)]
+    #[ts(optional)]
+    pub openpgp: Option<crate::openpgp::OpenPgpSendOptions>,
 }
 
 /// Settles an `unknown` item. `resend` queues a new attempt with the same

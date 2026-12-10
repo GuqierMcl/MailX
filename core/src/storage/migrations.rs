@@ -444,6 +444,16 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["contact_aggregations", "messages"],
         sql: include_str!("migrations/0066_contact_aggregation_scopes.sql"),
     },
+    Migration {
+        version: 67,
+        description: "OpenPGP key manager",
+        required_tables: &[
+            "openpgp_keys",
+            "openpgp_key_addresses",
+            "openpgp_sender_keys",
+        ],
+        sql: include_str!("migrations/0067_openpgp_keys.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1033,7 +1043,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1949,7 +1959,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            66
+            67
         );
     }
 
@@ -2176,7 +2186,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2372,11 +2382,56 @@ mod tests {
     }
 
     #[test]
+    fn openpgp_migration_cascades_addresses_and_sender_keys() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(66)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
+             VALUES ('AB', x'00', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        // A secret key needs its secret reference, and the reverse.
+        assert!(
+            db.execute(
+                "INSERT INTO openpgp_keys(fingerprint, public_key, secret_key, imported_at, updated_at)
+                 VALUES ('CD', x'00', x'00', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
+                [],
+            )
+            .is_err()
+        );
+        db.execute(
+            "INSERT INTO openpgp_key_addresses(address, fingerprint) VALUES ('me@example.test', 'AB')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO openpgp_sender_keys(address, fingerprint, updated_at)
+             VALUES ('me@example.test', 'AB', '2026-12-08T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM openpgp_keys WHERE fingerprint = 'AB'", [])
+            .unwrap();
+        for table in ["openpgp_key_addresses", "openpgp_sender_keys"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+    }
+
+    #[test]
     fn sender_rules_migration_adds_table_indexes_and_exclusion_check() {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2445,7 +2500,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2488,7 +2543,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2512,7 +2567,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2529,7 +2584,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2559,7 +2614,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 66);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at

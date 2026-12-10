@@ -129,6 +129,24 @@ pub enum ErrorCode {
     SyncTimeout,
     /// Sync backend is temporarily unavailable or over quota.
     SyncUnavailable,
+    /// No usable OpenPGP key was found in the data.
+    OpenPgpNoKeys,
+    /// The key data is larger than the importer accepts.
+    OpenPgpKeyTooLarge,
+    /// A secret key is protected and no passphrase was given.
+    OpenPgpPassphraseRequired,
+    /// The passphrase does not unlock the secret key.
+    OpenPgpWrongPassphrase,
+    /// No stored secret key can decrypt the message.
+    OpenPgpNoSecretKey,
+    /// The encrypted message is damaged, unsupported or lacks integrity protection.
+    OpenPgpDecryptFailed,
+    /// The online key lookup could not reach any key directory.
+    OpenPgpLookupFailed,
+    /// Some recipient has no usable public key, so the message cannot be encrypted.
+    OpenPgpRecipientKeyMissing,
+    /// The sending address has no usable personal key to sign or encrypt with.
+    OpenPgpSenderKeyMissing,
     StorageUnavailable,
     StorageIncompatible,
     AlreadyOpen,
@@ -243,6 +261,17 @@ impl AppError {
             }
             ErrorCode::SyncTimeout => "同步后端响应超时，请稍后重试。",
             ErrorCode::SyncUnavailable => "同步后端暂时不可用或配额不足，请稍后重试。",
+            ErrorCode::OpenPgpNoKeys => "没有找到可用的 OpenPGP 密钥。",
+            ErrorCode::OpenPgpKeyTooLarge => "密钥文件太大，无法导入。",
+            ErrorCode::OpenPgpPassphraseRequired => "这个私钥受密码保护，请输入密码。",
+            ErrorCode::OpenPgpWrongPassphrase => "密码不正确，无法解锁私钥。",
+            ErrorCode::OpenPgpNoSecretKey => "没有能解密这封邮件的私钥。",
+            ErrorCode::OpenPgpDecryptFailed => {
+                "无法解密这封邮件，它可能已损坏或使用了不支持的格式。"
+            }
+            ErrorCode::OpenPgpLookupFailed => "暂时无法在线查找公钥，请检查网络或代理设置。",
+            ErrorCode::OpenPgpRecipientKeyMissing => "有收件人没有可用的公钥，无法加密发送。",
+            ErrorCode::OpenPgpSenderKeyMissing => "发件地址没有可用的个人密钥，无法签名或加密。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
             ErrorCode::StorageIncompatible => "数据库版本或迁移校验不兼容，原有数据已保留。",
             ErrorCode::AlreadyOpen => "此数据目录已由另一个 MailX 实例打开。",

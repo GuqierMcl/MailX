@@ -9,6 +9,7 @@
 | [账号配置](account-configuration.md) | 账号、认证、路由、凭证恢复和操作生命周期 |
 | [凭据保险库](secret-vault.md) | macOS 上把所有密码合并为单个系统凭据条目（已实现，其他平台不变） |
 | [端到端加密同步与备份](e2ee-sync.md) | Proposed：Layer 1 跨设备 E2EE 同步（WebDAV / S3 / GitHub Gist / Gitee）、HLC + 90 天墓碑、离线 `.mailxbak`、静默防抖调度与「设置 → 同步与备份」 |
+| [OpenPGP](openpgp.md) | 已实现（仅自动测试）：生成、导入、在线查找、改有效期、备份、吊销密钥与私钥保护；阅读时在内存中解密、隔离显示解密后的 HTML 并检查三种签名；加密 / 签名发送 |
 | [应用内更新](updater.md) | 检查、下载、验签安装、退出时更新与发版规则 |
 | [桌面生命周期](desktop-lifecycle.md) | 关窗、后台与托盘、安全退出、登录自动启动与静默启动 |
 | [数据库迁移与启动](database-migrations.md) | Implemented：版本化迁移、v1 兼容和业务启动准入 |

@@ -1,0 +1,37 @@
+From: GnuPG Test <gnupg-test@example.com>
+To: GnuPG Test <gnupg-test@example.com>
+Subject: Signed only
+Message-ID: <pgp-signed@example.com>
+Date: Tue, 08 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="sig"
+
+This is an OpenPGP/MIME signed message (RFC 4880 and 3156)
+--sig
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Signed hello from GnuPG.
+-- 
+GnuPG Test
+--sig
+Content-Type: application/pgp-signature; name="OpenPGP_signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="OpenPGP_signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAABCgAdFiEEAY3TVJOREbRYBmCATjpSLstYFu4FAmsYrwsACgkQTjpSLstY
+Fu79lgv9GSh4XMdZb4ooMdFrSRNwUixgqAg8irqEbE1FzYYyMVNrepzqNNI54ur8
+uumQ1C4/sJVAHzymy6M6+GEdNLWtOVKP2DMNUrNxuegLjlBFCaNDSlXmHZvRgVAR
+J6QAn5/TZ1alkkDjT6S3bbWcecMGgTVWyDauLdZdLIE6WfOZMhiAF/NxQTmmZvQ8
+NBIRMnRZN7Sq1MTaF1ttU7LqHnTg1CzkEM8SFMszpt3pCpBmnFpJP2dIguNae8Fe
+WQXvYMEIaTM+SnPcXE+JsAVBFQi1qDHZi0FxS/ry/4gIqWrv7lTTx/IekmKo6xHC
+c9oJsaT5aEXShpFxp7HvMvzurvVSpsyy9rMNLFfmG4XNYsJVijEmLqj+zfyJoMJw
+22qJx1wPAYKueyHRrcbWNF9JGgqzwgD2btqFDvOPY31aXkf1Y1OkTJl3Pe2vl9+2
+5eWvfR7aYUhZ2+IKZGGoulkLdWt8DcV+RV+WP6uXBYlQHWJAvp+GUT/5DwDNyts/
+ck2a+ZW2
+=JsN+
+-----END PGP SIGNATURE-----
+
+--sig--

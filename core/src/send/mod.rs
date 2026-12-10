@@ -2,6 +2,8 @@
 //! account, state changes announced as events (docs/architecture/sending.md
 //! sections 5 and 6).
 pub(crate) mod clock;
+#[cfg(test)]
+mod openpgp_tests;
 mod schedule;
 #[cfg(test)]
 mod tests;

@@ -345,6 +345,17 @@ pub async fn dispatch(
                     .await?,
             )
         }
+        // Decrypted OpenPGP HTML for the isolated body view; the binding stays
+        // in this user's token store (docs/architecture/openpgp.md).
+        "openpgp_prepare_body" => {
+            let args: mailx_host_rpc::EmailIdArgs = parse_args(payload)?;
+            to_json(
+                runtime
+                    .body_store
+                    .prepare_openpgp(&runtime.core, args.email_id)
+                    .await?,
+            )
+        }
         "emails_release_body" => {
             let args: BodyTokenArgs = parse_args(payload)?;
             runtime

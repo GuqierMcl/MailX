@@ -1,0 +1,49 @@
+From: GnuPG Test <gnupg-test@example.com>
+To: GnuPG Test <gnupg-test@example.com>
+Subject: Signed then encrypted
+Message-ID: <pgp-signed@example.com>
+Date: Tue, 08 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="outer"
+
+--outer
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--outer
+Content-Type: application/octet-stream; name="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+hQGMAzZt6jsnfUcXAQwArcf4Znf4JNDSAfqHQtPkcFIDOPTwH0KoP1c5lqRth7/a
+xzzUzuIdqEEB/1dvzjV8PUvKawOj1CCRzPbq9zZl760R1uWUOzDZg20Cv1jiKHPd
+ld9faXDcFfQ5LkXYXjp0AVkKePcoxd/Yezx2xxDobIez8CfbrAZYTe3tdMqzHXjg
+Gy8ZhK3wpBXvAZWfsk72jaDLPUy4ArG0Fl9eRLY+cP6jqj2bDU13323VLXFhv37L
+MA7JZ611O1LqykWo4THYhw0v7QEskCr7oPSprrD04/2G/3jIEP8FQqkG3QMX4TTr
+TfBXP0Z8mCYYrryJytfzki/AfFI9U3IK7giKr/ekURM1NBH78pVxlIsdiOKCvPtB
+qdVkxeMxqNWPoL7SnJH3XWlaixJ3vZtHV0htzrp8muH2qpK/TjtmIrLa7rk0L/o8
+SXT56dY4RXY3kKgmf4HLzLijG416VPak9ByI+cNcADSrgvfa4ZRLVlMHggPuac5B
+o6Iq4/KeJ7HavUXBHc0n0ukBW3lg8VpfTixyazZc9DkaQWrzqVAdcEFG2tuebOiN
+G197Ro2P5wP1DNHYiiijhL6aBtzirp0fMHwiMkfhvvcZWW0KZ7+BnowQsvzxhKll
+gxWfhC7CM4DHPk8+5zXucV6Tph0V/mqV7/0tEt7YWojAVv2A6LeMXUz6vA9YFIM9
+XePLsw5URJYHiZzIuzyF8dZWjwUSR+tJPJuCsyRMMpjGj5mIuK1fns0YclJrUl0B
+qQrKQ1Ms2HxvsUR2qRKOJ9WjRe/ewcVsMEP6DQS7H3hFSHXnlmmjdhMpLJqhb28P
+Gbyf6yLSjXBP/l1Rb2hd4ZqQGF/1o3zJUYWhm4G5J00gegYVnVFCaOzIbLks9U+N
+pmGM1mwJxHu3TkLGAAaVWeT18msk8kY8maSe+4qPE0ESo91LptEemJNMQmQTsHqq
+/ixpqMFZJ6VBGwewotthMDGJVeoeG3dF1R1uHQ6nOhM3irSdedxblq8+h9k5xRcn
+r02TynWnM9jIU4fqkKd1Do6ghyLxMwM8e0yi2xCy5uam1vVEz/RBhqRM+pqhVqYP
+77X7RL6x+XbgCB4fvDoPcPstPth5kpri68OeW4XrqYjpN7WxjDI7Fg+qU9S3fKGP
+C5QWXpD/KtxWsfjTmyuTQQZW4HZZfb9hdQcNFGM0Y8adh+1Z2Eo5Hp7MSIsKz8oF
+XsC31+b1X5ZAIfJWyx+lsZfDkXo1riZr5sY4Pwd8ZdIk+Hm6gpokI/0gdpyqrdks
+d0DcA5SLLUkU/MtYUR+/mhjIjfZqMfEuCSpxFflkUNvu6a2RTsnTCt2FfTzR6FJZ
+d+57cklGTc+x2OmQteA92TXDkomnuM2LDWDup3zPiE5rM/4IoIcR1Vnv8XXeQt4X
+ULyVoEt8a8NL+rALSLoBYXroyfkIoVTyHfNWXXcb71MadOQNrvnrKJL3eMXA7j2f
+GVETrsJsOVQctMYxhsTwroKrqOGLejsUTUzqLb1Rs2eOGXBnWoInXggo/9ALRMDu
+gdjyhSYqbYjX5kqzA6fW7VK37ewH5B/Oj5tE8pjRiGbejBPdcq3duDSbBgaTct+L
+/mioAY0pJhwrMqrUW3wj9243pNdW7sBba50ZhwJxZ5Hfx9g/eH/xDY3oTx9FqnKJ
+cSYMlmMCHChqByl8zRvXEBO/ByaaNQ7wTrWscSQVOmgXj1Co/bnWbSo4
+=nB2T
+-----END PGP MESSAGE-----
+
+--outer--

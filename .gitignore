@@ -50,6 +50,7 @@
 *.har
 # Synthetic fixtures may be tracked; never use production mail here.
 !tests/fixtures/**/*.eml
+!core/src/openpgp/fixtures/*.eml
 
 # Personal AI coding-agent skills, configuration and state
 .codex/

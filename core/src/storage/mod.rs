@@ -41,6 +41,7 @@ pub(crate) use flag_changes::{
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;
+pub(crate) mod openpgp;
 pub(crate) mod outbox;
 pub(crate) mod previews;
 mod removal;

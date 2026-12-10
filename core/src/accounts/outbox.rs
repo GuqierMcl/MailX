@@ -5,8 +5,10 @@
 use chrono::{DateTime, Utc};
 use std::collections::HashSet;
 
+use super::openpgp_send::OpenPgpSendMaterial;
 use super::{AccountService, new_id, validate_uuid};
 use crate::mail::render::{preview, render};
+use crate::openpgp::OpenPgpSendOptions;
 use crate::{
     AppError, Draft, ErrorCode,
     accounts::sync_plan::PlanError,
@@ -104,7 +106,7 @@ fn canonical(
     request: &QueueSendRequest,
     scheduled_at: Option<DateTime<Utc>>,
 ) -> Result<String, AppError> {
-    let value = match scheduled_at {
+    let mut value = match scheduled_at {
         Some(at) => serde_json::json!({
             "op": "queueSend",
             "draftId": request.draft_id,
@@ -117,6 +119,13 @@ fn canonical(
             "revision": request.expected_revision,
         }),
     };
+    // Only present when used, so earlier queue rows keep matching.
+    if let Some(options) = request.openpgp.filter(OpenPgpSendOptions::any) {
+        value["openpgp"] = serde_json::json!({
+            "encrypt": options.encrypt,
+            "sign": options.sign,
+        });
+    }
     serde_json::to_string(&value).map_err(|_| AppError::new(ErrorCode::Internal))
 }
 
@@ -146,6 +155,8 @@ pub(crate) struct SendBuild {
     blobs: BlobStore,
     scheduled_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+    /// OpenPGP keys when the message is signed or encrypted.
+    openpgp: Option<OpenPgpSendMaterial>,
 }
 
 /// Phase two: the MIME bytes, already written to the blob store.
@@ -214,17 +225,40 @@ impl SendBuild {
         let recipients_preview = built.envelope.recipients.iter().take(3).cloned().collect();
         built.envelope.from_wildcard = self.sender.is_wildcard;
         built.envelope.add_auto_bcc(&self.sender.bcc)?;
+        let encrypted = self
+            .openpgp
+            .as_ref()
+            .is_some_and(|material| material.options.encrypt);
+        if let Some(material) = &self.openpgp {
+            built.mime = material.protect(&built.mime)?;
+        }
         let snapshot = self.blobs.put(&built.mime)?;
-        // Same rule as a downloaded message's list preview.
+        // Same rule as a downloaded message's list preview. An encrypted
+        // message keeps its text out of the outbox, the Sent list and search.
         let rendered = render(&built.mime, &self.message_id).ok();
-        let preview = preview(
-            rendered
-                .as_ref()
-                .map_or(Some(draft.body_text.as_str()), |r| r.plain_text.as_deref()),
-        );
-        let attachment_count = u32::try_from(rendered.as_ref().map_or(attachments.len(), |r| {
-            r.parts.iter().filter(|part| !part.is_inline).count()
-        }))
+        let preview = if encrypted {
+            String::new()
+        } else {
+            preview(
+                rendered
+                    .as_ref()
+                    .map_or(Some(draft.body_text.as_str()), |r| r.plain_text.as_deref()),
+            )
+        };
+        let attachment_count = u32::try_from(match &rendered {
+            Some(r) if !encrypted => r
+                .parts
+                .iter()
+                .filter(|part| !part.is_inline)
+                // A signature is not one of the user's attachments.
+                .filter(|part| {
+                    !part
+                        .mime_type
+                        .eq_ignore_ascii_case("application/pgp-signature")
+                })
+                .count(),
+            _ => attachments.len(),
+        })
         .unwrap_or(u32::MAX);
         Ok(Frozen {
             built,
@@ -318,6 +352,10 @@ impl AccountService {
         }
         // The draft's sending address must still be one of the account's.
         let sender = self.resolve_sender(&draft.account_id, draft.sender_address.as_deref())?;
+        let openpgp = match request.openpgp.filter(OpenPgpSendOptions::any) {
+            Some(options) => Some(self.openpgp_send_material(&sender, &draft, options)?),
+            None => None,
+        };
         // Only what will be sent counts: regular attachments and the inline
         // images the body references. A reference without a row is dropped
         // from the sent body in `freeze`.
@@ -354,6 +392,7 @@ impl AccountService {
             blobs: self.storage.blobs.clone(),
             scheduled_at,
             now,
+            openpgp,
         })))
     }
 
@@ -844,6 +883,19 @@ impl AccountService {
         Ok(())
     }
 
+    /// The stored list preview and attachment count of a queued item.
+    #[cfg(test)]
+    pub(crate) fn outbox_preview_for_test(&self, id: &str) -> (String, i64) {
+        self.storage
+            .db
+            .query_row(
+                "SELECT preview, attachment_count FROM outbox WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn outbox_mime(&self, id: &str) -> Result<Vec<u8>, AppError> {
         let (hash, size): (String, i64) = self.storage.db.query_row(
@@ -920,6 +972,7 @@ mod tests {
             expected_revision: draft.revision,
             client_mutation_id: id(),
             scheduled_at: None,
+            openpgp: None,
         }
     }
 

@@ -523,5 +523,21 @@
     },
     "followsRecipient": "Follows the recipient; stops updating once edited",
     "followsSender": "Follows the sender; stops updating once edited"
+  },
+  "openpgp": {
+    "encrypt": "Encrypt",
+    "sign": "Sign",
+    "encrypted": "Encrypted",
+    "signed": "Signed",
+    "encryptedSigned": "Encrypted · signed",
+    "off": "Not encrypted",
+    "menu": "OpenPGP: {{state}}",
+    "hint": "Encrypted mail can only be read by recipients whose public key you have, and by you. The subject is hidden too.",
+    "missingKeys_one": "No public key for {{addresses}}, so this message can't be sent encrypted. Import or find the key in Settings › End-to-End Encryption.",
+    "missingKeys_other": "No public key for {{addresses}}, so this message can't be sent encrypted. Import or find the keys in Settings › End-to-End Encryption.",
+    "turnOffEncryption": "Send without encryption",
+    "blocked": "Some recipients have no public key. Turn encryption off or add their keys.",
+    "statusFailed": "Couldn't check this message's OpenPGP keys. Try sending again.",
+    "noSenderKey": "The sending address has no usable personal key. Turn encryption and signing off, or choose a key in Settings › End-to-End Encryption."
   }
 }

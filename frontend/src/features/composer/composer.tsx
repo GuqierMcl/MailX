@@ -6,7 +6,7 @@ import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { Account, AttachmentPolicy, SenderIdentity } from '@/generated/accounts'
+import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   DropdownMenu,
@@ -62,6 +62,8 @@ import { useIdentities } from '@/features/accounts/identity-queries'
 import { aliasCredentialIssue, resolveSenderIdentity } from '@/lib/sender-identities'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { FileDropOverlay } from './file-drop-overlay'
+import { OpenPgpMissingKeys, OpenPgpSendMenu } from './openpgp-send'
+import { useComposeOpenPgp } from './use-compose-openpgp'
 import { useFileDrop, type FileDrop } from './use-file-drop'
 
 /** What the window around the composer needs from it when closing. */
@@ -112,7 +114,7 @@ type ComposerProps = {
   initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -173,6 +175,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // A reply opens with the body focused and so already folded: that first fold must not animate.
   const [userActed, setUserActed] = useState(false)
   const sendRef = useRef<SendButtonHandle>(null)
+  const protectionRef = useRef<OpenPgpSendOptions | undefined>(undefined)
   // The reminder belongs to the content it was raised for: any edit or added file withdraws it.
   const [reminderAt, setReminderAt] = useState<string | null>(null)
   // Which reminder the row above the bar shows: a forgotten attachment, or template variables still empty.
@@ -282,6 +285,11 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const wildcard = pendingWildcard && identities?.find((row) => row.isWildcard && row.id === pendingWildcard.id
     && row.accountId === pendingWildcard.accountId && row.address === pendingWildcard.address && (!row.hidden || pendingWildcard.hidden))
   if (pendingWildcard && !wildcard) setPendingWildcard(null)
+  // OpenPGP needs every address the message reaches, automatic Bcc included.
+  const openPgpIdentity = fields ? resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress) : undefined
+  const openPgp = useComposeOpenPgp(client, fields?.accountId ?? '', fields?.senderAddress ?? null, fields
+    ? [...fields.to, ...fields.cc, ...fields.bcc].filter((item) => item.valid).map((item) => item.address).concat(openPgpIdentity?.bcc ?? [])
+    : [])
   const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
     editor.update({ accountId: nextAccountId, senderAddress })
@@ -470,6 +478,23 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         return null
       }
     }
+    // Encrypted mail is never sent to someone who cannot read it, nor silently
+    // in plain text: the check reads the status afresh and fails closed.
+    const openPgpCheck = await openPgp.check()
+    if (!editor.isAvailable()) return null
+    if (!openPgpCheck) {
+      setError({ key: 'composer:openpgp.statusFailed' })
+      return null
+    }
+    if (openPgpCheck.options && !openPgpCheck.status.senderKey) {
+      setError({ key: 'composer:openpgp.noSenderKey' })
+      return null
+    }
+    if (openPgpCheck.options?.encrypt && openPgpCheck.status.recipients.some((recipient) => recipient.fingerprint === null)) {
+      setError({ key: 'composer:openpgp.blocked' })
+      return null
+    }
+    protectionRef.current = openPgpCheck.options
     if (!skipAttachmentCheck && regularAttachments === 0
       && draftMentionsAttachment(latest, editor.kind)) {
       setReminderKind({ kind: 'attachment' })
@@ -505,10 +530,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     }
     setBusy(true)
     try {
+      // Exactly what the send check approved.
+      const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString() }
-          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID() },
+          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...protection }
+          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()
@@ -715,6 +742,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           </span>
         </div>
       )}
+      <OpenPgpMissingKeys openPgp={openPgp} />
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 py-3">
         <Button
           type="button"
@@ -781,6 +809,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           disabled={!canAttach}
           onChange={(next) => { setScheduledAt(next); setError(null) }}
         />
+        <OpenPgpSendMenu openPgp={openPgp} disabled={!canAttach} />
         <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
           {/* The width and height are reserved so the status coming and going never moves the buttons. */}
           <span
@@ -811,7 +840,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           subjectEmpty={!fields.subject.trim()}
           scheduled={scheduledAt !== null}
           disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}`}
+          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}

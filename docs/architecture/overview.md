@@ -79,6 +79,7 @@ core/                       # mailx-core，共享核心；业务与通用实现�
   src/sync/                 # 文件夹 / 邮件头解析、同步计划与每账号后台任务
   src/storage/              # SQLite、迁移、文件夹 / 邮件头缓存与游标、凭证恢复和实例锁
   src/secrets.rs            # 宿主注入的 SecretStore
+  src/openpgp/              # OpenPGP（rPGP）：密钥读取、清理、合并、生成与私钥保护，解密验签，PGP/MIME 发信，在线查找
   src/settings.rs           # 应用偏好、语言兼容、mail_body_css 与设置快照版本
   src/localization.rs       # 通知与引用模板的纯文本生成
   src/tools/                # 共享工具层（MCP 与内置助手共用）

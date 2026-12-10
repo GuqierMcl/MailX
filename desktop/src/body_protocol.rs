@@ -654,6 +654,19 @@ impl BodyProtocol {
         })
     }
 
+    /// A decrypted OpenPGP message (docs/architecture/openpgp.md). No remote
+    /// images and no translation, whatever the settings say.
+    pub(crate) async fn prepare_openpgp(
+        &self,
+        core: &MailxCore,
+        email_id: String,
+    ) -> Result<PreparedBody, AppError> {
+        let binding = core.prepare_openpgp_body(email_id).await?;
+        Ok(PreparedBody {
+            document_token: self.issue(BodySource::OpenPgp(binding), None)?,
+        })
+    }
+
     fn set_appearance(&self, appearance: AppearanceSettings) {
         if let Ok(mut current) = self.appearance.lock() {
             *current = appearance;
@@ -925,7 +938,10 @@ impl BodyProtocol {
                         translate::apply(&html, *include_quotes, &translations)
                             .ok_or_else(missing)?
                     }
-                    (Some(_), BodySource::Draft(_)) => return Err(missing()),
+                    // Drafts and decrypted mail are never translated.
+                    (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => {
+                        return Err(missing());
+                    }
                     (None, _) => html,
                 };
                 // L1 local rule annotation runs after translation/folding and before

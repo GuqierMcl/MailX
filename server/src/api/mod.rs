@@ -129,8 +129,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(emails_download_attachment),
         )
         .route(
+            "/api/v1/emails/{id}/openpgp/attachments/{index}/download",
+            get(emails_download_decrypted_attachment),
+        )
+        .route(
             "/api/v1/emails/{id}/attachments/archive",
             post(emails_download_attachment_archive),
+        )
+        .route(
+            "/api/v1/openpgp/keys/backup",
+            post(openpgp_download_secret_key_backup),
         )
         // Calendar ICS download & Signature / Template staged binary endpoints
         .route("/api/v1/action-items/ics", post(action_items_download_ics))
@@ -1488,6 +1496,60 @@ async fn emails_download_attachment(
             Some(&file.info.file_name),
         ),
         Err(err) => api_err(StatusCode::NOT_FOUND, err),
+    }
+}
+
+/// An attachment inside an OpenPGP-encrypted message, decrypted for this
+/// download only (docs/architecture/openpgp.md).
+async fn emails_download_decrypted_attachment(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((email_id, index)): AxumPath<(String, u32)>,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::GET, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    match runtime
+        .core
+        .openpgp_decrypted_attachment(email_id, index)
+        .await
+    {
+        Ok(file) => binary_response(
+            StatusCode::OK,
+            "application/octet-stream",
+            file.bytes,
+            Some(&file.info.file_name),
+        ),
+        Err(err) => api_err(StatusCode::NOT_FOUND, err),
+    }
+}
+
+/// A backup of an OpenPGP secret key, protected with the passphrase in the
+/// body (docs/architecture/openpgp.md). POST so the passphrase never appears
+/// in a URL or log line.
+async fn openpgp_download_secret_key_backup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<mailx_core::openpgp::ExportOpenPgpSecretKeyRequest>,
+) -> Response {
+    let (_session, runtime) =
+        match require_authenticated_runtime(&state, &Method::POST, &headers).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+    match runtime
+        .run_blocking(move |c| c.openpgp_export_secret_key(request))
+        .await
+    {
+        Ok(file) => binary_response(
+            StatusCode::OK,
+            "application/octet-stream",
+            file.bytes,
+            Some(&file.info.file_name),
+        ),
+        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
     }
 }
 

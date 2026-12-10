@@ -512,5 +512,20 @@
     },
     "followsRecipient": "随收件人更新，改过之后不再自动更新",
     "followsSender": "随发件人更新，改过之后不再自动更新"
+  },
+  "openpgp": {
+    "encrypt": "加密",
+    "sign": "签名",
+    "encrypted": "已加密",
+    "signed": "已签名",
+    "encryptedSigned": "已加密 · 已签名",
+    "off": "未加密",
+    "menu": "OpenPGP：{{state}}",
+    "hint": "只有你拥有其公钥的收件人和你自己能读加密邮件，主题也会被隐藏。",
+    "missingKeys_other": "{{addresses}} 没有公钥，这封邮件无法加密发送。请在 设置 › 端到端加密 中导入或查找公钥。",
+    "turnOffEncryption": "不加密发送",
+    "blocked": "有收件人没有公钥。请关闭加密或添加他们的公钥。",
+    "statusFailed": "无法检查这封邮件的 OpenPGP 密钥，请重新发送。",
+    "noSenderKey": "发件地址没有可用的个人密钥。请关闭加密和签名，或在 设置 › 端到端加密 中选择密钥。"
   }
 }

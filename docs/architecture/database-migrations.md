@@ -258,6 +258,10 @@ frontend/src/features/startup/
 
 `0066_contact_aggregation_scopes.sql` 重建全局表 `contact_aggregations`，将主键由 `address` 扩展为 `(address, sender_name_key)`（`sender_name_key = ''` 表示整地址聚合，非空值表示按 ASCII 小写规范化发件人名称的单发件人聚合），新增可空列 `sender_name`（仅非空 `sender_name_key` 允许非空，表级 `CHECK` 约束保证成对）与 `custom_name`（仅允许 `NULL` 或非空文本）；已有 v65 规则原样迁入为整地址聚合（`sender_name_key = ''`、`sender_name = NULL`、`custom_name = NULL`）。同一迁移在 `messages` 上建立表达式索引 `messages_by_sender_scope`（`(lower(from_address), lower(trim(COALESCE(from_name, ''), ' ' || char(9, 10, 13))), received_at DESC, id DESC)`），用于共用地址多发件人检测与单发件人视图过滤。同一邮箱地址下整地址规则与单发件人子规则由核心事务保持互斥。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### OpenPGP 密钥
+
+`0067_openpgp_keys.sql` 新建三张 STRICT 表：`openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)` 以大写十六进制指纹为主键，`CHECK` 保证 `secret_key` 与 `secret_ref` 同时为空或同时存在；`openpgp_key_addresses(address, fingerprint)` 与 `openpgp_sender_keys(address, fingerprint, encrypt_by_default, sign_by_default, updated_at)`（两个默认值列为 0 / 1，默认 0）以外键引用 `openpgp_keys` 并 `ON DELETE CASCADE`，各有按指纹的索引。私钥以 OpenPGP S2K 加密保存，口令在系统凭据库，见 [OpenPGP](openpgp.md)。不改动已有表与数据。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

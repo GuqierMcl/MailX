@@ -220,6 +220,19 @@ impl BodyTokenStore {
         })
     }
 
+    /// A decrypted OpenPGP message: no remote images, no translation.
+    pub async fn prepare_openpgp(
+        &self,
+        core: &MailxCore,
+        email_id: String,
+    ) -> Result<PreparedBody, AppError> {
+        let binding = core.prepare_openpgp_body(email_id).await?;
+        let token = self.issue(BodySource::OpenPgp(binding), false, false, None)?;
+        Ok(PreparedBody {
+            document_token: token,
+        })
+    }
+
     pub fn release(&self, email_id: &str, token: &str) -> Result<(), AppError> {
         {
             let mut docs = self.documents.lock().map_err(|_| missing())?;
@@ -536,7 +549,7 @@ impl BodyTokenStore {
                 self.resolve(email_id, token)?;
                 translate::apply(&html, *include_quotes, &translations).ok_or_else(missing)?
             }
-            (Some(_), BodySource::Draft(_)) => return Err(missing()),
+            (Some(_), BodySource::Draft(_) | BodySource::OpenPgp(_)) => return Err(missing()),
             (None, _) => html,
         };
 

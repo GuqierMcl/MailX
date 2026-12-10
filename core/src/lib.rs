@@ -26,6 +26,7 @@ mod imap;
 pub mod localization;
 pub mod mail;
 mod net;
+pub mod openpgp;
 mod pop3;
 mod providers;
 pub mod secrets;
@@ -56,13 +57,13 @@ pub use app::{
     EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome, FlagChange,
     LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview, MailOverviewQuery, MailxCore,
     MessageFlag, NewMailOverview, OAuthBrowserAuthorization, OAuthDeviceAuthorization,
-    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OverviewActivity, OverviewCode,
-    OverviewContact, OverviewSender, ProtocolVerification, RecentAttachment, RemoteImageStatus,
-    RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection, SnoozeOutcome, TodayActivity,
-    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
-    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OpenPgpBodyBinding,
+    OverviewActivity, OverviewCode, OverviewContact, OverviewSender, ProtocolVerification,
+    RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
+    SavedAiConnection, SnoozeOutcome, TodayActivity, TranslationCacheStats, TranslationInfo,
+    TranslationKeyState, TranslationProxyPasswordState, TranslationStatus, TranslationTest,
+    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
+    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -133,6 +134,21 @@ pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;
 pub use net::{OutboundPolicy, connect_outbound_tcp, set_outbound_policy};
+pub use openpgp::{
+    DeleteOpenPgpKeyRequest, ImportOpenPgpKeysRequest, MAX_OPENPGP_IMPORT_BYTES,
+    MAX_OPENPGP_IMPORT_KEYS, OpenPgpExisting, OpenPgpImportCandidate, OpenPgpImportChange,
+    OpenPgpImportOutcome, OpenPgpImportPreview, OpenPgpImportResult, OpenPgpKeyInfo,
+    OpenPgpKeySource, OpenPgpKeyStatus, OpenPgpSenderKey, OpenPgpState, OpenPgpSubkey,
+    OpenPgpUserId, SetOpenPgpSenderKeyRequest,
+};
+pub use openpgp::{
+    ExportOpenPgpSecretKeyRequest, GenerateOpenPgpKeyRequest, LookupOpenPgpKeyRequest,
+    OpenPgpComposeStatus, OpenPgpComposeStatusRequest, OpenPgpDecryptedAttachment,
+    OpenPgpDecryptedMessage, OpenPgpEncryptionKind, OpenPgpGenerateResult, OpenPgpKeyAlgorithm,
+    OpenPgpLookupResult, OpenPgpLookupSource, OpenPgpMessageResult, OpenPgpRecipientKey,
+    OpenPgpRevocationReason, OpenPgpSendOptions, OpenPgpSignatureStatus, RevokeOpenPgpKeyRequest,
+    SetOpenPgpExpiryRequest, SetOpenPgpSenderDefaultsRequest,
+};
 pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{

@@ -1,4 +1,5 @@
 import type {
+  ExportOpenPgpSecretKeyRequest,
   Account,
   ActionItemExportInput,
   ApiResult,
@@ -747,6 +748,24 @@ export function createHttpClient(): MailxClient {
         `/api/v1/drafts/${encodeURIComponent(draftId)}/inline-images/${encodeURIComponent(attachmentId)}`,
       )
       return blob.arrayBuffer()
+    },
+    async saveOpenPgpAttachment(emailId, index): Promise<AttachmentSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/emails/${encodeURIComponent(emailId)}/openpgp/attachments/${encodeURIComponent(String(index))}/download`,
+      )
+      triggerBrowserDownload(blob, filename)
+      return { status: 'downloaded' }
+    },
+    prepareOpenPgpBody: (emailId) => rpc<{ documentToken: string }>('openpgp_prepare_body', { emailId }),
+    async saveOpenPgpSecretKeyBackup(request: ExportOpenPgpSecretKeyRequest): Promise<AttachmentSaveOutcome> {
+      // POST, so the passphrase never appears in a URL.
+      const { blob, filename } = await requestBinary('/api/v1/openpgp/keys/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      triggerBrowserDownload(blob, filename)
+      return { status: 'downloaded' }
     },
     async addSignatureImages(): Promise<StagedSignatureImage[] | null> {
       const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })

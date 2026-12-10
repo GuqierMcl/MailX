@@ -66,6 +66,17 @@ export const signatureKeys = {
   state: () => [...signatureKeys.all, 'state'] as const,
 }
 
+export const openPgpKeys = {
+  all: ['openpgp'] as const,
+  state: () => [...openPgpKeys.all, 'state'] as const,
+  /** Decrypted messages; every entry is refetched when keys change. */
+  messages: () => [...openPgpKeys.all, 'message'] as const,
+  message: (emailId: string) => [...openPgpKeys.messages(), emailId] as const,
+  composeAll: () => [...openPgpKeys.all, 'compose'] as const,
+  compose: (accountId: string, sender: string | null, recipients: readonly string[]) =>
+    [...openPgpKeys.composeAll(), accountId, sender, ...recipients] as const,
+}
+
 export const identityKeys = {
   all: ['identities'] as const,
   list: () => [...identityKeys.all, 'list'] as const,
