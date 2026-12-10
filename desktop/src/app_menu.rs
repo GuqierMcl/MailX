@@ -710,9 +710,9 @@ mod macos {
         let state = app.state::<State>();
         let Ok(menus) = state.lock() else { return };
         if id.starts_with("switchProfile:") {
-            if !focused
+            if focused
                 .as_ref()
-                .is_some_and(|window| window.label() == MAIN_WINDOW)
+                .is_none_or(|window| window.label() != MAIN_WINDOW)
             {
                 return;
             }

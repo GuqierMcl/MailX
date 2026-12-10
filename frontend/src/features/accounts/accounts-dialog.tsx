@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Layers01Icon, Mail01Icon } from '@hugeicons/core-free-icons'
 import type { Account, AccountRemoval, AccountSyncState } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -16,6 +16,9 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -138,10 +141,25 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
                   </SidebarGroupContent>
                 </SidebarGroup>
                 {profiles && (
-                  <Button type="button" variant="ghost" className="mx-2 mb-2 justify-start"
-                    aria-current={showProfiles ? 'page' : undefined} disabled={removing} onClick={() => setShowProfiles(true)}>
-                    {t('profiles:title')}
-                  </Button>
+                  <SidebarGroup className="px-2 pt-0 pb-2">
+                    <SidebarGroupContent>
+                      <SidebarMenu>
+                        <SidebarMenuItem>
+                          <SidebarMenuButton
+                            type="button"
+                            isActive={showProfiles}
+                            aria-current={showProfiles ? 'page' : undefined}
+                            disabled={removing}
+                            onClick={() => setShowProfiles(true)}
+                            className="h-8.5 gap-2.5 rounded-lg px-2.5 text-[0.8125rem]"
+                          >
+                            <HugeiconsIcon icon={Layers01Icon} aria-hidden />
+                            <span>{t('profiles:title')}</span>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      </SidebarMenu>
+                    </SidebarGroupContent>
+                  </SidebarGroup>
                 )}
               </SidebarContent>
             </Sidebar>

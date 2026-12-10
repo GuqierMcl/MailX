@@ -32,6 +32,9 @@ describe('accounts dialog', () => {
     render(<AccountsDialog client={testClient(mailboxes)} target={{ section: 'profiles' }} accounts={mailboxes} syncStates={{}}
       onClose={vi.fn()} onAccountsChanged={vi.fn()} onAddAccount={vi.fn()}
       profiles={{ items: [shared, empty], shortcutSlots: [null, shared.id], busy: false, onNew: vi.fn(), onEdit, onReorder: vi.fn() }} />)
+    const profilesNav = screen.getByRole('button', { name: '邮箱分组' })
+    expect(profilesNav).toHaveAttribute('aria-current', 'page')
+    expect(profilesNav).toHaveAttribute('data-active')
     const row = screen.getByRole('button', { name: '编辑Shared' })
     for (const account of mailboxes) expect(row).toHaveAccessibleDescription(expect.stringContaining(account.emailAddress))
     expect(row).toHaveAccessibleDescription(/键盘快捷键.*2/)
