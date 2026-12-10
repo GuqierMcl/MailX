@@ -1,6 +1,9 @@
 //! Remote storage transport abstraction for E2EE sync.
 
 pub mod gist;
+pub mod git_http;
+pub mod gitea;
+pub mod gitlab;
 pub mod http;
 pub mod s3;
 pub mod webdav;

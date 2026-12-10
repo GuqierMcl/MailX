@@ -44,15 +44,19 @@ use self::crypto::{
 use self::hlc::{HlcTimestamp, now_utc_ms};
 use self::merge::{finalize_document, is_stale_device, merge_records, validate_remote_document};
 use self::model::{
-    CURRENT_APP_VERSION, E2eeBackendConfigInput, E2eeBackendSummary, E2eeBackupImportOutcome,
-    E2eeChangePassphraseRequest, E2eeConnectionTestInput, E2eeConnectionTestResult,
-    E2eeDocumentSource, E2eeMergeStrategy, E2eeSetupOrUnlockOutcome, E2eeSetupOrUnlockRequest,
-    E2eeSyncChanged, E2eeSyncConfigInput, E2eeSyncPhase, E2eeSyncStatus,
-    GIST_MAX_INLINE_BLOB_BYTES, GIST_MAX_TOTAL_INLINE_BYTES, InlineBlob, StoredBackendConfig,
-    StoredRemoteMeta, StoredSyncConfig, SyncDocument, record_kinds,
+    CURRENT_APP_VERSION, DEFAULT_REPO_SYNC_FILE_PATH, E2eeBackendConfigInput, E2eeBackendKind,
+    E2eeBackendSummary, E2eeBackupImportOutcome, E2eeChangePassphraseRequest,
+    E2eeConnectionTestInput, E2eeConnectionTestResult, E2eeDocumentSource, E2eeMergeStrategy,
+    E2eeSetupOrUnlockOutcome, E2eeSetupOrUnlockRequest, E2eeSyncChanged, E2eeSyncConfigInput,
+    E2eeSyncPhase, E2eeSyncStatus, GIST_MAX_INLINE_BLOB_BYTES, GIST_MAX_TOTAL_INLINE_BYTES,
+    InlineBlob, StoredBackendConfig, StoredRemoteMeta, StoredSyncConfig, SyncDocument,
+    is_official_provider_url, record_kinds,
 };
 use self::scheduler::{CloudSyncScheduler, SchedulerTimings, SyncRunKind, SyncRunOutcome};
 use self::transport::gist::{GistProvider, GistTransport};
+use self::transport::git_http::GitSmartHttpTransport;
+use self::transport::gitea::GiteaTransport;
+use self::transport::gitlab::GitLabTransport;
 use self::transport::s3::S3Transport;
 use self::transport::webdav::WebDavTransport;
 use self::transport::{SyncTransport, SyncTransportError};
@@ -88,6 +92,34 @@ impl Drop for SyncingGuard<'_> {
 
 pub(crate) type AccountsReconcileFn = Arc<dyn Fn(&[String]) + Send + Sync>;
 
+/// Optional host-provided resolver (desktop only) that fetches an in-memory
+/// GitHub token for a hostname via the local `gh` CLI without storing it.
+pub type GithubCliTokenResolver = Arc<dyn Fn(&str) -> Result<SecretValue, AppError> + Send + Sync>;
+
+enum CredentialSource {
+    Stored,
+    Override(Option<SecretValue>),
+}
+
+fn github_cli_hostname(api_url: &str) -> String {
+    let trimmed = api_url.trim();
+    if trimmed.is_empty() {
+        return "github.com".to_owned();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "github.com".to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return "github.com".to_owned();
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "api.github.com" || lower == "github.com" || lower.ends_with(".github.com") {
+        "github.com".to_owned()
+    } else {
+        lower
+    }
+}
+
 pub struct CloudSyncManager {
     data_dir: PathBuf,
     service: Arc<Mutex<AccountService>>,
@@ -99,6 +131,7 @@ pub struct CloudSyncManager {
     runtime_status: Arc<Mutex<RuntimeStatus>>,
     scheduler: Mutex<Option<CloudSyncScheduler>>,
     on_accounts_reconcile: AccountsReconcileFn,
+    gh_cli_resolver: RwLock<Option<GithubCliTokenResolver>>,
 }
 
 impl CloudSyncManager {
@@ -122,6 +155,7 @@ impl CloudSyncManager {
             runtime_status: Arc::new(Mutex::new(RuntimeStatus::default())),
             scheduler: Mutex::new(None),
             on_accounts_reconcile,
+            gh_cli_resolver: RwLock::new(None),
         });
 
         let weak_run = Arc::downgrade(&manager);
@@ -155,6 +189,12 @@ impl CloudSyncManager {
             *slot = Some(sched);
         }
         manager
+    }
+
+    pub fn set_github_cli_token_resolver(&self, resolver: GithubCliTokenResolver) {
+        if let Ok(mut slot) = self.gh_cli_resolver.write() {
+            *slot = Some(resolver);
+        }
     }
 
     pub(crate) fn settings_store(&self) -> Arc<SettingsStore> {
@@ -289,15 +329,47 @@ impl CloudSyncManager {
         Ok(route.net_route(proxy_pw))
     }
 
-    fn build_transport(
+    fn clone_net_route(route: &NetRoute) -> NetRoute {
+        NetRoute {
+            proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
+                kind: p.kind,
+                host: p.host.clone(),
+                port: p.port,
+                auth: p.auth.clone(),
+            }),
+            image_proxy_dns: false,
+        }
+    }
+
+    async fn resolve_github_token(
+        &self,
+        api_url: &str,
+        cred: Option<SecretValue>,
+    ) -> Result<SecretValue, AppError> {
+        if let Some(tok) = cred.filter(|t| !t.expose_secret().is_empty()) {
+            return Ok(tok);
+        }
+        let resolver = self
+            .gh_cli_resolver
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+        let hostname = github_cli_hostname(api_url);
+        tokio::task::spawn_blocking(move || resolver(&hostname))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::SyncAuthFailed))?
+    }
+
+    async fn build_transport(
         &self,
         backend: &StoredBackendConfig,
         route: &NetRoute,
-        credential_override: Option<SecretValue>,
+        cred_source: CredentialSource,
     ) -> Result<Box<dyn SyncTransport>, AppError> {
-        let cred = match credential_override {
-            Some(c) => Some(c),
-            None => self.secrets.get(BACKEND_CREDENTIAL_SECRET)?,
+        let cred = match cred_source {
+            CredentialSource::Stored => self.secrets.get(BACKEND_CREDENTIAL_SECRET)?,
+            CredentialSource::Override(c) => c,
         };
         let pin = |raw: &Option<String>| raw.as_deref().and_then(CertificatePin::parse);
         match backend {
@@ -313,15 +385,7 @@ impl CloudSyncManager {
                     remote_path,
                     username.clone(),
                     cred,
-                    NetRoute {
-                        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                            kind: p.kind,
-                            host: p.host.clone(),
-                            port: p.port,
-                            auth: p.auth.clone(),
-                        }),
-                        image_proxy_dns: false,
-                    },
+                    Self::clone_net_route(route),
                     *allow_insecure_http,
                     pin(trusted_certificate),
                 )
@@ -347,57 +411,111 @@ impl CloudSyncManager {
                     access_key_id.clone(),
                     secret_key,
                     *path_style,
-                    NetRoute {
-                        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                            kind: p.kind,
-                            host: p.host.clone(),
-                            port: p.port,
-                            auth: p.auth.clone(),
-                        }),
-                        image_proxy_dns: false,
-                    },
+                    Self::clone_net_route(route),
                     *allow_insecure_http,
                     pin(trusted_certificate),
                 )
                 .map_err(|e| e.to_app_error())?;
                 Ok(Box::new(t))
             }
-            StoredBackendConfig::GithubGist { gist_id, filename } => {
-                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+            StoredBackendConfig::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = self.resolve_github_token(api_url, cred).await?;
                 let t = GistTransport::new(
                     GistProvider::GitHub,
+                    api_url,
                     gist_id.clone(),
                     filename.clone(),
                     token,
-                    NetRoute {
-                        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                            kind: p.kind,
-                            host: p.host.clone(),
-                            port: p.port,
-                            auth: p.auth.clone(),
-                        }),
-                        image_proxy_dns: false,
-                    },
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
                 )
                 .map_err(|e| e.to_app_error())?;
                 Ok(Box::new(t))
             }
-            StoredBackendConfig::Gitee { gist_id, filename } => {
+            StoredBackendConfig::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
                 let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
                 let t = GistTransport::new(
                     GistProvider::Gitee,
+                    api_url,
                     gist_id.clone(),
                     filename.clone(),
                     token,
-                    NetRoute {
-                        proxy: route.proxy.as_ref().map(|p| crate::net::ProxyRoute {
-                            kind: p.kind,
-                            host: p.host.clone(),
-                            port: p.port,
-                            auth: p.auth.clone(),
-                        }),
-                        image_proxy_dns: false,
-                    },
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Gitea {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GiteaTransport::new(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GitLabTransport::new(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
+                )
+                .map_err(|e| e.to_app_error())?;
+                Ok(Box::new(t))
+            }
+            StoredBackendConfig::Cnb {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let token = cred.ok_or_else(|| AppError::new(ErrorCode::SyncAuthFailed))?;
+                let t = GitSmartHttpTransport::new_cnb(
+                    server_url,
+                    repo,
+                    file_path,
+                    token,
+                    Self::clone_net_route(route),
+                    *allow_insecure_http,
+                    pin(trusted_certificate),
                 )
                 .map_err(|e| e.to_app_error())?;
                 Ok(Box::new(t))
@@ -423,6 +541,54 @@ impl CloudSyncManager {
                 }
                 Ok(Some(lower))
             };
+
+        let validate_managed_danger = |kind: E2eeBackendKind,
+                                       raw_url: &str,
+                                       allow_insecure: bool,
+                                       pin: &Option<String>|
+         -> Result<Option<String>, AppError> {
+            let trimmed = raw_url.trim();
+            if !trimmed.is_empty() && url::Url::parse(trimmed).is_err() {
+                return Err(AppError::validation("url"));
+            }
+            let validated_pin = validate_pin(pin, allow_insecure)?;
+            if is_official_provider_url(kind, trimmed)
+                && (allow_insecure || validated_pin.is_some())
+            {
+                return Err(AppError::validation("backend"));
+            }
+            Ok(validated_pin)
+        };
+
+        let validate_repo = |raw: &str| -> Result<String, AppError> {
+            let cleaned = raw.trim().trim_matches('/').trim_end_matches(".git");
+            let segs: Vec<&str> = cleaned.split('/').map(str::trim).collect();
+            if segs.len() < 2
+                || segs.iter().any(|s| {
+                    s.is_empty() || *s == "." || *s == ".." || s.chars().any(char::is_whitespace)
+                })
+            {
+                return Err(AppError::validation("repo"));
+            }
+            Ok(segs.join("/"))
+        };
+
+        let normalize_repo_path = |raw: &str| -> Result<String, AppError> {
+            let trimmed = raw.trim().trim_matches('/');
+            if trimmed.is_empty() {
+                return Ok(DEFAULT_REPO_SYNC_FILE_PATH.to_owned());
+            }
+            if trimmed.contains('\\') {
+                return Err(AppError::validation("filePath"));
+            }
+            let segs: Vec<&str> = trimmed.split('/').map(str::trim).collect();
+            if segs.iter().any(|s| {
+                s.is_empty() || *s == "." || *s == ".." || s.chars().any(char::is_whitespace)
+            }) {
+                return Err(AppError::validation("filePath"));
+            }
+            Ok(segs.join("/"))
+        };
 
         let (mut next, secret_update) = match input {
             E2eeBackendConfigInput::Webdav {
@@ -484,57 +650,210 @@ impl CloudSyncManager {
             E2eeBackendConfigInput::GithubGist {
                 gist_id,
                 filename,
+                api_url,
                 token,
-            } => (
-                StoredBackendConfig::GithubGist {
-                    gist_id: gist_id.trim().to_owned(),
-                    filename: filename.trim().to_owned(),
-                },
-                token,
-            ),
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let api_url = api_url.trim().to_owned();
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::GithubGist,
+                    &api_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::GithubGist {
+                        gist_id: gist_id.trim().to_owned(),
+                        filename: filename.trim().to_owned(),
+                        api_url,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
             E2eeBackendConfigInput::Gitee {
                 gist_id,
                 filename,
+                api_url,
                 token,
-            } => (
-                StoredBackendConfig::Gitee {
-                    gist_id: gist_id.trim().to_owned(),
-                    filename: filename.trim().to_owned(),
-                },
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let api_url = api_url.trim().to_owned();
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitee,
+                    &api_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitee {
+                        gist_id: gist_id.trim().to_owned(),
+                        filename: filename.trim().to_owned(),
+                        api_url,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Gitea {
+                server_url,
+                repo,
+                file_path,
                 token,
-            ),
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitea,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitea {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Gitlab,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Gitlab {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
+            E2eeBackendConfigInput::Cnb {
+                server_url,
+                repo,
+                file_path,
+                token,
+                allow_insecure_http,
+                trusted_certificate,
+            } => {
+                let server_url = server_url.trim().to_owned();
+                let repo = validate_repo(repo)?;
+                let file_path = normalize_repo_path(file_path)?;
+                let pin = validate_managed_danger(
+                    E2eeBackendKind::Cnb,
+                    &server_url,
+                    *allow_insecure_http,
+                    trusted_certificate,
+                )?;
+                (
+                    StoredBackendConfig::Cnb {
+                        server_url,
+                        repo,
+                        file_path,
+                        allow_insecure_http: *allow_insecure_http,
+                        trusted_certificate: pin,
+                    },
+                    token,
+                )
+            }
         };
 
         // Security rule: if endpoint changed, never carry over a previous certificate pin silently.
         if let Some(prev) = previous
             && prev.endpoint_identity() != next.endpoint_identity()
         {
-            match (&mut next, input) {
-                (
+            let incoming_has_pin = match input {
+                E2eeBackendConfigInput::Webdav {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::S3 {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::GithubGist {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitee {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitea {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Gitlab {
+                    trusted_certificate,
+                    ..
+                }
+                | E2eeBackendConfigInput::Cnb {
+                    trusted_certificate,
+                    ..
+                } => trusted_certificate
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            };
+            if !incoming_has_pin {
+                match &mut next {
                     StoredBackendConfig::Webdav {
                         trusted_certificate,
                         ..
-                    },
-                    E2eeBackendConfigInput::Webdav {
-                        trusted_certificate: incoming,
-                        ..
-                    },
-                )
-                | (
-                    StoredBackendConfig::S3 {
+                    }
+                    | StoredBackendConfig::S3 {
                         trusted_certificate,
                         ..
-                    },
-                    E2eeBackendConfigInput::S3 {
-                        trusted_certificate: incoming,
+                    }
+                    | StoredBackendConfig::GithubGist {
+                        trusted_certificate,
                         ..
-                    },
-                ) => {
-                    if incoming.is_none() {
+                    }
+                    | StoredBackendConfig::Gitee {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Gitea {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Gitlab {
+                        trusted_certificate,
+                        ..
+                    }
+                    | StoredBackendConfig::Cnb {
+                        trusted_certificate,
+                        ..
+                    } => {
                         *trusted_certificate = None;
                     }
                 }
-                _ => {}
             }
         }
 
@@ -581,17 +900,75 @@ impl CloudSyncManager {
                 allow_insecure_http: *allow_insecure_http,
                 trusted_certificate: trusted_certificate.clone(),
             },
-            StoredBackendConfig::GithubGist { gist_id, filename } => {
-                E2eeBackendSummary::GithubGist {
-                    gist_id: gist_id.clone(),
-                    filename: filename.clone(),
-                    credential_configured: cred_configured,
-                }
-            }
-            StoredBackendConfig::Gitee { gist_id, filename } => E2eeBackendSummary::Gitee {
+            StoredBackendConfig::GithubGist {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::GithubGist {
                 gist_id: gist_id.clone(),
                 filename: filename.clone(),
+                api_url: api_url.clone(),
                 credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitee {
+                gist_id,
+                filename,
+                api_url,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitee {
+                gist_id: gist_id.clone(),
+                filename: filename.clone(),
+                api_url: api_url.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitea {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitea {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Gitlab {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Gitlab {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
+            },
+            StoredBackendConfig::Cnb {
+                server_url,
+                repo,
+                file_path,
+                allow_insecure_http,
+                trusted_certificate,
+            } => E2eeBackendSummary::Cnb {
+                server_url: server_url.clone(),
+                repo: repo.clone(),
+                file_path: file_path.clone(),
+                credential_configured: cred_configured,
+                allow_insecure_http: *allow_insecure_http,
+                trusted_certificate: trusted_certificate.clone(),
             },
         }
     }
@@ -883,7 +1260,10 @@ impl CloudSyncManager {
         };
         let route = input.route.net_route(route_pw_override);
 
-        let transport = match self.build_transport(&backend, &route, cred_override) {
+        let transport = match self
+            .build_transport(&backend, &route, CredentialSource::Override(cred_override))
+            .await
+        {
             Ok(t) => t,
             Err(err) => {
                 return Ok(E2eeConnectionTestResult {
@@ -999,7 +1379,9 @@ impl CloudSyncManager {
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         let remote_opt = transport
             .fetch_document()
@@ -1157,7 +1539,9 @@ impl CloudSyncManager {
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         let now_ms = now_utc_ms();
         let settings = self.settings_store();
@@ -1235,7 +1619,9 @@ impl CloudSyncManager {
             .clone()
             .ok_or_else(|| AppError::new(ErrorCode::SyncNotConfigured))?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         let remote_raw = transport
             .fetch_document()
@@ -1421,7 +1807,9 @@ impl CloudSyncManager {
             .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
         let dek = self.load_cached_dek(&vault_id)?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.syncing = true;
@@ -1729,7 +2117,9 @@ impl CloudSyncManager {
             .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
         let dek = self.load_cached_dek(&vault_id)?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         let Some(remote_raw) = transport
             .fetch_document()
@@ -1922,7 +2312,9 @@ impl CloudSyncManager {
             .ok_or_else(|| AppError::new(ErrorCode::SyncLocked))?;
         let dek = self.load_cached_dek(&vault_id)?;
         let route = self.build_route(&state_row.config.route, None)?;
-        let transport = self.build_transport(&backend, &route, None)?;
+        let transport = self
+            .build_transport(&backend, &route, CredentialSource::Stored)
+            .await?;
 
         // Lightweight probe fast-path: if no local dirty changes and remote ETag/updated_at unchanged, skip download!
         if !force_pull {
@@ -3055,9 +3447,12 @@ mod integration_tests {
                 backend: Some(E2eeBackendConfigInput::GithubGist {
                     gist_id: String::new(),
                     filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
                     token: SecretUpdate::Replace {
                         value: SecretValue::new("ghp_device_a".into()),
                     },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
                 }),
                 categories: model::E2eeSyncCategories::default(),
                 auto_sync: false,
@@ -3117,9 +3512,12 @@ mod integration_tests {
                 backend: Some(E2eeBackendConfigInput::GithubGist {
                     gist_id: "gist-e2e-1".into(),
                     filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
                     token: SecretUpdate::Replace {
                         value: SecretValue::new("ghp_device_b".into()),
                     },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
                 }),
                 categories: model::E2eeSyncCategories::default(),
                 auto_sync: false,
@@ -3578,7 +3976,10 @@ mod integration_tests {
                     backend: Some(E2eeBackendConfigInput::GithubGist {
                         gist_id: "gist-1".into(),
                         filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
                         token: SecretUpdate::Keep,
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
                     }),
                     categories: model::E2eeSyncCategories::default(),
                     auto_sync: false,
@@ -3603,9 +4004,12 @@ mod integration_tests {
                     backend: Some(E2eeBackendConfigInput::GithubGist {
                         gist_id: "gist-1".into(),
                         filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
                         token: SecretUpdate::Replace {
                             value: SecretValue::new("ghp_tok_1".into()),
                         },
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
                     }),
                     categories: model::E2eeSyncCategories::default(),
                     auto_sync: false,
@@ -3638,7 +4042,10 @@ mod integration_tests {
                     backend: Some(E2eeBackendConfigInput::GithubGist {
                         gist_id: "gist-2".into(),
                         filename: "mailx-sync.v1.json".into(),
+                        api_url: String::new(),
                         token: SecretUpdate::Keep,
+                        allow_insecure_http: false,
+                        trusted_certificate: None,
                     }),
                     categories: model::E2eeSyncCategories::default(),
                     auto_sync: false,
@@ -4140,5 +4547,166 @@ mod integration_tests {
 
             server_task.abort();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gh_cli_token_resolution_and_official_host_danger_gating_work_as_designed() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let noop: Events = Arc::new(|_: &CoreEvent| {});
+        let core =
+            crate::MailxCore::open(dir.path(), secrets.clone(), Handle::current(), noop).unwrap();
+
+        // 1. Official managed hosts MUST reject allow_insecure_http and trusted_certificate.
+        let fake_pin = Some("a".repeat(64));
+        for bad_input in [
+            E2eeBackendConfigInput::GithubGist {
+                gist_id: String::new(),
+                filename: "mailx-sync.v1.json".into(),
+                api_url: "https://api.github.com".into(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+            E2eeBackendConfigInput::Gitee {
+                gist_id: String::new(),
+                filename: "mailx-sync.v1.json".into(),
+                api_url: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: fake_pin.clone(),
+            },
+            E2eeBackendConfigInput::Gitea {
+                server_url: "https://gitea.com".into(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+            E2eeBackendConfigInput::Gitlab {
+                server_url: String::new(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: false,
+                trusted_certificate: fake_pin.clone(),
+            },
+            E2eeBackendConfigInput::Cnb {
+                server_url: "https://cnb.cool".into(),
+                repo: "alice/backup".into(),
+                file_path: String::new(),
+                token: SecretUpdate::Keep,
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            },
+        ] {
+            let err = core
+                .e2ee_sync()
+                .save_config(E2eeSyncConfigInput {
+                    backend: Some(bad_input),
+                    categories: model::E2eeSyncCategories::default(),
+                    auto_sync: false,
+                    route: ServiceRoute::Direct,
+                    route_password: SecretUpdate::Keep,
+                })
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Validation);
+        }
+
+        // Custom self-hosted Gitea with HTTP or cert pin IS accepted.
+        let saved_self_hosted = core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::Gitea {
+                    server_url: "https://git.internal.lan".into(),
+                    repo: "alice/mailx-backup".into(),
+                    file_path: "mailx/mailx-sync.v1.json".into(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new("gitea_pat".into()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: fake_pin,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        assert!(matches!(
+            saved_self_hosted.backend,
+            Some(E2eeBackendSummary::Gitea {
+                trusted_certificate: Some(_),
+                ..
+            })
+        ));
+
+        // 2. Hostname mapping for `gh auth token --hostname <host>` + zero-stored-token resolution.
+        assert_eq!(github_cli_hostname(""), "github.com");
+        assert_eq!(github_cli_hostname("https://api.github.com"), "github.com");
+        assert_eq!(
+            github_cli_hostname("https://ghe.corp.test/api/v3"),
+            "ghe.corp.test"
+        );
+
+        let requested_hosts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let hosts_bg = requested_hosts.clone();
+        core.e2ee_sync()
+            .set_github_cli_token_resolver(Arc::new(move |host| {
+                hosts_bg.lock().unwrap().push(host.to_owned());
+                Ok(SecretValue::new("gho_from_cli".into()))
+            }));
+
+        // Save GitHub Gist with empty token -> never stores a PAT in SecretStore.
+        let status = core
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: Some(E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new(String::new()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                }),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        assert!(secrets.get(BACKEND_CREDENTIAL_SECRET).unwrap().is_none());
+        assert!(matches!(
+            status.backend,
+            Some(E2eeBackendSummary::GithubGist {
+                credential_configured: false,
+                ..
+            })
+        ));
+
+        // Test connection with cleared token invokes `gh` CLI resolver for `github.com` (and GHE host).
+        let _ = core
+            .e2ee_sync()
+            .test_connection(E2eeConnectionTestInput {
+                backend: E2eeBackendConfigInput::GithubGist {
+                    gist_id: String::new(),
+                    filename: "mailx-sync.v1.json".into(),
+                    api_url: String::new(),
+                    token: SecretUpdate::Replace {
+                        value: SecretValue::new(String::new()),
+                    },
+                    allow_insecure_http: false,
+                    trusted_certificate: None,
+                },
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .await
+            .unwrap();
+        let seen = requested_hosts.lock().unwrap().clone();
+        assert_eq!(seen, vec!["github.com".to_owned()]);
     }
 }

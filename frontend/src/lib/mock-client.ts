@@ -3109,15 +3109,33 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             kind: 'githubGist',
             gistId: request.backend.gistId,
             filename: request.backend.filename || 'mailx-sync.v1.json',
+            apiUrl: request.backend.apiUrl,
             credentialConfigured: request.backend.token.action === 'replace' ? request.backend.token.value.length > 0 : prevCred,
+            allowInsecureHttp: request.backend.allowInsecureHttp,
+            trustedCertificate: request.backend.trustedCertificate,
           }
-        } else {
+        } else if (request.backend.kind === 'gitee') {
           const prevCred = prev?.kind === 'gitee' ? prev.credentialConfigured : false
           backend = {
             kind: 'gitee',
             gistId: request.backend.gistId,
             filename: request.backend.filename || 'mailx-sync.v1.json',
+            apiUrl: request.backend.apiUrl,
             credentialConfigured: request.backend.token.action === 'replace' ? request.backend.token.value.length > 0 : prevCred,
+            allowInsecureHttp: request.backend.allowInsecureHttp,
+            trustedCertificate: request.backend.trustedCertificate,
+          }
+        } else {
+          const kind = request.backend.kind
+          const prevCred = prev?.kind === kind ? prev.credentialConfigured : false
+          backend = {
+            kind,
+            serverUrl: request.backend.serverUrl,
+            repo: request.backend.repo,
+            filePath: request.backend.filePath || 'mailx/mailx-sync.v1.json',
+            credentialConfigured: request.backend.token.action === 'replace' ? request.backend.token.value.length > 0 : prevCred,
+            allowInsecureHttp: request.backend.allowInsecureHttp,
+            trustedCertificate: request.backend.trustedCertificate,
           }
         }
       }

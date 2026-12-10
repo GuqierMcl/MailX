@@ -249,16 +249,25 @@ pub trait SyncTransport: Send + Sync {
 - 轻量探测使用 `HeadObject` 读取 `ETag`；支持 S3 条件写（`If-Match` / `If-None-Match: *`），对不支持条件写的老旧 S3 兼容实现优雅降级并重试合并。
 - 二进制资产独立存放于 `<prefix>/blobs/<blob_id>.enc`，幂等上传。
 
-### 5.3 GitHub Gist / Gitee Snippet 适配器
+### 5.3 GitHub Gist / Gitee 代码片段适配器
 
-- 使用个人访问令牌（PAT，写入 `SecretStore`，最小权限仅需 `gist` scope）与私有 Gist/Snippet ID（支持留空首次自动创建私有 Gist 并回填 ID）。
-- 轻量探测读取元信息的 `updated_at`（或 `ETag` / `If-None-Match` 省 API 限额），未变化时跳过文件正文拉取。
+- 使用个人访问令牌（PAT，写入 `SecretStore`，最小权限仅需 `gist` / `gists` scope）与私有 Gist/Snippet ID（支持留空首次自动创建私有 Gist 并回填 ID），并支持可选自定义 `apiUrl`（如 GitHub Enterprise Server）。
+- **桌面端 GitHub CLI（`gh`）免存令牌**：桌面宿主向 `CloudSyncManager` 注入 `GithubCliTokenResolver`；当 GitHub Gist 留空访问令牌时，按需静默执行 `gh auth token --hostname <host>`（Windows 附加 `CREATE_NO_WINDOW`、3 秒超时、关闭 stdin）仅在内存中获取令牌，不落盘；实际 Gist 请求仍经 MailX 独立 `NetRoute` 发起。
+- 轻量探测读取元信息的 `updated_at`（或 `ETag`），未变化时跳过文件正文拉取。
 - **体积与资产约束**：
   - GitHub Gist API 对单文件超过 ~1 MiB 会截断内容（需走 `raw_url`），Gitee 限制更严格；
-  - 因此在 Gist / Gitee 后端下：小体积签名内嵌图（单图 ≤ 256 KiB、所有内联资产总计 ≤ 2 MiB）随 `inlineBlobs` 同步；超出上限的模板大附件或图片**不会导致整次同步失败**，而是跳过该二进制附件上传、同步其余全部文本与元数据，并在同步状态区给出清晰提示（建议改用 WebDAV 或 S3 同步大附件）。
+  - 因此在单文件后端（Gist / Gitee / Gitea / GitLab / CNB）下：小体积签名内嵌图（单图 ≤ 256 KiB、所有内联资产总计 ≤ 2 MiB）随 `inlineBlobs` 同步；超出上限的模板大附件或图片**不会导致整次同步失败**，而是跳过该二进制附件上传、同步其余全部文本与元数据，并在同步状态区给出清晰提示（建议改用 WebDAV 或 S3 同步大附件）。
 - **并发提示**：Gist / Gitee 的 PATCH 接口无原子 `If-Match` CAS，推送前会先拉取一次最新快照完成本地合并后再 PATCH，尽可能压缩竞态窗口。
 
-### 5.4 离线加密备份（`.mailxbak`）
+### 5.4 Gitea / GitLab / CNB 私有仓库单文件提交适配器
+
+三者采用统一交互模型（访问令牌 + 可选服务器地址 + 已有私密仓库 `owner/repo` + 文件路径 `mailx/mailx-sync.v1.json`），每次同步形成一次 Git 提交，旧版本保留在仓库历史中：
+
+- **Gitea（兼 Forgejo / Gogs）**：默认 `https://gitea.com`，令牌仅需 `write:repository`，走 `/api/v1/repos/{owner}/{repo}/contents/{filepath}`（`Authorization: token <PAT>`），利用文件 `sha` 实现原生乐观锁 CAS（`409`/`422` 触发自动重拉合并）。
+- **GitLab 项目**：默认 `https://gitlab.com`，令牌仅需 `write_repository`，走 `/api/v4/projects/{encoded_repo}/repository/files/{encoded_path}`（`PRIVATE-TOKEN`），自动查询项目 `default_branch`，通过 `HEAD` 读取 `X-Gitlab-Last-Commit-Id` 轻量探测，写入携带 `last_commit_id` 实现并发乐观锁 CAS。
+- **CNB 仓库**：默认 `https://cnb.cool`，令牌仅需 `repo-code:rw`。采用 `core` 内置的**纯 Rust 内存级 Git Smart HTTP v1 传输器**（`transport/git_http.rs`，基于 `flate2` + `sha1` 与 `SyncHttpRequest`），无需安装外部 `git` 客户端也不在磁盘建立临时克隆目录；自动保留同一仓库中的其他文件（如 `README.md` 或其他应用备份），利用 `git-upload-pack` 浅拉取（`deepen 1`）与 `git-receive-pack` 原子 `old_oid -> new_oid` 引用更新实现原生 CAS。
+
+### 5.5 离线加密备份（`.mailxbak`）
 
 - 与云同步复用同一套 `mailx-sync-v1` 序列化、加密信封、脱敏规则与拓扑应用引擎，确保**零重复逻辑**。
 - 导出时独立输入本次备份密码（不依赖是否启用了云同步），可选是否包含敏感凭据；写入目标由桌面宿主经系统“另存为”对话框选定，采用临时文件 + 原子替换。
@@ -273,11 +282,11 @@ pub trait SyncTransport: Send + Sync {
    - 所有云同步 HTTP/HTTPS 流量必须经 `core/src/net/` 建立连接；**代理失败绝不静默回退直连**，不借用任何邮箱账号代理。
    - 同步路由配置本身属于本机专属，不参与跨设备同步。
 2. **自建后端的危险选项**：
-   - 仅对用户自定义端点的 **WebDAV** 与 **S3 兼容存储** 开放，沿用[用户自定义服务器的危险选项](network-security.md#用户自定义服务器的危险选项)：
+   - 仅对用户自定义端点的 **WebDAV**、**S3 兼容存储**，以及填写了**非官方自建域名**的 GitHub Enterprise / Gitee / Gitea / GitLab / CNB 实例开放，沿用[用户自定义服务器的危险选项](network-security.md#用户自定义服务器的危险选项)：
      - 默认强制 HTTPS + 操作系统信任库校验；
-     - 允许用户在界面显式确认开启**不加密 HTTP**（例如局域网内自建 WebDAV/MinIO）或**信任单张证书**（保存 SHA-256 指纹，证书变更即重新失败询问；已吊销/签名无效证书需更强勾选确认）；
+     - 允许用户在界面显式确认开启**不加密 HTTP**（例如局域网内自建 WebDAV/MinIO/Gitea）或**信任单张证书**（保存 SHA-256 指纹，证书变更即重新失败询问；已吊销/签名无效证书需更强勾选确认）；
      - 同步后端端点（URL / 主机 / 端口）变化时自动撤销旧危险确认；开启后表单与状态区持续显示醒目标记；不提供全局开关。
-   - **GitHub Gist / Gitee** 为固定公共服务商，强制标准 HTTPS，不提供任何危险选项。
+   - 官方托管域名（`github.com` / `api.github.com`、`gitee.com`、`gitea.com`、`gitlab.com`、`cnb.cool` / `cnb.build` 及空默认地址）强制标准 HTTPS，前后端均禁止开启任何危险选项。
    - 说明：尽管端到端密文在 HTTP 传输下本身仍受 AEAD 保护，但 HTTP 会明文暴露 WebDAV Basic Auth / S3 请求元信息，确认弹窗文案必须如实告知此风险。
 3. **凭据与日志边界**：
    - 任何云端 Token、WebDAV 密码、S3 Secret Key、同步口令、DEK 与待同步邮箱密码均以 `SecretValue` 经写入型接口传入后端，**永不经读取接口回传前端**，永不写入诊断日志（`logs/`）或错误详情。

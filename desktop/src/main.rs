@@ -15,6 +15,7 @@ mod compose_files;
 mod diagnostics;
 mod eventkit;
 mod fonts;
+mod gh_cli;
 mod identities;
 mod inbox_prefetch;
 mod lifecycle;

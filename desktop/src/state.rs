@@ -379,6 +379,10 @@ impl DesktopState {
                     if let Ok(store) = self.settings_store() {
                         core.attach_settings_store(store);
                     }
+                    core.e2ee_sync()
+                        .set_github_cli_token_resolver(std::sync::Arc::new(
+                            crate::gh_cli::resolve_github_cli_token,
+                        ));
                     if let Some(snapshot) = self.notification_snapshot() {
                         core.set_mark_read_on_archive_or_delete(
                             snapshot.settings.mail.mark_read_on_archive_or_delete,
