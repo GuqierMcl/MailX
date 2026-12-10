@@ -14,6 +14,7 @@ pub mod assistant;
 pub mod auth;
 pub mod diagnostics;
 pub mod drafts;
+pub mod e2ee_sync;
 pub mod error;
 pub mod events;
 mod ews;
@@ -98,6 +99,16 @@ pub use drafts::templates::{
 };
 pub use drafts::types::*;
 pub use drafts::variables::TemplateVariable;
+pub use e2ee_sync::CloudSyncManager;
+pub use e2ee_sync::backup::MAX_BACKUP_FILE_BYTES;
+pub use e2ee_sync::model::{
+    E2eeBackendConfigInput, E2eeBackendKind, E2eeBackendSummary, E2eeBackupExportRequest,
+    E2eeBackupImportOutcome, E2eeBackupImportRequest, E2eeBackupPreviewRequest,
+    E2eeChangePassphraseRequest, E2eeConnectionTestInput, E2eeConnectionTestResult,
+    E2eeDocumentSource, E2eeMergePreview, E2eeMergeStrategy, E2eePickedBackup,
+    E2eeSetupOrUnlockOutcome, E2eeSetupOrUnlockRequest, E2eeSyncCategories, E2eeSyncChanged,
+    E2eeSyncConfigInput, E2eeSyncPhase, E2eeSyncStatus,
+};
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,

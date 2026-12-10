@@ -79,5 +79,18 @@
   "aiInvalidResponse": "Unexpected answer from the provider",
   "assistantDisabled": "The assistant is turned off",
   "assistantBusy": "The assistant is busy",
-  "assistantContextFull": "This conversation is too long"
+  "assistantContextFull": "This conversation is too long",
+  "syncNotConfigured": "Sync is not configured yet. Set up a storage backend in Sync & Backup first.",
+  "syncLocked": "The sync vault is locked. Enter your sync passphrase to unlock it.",
+  "syncPassphraseInvalid": "Incorrect sync passphrase. Unable to decrypt remote or backup data.",
+  "syncVaultIncompatible": "This sync vault or backup uses a newer format version. Upgrade MailX before syncing.",
+  "syncCorruptData": "Sync or backup integrity verification failed. Data may be damaged or tampered with; your local data was kept untouched.",
+  "syncRemoteConflict": "The remote sync document was updated by another device at the same time. Try again.",
+  "syncAuthFailed": "The sync backend rejected authentication. Check your username, key, or access token.",
+  "syncNetwork": "Cannot reach the sync backend. Check your network and endpoint URL.",
+  "syncProxy": "Cannot connect to the sync backend through the configured sync proxy. Check proxy settings.",
+  "syncTls": "Cannot establish a secure connection to the sync backend. Check TLS settings.",
+  "syncCertificate": "The sync backend's certificate is not trusted by the system. Test the connection to inspect its fingerprint.",
+  "syncTimeout": "The sync backend took too long to respond. Try again later.",
+  "syncUnavailable": "The sync backend is temporarily unavailable or over quota. Try again later."
 }

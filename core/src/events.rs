@@ -59,6 +59,8 @@ pub enum CoreEvent {
     /// Saved assistant conversations changed (a turn was saved, one was
     /// deleted, or an account's were removed); the history list refetches.
     AssistantConversationsChanged(crate::assistant::ConversationsChanged),
+    /// E2EE configuration sync phase, status, or applied remote changes updated.
+    E2eeSync(Box<crate::e2ee_sync::model::E2eeSyncChanged>),
 }
 
 impl CoreEvent {
@@ -86,6 +88,7 @@ impl CoreEvent {
             Self::SentCopies(_) => "mailx://sent-copies",
             Self::Assistant(_) => "mailx://assistant",
             Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
+            Self::E2eeSync(_) => "mailx://e2ee-sync",
         }
     }
 }

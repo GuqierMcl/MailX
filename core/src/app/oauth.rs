@@ -346,6 +346,11 @@ impl MailxCore {
                 self.oauth_sessions.created(&input.session_id);
                 self.sync.restart(&account.id);
                 self.outbox.start(&account.id);
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                    &account.id,
+                    false,
+                );
                 Ok(account)
             }
             Ok(Err(failure)) | Err(failure) => {
@@ -372,6 +377,11 @@ impl MailxCore {
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         self.sync.restart(&account.id);
         self.outbox.start(&account.id);
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT,
+            &account.id,
+            false,
+        );
         Ok(account)
     }
     /// Waits for the browser of a reauthorization and saves the renewed grant.

@@ -426,6 +426,18 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["messages"],
         sql: include_str!("migrations/0064_list_unsubscribe.sql"),
     },
+    Migration {
+        version: 65,
+        description: "end-to-end encrypted configuration sync metadata tables",
+        required_tables: &[
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ],
+        sql: include_str!("migrations/0065_e2ee_sync.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1015,7 +1027,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1931,7 +1943,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            64
+            65
         );
     }
 
@@ -2158,7 +2170,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2358,7 +2370,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2427,7 +2439,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2470,7 +2482,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2494,7 +2506,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2503,6 +2515,31 @@ mod tests {
             )
             .unwrap();
         assert!(has_column);
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_65_creates_e2ee_sync_tables() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(64)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 65);
+        for table in [
+            "e2ee_sync_state",
+            "e2ee_sync_records",
+            "e2ee_sync_passthrough",
+            "e2ee_sync_pending",
+            "e2ee_sync_blob_cache",
+        ] {
+            let exists: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "missing table {table}");
+        }
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

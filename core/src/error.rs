@@ -103,6 +103,32 @@ pub enum ErrorCode {
     AssistantBusy,
     /// The conversation is too long for the model; start a new one.
     AssistantContextFull,
+    /// E2EE sync backend is not configured yet.
+    SyncNotConfigured,
+    /// E2EE sync vault is locked and needs its sync passphrase.
+    SyncLocked,
+    /// Sync passphrase failed to unwrap the vault key.
+    SyncPassphraseInvalid,
+    /// Remote vault or backup uses a newer format version than this build supports.
+    SyncVaultIncompatible,
+    /// Remote vault or backup failed authenticated decryption or MAC verification.
+    SyncCorruptData,
+    /// Concurrent remote modification (HTTP 412).
+    SyncRemoteConflict,
+    /// Sync backend rejected authentication (401/403).
+    SyncAuthFailed,
+    /// Network failure reaching the sync backend.
+    SyncNetwork,
+    /// Proxy failure reaching the sync backend (never falls back to direct).
+    SyncProxy,
+    /// TLS failure reaching the sync backend.
+    SyncTls,
+    /// Sync backend presented an untrusted TLS certificate.
+    SyncCertificate,
+    /// Sync backend request timed out.
+    SyncTimeout,
+    /// Sync backend is temporarily unavailable or over quota.
+    SyncUnavailable,
     StorageUnavailable,
     StorageIncompatible,
     AlreadyOpen,
@@ -198,6 +224,25 @@ impl AppError {
             ErrorCode::AssistantDisabled => "助手已关闭，可以在设置里重新打开。",
             ErrorCode::AssistantBusy => "助手正忙，请等当前任务结束后再试。",
             ErrorCode::AssistantContextFull => "这段对话太长了，请新开一个对话。",
+            ErrorCode::SyncNotConfigured => "还没有配置同步后端，请先在同步与备份设置中填写。",
+            ErrorCode::SyncLocked => "同步保险库尚未解锁，请输入同步口令。",
+            ErrorCode::SyncPassphraseInvalid => "同步口令不正确，无法解密远端或备份数据。",
+            ErrorCode::SyncVaultIncompatible => {
+                "远端同步或备份格式版本高于当前 MailX，请升级后再试。"
+            }
+            ErrorCode::SyncCorruptData => {
+                "同步或备份数据校验失败，内容可能已损坏或被篡改，本地数据已保留。"
+            }
+            ErrorCode::SyncRemoteConflict => "远端同步文件同时被其他设备修改，请稍后重试。",
+            ErrorCode::SyncAuthFailed => "同步后端拒绝了认证，请检查账号、密钥或访问令牌。",
+            ErrorCode::SyncNetwork => "暂时连不上同步后端，请检查网络和地址。",
+            ErrorCode::SyncProxy => "无法通过同步路由设置的代理连接后端，请检查代理设置。",
+            ErrorCode::SyncTls => "无法与同步后端建立安全连接，请检查证书或加密设置。",
+            ErrorCode::SyncCertificate => {
+                "同步后端的证书不受系统信任，请测试连接并核对指纹后再决定是否信任。"
+            }
+            ErrorCode::SyncTimeout => "同步后端响应超时，请稍后重试。",
+            ErrorCode::SyncUnavailable => "同步后端暂时不可用或配额不足，请稍后重试。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
             ErrorCode::StorageIncompatible => "数据库版本或迁移校验不兼容，原有数据已保留。",
             ErrorCode::AlreadyOpen => "此数据目录已由另一个 MailX 实例打开。",

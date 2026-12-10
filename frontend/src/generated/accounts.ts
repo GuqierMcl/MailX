@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -2178,7 +2178,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync";
 
 export type StartRun = { kind: RunKind, };
 
@@ -2447,3 +2447,49 @@ export type ConversationDetail = { id: string, title: string, createdAt: string,
 export type ConversationChange = "saved" | "deleted" | "cleared";
 
 export type ConversationsChanged = { conversationId: string | null, change: ConversationChange, };
+
+export type E2eeSyncCategories = { accounts: boolean,
+/**
+ * Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
+ */
+secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean, };
+
+export type E2eeBackendKind = "webdav" | "s3" | "githubGist" | "gitee";
+
+export type E2eeDocumentSource = "cloudSync" | "manualBackup" | "safetySnapshot";
+
+export type E2eeBackendConfigInput = { "kind": "webdav", url: string, remotePath: string, username: string, password: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, secretAccessKey: SecretUpdate, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, token: SecretUpdate, } | { "kind": "gitee", gistId: string, filename: string, token: SecretUpdate, };
+
+export type E2eeBackendSummary = { "kind": "webdav", url: string, remotePath: string, username: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, credentialConfigured: boolean, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, credentialConfigured: boolean, } | { "kind": "gitee", gistId: string, filename: string, credentialConfigured: boolean, };
+
+export type E2eeSyncConfigInput = { backend: E2eeBackendConfigInput | null, categories: E2eeSyncCategories, autoSync: boolean, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestInput = { backend: E2eeBackendConfigInput, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestResult = { reachable: boolean, remoteVaultExists: boolean, remoteVaultId: string | null, remoteFormatVersion?: number, remoteAppVersion: string | null, remoteUpdatedAtMs?: number, remoteIncompatibleFormat: boolean, certificateRejected: CertificateDetails | null, error: AppError | null, };
+
+export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
+
+export type E2eeSetupOrUnlockRequest = { passphrase: string, confirmMerge: E2eeMergeStrategy | null, };
+
+export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
+
+export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatus, } | { "state": "needsMergeConfirmation", preview: E2eeMergePreview, };
+
+export type E2eeChangePassphraseRequest = { currentPassphrase?: string, newPassphrase: string, };
+
+export type E2eeSyncPhase = "unconfigured" | "locked" | "idle" | "debouncing" | "syncing" | "error";
+
+export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
+
+export type E2eeBackupExportRequest = { passphrase: string, includeSecrets: boolean, };
+
+export type E2eePickedBackup = { backupToken: string, fileName: string, sizeBytes: number, };
+
+export type E2eeBackupPreviewRequest = { backupToken: string, passphrase: string, };
+
+export type E2eeBackupImportRequest = { backupToken: string, passphrase: string, strategy: E2eeMergeStrategy, };
+
+export type E2eeBackupImportOutcome = { appliedRecords: number, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, };
+
+export type E2eeSyncChanged = { status: E2eeSyncStatus, appliedRecords: number, settingsRevision?: number, };

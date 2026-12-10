@@ -14,9 +14,13 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
 ) -> Result<SettingsSnapshot, AppError> {
     let changes_security = patch.security.is_some();
     let changes_mail = patch.mail.is_some();
+    let sync_patch_for_dirty = patch.clone();
     let (previous_security, snapshot) = ctx
         .run_settings(move |store| store.patch_with_previous_security(patch))
         .await?;
+    if let Ok(core) = ctx.core() {
+        core.notify_settings_patch_dirty(&sync_patch_for_dirty);
+    }
     if changes_security
         && previous_security.remote_images_restricted_by(&snapshot.settings.security)
     {

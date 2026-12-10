@@ -155,7 +155,13 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: SetTranslationKeyArgs = parse_args(payload)?;
                 let core = ctx.core()?;
-                core.set_translation_key(args.provider, args.key).await?;
+                let provider = args.provider;
+                core.set_translation_key(provider, args.key).await?;
+                core.notify_e2ee_dirty(
+                    mailx_core::e2ee_sync::model::record_kinds::SECRET_TRANSLATION,
+                    provider.as_str(),
+                    false,
+                );
                 to_json(core.translation_keys().await?)
             }
             .await,
@@ -164,7 +170,13 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: RemoveTranslationKeyArgs = parse_args(payload)?;
                 let core = ctx.core()?;
-                core.remove_translation_key(args.provider).await?;
+                let provider = args.provider;
+                core.remove_translation_key(provider).await?;
+                core.notify_e2ee_dirty(
+                    mailx_core::e2ee_sync::model::record_kinds::SECRET_TRANSLATION,
+                    provider.as_str(),
+                    true,
+                );
                 to_json(core.translation_keys().await?)
             }
             .await,

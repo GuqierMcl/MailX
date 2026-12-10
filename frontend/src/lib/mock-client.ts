@@ -61,6 +61,9 @@ import type {
   TemplatesState,
   AccountTemplateMode,
   DraftKind,
+  E2eeBackendSummary,
+  E2eeSyncChanged,
+  E2eeSyncStatus,
 } from '@/generated/accounts'
 import {
   DEFAULT_APPEARANCE,
@@ -166,6 +169,40 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const verificationCodes = emptySeed ? new Map<string, string>() : new Map(dataset.seeds.flatMap((seed, index) => seed.verificationCode
     ? [[emails[index].summary.id, seed.verificationCode] as const] : []))
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
+  const e2eeSyncListeners = new Set<(changed: E2eeSyncChanged) => void>()
+  let e2eeSyncPassphrase: string | null = null
+  let e2eeSyncStatusState: E2eeSyncStatus = {
+    phase: 'unconfigured',
+    autoSync: true,
+    categories: {
+      accounts: true,
+      secrets: false,
+      composeAssets: true,
+      organize: true,
+      preferences: true,
+    },
+    backend: null,
+    route: { kind: 'direct' },
+    routePasswordConfigured: false,
+    deviceId: 'dev_mocklocal',
+    vaultId: null,
+    remoteAppVersion: null,
+    remoteUpdatedByDevice: null,
+    remoteUpdatedAtMs: undefined,
+    pendingChanges: 0,
+    lastSyncAt: null,
+    lastError: null,
+    accountsNeedingOauth: [],
+    accountsNeedingSecurityConfirmation: [],
+    skippedAttachmentsCount: 0,
+  }
+  const emitE2eeSync = (appliedRecords = 0) => {
+    const payload: E2eeSyncChanged = {
+      status: structuredClone(e2eeSyncStatusState),
+      appliedRecords,
+    }
+    e2eeSyncListeners.forEach((listener) => listener(payload))
+  }
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   /** The local container, created the first time a local folder needs it. */
   const localAccount = (): Account => {
@@ -3036,6 +3073,253 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     reportUiFailure: async () => undefined,
     diagnoseMcp: async () => mcpStatus.state === 'running' ? { ok: true, code: 'ready', toolCount: 25 } : { ok: false, code: 'disabled' },
     onMcpStatus(listener) { mcpListeners.add(listener); return () => { mcpListeners.delete(listener) } },
+    e2eeSyncStatus: async () => structuredClone(e2eeSyncStatusState),
+    async e2eeSyncSaveConfig(request) {
+      let backend: E2eeBackendSummary | null = null
+      if (request.backend) {
+        const prev = e2eeSyncStatusState.backend
+        if (request.backend.kind === 'webdav') {
+          const prevCred = prev?.kind === 'webdav' ? prev.credentialConfigured : false
+          backend = {
+            kind: 'webdav',
+            url: request.backend.url,
+            remotePath: request.backend.remotePath,
+            username: request.backend.username,
+            credentialConfigured: request.backend.password.action === 'replace' ? request.backend.password.value.length > 0 : prevCred,
+            allowInsecureHttp: request.backend.allowInsecureHttp,
+            trustedCertificate: request.backend.trustedCertificate,
+          }
+        } else if (request.backend.kind === 's3') {
+          const prevCred = prev?.kind === 's3' ? prev.credentialConfigured : false
+          backend = {
+            kind: 's3',
+            endpoint: request.backend.endpoint,
+            region: request.backend.region,
+            bucket: request.backend.bucket,
+            prefix: request.backend.prefix,
+            accessKeyId: request.backend.accessKeyId,
+            credentialConfigured: request.backend.secretAccessKey.action === 'replace' ? request.backend.secretAccessKey.value.length > 0 : prevCred,
+            pathStyle: request.backend.pathStyle,
+            allowInsecureHttp: request.backend.allowInsecureHttp,
+            trustedCertificate: request.backend.trustedCertificate,
+          }
+        } else if (request.backend.kind === 'githubGist') {
+          const prevCred = prev?.kind === 'githubGist' ? prev.credentialConfigured : false
+          backend = {
+            kind: 'githubGist',
+            gistId: request.backend.gistId,
+            filename: request.backend.filename || 'mailx-sync.v1.json',
+            credentialConfigured: request.backend.token.action === 'replace' ? request.backend.token.value.length > 0 : prevCred,
+          }
+        } else {
+          const prevCred = prev?.kind === 'gitee' ? prev.credentialConfigured : false
+          backend = {
+            kind: 'gitee',
+            gistId: request.backend.gistId,
+            filename: request.backend.filename || 'mailx-sync.v1.json',
+            credentialConfigured: request.backend.token.action === 'replace' ? request.backend.token.value.length > 0 : prevCred,
+          }
+        }
+      }
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        backend,
+        categories: structuredClone(request.categories),
+        autoSync: request.autoSync,
+        route: structuredClone(request.route),
+        routePasswordConfigured: request.routePassword.action === 'replace'
+          ? request.routePassword.value.length > 0
+          : e2eeSyncStatusState.routePasswordConfigured,
+        phase: !backend ? 'unconfigured' : e2eeSyncStatusState.vaultId ? e2eeSyncStatusState.phase : 'locked',
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncTestConnection(request) {
+      if (request.backend.kind === 'webdav' && !request.backend.url.trim()) {
+        return {
+          reachable: false,
+          remoteVaultExists: false,
+          remoteVaultId: null,
+          remoteAppVersion: null,
+          remoteIncompatibleFormat: false,
+          certificateRejected: null,
+          error: { code: 'validation', message: '请填写 WebDAV 地址。', field: 'url' },
+        }
+      }
+      const exists = Boolean(e2eeSyncStatusState.vaultId)
+      return {
+        reachable: true,
+        remoteVaultExists: exists,
+        remoteVaultId: e2eeSyncStatusState.vaultId,
+        remoteFormatVersion: exists ? 1 : undefined,
+        remoteAppVersion: exists ? (e2eeSyncStatusState.remoteAppVersion ?? '0.8.0') : null,
+        remoteUpdatedAtMs: exists ? (e2eeSyncStatusState.remoteUpdatedAtMs ?? Date.now()) : undefined,
+        remoteIncompatibleFormat: false,
+        certificateRejected: null,
+        error: null,
+      }
+    },
+    async e2eeSyncSetupOrUnlock(request) {
+      if (!request.passphrase) {
+        throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
+      }
+      if (e2eeSyncPassphrase && request.passphrase !== e2eeSyncPassphrase) {
+        throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
+      }
+      e2eeSyncPassphrase = request.passphrase
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        vaultId: e2eeSyncStatusState.vaultId ?? 'mock-vault-0001',
+        remoteAppVersion: '0.8.0',
+        remoteUpdatedByDevice: e2eeSyncStatusState.deviceId,
+        remoteUpdatedAtMs: nowMs,
+        phase: 'idle',
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
+      emitE2eeSync(0)
+      return { state: 'ready', status: structuredClone(e2eeSyncStatusState) }
+    },
+    async e2eeSyncRunNow() {
+      if (!e2eeSyncStatusState.backend) {
+        throw new MailxClientError({ code: 'syncNotConfigured', message: '尚未配置云端同步。', field: null })
+      }
+      if (e2eeSyncStatusState.phase === 'locked') {
+        throw new MailxClientError({ code: 'syncLocked', message: '请先输入同步密码解锁。', field: null })
+      }
+      e2eeSyncStatusState = { ...e2eeSyncStatusState, phase: 'syncing', lastError: null }
+      emitE2eeSync(0)
+      if (!IS_TEST_ENV) {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+      }
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        phase: 'idle',
+        pendingChanges: 0,
+        remoteAppVersion: '0.8.0',
+        remoteUpdatedByDevice: e2eeSyncStatusState.deviceId,
+        remoteUpdatedAtMs: nowMs,
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncRestoreFromRemote() {
+      if (!e2eeSyncStatusState.backend) {
+        throw new MailxClientError({ code: 'syncNotConfigured', message: '尚未配置云端同步。', field: null })
+      }
+      if (e2eeSyncStatusState.phase === 'locked') {
+        throw new MailxClientError({ code: 'syncLocked', message: '请先输入同步密码解锁。', field: null })
+      }
+      e2eeSyncStatusState = { ...e2eeSyncStatusState, phase: 'syncing', lastError: null }
+      emitE2eeSync(0)
+      if (!IS_TEST_ENV) {
+        await new Promise((resolve) => setTimeout(resolve, 600))
+      }
+      const nowMs = Date.now()
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        phase: 'idle',
+        pendingChanges: 0,
+        remoteAppVersion: e2eeSyncStatusState.remoteAppVersion ?? '0.8.0',
+        remoteUpdatedByDevice: e2eeSyncStatusState.remoteUpdatedByDevice ?? e2eeSyncStatusState.deviceId,
+        remoteUpdatedAtMs: e2eeSyncStatusState.remoteUpdatedAtMs ?? nowMs,
+        lastSyncAt: new Date(nowMs).toISOString(),
+        lastError: null,
+      }
+      emitE2eeSync(2)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncLock() {
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        phase: e2eeSyncStatusState.backend ? 'locked' : 'unconfigured',
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncDisconnect() {
+      e2eeSyncPassphrase = null
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        phase: 'unconfigured',
+        backend: null,
+        vaultId: null,
+        remoteAppVersion: null,
+        remoteUpdatedByDevice: null,
+        remoteUpdatedAtMs: undefined,
+        pendingChanges: 0,
+        lastSyncAt: null,
+        lastError: null,
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncChangePassphrase(request) {
+      if (!request.newPassphrase) {
+        throw new MailxClientError({ code: 'validation', message: '新密码不能为空。', field: 'newPassphrase' })
+      }
+      e2eeSyncPassphrase = request.newPassphrase
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    async e2eeSyncClearRemoteSecrets() {
+      e2eeSyncStatusState = {
+        ...e2eeSyncStatusState,
+        categories: { ...e2eeSyncStatusState.categories, secrets: false },
+      }
+      emitE2eeSync(0)
+      return structuredClone(e2eeSyncStatusState)
+    },
+    onE2eeSync(listener) {
+      e2eeSyncListeners.add(listener)
+      return () => { e2eeSyncListeners.delete(listener) }
+    },
+    e2eeBackupExport: async () => 'saved',
+    e2eeBackupPick: async () => ({
+      backupToken: 'mock-backup-token-1',
+      fileName: 'mailx-backup-demo.mailxbak',
+      sizeBytes: 4096,
+    }),
+    async e2eeBackupPreview(request) {
+      if (!request.passphrase) {
+        throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '备份密码错误。', field: 'passphrase' })
+      }
+      const nowMs = Date.now()
+      return {
+        vaultId: 'mock-backup-vault',
+        formatVersion: 1,
+        appVersion: '0.8.0',
+        sourceKind: 'manualBackup',
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        updatedByDevice: 'dev_mock0001',
+        remoteAccountCount: accounts.filter((a) => a.authentication.kind !== 'local').length,
+        remoteSignatureCount: 1,
+        remoteTemplateCount: 1,
+        remoteTagCount: 2,
+        remoteRuleCount: 1,
+        hasRemotePreferences: true,
+        hasRemoteSecrets: false,
+        passthroughRecordCount: 0,
+        duplicateAccountEmails: [],
+        staleDeviceWarning: false,
+      }
+    },
+    async e2eeBackupImport(request) {
+      if (!request.passphrase) {
+        throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '备份密码错误。', field: 'passphrase' })
+      }
+      return {
+        appliedRecords: 5,
+        accountsNeedingOauth: [],
+        accountsNeedingSecurityConfirmation: [],
+      }
+    },
     // The consent is the assistant's own (granted by `assistantGrantConsent`), never part of a settings write.
     getSettings: async () => { readStoredSettings(); return structuredClone({ ...settings, settings: { ...settings.settings, assistant: { ...settings.settings.assistant, consented: assistant.consent() } } }) },
     listSystemFonts: async () => [

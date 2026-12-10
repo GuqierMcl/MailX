@@ -5,6 +5,7 @@ use crate::auth::credential::ProtocolCredential;
 use crate::auth::{
     GrantBinding, ProviderRegistration, TokenManager, TokenSet, VerifiedAuthorization,
 };
+use rusqlite::OptionalExtension;
 
 pub(crate) fn summary(
     binding: &GrantBinding,
@@ -162,12 +163,30 @@ impl AccountService {
         all
     }
     fn load_oauth_registration(&self, id: &str) -> Result<ProviderRegistration, AppError> {
-        let text: String = self.storage.db.query_row(
-            "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        serde_json::from_str(&text).map_err(|_| AppError::new(ErrorCode::StorageIncompatible))
+        let text: Option<String> = self
+            .storage
+            .db
+            .query_row(
+                "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(text) = text {
+            return serde_json::from_str(&text)
+                .map_err(|_| AppError::new(ErrorCode::StorageIncompatible));
+        }
+        // Synced/restored OAuth accounts may not yet have a local SQLite row in
+        // `oauth_client_registrations`; resolve built-in provider registrations
+        // before falling back to SecretMissing (never StorageUnavailable).
+        for provider_id in ["google", "microsoft"] {
+            if let Ok(policy) = crate::providers::oauth::lookup(provider_id)
+                && policy.registration().registration_id == id
+            {
+                return Ok(policy.registration().clone());
+            }
+        }
+        Err(AppError::new(ErrorCode::SecretMissing))
     }
     #[cfg(test)]
     pub(crate) fn trust_test_oauth_policy(&mut self, registration: &ProviderRegistration) {
@@ -463,6 +482,17 @@ impl AccountService {
             create_request: None,
             applied: false,
         };
+        self.storage.db.execute(
+            "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
+             VALUES (?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json
+             WHERE provider_id=excluded.provider_id",
+            rusqlite::params![
+                registration.registration_id,
+                registration.id,
+                crate::storage::encode(&registration)?
+            ],
+        )?;
         let account = self.commit(journal, writes)?;
         self.oauth_registrations
             .insert(registration.registration_id.clone(), registration);
@@ -578,6 +608,17 @@ impl AccountService {
             applied: false,
         };
         self.storage.db.execute("INSERT INTO oauth_client_registrations(id,provider_id,configuration_json) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json WHERE provider_id=excluded.provider_id", rusqlite::params![registration.registration_id, registration.id, crate::storage::encode(&registration)?])?;
+        self.storage.db.execute(
+            "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
+             VALUES (?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json
+             WHERE provider_id=excluded.provider_id",
+            rusqlite::params![
+                registration.registration_id,
+                registration.id,
+                crate::storage::encode(&registration)?
+            ],
+        )?;
         let account = self.commit(journal, writes)?;
         self.oauth_registrations
             .insert(registration.registration_id.clone(), registration);

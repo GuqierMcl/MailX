@@ -834,5 +834,9 @@ export function createHttpClient(): MailxClient {
     diagnoseMcp: () => unsupportedInWeb<McpDiagnostic>(),
     reportUiFailure: () => Promise.resolve(),
     onMcpStatus: (listener) => sse.subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
+    e2eeBackupExport: () => unsupportedInWeb(),
+    e2eeBackupPick: () => unsupportedInWeb(),
+    e2eeBackupPreview: () => unsupportedInWeb(),
+    e2eeBackupImport: () => unsupportedInWeb(),
   }
 }

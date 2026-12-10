@@ -262,6 +262,54 @@ describe('TitleBarActions', () => {
     fireEvent.mouseDown(screen.getByRole('button', { name: '折叠' }), { button: 0, detail: 1 })
     expect(perform).not.toHaveBeenCalled()
   })
+
+  it('animates conditional actions in and out smoothly when visible toggles', async () => {
+    vi.useFakeTimers()
+    try {
+      const { host } = fakeHost({ platform: 'windows', trailing: ['close'] })
+      function Harness({ visible }: { visible: boolean }) {
+        return (
+          <TitleBarSlotsProvider>
+            <TitleBar host={host} title="MailX" />
+            <TitleBarActions side="trailing" order={-4} visible={visible}>
+              <button type="button">云同步</button>
+            </TitleBarActions>
+          </TitleBarSlotsProvider>
+        )
+      }
+
+      const { rerender } = render(<Harness visible={false} />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(screen.queryByRole('button', { name: '云同步' })).not.toBeInTheDocument()
+
+      rerender(<Harness visible={true} />)
+      const btn = screen.getByRole('button', { name: '云同步' })
+      const wrapper = btn.closest('[data-slot="title-bar-action"]')!
+      expect(wrapper).toHaveAttribute('data-presence', 'entering')
+      expect(wrapper).not.toHaveAttribute('aria-hidden')
+
+      act(() => {
+        vi.advanceTimersByTime(220)
+      })
+      expect(wrapper).toHaveAttribute('data-presence', 'entered')
+
+      rerender(<Harness visible={false} />)
+      // Accessible tree drops immediately while DOM finishes its 160ms exit fade.
+      expect(screen.queryByRole('button', { name: '云同步' })).not.toBeInTheDocument()
+      const exiting = document.querySelector('[data-slot="title-bar-action"]')
+      expect(exiting).toHaveAttribute('data-presence', 'exiting')
+      expect(exiting).toHaveAttribute('aria-hidden', 'true')
+
+      act(() => {
+        vi.advanceTimersByTime(170)
+      })
+      expect(document.querySelector('[data-slot="title-bar-action"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('previewPlatformFromUrl', () => {

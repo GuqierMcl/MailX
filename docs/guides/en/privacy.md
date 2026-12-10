@@ -27,6 +27,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | models.dev | Opening AI settings | Downloads the public list of AI providers and models and their icons; no mail content or keys |
 | Pictures in mail | Asks first by default (can always allow specific senders, domains, or all) | A request to the website that hosts the picture |
 | Sender avatars | Off by default | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
+| End-to-end encrypted settings sync (optional) | Only after you configure it under Settings → Sync & Backup | Sends end-to-end encrypted configuration, signatures, templates, tags, and rules only to the storage you choose (WebDAV, S3, GitHub Gist, or Gitee). Mail content, drafts, and OAuth tokens are never uploaded; non-OAuth passwords and API keys stay off by default |
 
 ## What AI sends
 

@@ -397,6 +397,11 @@ impl MailxCore {
         source: MailChangeSource,
     ) -> Result<crate::mail::MailTag, AppError> {
         let tag = self.accounts()?.create_mail_tag(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_TAG,
+            &tag.id,
+            false,
+        );
         self.emit_tags_catalog_changed(source);
         Ok(tag)
     }
@@ -407,12 +412,18 @@ impl MailxCore {
         source: MailChangeSource,
     ) -> Result<crate::mail::MailTag, AppError> {
         let tag = self.accounts()?.update_mail_tag(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_TAG,
+            &tag.id,
+            false,
+        );
         self.emit_tags_catalog_changed(source);
         Ok(tag)
     }
 
     pub fn delete_mail_tag(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
         self.accounts()?.delete_mail_tag(id)?;
+        self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::MAIL_TAG, id, true);
         self.emit_tags_catalog_changed(source);
         Ok(())
     }
@@ -423,6 +434,13 @@ impl MailxCore {
         source: MailChangeSource,
     ) -> Result<Vec<crate::mail::MailTag>, AppError> {
         let tags = self.accounts()?.reorder_mail_tags(tag_ids)?;
+        for tag in &tags {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_TAG,
+                &tag.id,
+                false,
+            );
+        }
         self.emit_tags_catalog_changed(source);
         Ok(tags)
     }
