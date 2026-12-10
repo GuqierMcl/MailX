@@ -446,6 +446,8 @@ fn main() {
             commands::tags_reorder,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
+            commands::contacts_rename_aggregation,
+            commands::contacts_inspect_aggregation,
             commands::contacts_list_sender_rules,
             commands::contacts_set_sender_rule,
             commands::contacts_suggest,

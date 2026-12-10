@@ -116,6 +116,9 @@ fn grouping_collapses_a_sender_into_its_newest_message_with_counts() {
         items[1].sender_group,
         Some(SenderGroup {
             address: "news@example.test".into(),
+            sender_name: None,
+            display_name: Some("news@example.test".into()),
+            custom_name: None,
             total: 3,
             unread: 1
         })
@@ -324,8 +327,20 @@ fn rules_are_idempotent_validated_and_listed_with_visible_counts() {
     put(
         &mut f,
         &[
-            from(1, "zed@example.test", "2026-10-18T08:00:00.000Z", false),
-            from(2, "Zed@example.test", "2026-10-18T09:00:00.000Z", true),
+            from_named(
+                1,
+                Some("Name 2"),
+                "zed@example.test",
+                "2026-10-18T08:00:00.000Z",
+                false,
+            ),
+            from_named(
+                2,
+                Some("Name 2"),
+                "Zed@example.test",
+                "2026-10-18T09:00:00.000Z",
+                true,
+            ),
             from(3, "amy@example.test", "2026-10-18T10:00:00.000Z", true),
         ],
     );
@@ -712,4 +727,327 @@ fn blocked_and_priority_filters_cover_lists_conversations_and_mark_scope_read() 
             .is_none()
     );
     assert!(f.service.notification_header(&normal_id).unwrap().is_some());
+}
+
+fn from_named(
+    uid: u32,
+    name: Option<&str>,
+    address: &str,
+    received_at: &str,
+    is_read: bool,
+) -> MessageRecord {
+    MessageRecord {
+        from_name: name.map(str::to_owned),
+        from_address: address.into(),
+        received_at: received_at.into(),
+        is_read,
+        ..record(uid)
+    }
+}
+
+#[test]
+fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("Alice"),
+                "notifications@github.com",
+                "2026-10-18T08:00:00.000Z",
+                false,
+            ),
+            from_named(
+                2,
+                Some("Bob"),
+                "notifications@github.com",
+                "2026-10-18T09:00:00.000Z",
+                true,
+            ),
+            from_named(
+                3,
+                Some("Alice"),
+                "notifications@github.com",
+                "2026-10-18T10:00:00.000Z",
+                true,
+            ),
+            from_named(
+                4,
+                Some("dependabot[bot]"),
+                "notifications@github.com",
+                "2026-10-18T11:00:00.000Z",
+                false,
+            ),
+            from_named(
+                5,
+                Some("Dependabot[bot]"),
+                "notifications@github.com",
+                "2026-10-18T12:00:00.000Z",
+                false,
+            ),
+        ],
+    );
+
+    // Grouping only Alice folds UIDs 1 & 3; Bob (2) and Dependabot (4, 5) remain separate.
+    let prev = f
+        .service
+        .set_contact_aggregation_scoped("notifications@github.com", Some("Alice"), true, None)
+        .unwrap();
+    assert!(prev.is_empty());
+
+    let items = rows(&f, &grouped());
+    assert_eq!(uids(&f, &items), vec![5, 4, 3, 2]);
+    assert!(items[0].sender_group.is_none());
+    assert!(items[1].sender_group.is_none());
+    assert_eq!(
+        items[2].sender_group,
+        Some(SenderGroup {
+            address: "notifications@github.com".into(),
+            sender_name: Some("Alice".into()),
+            display_name: Some("Alice".into()),
+            custom_name: None,
+            total: 2,
+            unread: 1,
+        })
+    );
+    assert!(items[3].sender_group.is_none());
+
+    // Filtering contact view by (from_address + from_sender_name) returns only Alice's messages.
+    let alice_only = rows(
+        &f,
+        &EmailListQuery {
+            from_address: Some("notifications@github.com".into()),
+            from_sender_name: Some(" alice ".into()),
+            ..inbox_query()
+        },
+    );
+    assert_eq!(uids(&f, &alice_only), vec![3, 1]);
+
+    // from_sender_name without from_address is rejected.
+    let err = f
+        .service
+        .list_emails(&EmailListQuery {
+            from_sender_name: Some("Alice".into()),
+            ..inbox_query()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+
+    // Adding a second sub-sender rule on dependabot[bot] (case-insensitive) produces two separate groups.
+    f.service
+        .set_contact_aggregation_scoped(
+            "notifications@github.com",
+            Some("dependabot[bot]"),
+            true,
+            Some("Dependabot"),
+        )
+        .unwrap();
+    let two_groups = rows(&f, &grouped());
+    assert_eq!(uids(&f, &two_groups), vec![5, 3, 2]);
+    assert_eq!(
+        two_groups[0].sender_group,
+        Some(SenderGroup {
+            address: "notifications@github.com".into(),
+            sender_name: Some("dependabot[bot]".into()),
+            display_name: Some("Dependabot".into()),
+            custom_name: Some("Dependabot".into()),
+            total: 2,
+            unread: 2,
+        })
+    );
+    assert_eq!(
+        two_groups[1]
+            .sender_group
+            .as_ref()
+            .and_then(|g| g.display_name.as_deref()),
+        Some("Alice")
+    );
+    assert!(two_groups[2].sender_group.is_none());
+
+    // Switching to an address-wide rule replaces both sub-sender rules and returns them for undo.
+    let replaced = f
+        .service
+        .set_contact_aggregation_scoped("notifications@github.com", None, true, None)
+        .unwrap();
+    assert_eq!(replaced.len(), 2);
+    assert_eq!(replaced[0].sender_name.as_deref(), Some("Alice"));
+    assert_eq!(replaced[1].sender_name.as_deref(), Some("dependabot[bot]"));
+    assert_eq!(replaced[1].custom_name.as_deref(), Some("Dependabot"));
+
+    // Multi-sender address-wide group without custom_name displays the email address, NOT "Dependabot[bot]".
+    let merged = rows(&f, &grouped());
+    assert_eq!(uids(&f, &merged), vec![5]);
+    assert_eq!(
+        merged[0].sender_group,
+        Some(SenderGroup {
+            address: "notifications@github.com".into(),
+            sender_name: None,
+            display_name: Some("notifications@github.com".into()),
+            custom_name: None,
+            total: 5,
+            unread: 3,
+        })
+    );
+
+    // Renaming sets custom_name; control characters are rejected; clearing restores address fallback.
+    let renamed = f
+        .service
+        .rename_contact_aggregation("notifications@github.com", None, Some("  GitHub 通知  "))
+        .unwrap();
+    assert_eq!(renamed.custom_name.as_deref(), Some("GitHub 通知"));
+    assert_eq!(renamed.display_name.as_deref(), Some("GitHub 通知"));
+    assert!(renamed.multi_sender_address);
+    assert_eq!(
+        rows(&f, &grouped())[0]
+            .sender_group
+            .as_ref()
+            .and_then(|g| g.display_name.as_deref()),
+        Some("GitHub 通知")
+    );
+
+    let bad = f
+        .service
+        .rename_contact_aggregation("notifications@github.com", None, Some("bad\nname"))
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::Validation);
+
+    let cleared = f
+        .service
+        .rename_contact_aggregation("notifications@github.com", None, Some("   "))
+        .unwrap();
+    assert_eq!(cleared.custom_name, None);
+    assert_eq!(
+        cleared.display_name.as_deref(),
+        Some("notifications@github.com")
+    );
+}
+
+#[test]
+fn inspect_contact_aggregation_detects_shared_and_relay_addresses() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("王芳"),
+                "wang@example.test",
+                "2026-10-18T08:00:00.000Z",
+                true,
+            ),
+            from_named(
+                2,
+                Some("Vercel"),
+                "noreply@vercel.com",
+                "2026-10-18T09:00:00.000Z",
+                true,
+            ),
+            from_named(
+                3,
+                Some("yibanm"),
+                "notifications@github.com",
+                "2026-10-18T10:00:00.000Z",
+                true,
+            ),
+            from_named(
+                4,
+                Some("Alice"),
+                "shared@team.example",
+                "2026-10-18T11:00:00.000Z",
+                true,
+            ),
+            from_named(
+                5,
+                Some("Bob"),
+                "shared@team.example",
+                "2026-10-18T12:00:00.000Z",
+                true,
+            ),
+        ],
+    );
+
+    let human = f
+        .service
+        .inspect_contact_aggregation("wang@example.test", Some("王芳"))
+        .unwrap();
+    assert!(!human.is_shared_address);
+    assert_eq!(human.distinct_sender_count, 1);
+
+    let brand = f
+        .service
+        .inspect_contact_aggregation("noreply@vercel.com", Some("Vercel"))
+        .unwrap();
+    assert!(!brand.is_shared_address);
+
+    // Even with a single cached notification email, a personal author on a relay address triggers shared-address scope choice.
+    let single_github = f
+        .service
+        .inspect_contact_aggregation("notifications@github.com", Some("yibanm"))
+        .unwrap();
+    assert!(single_github.is_shared_address);
+    assert_eq!(single_github.distinct_sender_count, 1);
+
+    let multi = f
+        .service
+        .inspect_contact_aggregation("shared@team.example", Some("Alice"))
+        .unwrap();
+    assert!(multi.is_shared_address);
+    assert_eq!(multi.distinct_sender_count, 2);
+    assert_eq!(multi.distinct_sender_names, vec!["Bob", "Alice"]);
+}
+
+#[test]
+fn single_sender_address_keeps_display_name_and_custom_name_fallback() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("王芳"),
+                "wang@example.test",
+                "2026-10-18T08:00:00.000Z",
+                true,
+            ),
+            from_named(
+                2,
+                Some("王芳"),
+                "wang@example.test",
+                "2026-10-18T09:00:00.000Z",
+                false,
+            ),
+        ],
+    );
+    f.service
+        .set_contact_aggregation("wang@example.test", true)
+        .unwrap();
+    let grouped_rows = rows(&f, &grouped());
+    assert_eq!(
+        grouped_rows[0]
+            .sender_group
+            .as_ref()
+            .and_then(|g| g.display_name.as_deref()),
+        Some("王芳")
+    );
+    f.service
+        .rename_contact_aggregation("wang@example.test", None, Some("王经理"))
+        .unwrap();
+    assert_eq!(
+        rows(&f, &grouped())[0]
+            .sender_group
+            .as_ref()
+            .and_then(|g| g.display_name.as_deref()),
+        Some("王经理")
+    );
+    f.service
+        .rename_contact_aggregation("wang@example.test", None, None)
+        .unwrap();
+    assert_eq!(
+        rows(&f, &grouped())[0]
+            .sender_group
+            .as_ref()
+            .and_then(|g| g.display_name.as_deref()),
+        Some("王芳")
+    );
 }

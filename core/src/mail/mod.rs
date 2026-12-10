@@ -516,6 +516,20 @@ pub struct EmailSummary {
 pub struct SenderGroup {
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
+    /// Trimmed sender display name when scoped to `(address + senderName)`;
+    /// `None` for address-wide rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    /// Effective display title (`customName` -> rule `senderName` ->
+    /// single-sender `from_name`, or `address` when multi-sender).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    /// User-defined custom display name for this group, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
     #[ts(type = "number")]
     pub total: u32,
     #[ts(type = "number")]
@@ -528,13 +542,66 @@ pub struct SenderGroup {
 pub struct ContactAggregation {
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
-    /// Display name of the newest visible message from this address.
+    /// Display name of the newest visible message matching this rule.
     pub name: Option<String>,
-    /// Visible messages from this address in every account, outside junk and trash.
+    /// Trimmed sender display name when scoped to `(address + senderName)`;
+    /// `None` for address-wide rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    /// User-defined custom display name, if set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
+    /// Effective display title (`customName` -> `senderName` -> single-sender
+    /// `name`, or `address` when multi-sender).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    /// True when the underlying `address` has multiple distinct non-empty sender names.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub multi_sender_address: bool,
+    /// Visible messages matching this rule in every account, outside junk and trash.
     #[ts(type = "number")]
     pub message_count: u32,
     pub latest_received_at: Option<String>,
     pub created_at: String,
+}
+
+/// Lightweight snapshot of a contact aggregation rule returned for single-step undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedContactAggregation {
+    /// Normalized (ASCII lowercase) sender address.
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_name: Option<String>,
+}
+
+/// Inspection summary for a sender address before choosing aggregation or contact-view scope.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactSenderPreview {
+    /// Normalized (ASCII lowercase) sender address.
+    pub address: String,
+    /// Up to five recent distinct non-empty display names seen on this address.
+    pub distinct_sender_names: Vec<String>,
+    /// Total distinct non-empty display names seen on this address (capped at 50).
+    #[ts(type = "number")]
+    pub distinct_sender_count: u32,
+    /// True when the address has multiple senders, existing sub-sender rules,
+    /// or matches a shared notification relay address with an individual sender name.
+    pub is_shared_address: bool,
+    /// Count of existing sub-sender (`address + senderName`) aggregation rules on this address.
+    #[ts(type = "number")]
+    pub existing_sub_rule_count: u32,
+    /// True if an address-wide aggregation rule currently exists on this address.
+    pub has_address_rule: bool,
 }
 
 /// Global priority, local block, category override, and main-list flags for one exact sender address.
@@ -707,6 +774,11 @@ pub struct EmailListQuery {
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.
     pub from_address: Option<String>,
+    /// Optional sender display name filter paired with `from_address` (trimmed,
+    /// ASCII case-insensitive). Rejected when `from_address` is `None`.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub from_sender_name: Option<String>,
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,

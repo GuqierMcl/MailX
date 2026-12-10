@@ -109,6 +109,8 @@ desktop_rpc_commands!(
     // contacts
     contacts_list_aggregations,
     contacts_set_aggregation,
+    contacts_rename_aggregation,
+    contacts_inspect_aggregation,
     contacts_list_sender_rules,
     contacts_set_sender_rule,
     contacts_suggest,

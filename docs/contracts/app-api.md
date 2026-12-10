@@ -707,13 +707,15 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 ### 联系人聚合（主窗口）
 
-用户可以把某个发件地址“聚合”：之后在收件箱类视图中，该地址的所有邮件折叠成一行，点击后打开该发件人的联系人视图（`fromAddress` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026），对所有账号生效，只按邮箱地址（ASCII 小写）匹配。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
+用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱类视图中，匹配该规则的邮件折叠成一行，点击后打开对应范围的联系人视图（`fromAddress` / `fromSenderName` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
 
-- **折叠行。** `groupSenders: true` 且无 `text`、无 `fromAddress` 时，列表中该发件人的所有邮件被一行取代，这一行就是通过本次查询全部条件的该发件人最新一封邮件（`id`、主题、标记、`receivedAt`、预览均取自它），并带 `EmailSummary.senderGroup: SenderGroup | null`，`SenderGroup { address, total, unread }`（`address` 为规范化地址，`total` / `unread` 为通过所有筛选条件的邮件数与其中未读数）。因此“未读”页只在发件人有未读邮件时才显示折叠行，且行为其最新未读邮件。折叠行与普通行按 `(receivedAt DESC, id DESC)`（以其最新邮件为准）混排并共用同一游标，分页无重复、无遗漏，包括时间戳相同的情况。本机已发送副本从不折叠。
-- **全选。** `selectEmails` 在折叠生效时排除已聚合发件人的邮件（折叠行不可选择），其余与 `emails_list` 的独立行一致。
-- **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, messageCount, latestReceivedAt: string | null, createdAt }`：`name` 取该地址最新一封可见邮件的发件人名，`messageCount` 为所有账号中该地址在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按名称（无名称时按地址）不区分大小写排序。
-- **设置规则。** `setContactAggregation(address, aggregated)` 对应 `contacts_set_aggregation`，`{ address, aggregated: boolean }`；地址校验同 `fromAddress`，失败返回 `validation`（字段 `address`）。幂等：重复添加或删除不存在的规则都成功。两个命令只开放给主窗口，参数拒绝未知字段。
-- **TypeScript。** `EmailListQuery` 新增 `fromAddress: string | null` 与 `groupSenders: boolean`；`mock-client` 按同样语义实现。
+- **折叠行。** `groupSenders: true` 且无 `text`、无 `fromAddress` 时，列表中匹配同一聚合规则的邮件被一行取代，这一行就是通过本次查询全部条件的该规则最新一封邮件（`id`、主题、标记、`receivedAt`、预览均取自它），并带 `EmailSummary.senderGroup: SenderGroup | null`，`SenderGroup { address, senderName?, displayName?, customName?, total, unread }`（`address` 为规范化地址，`senderName` 仅在单发件人规则时存在，`displayName` 优先取 `customName`，其次取单发件人名或单发件人地址的最新发件人名，多发件人整地址规则未设自定义名时回退为 `address`；`total` / `unread` 为通过所有筛选条件的邮件数与其中未读数）。因此“未读”页只在组内有未读邮件时才显示折叠行，且行为其最新未读邮件。折叠行与普通行按 `(receivedAt DESC, id DESC)`（以其最新邮件为准）混排并共用同一游标，分页无重复、无遗漏，包括时间戳相同的情况。本机已发送副本从不折叠。
+- **全选。** `selectEmails` 在折叠生效时排除命中聚合规则的邮件（折叠行不可选择），其余与 `emails_list` 的独立行一致。
+- **规则列表。** `listContactAggregations()` 对应 `contacts_list_aggregations`（无参数），返回 `ContactAggregation[]`，`ContactAggregation { address, name: string | null, senderName?, customName?, displayName?, multiSenderAddress?, messageCount, latestReceivedAt: string | null, createdAt }`：`messageCount` 为所有账号中命中该规则且在垃圾邮件和已删除邮件之外的可见邮件数（与联系人视图一致），按 `displayName` 不区分大小写排序。
+- **设置规则。** `setContactAggregation(address, aggregated, options?)` 对应 `contacts_set_aggregation`，`{ address, senderName?, aggregated: boolean, customName? }`，返回被本次写入替换或移除的原规则列表 `SavedContactAggregation[]`（供前端一步撤销完整恢复原规则及自定义名）；地址校验同 `fromAddress`，`senderName` 与 `customName` 拒绝控制字符及超长内容（`customName` 最长 120 字符）。
+- **重命名规则。** `renameContactAggregation(address, customName, senderName?)` 对应 `contacts_rename_aggregation`，`{ address, senderName?, customName?: string | null }`，更新或清空（留空 / `null`）已有聚合规则的本机 `customName`，返回更新后的 `ContactAggregation`；规则不存在时返回 `notFound`。
+- **共用地址检测。** `inspectContactAggregation(address, senderName?)` 对应 `contacts_inspect_aggregation`，`{ address, senderName? }`，返回 `ContactSenderPreview { address, distinctSenderNames, distinctSenderCount, isSharedAddress, existingSubRuleCount, hasAddressRule }`，用于前端在聚合与“查看此联系人的邮件”时识别多发件人或共用通知代发地址，避免静默扩大范围。
+- **TypeScript。** `EmailListQuery` 支持 `fromAddress: string | null`、`fromSenderName?: string | null`（必须与 `fromAddress` 搭配，否则 `validation`）与 `groupSenders: boolean`；`mock-client` 按同样语义实现。以上命令只开放给主窗口，参数拒绝未知字段。
 
 ### 发件人规则与本地智能分类（主窗口）
 

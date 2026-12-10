@@ -16,9 +16,17 @@ use super::{
     outbox::EXPLICIT_RECIPIENT,
 };
 use crate::{
-    AppError,
-    mail::{ContactAggregation, MailCategory, SenderRule, SenderRuleState},
+    AppError, ErrorCode,
+    mail::{
+        ContactAggregation, ContactSenderPreview, MailCategory, SavedContactAggregation,
+        SenderRule, SenderRuleState,
+    },
 };
+
+/// Normalized ASCII-trimmed, ASCII-lowercased `from_name` expression matching
+/// [`crate::accounts::contacts::normalize_optional_sender_name`] bit-for-bit.
+pub(crate) const SENDER_NAME_KEY_SQL: &str =
+    "lower(trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13)))";
 
 /// The contact view leaves junk and trash out, so the counts do too.
 const OUTSIDE_JUNK: &str = "f.role NOT IN ('junk', 'trash')";
@@ -146,61 +154,274 @@ impl Storage {
         self.own_addresses(account_ids)
     }
 
-    /// Adds or removes the rule for a normalized address; idempotent.
+    /// Adds, updates, or removes a contact aggregation rule while enforcing
+    /// mutual exclusion between address-wide (`sender_name_key = ''`) and
+    /// sub-sender (`sender_name_key <> ''`) rules on the same address.
+    /// Returns the previous rules on `address` modified or replaced, for lossless undo.
     pub(crate) fn set_contact_aggregation(
         &mut self,
         address: &str,
+        sender_name: Option<(&str, &str)>,
         aggregated: bool,
-    ) -> Result<(), AppError> {
-        if aggregated {
-            self.db.execute(
-                "INSERT OR IGNORE INTO contact_aggregations(address, created_at) VALUES (?1, ?2)",
-                params![
-                    address,
-                    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-                ],
+        custom_name: Option<&str>,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        let tx = self.db.transaction()?;
+        let existing: Vec<(String, Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT sender_name_key, sender_name, custom_name
+                 FROM contact_aggregations
+                 WHERE address = ?1
+                 ORDER BY sender_name_key ASC",
             )?;
+            stmt.query_map([address], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let to_saved = |rows: Vec<(String, Option<String>, Option<String>)>| {
+            rows.into_iter()
+                .map(|(_, sender_name, custom_name)| SavedContactAggregation {
+                    address: address.to_owned(),
+                    sender_name,
+                    custom_name,
+                })
+                .collect::<Vec<_>>()
+        };
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let previous = if aggregated {
+            match sender_name {
+                None => {
+                    tx.execute(
+                        "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key <> ''",
+                        [address],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                         VALUES (?1, '', NULL, ?2, ?3)
+                         ON CONFLICT(address, sender_name_key) DO UPDATE SET
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
+                        params![address, custom_name, now],
+                    )?;
+                    to_saved(existing)
+                }
+                Some((display_sn, sn_key)) => {
+                    let affected: Vec<_> = existing
+                        .into_iter()
+                        .filter(|(key, _, _)| key.is_empty() || key == sn_key)
+                        .collect();
+                    tx.execute(
+                        "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ''",
+                        [address],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(address, sender_name_key) DO UPDATE SET
+                            sender_name = excluded.sender_name,
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
+                        params![address, sn_key, display_sn, custom_name, now],
+                    )?;
+                    to_saved(affected)
+                }
+            }
         } else {
-            self.db.execute(
-                "DELETE FROM contact_aggregations WHERE address = ?1",
-                [address],
+            let target_key = sender_name.map(|(_, key)| key).unwrap_or("");
+            let affected: Vec<_> = existing
+                .into_iter()
+                .filter(|(key, _, _)| key == target_key)
+                .collect();
+            tx.execute(
+                "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ?2",
+                params![address, target_key],
             )?;
-        }
-        Ok(())
+            to_saved(affected)
+        };
+        tx.commit()?;
+        Ok(previous)
     }
 
-    /// Every rule with the newest visible sender name and the visible message
-    /// count outside junk and trash (what the contact view lists), ordered by
-    /// name (or address) without regard to case.
-    pub(crate) fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
+    /// Updates or clears the local custom display name on an existing aggregation rule.
+    pub(crate) fn rename_contact_aggregation(
+        &mut self,
+        address: &str,
+        sender_name_key: &str,
+        custom_name: Option<&str>,
+    ) -> Result<ContactAggregation, AppError> {
+        let changed = self.db.execute(
+            "UPDATE contact_aggregations SET custom_name = ?3
+             WHERE address = ?1 AND sender_name_key = ?2",
+            params![address, sender_name_key, custom_name],
+        )?;
+        if changed == 0 {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        self.list_contact_aggregations()?
+            .into_iter()
+            .find(|item| {
+                item.address == address
+                    && item
+                        .sender_name
+                        .as_deref()
+                        .map(|name| {
+                            name.trim_matches([' ', '\t', '\n', '\r'])
+                                .to_ascii_lowercase()
+                        })
+                        .as_deref()
+                        .unwrap_or("")
+                        == sender_name_key
+            })
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+    }
+
+    /// Returns whether visible messages (outside junk & trash) for `address`
+    /// carry at least two distinct non-empty normalized `from_name` values.
+    pub(crate) fn address_has_multiple_senders(&self, address: &str) -> Result<bool, AppError> {
         let sql = format!(
-            "SELECT r.address, r.created_at,
-                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
-                (SELECT m.from_name {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
+            "SELECT COUNT(*) >= 2 FROM (
+                 SELECT DISTINCT {SENDER_NAME_KEY_SQL} AS k
+                 {VISIBLE_MESSAGES}
+                   AND {OUTSIDE_JUNK}
+                   AND lower(m.from_address) = ?1
+                   AND {SENDER_NAME_KEY_SQL} <> ''
+                 LIMIT 2
+             )"
+        );
+        Ok(self
+            .db
+            .prepare_cached(&sql)?
+            .query_row([address], |row| row.get(0))?)
+    }
+
+    /// Inspects distinct sender names and active aggregation rules on `address`
+    /// so the UI can decide whether to prompt for scope choice.
+    pub(crate) fn inspect_contact_aggregation(
+        &self,
+        address: &str,
+        is_relay_with_distinct_name: bool,
+    ) -> Result<ContactSenderPreview, AppError> {
+        let names_sql = format!(
+            "SELECT {SENDER_NAME_KEY_SQL} AS k,
+                    MAX(m.received_at || char(9) || trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13))) AS newest
+             {VISIBLE_MESSAGES}
+               AND {OUTSIDE_JUNK}
+               AND lower(m.from_address) = ?1
+               AND {SENDER_NAME_KEY_SQL} <> ''
+             GROUP BY k
+             ORDER BY newest DESC
+             LIMIT 50"
+        );
+        let mut stmt = self.db.prepare_cached(&names_sql)?;
+        let rows: Vec<String> = stmt
+            .query_map([address], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|value| value.split_once('\t').map(|(_, name)| name.to_owned()))
+            .filter(|name| !name.is_empty())
+            .collect();
+        let distinct_sender_count = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        let distinct_sender_names: Vec<String> = rows.into_iter().take(5).collect();
+
+        let (has_address_rule, existing_sub_rule_count): (bool, u32) = self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ''),
+                        (SELECT COUNT(*) FROM contact_aggregations WHERE address = ?1 AND sender_name_key <> '')",
+            )?
+            .query_row([address], |row| {
+                let count: i64 = row.get(1)?;
+                Ok((row.get(0)?, u32::try_from(count).unwrap_or(u32::MAX)))
+            })?;
+
+        let is_shared_address = distinct_sender_count >= 2
+            || existing_sub_rule_count > 0
+            || is_relay_with_distinct_name;
+
+        Ok(ContactSenderPreview {
+            address: address.to_owned(),
+            distinct_sender_names,
+            distinct_sender_count,
+            is_shared_address,
+            existing_sub_rule_count,
+            has_address_rule,
+        })
+    }
+
+    /// Every rule with its effective display name and visible message count
+    /// outside junk and trash (what the contact view lists), ordered by
+    /// display name without regard to case.
+    pub(crate) fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
+        let scope_match = format!(
+            "lower(m.from_address) = r.address AND (r.sender_name_key = '' OR {SENDER_NAME_KEY_SQL} = r.sender_name_key)"
+        );
+        let multi_sender_sql = format!(
+            "(SELECT COUNT(*) >= 2 FROM (
+                 SELECT DISTINCT {SENDER_NAME_KEY_SQL} AS k
+                 {VISIBLE_MESSAGES}
+                   AND {OUTSIDE_JUNK}
+                   AND lower(m.from_address) = r.address
+                   AND {SENDER_NAME_KEY_SQL} <> ''
+                 LIMIT 2
+             ))"
+        );
+        let sql = format!(
+            "SELECT r.address, r.sender_name_key, r.sender_name, r.custom_name, r.created_at,
+                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
+                (SELECT m.from_name {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK})
+                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
+                {multi_sender_sql}
              FROM contact_aggregations r"
         );
         let mut statement = self.db.prepare(&sql)?;
         let mut items = statement
             .query_map(params_from_iter(std::iter::empty::<i64>()), |row| {
-                let count: i64 = row.get(2)?;
-                let name: Option<String> = row.get(3)?;
+                let address: String = row.get(0)?;
+                let sender_name_key: String = row.get(1)?;
+                let sender_name: Option<String> = row.get(2)?;
+                let custom_name: Option<String> = row.get(3)?;
+                let created_at: String = row.get(4)?;
+                let count: i64 = row.get(5)?;
+                let raw_name: Option<String> = row.get(6)?;
+                let latest_received_at: Option<String> = row.get(7)?;
+                let multi_sender_address: bool = row.get(8)?;
+                let newest_name = raw_name
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty());
+                let display_name = if let Some(custom) = &custom_name {
+                    custom.clone()
+                } else if !sender_name_key.is_empty() {
+                    newest_name
+                        .clone()
+                        .or_else(|| sender_name.clone())
+                        .unwrap_or_else(|| address.clone())
+                } else if multi_sender_address {
+                    address.clone()
+                } else {
+                    newest_name.clone().unwrap_or_else(|| address.clone())
+                };
                 Ok(ContactAggregation {
-                    address: row.get(0)?,
-                    name: name
-                        .map(|name| name.trim().to_owned())
-                        .filter(|name| !name.is_empty()),
+                    address,
+                    name: newest_name,
+                    sender_name,
+                    custom_name,
+                    display_name: Some(display_name),
+                    multi_sender_address,
                     message_count: u32::try_from(count).unwrap_or(u32::MAX),
-                    latest_received_at: row.get(4)?,
-                    created_at: row.get(1)?,
+                    latest_received_at,
+                    created_at,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         items.sort_by_cached_key(|item| {
             (
-                item.name.as_deref().unwrap_or(&item.address).to_lowercase(),
+                item.display_name
+                    .as_deref()
+                    .or(item.name.as_deref())
+                    .unwrap_or(&item.address)
+                    .to_lowercase(),
                 item.address.clone(),
+                item.sender_name
+                    .as_deref()
+                    .map(|name| name.to_ascii_lowercase())
+                    .unwrap_or_default(),
             )
         });
         Ok(items)

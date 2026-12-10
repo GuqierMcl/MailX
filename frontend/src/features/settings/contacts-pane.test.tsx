@@ -26,20 +26,42 @@ const senderRule = (address: string, name: string | null, overrides: Partial<Sen
 function setup(
   aggregations: ContactAggregation[],
   senderSnapshot: SenderRulesSnapshot = { rules: [], ownAddresses: ['me@example.com'] },
-  onViewContact?: (person: { address: string; name: string | null }) => void,
+  onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void,
 ) {
   const client = testClient()
   let current = aggregations
   let currentRules = senderSnapshot.rules.map((item) => ({ ...item }))
 
   client.listContactAggregations.mockImplementation(async () => current)
-  client.setContactAggregation.mockImplementation(async (address, aggregated) => {
+  client.setContactAggregation.mockImplementation(async (address, aggregated, options) => {
     const key = address.trim().toLowerCase()
+    const senderKey = options?.senderName?.trim().toLowerCase() ?? ''
     if (!aggregated) {
-      current = current.filter((item) => item.address !== key)
-    } else if (!current.some((item) => item.address === key)) {
-      current = [...current, rule(key, null, { messageCount: 0, latestReceivedAt: null })]
+      const removed = current.filter((item) => item.address === key && (item.senderName?.trim().toLowerCase() ?? '') === senderKey)
+      current = current.filter((item) => !(item.address === key && (item.senderName?.trim().toLowerCase() ?? '') === senderKey))
+      return removed.map((item) => ({ address: item.address, ...(item.senderName ? { senderName: item.senderName } : {}), ...(item.customName ? { customName: item.customName } : {}) }))
     }
+    if (!senderKey) {
+      current = current.filter((item) => item.address !== key)
+      current = [...current, rule(key, null, {
+        customName: options?.customName?.trim() || undefined,
+        displayName: options?.customName?.trim() || key,
+        messageCount: 0,
+        latestReceivedAt: null,
+      })]
+    }
+    return []
+  })
+  client.renameContactAggregation.mockImplementation(async (address, customName, senderName) => {
+    const key = address.trim().toLowerCase()
+    const senderKey = senderName?.trim().toLowerCase() ?? ''
+    const trimmed = customName?.trim() || undefined
+    current = current.map((item) => {
+      if (item.address !== key || (item.senderName?.trim().toLowerCase() ?? '') !== senderKey) return item
+      const nextDisplay = trimmed ?? item.senderName ?? (item.multiSenderAddress ? item.address : item.name) ?? item.address
+      return { ...item, customName: trimmed, displayName: nextDisplay }
+    })
+    return current.find((item) => item.address === key && (item.senderName?.trim().toLowerCase() ?? '') === senderKey)!
   })
 
   client.listSenderRules.mockImplementation(async () => ({
@@ -250,5 +272,76 @@ describe('contacts settings page', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '恢复 Service Alerts 为自动判断' }))
     await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith('alerts@service.example', false, false))
+  })
+
+  it('shows sub-sender scope, lets the user edit or clear custom names, and confirms multi-sender manual additions', async () => {
+    const onViewContact = vi.fn()
+    const { client } = setup([
+      rule('notifications@github.com', 'dependabot[bot]', {
+        senderName: 'dependabot[bot]',
+        displayName: 'dependabot[bot]',
+        multiSenderAddress: true,
+        messageCount: 4,
+      }),
+      rule('notifications@github.com', 'Alice', {
+        senderName: 'Alice',
+        displayName: 'Alice',
+        multiSenderAddress: true,
+        messageCount: 2,
+      }),
+    ], undefined, onViewContact)
+
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
+    const items = await screen.findAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(within(items[0]).getByText('仅发件人「dependabot[bot]」 · notifications@github.com')).toBeInTheDocument()
+
+    // Clicking "查看此联系人的邮件" passes senderName for sub-sender rules.
+    await userEvent.click(within(items[0]).getByRole('button', { name: '查看此联系人的邮件' }))
+    expect(onViewContact).toHaveBeenCalledWith({
+      address: 'notifications@github.com',
+      senderName: 'dependabot[bot]',
+      name: 'dependabot[bot]',
+    })
+
+    // Rename sub-sender rule and clear back to default.
+    await userEvent.click(screen.getByRole('button', { name: '编辑 dependabot[bot] 的显示名称' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑聚合显示名称' })
+    const nameInput = within(dialog).getByLabelText('显示名称')
+    await userEvent.type(nameInput, '依赖机器人')
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(client.renameContactAggregation).toHaveBeenCalledWith('notifications@github.com', '依赖机器人', 'dependabot[bot]'),
+    )
+    expect(await screen.findByText('依赖机器人')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '编辑 依赖机器人 的显示名称' }))
+    const dialog2 = await screen.findByRole('dialog', { name: '编辑聚合显示名称' })
+    const nameInput2 = within(dialog2).getByLabelText('显示名称')
+    await userEvent.clear(nameInput2)
+    await userEvent.click(within(dialog2).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(client.renameContactAggregation).toHaveBeenLastCalledWith('notifications@github.com', null, 'dependabot[bot]'),
+    )
+
+    // Manually adding a multi-sender address prompts for confirmation and custom name.
+    client.inspectContactAggregation.mockResolvedValueOnce({
+      address: 'notifications@github.com',
+      distinctSenderNames: ['Alice', 'dependabot[bot]'],
+      distinctSenderCount: 2,
+      isSharedAddress: true,
+      existingSubRuleCount: 2,
+      hasAddressRule: false,
+    })
+    const addInput = screen.getByPlaceholderText('输入完整邮箱地址添加…')
+    await userEvent.type(addInput, 'notifications@github.com')
+    await userEvent.click(screen.getByRole('button', { name: '添加' }))
+    const confirmDialog = await screen.findByRole('dialog', { name: '聚合此邮箱地址的全部邮件' })
+    expect(within(confirmDialog).getByText(/合并取代现有的 2 条单发件人聚合规则/)).toBeInTheDocument()
+    await userEvent.type(within(confirmDialog).getByLabelText('聚合显示名称（可选）'), 'GitHub 全部')
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '确认聚合' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { customName: 'GitHub 全部' }),
+    )
   })
 })

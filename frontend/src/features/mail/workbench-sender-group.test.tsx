@@ -125,6 +125,7 @@ describe('grouped sender rows', () => {
     const menu = await screen.findByRole('menu', { name: '邮件菜单' })
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       '查看此联系人的邮件',
+      '编辑聚合名称…',
       '取消聚合此联系人',
       '标记为优先',
       '屏蔽发件人',
@@ -170,5 +171,59 @@ describe('grouped sender rows', () => {
     await userEvent.click(groupRow())
     await userEvent.keyboard('{/Meta}')
     expect(screen.queryByRole('toolbar', { name: '所选邮件的操作' })).not.toBeInTheDocument()
+  })
+
+  it('renames an aggregated row from its right-click menu and preserves error input on failure', async () => {
+    const { client } = await setup()
+    fireEvent.contextMenu(groupRow())
+    const menu = await screen.findByRole('menu', { name: '邮件菜单' })
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '编辑聚合名称…' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑聚合显示名称' })
+    expect(within(dialog).getByText(/alice@example\.com/)).toBeInTheDocument()
+    const input = within(dialog).getByLabelText('显示名称')
+
+    client.renameContactAggregation.mockRejectedValueOnce(new Error('disk full'))
+    await userEvent.type(input, '产品经理 Alice')
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    expect(await within(dialog).findByText('无法更新聚合显示名称')).toBeInTheDocument()
+    expect(input).toHaveValue('产品经理 Alice')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.renameContactAggregation).toHaveBeenLastCalledWith('alice@example.com', '产品经理 Alice', null))
+    await screen.findByText('已更新聚合显示名称')
+  })
+
+  it('opens a sub-sender grouped row with fromSenderName filter and custom display title', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox, sent])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id), exampleFolderSyncState(sent.id)] })])
+    const dep = { name: 'dependabot[bot]', address: 'notifications@github.com' }
+    const depMail = email('d1', dep, { isRead: false })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.fromAddress) return page([depMail])
+      return page([{
+        ...depMail,
+        senderGroup: {
+          address: 'notifications@github.com',
+          senderName: 'dependabot[bot]',
+          displayName: 'Dependabot',
+          customName: 'Dependabot',
+          total: 3,
+          unread: 1,
+        },
+      }])
+    })
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    const row = await waitFor(() => groupRow())
+    expect(within(row).getByText('Dependabot')).toBeInTheDocument()
+    await userEvent.click(row)
+    await screen.findByRole('button', { name: '返回全部收件箱' })
+    expect(lastQuery(client)).toMatchObject({
+      fromAddress: 'notifications@github.com',
+      fromSenderName: 'dependabot[bot]',
+      groupSenders: false,
+    })
+    expect(screen.getByRole('heading', { level: 1, name: 'Dependabot' })).toBeInTheDocument()
   })
 })

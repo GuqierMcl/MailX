@@ -436,7 +436,21 @@ export type SenderGroup = {
 /**
  * Normalized (ASCII lowercase) sender address.
  */
-address: string, total: number, unread: number, };
+address: string,
+/**
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * Effective display title (`customName` -> rule `senderName` ->
+ * single-sender `from_name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * User-defined custom display name for this group, if set.
+ */
+customName?: string, total: number, unread: number, };
 
 export type ContactAggregation = {
 /**
@@ -444,13 +458,64 @@ export type ContactAggregation = {
  */
 address: string,
 /**
- * Display name of the newest visible message from this address.
+ * Display name of the newest visible message matching this rule.
  */
 name: string | null,
 /**
- * Visible messages from this address in every account, outside junk and trash.
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * User-defined custom display name, if set.
+ */
+customName?: string,
+/**
+ * Effective display title (`customName` -> `senderName` -> single-sender
+ * `name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * True when the underlying `address` has multiple distinct non-empty sender names.
+ */
+multiSenderAddress?: boolean,
+/**
+ * Visible messages matching this rule in every account, outside junk and trash.
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
+
+export type SavedContactAggregation = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string, senderName?: string, customName?: string, };
+
+export type ContactSenderPreview = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string,
+/**
+ * Up to five recent distinct non-empty display names seen on this address.
+ */
+distinctSenderNames: Array<string>,
+/**
+ * Total distinct non-empty display names seen on this address (capped at 50).
+ */
+distinctSenderCount: number,
+/**
+ * True when the address has multiple senders, existing sub-sender rules,
+ * or matches a shared notification relay address with an individual sender name.
+ */
+isSharedAddress: boolean,
+/**
+ * Count of existing sub-sender (`address + senderName`) aggregation rules on this address.
+ */
+existingSubRuleCount: number,
+/**
+ * True if an address-wide aggregation rule currently exists on this address.
+ */
+hasAddressRule: boolean, };
 
 export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, showInMainList?: boolean, };
 
@@ -555,6 +620,11 @@ starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | nul
  * copies match on the account's own address.
  */
 fromAddress: string | null,
+/**
+ * Optional sender display name filter paired with `from_address` (trimmed,
+ * ASCII case-insensitive). Rejected when `from_address` is `None`.
+ */
+fromSenderName?: string | null,
 /**
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.

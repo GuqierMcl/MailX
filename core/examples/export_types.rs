@@ -89,6 +89,8 @@ fn main() {
         EmailSummary,
         SenderGroup,
         ContactAggregation,
+        SavedContactAggregation,
+        ContactSenderPreview,
         SenderRuleState,
         SenderRule,
         SenderRulesSnapshot,

@@ -527,6 +527,14 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
         .as_deref()
         .map(|value| super::contacts::normalize_sender_address(value, "fromAddress"))
         .transpose()?;
+    query.from_sender_name = super::contacts::normalize_optional_sender_name(
+        query.from_sender_name.as_deref(),
+        "fromSenderName",
+    )?
+    .map(|(_, key)| key);
+    if query.from_sender_name.is_some() && query.from_address.is_none() {
+        return Err(AppError::validation("fromSenderName"));
+    }
     let cursor = query
         .cursor
         .as_ref()

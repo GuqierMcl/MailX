@@ -28,6 +28,7 @@ import type {
   ComposeTask,
   ConnectionInput,
   ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
   ConversationDetail,
   ConversationList,
@@ -92,6 +93,7 @@ import type {
   SaveTemplateFromDraftRequest,
   SaveTemplateRequest,
   SavedAiConnection,
+  SavedContactAggregation,
   SenderIdentity,
   SenderRuleState,
   SenderRulesSnapshot,
@@ -389,8 +391,32 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
       }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
-    setContactAggregation: (address: string, aggregated: boolean) =>
-      call<void>('contacts_set_aggregation', { address, aggregated }),
+    setContactAggregation: (
+      address: string,
+      aggregated: boolean,
+      options?: { senderName?: string | null; customName?: string | null },
+    ) =>
+      call<SavedContactAggregation[]>('contacts_set_aggregation', {
+        address,
+        aggregated,
+        ...(options?.senderName != null ? { senderName: options.senderName } : {}),
+        ...(options?.customName != null ? { customName: options.customName } : {}),
+      }),
+    renameContactAggregation: (
+      address: string,
+      customName: string | null,
+      senderName?: string | null,
+    ) =>
+      call<ContactAggregation>('contacts_rename_aggregation', {
+        address,
+        customName,
+        ...(senderName != null ? { senderName } : {}),
+      }),
+    inspectContactAggregation: (address: string, senderName?: string | null) =>
+      call<ContactSenderPreview>(
+        'contacts_inspect_aggregation',
+        senderName != null ? { address, senderName } : { address },
+      ),
     suggestContacts: (query: string, limit?: number) =>
       call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
 

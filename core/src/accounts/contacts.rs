@@ -6,7 +6,8 @@ use super::AccountService;
 use crate::{
     AppError,
     mail::{
-        ContactAggregation, ContactSuggestion, MailCategory, SenderRuleState, SenderRulesSnapshot,
+        ContactAggregation, ContactSenderPreview, ContactSuggestion, MailCategory,
+        SavedContactAggregation, SenderRuleState, SenderRulesSnapshot,
     },
     storage::contacts::{CandidateFilter, ContactStats},
 };
@@ -72,19 +73,186 @@ pub(crate) fn normalize_exact_sender_address(value: &str, field: &str) -> Result
     Ok(value.to_ascii_lowercase())
 }
 
+/// Longest custom display name for an aggregated contact, in Unicode scalar values.
+const MAX_CUSTOM_AGGREGATION_NAME_CHARS: usize = 120;
+/// Relay / notification local-part tokens commonly shared by multiple actors.
+const SHARED_RELAY_LOCAL_TOKENS: [&str; 6] = [
+    "notification",
+    "notifications",
+    "notify",
+    "bot",
+    "mailer",
+    "daemon",
+];
+/// Generic domain labels ignored when checking whether a sender name simply names the domain brand.
+const GENERIC_DOMAIN_LABELS: [&str; 12] = [
+    "com",
+    "org",
+    "net",
+    "io",
+    "app",
+    "dev",
+    "co",
+    "cn",
+    "mail",
+    "notify",
+    "notifications",
+    "docs",
+];
+
+/// Normalizes an optional sender display name for `(address + senderName)` matching.
+/// Trims ASCII whitespace (`' '`, `\t`, `\n`, `\r`) and returns `(trimmed_display, ascii_lowercase_key)`,
+/// matching SQLite's `lower(trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13)))` bit-for-bit.
+pub(crate) fn normalize_optional_sender_name(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<(String, String)>, AppError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim_matches([' ', '\t', '\n', '\r']);
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 320 || trimmed.chars().any(char::is_control) {
+        return Err(AppError::validation(field));
+    }
+    Ok(Some((trimmed.to_owned(), trimmed.to_ascii_lowercase())))
+}
+
+/// Normalizes an optional user-defined custom display name for an aggregation rule.
+pub(crate) fn normalize_optional_custom_name(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_CUSTOM_AGGREGATION_NAME_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(AppError::validation(field));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn is_relay_local_part(local: &str) -> bool {
+    local.contains("noreply")
+        || local.contains("no-reply")
+        || local.contains("donotreply")
+        || local.contains("do-not-reply")
+        || local
+            .split(['.', '-', '_', '+'])
+            .filter(|part| !part.is_empty())
+            .any(|part| SHARED_RELAY_LOCAL_TOKENS.contains(&part))
+}
+
+fn sender_name_matches_domain_brand(sender_name: &str, domain: &str) -> bool {
+    let clean_name: String = sender_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean_name.is_empty() {
+        return false;
+    }
+    domain
+        .split('.')
+        .filter(|label| !label.is_empty() && !GENERIC_DOMAIN_LABELS.contains(label))
+        .any(|label| clean_name == label || clean_name == format!("{label}notifications"))
+}
+
+fn is_relay_address_with_distinct_name(address: &str, sender_name: Option<&str>) -> bool {
+    let Some(name) = sender_name.map(str::trim).filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    is_relay_local_part(local) && !sender_name_matches_domain_brand(name, domain)
+}
+
 impl AccountService {
     pub fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
         self.storage.list_contact_aggregations()
     }
 
-    /// Idempotent: setting an existing rule or removing a missing one succeeds.
+    /// Idempotent address-wide aggregation shortcut; keeps existing call sites concise.
     pub fn set_contact_aggregation(
         &mut self,
         address: &str,
         aggregated: bool,
     ) -> Result<(), AppError> {
+        self.set_contact_aggregation_scoped(address, None, aggregated, None)?;
+        Ok(())
+    }
+
+    /// Adds, updates, or removes an address-wide or `(address + senderName)` aggregation rule.
+    pub fn set_contact_aggregation_scoped(
+        &mut self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
         let address = normalize_sender_address(address, "address")?;
-        self.storage.set_contact_aggregation(&address, aggregated)
+        let sender_name = normalize_optional_sender_name(sender_name, "senderName")?;
+        let custom_name = if aggregated {
+            normalize_optional_custom_name(custom_name, "customName")?
+        } else {
+            None
+        };
+        let sender_ref = sender_name
+            .as_ref()
+            .map(|(display, key)| (display.as_str(), key.as_str()));
+        self.storage.set_contact_aggregation(
+            &address,
+            sender_ref,
+            aggregated,
+            custom_name.as_deref(),
+        )
+    }
+
+    /// Renames or clears the local custom display name on an existing aggregation rule.
+    pub fn rename_contact_aggregation(
+        &mut self,
+        address: &str,
+        sender_name: Option<&str>,
+        custom_name: Option<&str>,
+    ) -> Result<ContactAggregation, AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        let sender_name = normalize_optional_sender_name(sender_name, "senderName")?;
+        let custom_name = normalize_optional_custom_name(custom_name, "customName")?;
+        let sender_key = sender_name
+            .as_ref()
+            .map(|(_, key)| key.as_str())
+            .unwrap_or("");
+        self.storage
+            .rename_contact_aggregation(&address, sender_key, custom_name.as_deref())
+    }
+
+    /// Inspects distinct sender names and active rules for `address` so the UI
+    /// knows whether to ask for single-sender vs full-address scope.
+    pub fn inspect_contact_aggregation(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+    ) -> Result<ContactSenderPreview, AppError> {
+        let address = normalize_sender_address(address, "address")?;
+        // Malformed incoming header display names (e.g. control chars or >320 chars)
+        // must not prevent inspecting or grouping the underlying address.
+        let sender_name = normalize_optional_sender_name(sender_name, "senderName")
+            .ok()
+            .flatten();
+        let is_relay = is_relay_address_with_distinct_name(
+            &address,
+            sender_name.as_ref().map(|(display, _)| display.as_str()),
+        );
+        self.storage.inspect_contact_aggregation(&address, is_relay)
     }
 
     pub fn list_sender_rules(&self) -> Result<SenderRulesSnapshot, AppError> {

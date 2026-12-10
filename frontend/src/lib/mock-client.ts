@@ -30,7 +30,10 @@ import type {
   OutboxItem,
   OutboxState,
   ConversationPage,
+  ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
+  SavedContactAggregation,
   EmailDetail,
   EmailPreviews,
   EmailSummary,
@@ -953,8 +956,61 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return 'queued' as const
   }
 
-  /** Aggregated sender addresses (lowercase) and when each rule was made. */
-  const contactRules = new Map<string, string>()
+  /** Aggregated sender rules keyed by `${address}\t${senderNameKey}` (empty key = whole address). */
+  const contactRules = new Map<string, {
+    address: string
+    senderNameKey: string
+    senderName: string | null
+    customName: string | null
+    createdAt: string
+  }>()
+  const normalizeSenderNameKey = (raw: string | null | undefined, field?: string): { display: string; key: string } | null => {
+    if (raw == null) return null
+    const trimmed = raw.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '')
+    if (!trimmed) return null
+    // eslint-disable-next-line no-control-regex
+    if (trimmed.length > 320 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) {
+      if (field) throw new MailxClientError({ code: 'validation', message: '', field })
+      return null
+    }
+    return { display: trimmed, key: trimmed.replace(/[A-Z]/g, (ch) => ch.toLowerCase()) }
+  }
+  const normalizeCustomName = (raw: string | null | undefined, field: string): string | null => {
+    if (raw == null) return null
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    // eslint-disable-next-line no-control-regex
+    if (trimmed.length > 120 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) {
+      throw new MailxClientError({ code: 'validation', message: '', field })
+    }
+    return trimmed
+  }
+  const addressDistinctSenders = (address: string): string[] => {
+    const byKey = new Map<string, { name: string; at: string }>()
+    for (const email of emails) {
+      if (email.summary.localOnly || email.summary.from.address.toLowerCase() !== address) continue
+      const role = folders.find((folder) => folder.id === email.summary.folderId)?.role
+      if (role === 'junk' || role === 'trash') continue
+      const norm = normalizeSenderNameKey(email.summary.from.name)
+      if (!norm) continue
+      const prev = byKey.get(norm.key)
+      if (!prev || email.summary.receivedAt > prev.at) {
+        byKey.set(norm.key, { name: norm.display, at: email.summary.receivedAt })
+      }
+    }
+    return [...byKey.values()]
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .map((entry) => entry.name)
+  }
+  const matchingContactRule = (email: EmailSummary) => {
+    if (email.localOnly) return null
+    const addr = email.from.address.toLowerCase()
+    const addrWide = contactRules.get(`${addr}\t`)
+    if (addrWide) return addrWide
+    const sn = normalizeSenderNameKey(email.from.name)
+    if (!sn) return null
+    return contactRules.get(`${addr}\t${sn.key}`) ?? null
+  }
   /** Global exact-address priority/block/category rules. */
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
   /** Local mail tags and email -> tagIds bindings. */
@@ -1096,6 +1152,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const terms = query.text?.trim() ? parseSearchTerms(query.text) : []
     if (!terms) throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field: 'text' })
     const fromAddress = query.fromAddress == null ? null : senderAddress(query.fromAddress, 'fromAddress')
+    const fromSenderName = normalizeSenderNameKey(query.fromSenderName, 'fromSenderName')?.key ?? null
+    if (fromSenderName != null && fromAddress == null) {
+      throw new MailxClientError({ code: 'validation', message: '', field: 'fromSenderName' })
+    }
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
     const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
     const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
@@ -1122,7 +1182,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // A local Sent copy's sender is the account's own address.
       (fromAddress == null || (email.summary.localOnly
         ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
-        : email.summary.from.address.toLowerCase() === fromAddress)),
+        : email.summary.from.address.toLowerCase() === fromAddress)) &&
+      (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName),
     )
     const effectiveSortAt = (email: EmailSummary) =>
       email.snoozeAwakenedAt && email.snoozeAwakenedAt > email.receivedAt ? email.snoozeAwakenedAt : email.receivedAt
@@ -1157,24 +1218,46 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
     const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
-    const isGrouped = (email: EmailSummary) => grouping && !email.localOnly && contactRules.has(email.from.address.toLowerCase())
+    const ruleKeyFor = (email: EmailSummary): string | null => {
+      if (!grouping) return null
+      const rule = matchingContactRule(email)
+      return rule ? `${rule.address}\t${rule.senderNameKey}` : null
+    }
     const groups = new Map<string, { total: number; unread: number }>()
     for (const email of mainRows) {
-      if (!isGrouped(email)) continue
-      const address = email.from.address.toLowerCase()
-      const group = groups.get(address) ?? { total: 0, unread: 0 }
+      const key = ruleKeyFor(email)
+      if (!key) continue
+      const group = groups.get(key) ?? { total: 0, unread: 0 }
       group.total += 1
       if (!email.isRead) group.unread += 1
-      groups.set(address, group)
+      groups.set(key, group)
     }
     const shown = new Set<string>()
     const regularItems = mainRows.filter((email) => {
-      if (!isGrouped(email)) return true
-      const address = email.from.address.toLowerCase()
-      if (shown.has(address)) return false
-      shown.add(address)
+      const key = ruleKeyFor(email)
+      if (!key) return true
+      if (shown.has(key)) return false
+      shown.add(key)
       return true
-    }).map((email) => isGrouped(email) ? { ...email, senderGroup: { address: email.from.address.toLowerCase(), ...groups.get(email.from.address.toLowerCase())! } } : email)
+    }).map((email) => {
+      const key = ruleKeyFor(email)
+      if (!key) return email
+      const rule = contactRules.get(key)!
+      const fromName = email.from.name?.trim() || null
+      const multiSender = rule.senderNameKey === '' && !rule.customName && addressDistinctSenders(rule.address).length >= 2
+      const displayName = rule.customName
+        ?? (rule.senderName ? (fromName ?? rule.senderName) : multiSender ? rule.address : (fromName ?? rule.address))
+      return {
+        ...email,
+        senderGroup: {
+          address: rule.address,
+          ...(rule.senderName ? { senderName: rule.senderName } : {}),
+          displayName,
+          ...(rule.customName ? { customName: rule.customName } : {}),
+          ...groups.get(key)!,
+        },
+      }
+    })
     const categoryItems: EmailSummary[] = []
     if (focused && foldedRows.length > 0) {
       for (const cat of ['notifications', 'newsletters'] as const) {
@@ -1200,7 +1283,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
     }
     const items = [...regularItems, ...categoryItems].sort(sortRows)
-    return { inScope, items, individual: mainRows.filter((email) => !isGrouped(email)) }
+    return { inScope, items, individual: mainRows.filter((email) => !ruleKeyFor(email)) }
   }
 
   const client: MailxClient = {
@@ -1598,25 +1681,119 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return previous
     },
-    async listContactAggregations() {
-      return [...contactRules].map(([address, createdAt]) => {
+    async listContactAggregations(): Promise<ContactAggregation[]> {
+      return [...contactRules.values()].map((rule) => {
         const own = emails
-          .filter((email) => !email.summary.localOnly && email.summary.from.address.toLowerCase() === address)
+          .filter((email) => {
+            if (email.summary.localOnly || email.summary.from.address.toLowerCase() !== rule.address) return false
+            const role = folders.find((folder) => folder.id === email.summary.folderId)?.role
+            if (role === 'junk' || role === 'trash') return false
+            if (rule.senderNameKey !== '') {
+              return (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === rule.senderNameKey
+            }
+            return true
+          })
           .map((email) => email.summary)
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || b.id.localeCompare(a.id))
+        const multiSenderAddress = addressDistinctSenders(rule.address).length >= 2
+        const newestName = own[0]?.from.name?.trim() || null
+        const displayName = rule.customName
+          ?? (rule.senderName ? (newestName ?? rule.senderName) : multiSenderAddress ? rule.address : (newestName ?? rule.address))
         return {
-          address,
-          name: own[0]?.from.name?.trim() || null,
+          address: rule.address,
+          name: newestName,
+          ...(rule.senderName ? { senderName: rule.senderName } : {}),
+          ...(rule.customName ? { customName: rule.customName } : {}),
+          displayName,
+          multiSenderAddress,
           messageCount: own.length,
           latestReceivedAt: own[0]?.receivedAt ?? null,
-          createdAt,
+          createdAt: rule.createdAt,
         }
-      }).sort((a, b) => (a.name ?? a.address).toLowerCase().localeCompare((b.name ?? b.address).toLowerCase()) || a.address.localeCompare(b.address))
+      }).sort((a, b) =>
+        (a.displayName ?? a.name ?? a.address).toLowerCase().localeCompare((b.displayName ?? b.name ?? b.address).toLowerCase())
+        || a.address.localeCompare(b.address)
+        || (a.senderName ?? '').toLowerCase().localeCompare((b.senderName ?? '').toLowerCase()))
     },
-    async setContactAggregation(address, aggregated) {
-      const key = senderAddress(address, 'address')
-      if (!aggregated) contactRules.delete(key)
-      else if (!contactRules.has(key)) contactRules.set(key, new Date().toISOString())
+    async setContactAggregation(address, aggregated, options): Promise<SavedContactAggregation[]> {
+      const addr = senderAddress(address, 'address')
+      const sender = normalizeSenderNameKey(options?.senderName, 'senderName')
+      const customName = aggregated ? normalizeCustomName(options?.customName, 'customName') : null
+      const existing = [...contactRules.values()].filter((rule) => rule.address === addr)
+      const toSaved = (list: typeof existing): SavedContactAggregation[] =>
+        list.map((rule) => ({
+          address: rule.address,
+          ...(rule.senderName ? { senderName: rule.senderName } : {}),
+          ...(rule.customName ? { customName: rule.customName } : {}),
+        }))
+      if (!aggregated) {
+        const targetKey = sender?.key ?? ''
+        const removed = existing.filter((rule) => rule.senderNameKey === targetKey)
+        contactRules.delete(`${addr}\t${targetKey}`)
+        return toSaved(removed)
+      }
+      if (!sender) {
+        for (const rule of existing) {
+          if (rule.senderNameKey !== '') contactRules.delete(`${addr}\t${rule.senderNameKey}`)
+        }
+        const prev = contactRules.get(`${addr}\t`)
+        contactRules.set(`${addr}\t`, {
+          address: addr,
+          senderNameKey: '',
+          senderName: null,
+          customName: customName ?? prev?.customName ?? null,
+          createdAt: prev?.createdAt ?? new Date().toISOString(),
+        })
+        return toSaved(existing)
+      }
+      const affected = existing.filter((rule) => rule.senderNameKey === '' || rule.senderNameKey === sender.key)
+      contactRules.delete(`${addr}\t`)
+      const prev = contactRules.get(`${addr}\t${sender.key}`)
+      contactRules.set(`${addr}\t${sender.key}`, {
+        address: addr,
+        senderNameKey: sender.key,
+        senderName: sender.display,
+        customName: customName ?? prev?.customName ?? null,
+        createdAt: prev?.createdAt ?? new Date().toISOString(),
+      })
+      return toSaved(affected)
+    },
+    async renameContactAggregation(address, customName, senderName): Promise<ContactAggregation> {
+      const addr = senderAddress(address, 'address')
+      const sender = normalizeSenderNameKey(senderName, 'senderName')
+      const nextCustom = normalizeCustomName(customName, 'customName')
+      const key = `${addr}\t${sender?.key ?? ''}`
+      const existing = contactRules.get(key)
+      if (!existing) throw new MailxClientError({ code: 'notFound', message: '', field: null })
+      existing.customName = nextCustom
+      const all = await this.listContactAggregations()
+      const updated = all.find((item) => item.address === addr && (item.senderName?.toLowerCase() ?? '') === (sender?.key ?? ''))
+      if (!updated) throw new MailxClientError({ code: 'notFound', message: '', field: null })
+      return updated
+    },
+    async inspectContactAggregation(address, senderName): Promise<ContactSenderPreview> {
+      const addr = senderAddress(address, 'address')
+      const sender = normalizeSenderNameKey(senderName)
+      const distinct = addressDistinctSenders(addr).slice(0, 50)
+      const existing = [...contactRules.values()].filter((rule) => rule.address === addr)
+      const hasAddressRule = existing.some((rule) => rule.senderNameKey === '')
+      const existingSubRuleCount = existing.filter((rule) => rule.senderNameKey !== '').length
+      const [local = '', domain = ''] = addr.split('@')
+      const relayLocal = /no-?reply|do-?not-?reply/.test(local)
+        || local.split(/[.\-_+]/).some((token) => ['notification', 'notifications', 'notify', 'bot', 'mailer', 'daemon'].includes(token))
+      const cleanName = (sender?.display ?? '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+      const brandMatch = Boolean(cleanName) && domain
+        .split('.')
+        .filter((label) => label && !['com', 'org', 'net', 'io', 'app', 'dev', 'co', 'cn', 'mail', 'notify', 'notifications', 'docs'].includes(label))
+        .some((label) => cleanName === label || cleanName === `${label}notifications`)
+      return {
+        address: addr,
+        distinctSenderNames: distinct.slice(0, 5),
+        distinctSenderCount: distinct.length,
+        isSharedAddress: distinct.length >= 2 || existingSubRuleCount > 0 || (Boolean(sender) && relayLocal && !brandMatch),
+        existingSubRuleCount,
+        hasAddressRule,
+      }
     },
     async suggestContacts(query, limit) {
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role

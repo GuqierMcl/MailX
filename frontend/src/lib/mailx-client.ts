@@ -119,7 +119,9 @@ import type {
   EmailSelection,
   FlagBatchOutcome,
   ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
+  SavedContactAggregation,
   SenderRuleState,
   SenderRulesSnapshot,
   MailOverview,
@@ -370,8 +372,23 @@ export interface MailxClient {
   ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
-  /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */
-  setContactAggregation(address: string, aggregated: boolean): Promise<void>
+  /**
+   * Starts, updates, or stops aggregating a sender address or `(address + senderName)`
+   * pair across all accounts, returning the replaced/removed rules for single-step undo.
+   */
+  setContactAggregation(
+    address: string,
+    aggregated: boolean,
+    options?: { senderName?: string | null; customName?: string | null },
+  ): Promise<SavedContactAggregation[]>
+  /** Updates or clears the local custom display name of an existing aggregation rule. */
+  renameContactAggregation(
+    address: string,
+    customName: string | null,
+    senderName?: string | null,
+  ): Promise<ContactAggregation>
+  /** Inspects distinct sender names and active rules on `address` before choosing scope. */
+  inspectContactAggregation(address: string, senderName?: string | null): Promise<ContactSenderPreview>
   /**
    * Recipient suggestions for a composer address field, from mail already on this device:
    * people you wrote to first. `limit` defaults to 8, at most 20; a blank query returns none.
