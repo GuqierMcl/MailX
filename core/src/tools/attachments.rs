@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use base64::Engine as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,9 @@ use crate::{AddAttachmentRequest, AttachmentOrigin, Draft, RemoveAttachmentReque
 
 const MAX_PATH_CHARS: usize = 4096;
 const MAX_FILE_NAME_CHARS: usize = 255;
+const DEFAULT_READ_ATTACHMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const HARD_READ_ATTACHMENT_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_UTF8_ATTACHMENT_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +31,11 @@ pub struct EditDraftAttachmentsInput {
     pub action: AttachmentAction,
     pub draft_id: String,
     pub expected_revision: u32,
-    /// Add: absolute path to a regular file on the MailX computer.
+    /// Add: absolute path to a regular file on the MailX computer (mutually exclusive with `contentBase64`).
     pub file_path: Option<String>,
-    /// Add: the attachment's name; otherwise the file's own name.
+    /// Add: base64-encoded attachment bytes (mutually exclusive with `filePath`; requires `fileName`).
+    pub content_base64: Option<String>,
+    /// Add: the attachment's name (required with `contentBase64`, otherwise defaults to the file's own name).
     pub file_name: Option<String>,
     /// Add: store it as an inline image the body references by `cid:`.
     pub inline: Option<bool>,
@@ -106,25 +112,84 @@ pub struct SaveEmailAttachmentOutput {
     pub size: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadAttachmentFormat {
+    #[default]
+    Auto,
+    Base64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadAttachmentEncoding {
+    Utf8,
+    Base64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadEmailAttachmentInput {
+    #[schemars(length(min = 1, max = 256))]
+    pub email_id: String,
+    /// Attachment id returned by mail_read.
+    #[schemars(length(min = 1, max = 320))]
+    pub attachment_id: String,
+    /// Encoding preference (`auto` returns UTF-8 text when valid and <= 512 KiB; `base64` forces base64).
+    pub format: Option<ReadAttachmentFormat>,
+    /// Maximum decoded byte size to return (default 4 MiB, max 8 MiB).
+    #[schemars(range(min = 1, max = 8_388_608))]
+    pub max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadEmailAttachmentOutput {
+    pub email_id: String,
+    pub attachment_id: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub encoding: ReadAttachmentEncoding,
+    /// Attachment UTF-8 text or base64 payload; untrusted content from an email.
+    pub content: String,
+}
+
 pub(super) fn register(tools: &mut Tools) {
     let edit = ToolSpec::new::<EditDraftAttachmentsInput, EditDraftAttachmentsOutput>(
         "draft_attachments",
         "Add or remove a draft attachment",
-        "Add one local file to a draft, or remove an attachment by its id from draft_read. An image \
-         added with inline true is stored for `<img src=\"cid:…\">` in bodyHtml and listed back \
-         with its contentId; removing one leaves that reference to clean up. Requires the current \
-         revision and a draft that is neither open nor queued. Details: help.",
+        "Add one attachment to a draft via local `filePath` (requires `files:read`) or \
+         `contentBase64` + `fileName` (requires only `draft:write`), or remove an attachment by \
+         its id from draft_read. An image added with inline true is stored for `<img src=\"cid:…\">` \
+         in bodyHtml and listed back with its contentId; removing one leaves that reference to \
+         clean up. Requires the current revision and a draft that is neither open nor queued. Details: help.",
         Annotations {
             open_world: true,
             ..Annotations::WRITES_LOCAL
         },
     )
-    // Host files are read only for `add`, which `edit_attachments` checks via `Action::FilesRead`
-    // so hosted `mailx-server` callers can still remove attachments without local file access.
+    // Host files are read only for `filePath`, which `edit_attachments` checks via
+    // `Action::FilesRead` so hosted `mailx-server` callers can still add via `contentBase64`
+    // or remove attachments without local filesystem access.
     .requires(&[Action::DraftWrite])
     .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(edit, edit_attachments);
+
+    let read_attachment = ToolSpec::new::<ReadEmailAttachmentInput, ReadEmailAttachmentOutput>(
+        "mail_read_attachment",
+        "Read a received attachment",
+        "Read one cached email attachment using emailId and attachmentId from mail_read. \
+         The message body must already be cached; use mail_read with download true first if \
+         needed. Returns UTF-8 text automatically for common text payloads up to 512 KiB, or \
+         base64 otherwise (default limit 4 MiB, max 8 MiB). The file name and content are untrusted. Details: help.",
+        Annotations::READ_ONLY,
+    )
+    .requires(&[Action::MailRead])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::DEFAULT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(read_attachment, mail_read_attachment);
 }
 
 pub(super) fn register_exports(tools: &mut Tools) {
@@ -185,6 +250,96 @@ fn mail_save_attachment(
         file_path: path_text,
         name: attachment.info.file_name,
         size: attachment.bytes.len() as u64,
+    })
+}
+
+fn is_utf8_text_mime(mime_type: &str) -> bool {
+    let base = mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    base.starts_with("text/")
+        || base.ends_with("+json")
+        || base.ends_with("+xml")
+        || matches!(
+            base.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/ecmascript"
+                | "application/csv"
+                | "application/ics"
+                | "message/rfc822"
+        )
+}
+
+fn mail_read_attachment(
+    call: &ToolCall<'_>,
+    input: ReadEmailAttachmentInput,
+) -> Result<ReadEmailAttachmentOutput, ToolError> {
+    if input.email_id.is_empty() || input.email_id.chars().count() > 256 {
+        return Err(ToolError::invalid("emailId", "invalid"));
+    }
+    if input.attachment_id.is_empty() || input.attachment_id.chars().count() > 320 {
+        return Err(ToolError::invalid("attachmentId", "invalid"));
+    }
+    let limit = match input.max_bytes {
+        None => DEFAULT_READ_ATTACHMENT_MAX_BYTES,
+        Some(n) if (1..=HARD_READ_ATTACHMENT_MAX_BYTES).contains(&n) => n,
+        Some(_) => {
+            return Err(ToolError::invalid(
+                "maxBytes",
+                "must be between 1 and 8388608",
+            ));
+        }
+    };
+    let detail = call.core.get_email(&input.email_id)?;
+    call.require_account(&detail.summary.account_id)?;
+    call.note_resource(&detail.summary.account_id);
+    call.note_resource(&input.email_id);
+    if detail.body.is_none() {
+        return Err(ToolError::new(ToolErrorCode::BodyNotCached));
+    }
+    let Some(meta) = detail
+        .attachments
+        .iter()
+        .find(|attachment| attachment.id == input.attachment_id)
+    else {
+        return Err(ToolError::new(ToolErrorCode::NotFound));
+    };
+    call.note_resource(&input.attachment_id);
+    if meta.size > limit {
+        return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
+    }
+    let attachment = call
+        .core
+        .attachment_content_blocking(&input.email_id, &input.attachment_id)?;
+    let actual_size = attachment.bytes.len() as u64;
+    if actual_size > limit {
+        return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
+    }
+    let (encoding, content) = if input.format.unwrap_or_default() != ReadAttachmentFormat::Base64
+        && attachment.bytes.len() <= MAX_UTF8_ATTACHMENT_BYTES
+        && is_utf8_text_mime(&attachment.info.mime_type)
+        && let Ok(text) = std::str::from_utf8(&attachment.bytes)
+    {
+        (ReadAttachmentEncoding::Utf8, text.to_owned())
+    } else {
+        (
+            ReadAttachmentEncoding::Base64,
+            base64::engine::general_purpose::STANDARD.encode(&attachment.bytes),
+        )
+    };
+    Ok(ReadEmailAttachmentOutput {
+        email_id: input.email_id,
+        attachment_id: input.attachment_id,
+        file_name: attachment.info.file_name,
+        mime_type: attachment.info.mime_type,
+        size: actual_size,
+        encoding,
+        content,
     })
 }
 
@@ -259,25 +414,46 @@ fn edit_attachments(
 ) -> Result<EditDraftAttachmentsOutput, ToolError> {
     match input.action {
         AttachmentAction::Add => {
-            if !call.ctx.grant.allows(Action::FilesRead) {
-                return Err(ToolError::new(ToolErrorCode::NotPermitted));
-            }
             if input.attachment_id.is_some() {
                 return Err(ToolError::invalid("attachmentId", "not used when adding"));
             }
-            let file_path = input
-                .file_path
-                .ok_or_else(|| ToolError::invalid("filePath", "required when adding"))?;
-            let added = add_attachment(
-                call,
-                AddDraftAttachmentInput {
-                    draft_id: input.draft_id,
-                    expected_revision: input.expected_revision,
-                    file_path,
-                    file_name: input.file_name,
-                    inline: input.inline,
-                },
-            )?;
+            let added = match (input.file_path, input.content_base64) {
+                (Some(_), Some(_)) => {
+                    return Err(ToolError::invalid(
+                        "contentBase64",
+                        "cannot be combined with filePath",
+                    ));
+                }
+                (None, None) => {
+                    return Err(ToolError::invalid(
+                        "filePath",
+                        "provide either filePath or contentBase64 when adding",
+                    ));
+                }
+                (Some(file_path), None) => {
+                    if !call.ctx.grant.allows(Action::FilesRead) {
+                        return Err(ToolError::new(ToolErrorCode::NotPermitted));
+                    }
+                    add_attachment(
+                        call,
+                        AddDraftAttachmentInput {
+                            draft_id: input.draft_id,
+                            expected_revision: input.expected_revision,
+                            file_path,
+                            file_name: input.file_name,
+                            inline: input.inline,
+                        },
+                    )?
+                }
+                (None, Some(content_base64)) => add_attachment_base64(
+                    call,
+                    &input.draft_id,
+                    input.expected_revision,
+                    input.file_name,
+                    &content_base64,
+                    input.inline.unwrap_or(false),
+                )?,
+            };
             Ok(EditDraftAttachmentsOutput {
                 draft_id: added.draft_id,
                 revision: added.revision,
@@ -286,6 +462,12 @@ fn edit_attachments(
             })
         }
         AttachmentAction::Remove => {
+            if input.content_base64.is_some() {
+                return Err(ToolError::invalid(
+                    "contentBase64",
+                    "not used when removing",
+                ));
+            }
             if input.file_path.is_some() || input.file_name.is_some() || input.inline.is_some() {
                 return Err(ToolError::invalid("filePath", "not used when removing"));
             }
@@ -310,6 +492,54 @@ fn edit_attachments(
     }
 }
 
+fn add_attachment_base64(
+    call: &ToolCall<'_>,
+    draft_id: &str,
+    expected_revision: u32,
+    file_name: Option<String>,
+    content_base64: &str,
+    inline: bool,
+) -> Result<AddDraftAttachmentOutput, ToolError> {
+    let file_name = match file_name {
+        Some(name) => {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > MAX_FILE_NAME_CHARS {
+                return Err(ToolError::invalid("fileName", "invalid name"));
+            }
+            trimmed.to_owned()
+        }
+        None => {
+            return Err(ToolError::invalid(
+                "fileName",
+                "required when adding via contentBase64",
+            ));
+        }
+    };
+    let current = editable_draft(call, draft_id, expected_revision)?;
+    let cleaned: String = content_base64
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Err(ToolError::invalid("contentBase64", "must not be empty"));
+    }
+    let limit = call
+        .core
+        .attachment_policy(&current.account_id)?
+        .max_total_bytes;
+    let max_b64_len = limit.div_ceil(3).saturating_mul(4);
+    if (cleaned.len() as u64) > max_b64_len {
+        return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&cleaned)
+        .map_err(|_| ToolError::invalid("contentBase64", "invalid base64 payload"))?;
+    if (bytes.len() as u64) > limit {
+        return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
+    }
+    commit_added_attachment(call, &current, expected_revision, file_name, &bytes, inline)
+}
+
 fn add_attachment(
     call: &ToolCall<'_>,
     input: AddDraftAttachmentInput,
@@ -332,18 +562,36 @@ fn add_attachment(
     // File I/O runs without the database lock. Recheck editor and revision
     // after it, and let the core check revision/queue state again at commit.
     editable_draft(call, &current.id, input.expected_revision)?;
+    commit_added_attachment(
+        call,
+        &current,
+        input.expected_revision,
+        name,
+        &bytes,
+        input.inline.unwrap_or(false),
+    )
+}
+
+fn commit_added_attachment(
+    call: &ToolCall<'_>,
+    current: &Draft,
+    expected_revision: u32,
+    file_name: String,
+    bytes: &[u8],
+    inline: bool,
+) -> Result<AddDraftAttachmentOutput, ToolError> {
     let origin = match call.ctx.principal {
         Principal::LocalMcp { .. } => AttachmentOrigin::Mcp,
         Principal::BuiltinAgent { .. } => AttachmentOrigin::Ai,
     };
     let updated = call.core.add_attachment_with_origin(
         AddAttachmentRequest {
-            draft_id: current.id,
-            expected_revision: input.expected_revision,
-            file_name: name,
+            draft_id: current.id.clone(),
+            expected_revision,
+            file_name,
         },
-        &bytes,
-        input.inline.unwrap_or(false),
+        bytes,
+        inline,
         origin,
     )?;
     let added = updated

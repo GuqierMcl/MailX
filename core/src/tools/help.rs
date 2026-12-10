@@ -106,9 +106,16 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "draft_attachments",
-        "Add appends one local file (inline:true stores it as a picture the body shows through <img src=\"cid:…\">, \
-         returned with its contentId); remove drops one by attachmentId. Both need the current revision, and a \
-         draft that is neither open in MailX nor queued. 20 files and 20 MiB in all, inline images included.",
+        "Add appends one attachment via either local filePath (requires files:read) or base64 contentBase64 + fileName \
+         (inline:true stores it as a picture the body shows through <img src=\"cid:…\">, returned with its contentId); \
+         remove drops one by attachmentId. Both need the current revision, and a draft that is neither open in MailX \
+         nor queued. 20 files and 20 MiB in all, inline images included.",
+    ),
+    (
+        "mail_read_attachment",
+        "Reads one cached email attachment using emailId and attachmentId from mail_read (call mail_read with download:true \
+         first when the body is not cached). Automatically returns inline UTF-8 text for common text payloads up to 512 KiB, \
+         or base64 otherwise; default maxBytes is 4 MiB (hard max 8 MiB).",
     ),
     (
         "outbox_read",

@@ -839,7 +839,7 @@ fn summarize(
         "outbox_read" => ToolActivitySummary::Found {
             count: count(output.get("items")),
         },
-        "mail_read" => ToolActivitySummary::Read {
+        "mail_read" | "mail_read_attachment" => ToolActivitySummary::Read {
             email_ids: input
                 .get("emailId")
                 .and_then(Value::as_str)

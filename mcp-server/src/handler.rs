@@ -27,7 +27,7 @@ Choose a sender with mailx_accounts_list and report the returned senderEmailAddr
 Use mailx_mail_conversation for a thread and mailx_mail_contacts to find recipient candidates. \
 Create draft results include revision for subsequent edits or sends. Read individual bodies with mailx_mail_read; \
 download true explicitly fetches an uncached body without marking it read. \
-Save received attachments with mailx_mail_save_attachment, using attachment ids from mailx_mail_read. \
+Read received attachments inline with mailx_mail_read_attachment, or save them locally with mailx_mail_save_attachment, using attachment ids from mailx_mail_read. \
 Exports are new local files in MailX's managed directory. Keep cursors with their original filters.";
 
 #[derive(Clone)]
@@ -234,6 +234,7 @@ mod tests {
             "mailx_mail_conversation",
             "mailx_mail_contacts",
             "mailx_mail_read",
+            "mailx_mail_read_attachment",
             "mailx_mail_save_attachment",
         ] {
             assert!(INSTRUCTIONS.contains(expected), "{INSTRUCTIONS}");
