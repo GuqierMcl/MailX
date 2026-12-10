@@ -100,7 +100,6 @@ pub(crate) fn url_allowed(url: &tauri::Url) -> bool {
 
 /// Commands only the main window may call.
 const MAIN_ONLY: &[&str] = &[
-    "diagnostics_report_ui_failure",
     "app_get_startup_status",
     "app_retry_startup",
     "app_get_lifecycle",
@@ -364,6 +363,8 @@ const BOTH: &[&str] = &[
     "links_open_external",
     // Files dropped on the window: a composer's own draft, or main's inline one.
     "attachments_add_dropped",
+    // FailureBoundary diagnostics (area name only, never mail content).
+    "diagnostics_report_ui_failure",
 ];
 
 /// Commands only a composer window may call.
@@ -866,7 +867,7 @@ mod tests {
             ("updater_cancel", true, false),
             ("updater_restart", true, false),
             ("links_open_external", true, true),
-            ("diagnostics_report_ui_failure", true, false),
+            ("diagnostics_report_ui_failure", true, true),
             ("e2ee_sync_status", true, false),
             ("e2ee_sync_save_config", true, false),
             ("e2ee_sync_test_connection", true, false),

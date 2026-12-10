@@ -7,8 +7,10 @@ import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model'
 import { EditorState, Selection } from '@tiptap/pm/state'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
+import { reportFailureTo } from '@/lib/report-failure'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
 import { mailEditorOptions } from './mail-body-editor-schema'
@@ -239,7 +241,11 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         onFallback={() => undefined}
         onFill={(pos, text) => { editor?.commands.fillTemplateVariable(pos, text) }}
       />
-      {ai && <ComposeAi {...ai} editor={editor} readOnly={readOnly} toolbarSlot={aiSlot} />}
+      {ai && (
+        <FailureBoundary area="assistant" resetKey={ai.draftId} onFailure={reportFailureTo(ai.client)}>
+          <ComposeAi {...ai} editor={editor} readOnly={readOnly} toolbarSlot={aiSlot} />
+        </FailureBoundary>
+      )}
       {quoteWidget && createPortal(
         <IconButton label={t('composer:editor.showQuote')} size="icon-xs" className="mail-quote-fold-button"
           onMouseDown={(event) => event.preventDefault()}

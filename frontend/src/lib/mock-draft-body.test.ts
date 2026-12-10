@@ -47,6 +47,12 @@ describe('mock draft rich formatting', () => {
     expect(body.bodyText).toContain('-2. Item')
     expect(body.bodyHtml).not.toMatch(/secret|foreign|tracker|javascript|style=/)
   })
+
+  it('preserves valid block data-indent on paragraphs and headings while stripping invalid and list-nested values', () => {
+    const body = mockDraftBody('<p data-indent="1">One</p><h2 data-align="center" data-indent="6">Head</h2><p data-indent="0">Zero</p><p data-indent="7">Seven</p><p data-indent="2em">Unit</p><ul><li><p data-indent="2">List</p></li></ul>')
+    expect(body.bodyHtml).toBe('<p data-indent="1">One</p><h2 data-align="center" data-indent="6">Head</h2><p>Zero</p><p>Seven</p><p>Unit</p><ul><li><p>List</p></li></ul>')
+    expect(body.bodyText).toBe('One\nHead\nZero\nSeven\nUnit\n- List')
+  })
 })
 
 describe('mock signature blocks', () => {

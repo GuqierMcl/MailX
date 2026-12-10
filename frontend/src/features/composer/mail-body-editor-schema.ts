@@ -7,8 +7,8 @@ import { DOMParser, Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { InlineImageNode, type InlineImageController } from './inline-image'
-import { isMailTextAlign } from './mail-body-format'
-import { MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { isMailTextAlign, parseMailIndent } from './mail-body-format'
+import { MailBlockIndent, MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
 
@@ -229,6 +229,7 @@ export function filterClipboardHtml(html: string): string {
     const href = element.tagName === 'A' ? element.getAttribute('href') : null
     const start = element.tagName === 'OL' ? element.getAttribute('start') : null
     const alignment = /^(P|H[1-3])$/.test(element.tagName) ? element.getAttribute('data-align') : null
+    const indent = /^(P|H[1-3])$/.test(element.tagName) && !element.closest('li') ? parseMailIndent(element.getAttribute('data-indent')) : null
     // A copied variable chip stays a chip (only the fixed keys); anything else in a span is just text. A filled
     // value stays tied to its variable only while the text is still the recorded one.
     const variable = element.tagName === 'SPAN' ? element.getAttribute('data-mailx-var') : null
@@ -239,6 +240,7 @@ export function filterClipboardHtml(html: string): string {
     if (href && allowedMailLink(href.trim())) element.setAttribute('href', href.trim())
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) element.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(alignment)) element.setAttribute('data-align', alignment)
+    if (indent !== null) element.setAttribute('data-indent', String(indent))
     if (isTemplateVariable(variable)) {
       element.setAttribute('data-mailx-var', variable)
       if (value !== null) element.setAttribute('data-mailx-value', value)
@@ -310,6 +312,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       // Non-consuming span marks precede variable nodes/marks so a single span
       // carrying both formatting and variable attributes keeps every mark.
       MailTextAlignment,
+      MailBlockIndent,
       MailTextColor,
       MailTextHighlight,
       MailTextFont,

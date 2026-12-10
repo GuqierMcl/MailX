@@ -521,13 +521,19 @@ describe('MailBodyEditor', () => {
     expect(body.querySelector('hr')).not.toBeNull()
 
     // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
+    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
     act(() => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
     expect(key(editor, 'Tab').defaultPrevented).toBe(false)
-    expect(screen.getByRole('button', { name: '增加缩进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
+
+    // On the first item of a list, sinking is unavailable while lifting out of the list remains available.
+    act(() => editor.commands.setTextSelection(3))
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeEnabled()
 
     act(() => editor.commands.setTextSelection(10))
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
@@ -558,6 +564,58 @@ describe('MailBodyEditor', () => {
     })
     expect(key(editor, 'e', { ctrlKey: true }).defaultPrevented).toBe(true)
     expect(editor.getHTML()).toBe('<p><code>inline</code></p>')
+  })
+
+  it('supports paragraph and heading block indentation via toolbar, shortcuts, Backspace, clear formatting, and list conversion', async () => {
+    renderEditor('<p>First</p><h2>Heading</h2>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Indent paragraph up to max 6 levels via toolbar, then outdent back to 0.
+    act(() => editor.commands.setTextSelection(2))
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
+    for (let level = 1; level <= 6; level++) {
+      await userEvent.click(screen.getByRole('button', { name: '增加缩进' }))
+      expect(body.querySelector('p')).toHaveAttribute('data-indent', String(level))
+    }
+    expect(screen.getByRole('button', { name: '增加缩进' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '减少缩进' })).toBeEnabled()
+
+    await userEvent.click(screen.getByRole('button', { name: '减少缩进' }))
+    expect(body.querySelector('p')).toHaveAttribute('data-indent', '5')
+
+    // Mod+] / Mod+[ indent and outdent headings too.
+    act(() => editor.commands.setTextSelection(10))
+    expect(key(editor, ']', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(body.querySelector('h2')).toHaveAttribute('data-indent', '1')
+    expect(key(editor, '[', { ctrlKey: true }).defaultPrevented).toBe(true)
+    expect(body.querySelector('h2')).not.toHaveAttribute('data-indent')
+
+    // Backspace at offset 0 of an indented paragraph decreases indent by 1 level.
+    act(() => {
+      editor.commands.setContent('<p data-indent="2">Alpha</p>')
+      editor.commands.setTextSelection(1)
+    })
+    expect(key(editor, 'Backspace').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p data-indent="1">Alpha</p>')
+    expect(key(editor, 'Backspace').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toBe('<p>Alpha</p>')
+
+    // Clear formatting resets data-indent alongside data-align and marks.
+    act(() => {
+      editor.commands.setContent('<p data-align="center" data-indent="3"><strong>Styled</strong></p>')
+      editor.commands.selectAll()
+    })
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(editor.getHTML()).toBe('<p>Styled</p>')
+
+    // Converting an indented paragraph into a list strips data-indent from the inner paragraph.
+    act(() => {
+      editor.commands.setContent('<p data-indent="2">Item</p>')
+      editor.commands.setTextSelection(2)
+    })
+    await userEvent.click(screen.getByRole('button', { name: '无序列表' }))
+    expect(editor.getHTML()).toBe('<ul><li><p>Item</p></li></ul>')
   })
 
 })

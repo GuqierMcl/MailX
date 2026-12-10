@@ -307,7 +307,13 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
   const cancel = useCallback(() => {
     const id = runId.current
     if (id && runIsActive(live.current.state)) cancelId(id)
-  }, [cancelId])
+    else if (starting.current) {
+      starting.current = false
+      generation.current += 1
+      early.current = []
+      update({ state: 'canceled' }, true)
+    }
+  }, [cancelId, update])
 
   const { resume } = options
   useEffect(() => {

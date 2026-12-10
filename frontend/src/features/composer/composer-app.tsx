@@ -13,6 +13,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { ErrorNotice } from '@/components/error-notice'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { useOrderedAccounts } from '@/features/accounts/account-order'
@@ -20,6 +22,7 @@ import { Island } from '@/features/shell/island'
 import { TitleBar } from '@/features/window-chrome/title-bar'
 import type { WindowHost } from '@/features/window-chrome/window-host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { Composer, type ComposerController } from './composer'
 
 type ComposerAppProps = {
@@ -230,17 +233,34 @@ export function ComposerApp({ client, draftId, fresh = false, initialScheduledAt
       <TitleBar host={host} title={title} />
       <div className="flex min-h-0 flex-1 pr-2 pb-2 pl-2" inert={closingNow}>
         <Island>
-          {!draftRemoved && <Composer
-            client={client}
-            draftId={draftId}
-            accounts={orderedAccounts}
-            controllerRef={controller}
-            initialScheduledAt={initialScheduledAt}
-            onSubjectChange={setSubject}
-            onSent={closeWindow}
-            onDiscarded={closeWindow}
-            dropAnywhere
-          />}
+          <FailureBoundary
+            area="app"
+            resetKey={draftId}
+            onFailure={reportFailureTo(client)}
+            fallback={() => (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <ErrorNotice
+                  layout="centered"
+                  message={t('common:appFailed')}
+                  detail={t('common:appFailedDetail')}
+                  actionLabel={t('common:reload')}
+                  onAction={() => window.location.reload()}
+                />
+              </div>
+            )}
+          >
+            {!draftRemoved && <Composer
+              client={client}
+              draftId={draftId}
+              accounts={orderedAccounts}
+              controllerRef={controller}
+              initialScheduledAt={initialScheduledAt}
+              onSubjectChange={setSubject}
+              onSent={closeWindow}
+              onDiscarded={closeWindow}
+              dropAnywhere
+            />}
+          </FailureBoundary>
         </Island>
       </div>
       <AlertDialog open={savePrompt} onOpenChange={(open) => { if (!open) cancelClose() }}>
