@@ -156,8 +156,10 @@
     "horizontalRule": "分隔线",
     "indent": "增加缩进",
     "outdent": "减少缩进",
-    "indentShortcut": "增加缩进（Tab）",
-    "outdentShortcut": "减少缩进（Shift+Tab）"
+    "indentShortcut": "增加缩进（{{mod}}+]）",
+    "outdentShortcut": "减少缩进（{{mod}}+[）",
+    "indentListShortcut": "增加缩进（Tab）",
+    "outdentListShortcut": "减少缩进（Shift+Tab）"
   },
   "font": {
     "sans": "无衬线",

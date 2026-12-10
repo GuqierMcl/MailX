@@ -1,4 +1,4 @@
-import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign } from '@/features/composer/mail-body-format'
+import { isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign, parseMailIndent } from '@/features/composer/mail-body-format'
 
 const BLOCKS = new Set(['P', 'H1', 'H2', 'H3'])
 const ALLOWED = new Set(['P', 'BR', 'HR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'DEL', 'CODE', 'PRE', 'A', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'SPAN', 'MARK', 'IMG'])
@@ -161,6 +161,7 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     const href = node.tagName === 'A' ? safeHref(node.getAttribute('href') ?? '') : null
     const start = node.tagName === 'OL' ? node.getAttribute('start') : null
     const align = BLOCKS.has(node.tagName) ? node.getAttribute('data-align') : null
+    const indent = BLOCKS.has(node.tagName) && !node.closest('li') ? parseMailIndent(node.getAttribute('data-indent')) : null
     const cid = node.tagName === 'IMG' && node.getAttribute('src')?.startsWith('cid:') ? node.getAttribute('src') : null
     const alt = cid ? node.getAttribute('alt') : null
     const signature = signatureBlockId(node)
@@ -186,6 +187,7 @@ export function mockDraftBody(html: string, { sourceSignature = false }: { sourc
     if (signatureMode) node.setAttribute('data-mailx-signature-mode', signatureMode)
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) node.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(align)) node.setAttribute('data-align', align)
+    if (indent !== null) node.setAttribute('data-indent', String(indent))
     if (isMailColor(color)) node.setAttribute('data-color', color)
     if (isMailFont(font)) node.setAttribute('data-font', font)
     if (isMailFontSize(size)) node.setAttribute('data-size', size)

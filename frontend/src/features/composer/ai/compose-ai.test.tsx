@@ -245,4 +245,80 @@ describe('writing help', () => {
       editor.destroy()
     }
   })
+
+  it('opens the AI menu non-modally, dismisses open toolbar popups, and closes on Escape', async () => {
+    await setup({ bodyHtml: '<p>你好</p>' })
+    // Open a MailFormatToolbar popup first (Paragraph style), then interact with AI 写作 in leadingSlot.
+    fireEvent.click(screen.getByRole('button', { name: /段落样式/ }))
+    expect(await screen.findByRole('menu', { name: '段落样式' })).toBeInTheDocument()
+
+    const aiButton = screen.getByRole('button', { name: 'AI 写作' })
+    fireEvent.pointerDown(aiButton)
+    fireEvent.click(aiButton)
+
+    await waitFor(() => expect(screen.queryByRole('menu', { name: '段落样式' })).not.toBeInTheDocument())
+    expect(await screen.findByRole('menuitem', { name: '起草…' })).toBeInTheDocument()
+    // Non-modal menu never mounts a full-window InternalBackdrop over the frameless title bar.
+    expect(document.querySelectorAll('[role="presentation"][data-base-ui-inert]')).toHaveLength(0)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '起草…' })).not.toBeInTheDocument())
+  })
+
+  it('places the first-line selection bubble below the selection instead of over the toolbar and hides it when the toolbar menu opens', async () => {
+    const { body, handle } = await setup({ bodyHtml: '<p>第一行文字</p>' })
+    const surface = body.parentElement as HTMLElement
+    vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 150, 600, 300))
+    const editorView = (body as HTMLElement & { editor?: { view: { coordsAtPos: (pos: number) => { left: number; right: number; top: number; bottom: number } } } }).editor?.view
+    if (editorView) {
+      vi.spyOn(editorView, 'coordsAtPos').mockReturnValue({ left: 28, right: 90, top: 158, bottom: 178 })
+    }
+
+    fireEvent.focus(body)
+    await act(async () => { handle.current?.setSelection({ from: 1, to: 6 }) })
+    const bubble = await screen.findByRole('toolbar', { name: 'AI 写作工具' })
+    expect(parseFloat(bubble.style.top)).toBeGreaterThanOrEqual(152)
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    await screen.findByRole('menuitem', { name: '起草…' })
+    expect(screen.queryByRole('toolbar', { name: 'AI 写作工具' })).not.toBeInTheDocument()
+  })
+
+  it('keeps focus on the prompt textarea after opening Draft from the AI menu', async () => {
+    const frames: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      frames.push(callback)
+      return frames.length
+    })
+    try {
+      await setup({ bodyHtml: '<p>草稿内容</p>' })
+      fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: '起草…' }))
+      const prompt = await screen.findByRole('textbox', { name: '起草要求' })
+      act(() => {
+        for (const frame of frames.splice(0)) frame(0)
+      })
+      expect(document.activeElement).toBe(prompt)
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
+
+  it('isolates an unexpected ComposeAi failure under FailureBoundary so composing keeps working', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const client = testClient([exampleAccount()])
+      client.composeAssistState.mockResolvedValue({ usable: true, consented: true, service: 'OpenAI' })
+      client.onAssistantEvent.mockImplementation(() => {
+        throw new Error('compose ai crash')
+      })
+      render(<MailBodyEditor client={client} draft={draft('<p>还能继续写信</p>')} />)
+      const body = await screen.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
+      expect(body).toHaveTextContent('还能继续写信')
+      expect(screen.getByRole('button', { name: '粗体' })).toBeEnabled()
+      await waitFor(() => expect(client.reportUiFailure).toHaveBeenCalledWith('assistant'))
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
 })

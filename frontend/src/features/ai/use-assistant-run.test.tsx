@@ -235,4 +235,19 @@ describe('useAssistantRun', () => {
     await act(async () => { answer(snapshot()); await started })
     expect(client.assistantCancel).toHaveBeenCalledWith('r1')
   })
+
+  it('cancels a run while start is still in flight', async () => {
+    const client = testClient()
+    let answer!: (snapshot: RunSnapshot) => void
+    client.assistantStart.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    const { result } = renderHook(() => useAssistantRun(client))
+    let started!: Promise<unknown>
+    act(() => { started = result.current.start(KIND) })
+    expect(result.current.state).toBe('starting')
+    act(() => result.current.cancel())
+    expect(result.current.state).toBe('canceled')
+    await act(async () => { answer(snapshot()); await started })
+    expect(client.assistantCancel).toHaveBeenCalledWith('r1')
+    expect(result.current.state).toBe('canceled')
+  })
 })

@@ -48,6 +48,8 @@ export type MailFont = (typeof MAIL_FONTS)[number]['name']
 export type MailFontSize = (typeof MAIL_FONT_SIZES)[number]['name']
 export type MailTextAlign = 'left' | 'center' | 'right'
 export type MailStoredTextAlign = Exclude<MailTextAlign, 'left'>
+export const MAIL_MAX_INDENT = 6
+export type MailIndent = 1 | 2 | 3 | 4 | 5 | 6
 
 export function isMailColor(value: unknown): value is MailColor {
   return MAIL_COLORS.some((color) => color.name === value)
@@ -68,4 +70,14 @@ export function isMailFontSize(value: unknown): value is MailFontSize {
 /** Left alignment is represented by the absence of a stored attribute. */
 export function isMailTextAlign(value: unknown): value is MailStoredTextAlign {
   return value === 'center' || value === 'right'
+}
+
+export function isMailIndent(value: unknown): value is MailIndent {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAIL_MAX_INDENT
+}
+
+export function parseMailIndent(value: unknown): MailIndent | null {
+  if (isMailIndent(value)) return value
+  if (typeof value === 'string' && /^[1-6]$/.test(value)) return Number(value) as MailIndent
+  return null
 }

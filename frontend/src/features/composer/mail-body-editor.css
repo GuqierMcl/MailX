@@ -81,6 +81,13 @@
 .mail-body-content h3 { font-size: 16px; }
 .mail-body-content [data-align="center"] { text-align: center; }
 .mail-body-content [data-align="right"] { text-align: right; }
+.mail-body-content [data-indent="1"] { margin-left: 2em; }
+.mail-body-content [data-indent="2"] { margin-left: 4em; }
+.mail-body-content [data-indent="3"] { margin-left: 6em; }
+.mail-body-content [data-indent="4"] { margin-left: 8em; }
+.mail-body-content [data-indent="5"] { margin-left: 10em; }
+.mail-body-content [data-indent="6"] { margin-left: 12em; }
+.mail-body-content li [data-indent] { margin-left: 0; }
 .mail-body-content mark { color: inherit; }
 .mail-body-content li { position: relative; }
 .mail-body-content ul, .mail-body-content ol { margin: 0; padding-left: 1.5em; }

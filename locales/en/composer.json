@@ -160,8 +160,10 @@
     "horizontalRule": "Divider",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
-    "indentShortcut": "Increase indent (Tab)",
-    "outdentShortcut": "Decrease indent (Shift+Tab)"
+    "indentShortcut": "Increase indent ({{mod}}+])",
+    "outdentShortcut": "Decrease indent ({{mod}}+[)",
+    "indentListShortcut": "Increase indent (Tab)",
+    "outdentListShortcut": "Decrease indent (Shift+Tab)"
   },
   "font": {
     "sans": "Sans Serif",

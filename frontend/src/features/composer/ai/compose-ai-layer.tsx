@@ -90,7 +90,9 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   const [versions, setVersions] = useState<string[]>([])
   const [shown, setShown] = useState(0)
   const [consenting, setConsenting] = useState(false)
-  const [menu, setMenu] = useState<'bubble' | 'toolbar' | null>(null)
+  const [toolbarOpen, setToolbarOpen] = useState(false)
+  const [bubbleOpen, setBubbleOpen] = useState(false)
+  const openingCard = useRef(false)
   const [card] = useState(() => {
     const element = document.createElement('div')
     element.className = 'mail-ai-card-slot'
@@ -154,7 +156,12 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
     setShown(versions.length)
   }
 
-  const focusCard = () => requestAnimationFrame(() => cardRef.current?.focus({ preventScroll: true }))
+  const focusCard = () => requestAnimationFrame(() => {
+    openingCard.current = false
+    const prompt = cardRef.current?.querySelector<HTMLTextAreaElement>('textarea')
+    if (prompt) prompt.focus({ preventScroll: true })
+    else cardRef.current?.focus({ preventScroll: true })
+  })
 
   const show = (next: Job) => {
     setBlocked(null)
@@ -186,10 +193,18 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   }
 
   const rewrite = (style: RewriteStyle | null, proofread = false) => {
-    setMenu(null)
-    if (!editor) return
+    openingCard.current = true
+    setToolbarOpen(false)
+    setBubbleOpen(false)
+    if (!editor) {
+      openingCard.current = false
+      return
+    }
     const found = target()
-    if (!found) return
+    if (!found) {
+      openingCard.current = false
+      return
+    }
     if ('reason' in found) {
       setJob(null)
       setBlocked(found)
@@ -211,8 +226,13 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   }
 
   const draft = () => {
-    setMenu(null)
-    if (!editor) return
+    openingCard.current = true
+    setToolbarOpen(false)
+    setBubbleOpen(false)
+    if (!editor) {
+      openingCard.current = false
+      return
+    }
     const { doc, selection } = editor.state
     const end = ownEnd(doc, kind)
     // Inside the own part: the empty block at the caret is replaced, else the draft goes after its block.
@@ -260,13 +280,30 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
       // The main window's own Cmd/Ctrl+J (the island) must not see it.
       event.stopPropagation()
       const { selection, doc } = editor.state
-      if (!selection.empty) setMenu('bubble')
-      else if (!ownRange(doc, kind)) draft()
-      else setMenu('toolbar')
+      if (!selection.empty) {
+        setToolbarOpen(false)
+        setBubbleOpen(true)
+      } else if (!ownRange(doc, kind)) draft()
+      else {
+        setBubbleOpen(false)
+        setToolbarOpen(true)
+      }
     }
     dom.addEventListener('keydown', onKeyDown)
     return () => dom.removeEventListener('keydown', onKeyDown)
   })
+
+  // Defensive fallback: always let Escape dismiss an open menu even if focus drifts outside the popup tree.
+  useEffect(() => {
+    if (!toolbarOpen && !bubbleOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setToolbarOpen(false)
+      setBubbleOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [toolbarOpen, bubbleOpen])
 
   // The selection menu floats over the text; scrolling moves it with the text.
   const [, setScrolled] = useState(0)
@@ -277,10 +314,15 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   }, [])
   let bubble: { top: number; left: number } | null = null
   // A selection shows the menu; Cmd/Ctrl+J opens it even before React has seen the new selection.
-  if (usable && view && (menu === 'bubble' || (view.focused && !view.empty)) && !job && !blocked && editor && !editor.isDestroyed) {
+  if (usable && view && !toolbarOpen && (bubbleOpen || (view.focused && !view.empty)) && !job && !blocked && editor && !editor.isDestroyed) {
     try {
       const start = editor.view.coordsAtPos(view.from)
-      bubble = { top: Math.max(4, start.top - 38), left: Math.max(4, start.left) }
+      const end = editor.view.coordsAtPos(view.to)
+      const surfaceTop = editor.view.dom.parentElement?.getBoundingClientRect().top ?? 0
+      const aboveTop = start.top - 38
+      const minAboveTop = Math.max(4, surfaceTop + 2)
+      const top = aboveTop >= minAboveTop ? aboveTop : Math.max(minAboveTop, end.bottom + 6)
+      bubble = { top, left: Math.max(4, start.left) }
     } catch {
       // No layout to measure (a hidden window): show it where the text begins rather than not at all.
       bubble = { top: 8, left: 8 }
@@ -307,16 +349,23 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
 
   return <>
     {toolbarSlot && createPortal(
-      <DropdownMenu open={menu === 'toolbar'} onOpenChange={(open) => setMenu(open ? 'toolbar' : null)}>
+      <DropdownMenu
+        open={toolbarOpen}
+        modal={false}
+        onOpenChange={(open) => {
+          setToolbarOpen(open)
+          if (open) setBubbleOpen(false)
+        }}
+      >
         <Tooltip>
           <TooltipTrigger render={<DropdownMenuTrigger render={
-            <Button variant="ghost" size="icon-sm" aria-label={t('composer:ai.button')} className="mail-format-button" onMouseDown={(event) => event.preventDefault()} />
+            <Button variant="ghost" size="icon-sm" aria-label={t('composer:ai.button')} className="mail-format-button" />
           } />}>
             <AiMark className="size-4" />
           </TooltipTrigger>
           <TooltipContent>{t('composer:ai.buttonTip', { mod: MOD_KEY })}</TooltipContent>
         </Tooltip>
-        <DropdownMenuContent className="w-48">
+        <DropdownMenuContent className="w-48" finalFocus={() => !openingCard.current}>
           <DropdownMenuItem onClick={draft}>{t('composer:ai.draftItem')}</DropdownMenuItem>
           <DropdownMenuSeparator />
           {rewriteItems}
@@ -329,11 +378,18 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
     {bubble && createPortal(
       <div role="toolbar" aria-label={t('composer:ai.selectionTools')} className="mail-ai-bubble" style={{ top: bubble.top, left: bubble.left }}
         onMouseDown={(event) => event.preventDefault()}>
-        <DropdownMenu open={menu === 'bubble'} onOpenChange={(open) => setMenu(open ? 'bubble' : null)}>
+        <DropdownMenu
+          open={bubbleOpen}
+          modal={false}
+          onOpenChange={(open) => {
+            setBubbleOpen(open)
+            if (open) setToolbarOpen(false)
+          }}
+        >
           <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="h-7 gap-1 px-2" />}>
             <AiMark /> {t('composer:ai.rewrite')} <HugeiconsIcon icon={ArrowDown01Icon} className="size-3" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-44">{rewriteItems}</DropdownMenuContent>
+          <DropdownMenuContent className="w-44" finalFocus={() => !openingCard.current}>{rewriteItems}</DropdownMenuContent>
         </DropdownMenu>
         <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => rewrite(null, true)}>{t('composer:ai.proofread')}</Button>
       </div>,

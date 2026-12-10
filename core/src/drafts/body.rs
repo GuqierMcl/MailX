@@ -134,6 +134,16 @@ fn alignment(value: &str) -> Option<&str> {
     matches!(value, "center" | "right").then_some(value)
 }
 
+const MAX_BLOCK_INDENT: u8 = 6;
+
+fn block_indent(value: &str) -> Option<u8> {
+    let [byte] = value.as_bytes() else {
+        return None;
+    };
+    let level = byte.checked_sub(b'0')?;
+    (1..=MAX_BLOCK_INDENT).contains(&level).then_some(level)
+}
+
 /// Validates the `data-mailx-signature` attribute on a signature block `<div>`.
 /// Accepts either an empty string (anonymous/custom signature block) or a valid UUID.
 fn signature_id_attr(value: &str) -> Option<Cow<'_, str>> {
@@ -709,10 +719,10 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
     let mut tag_attrs = [
         ("a", HashSet::from(["href"])),
         ("ol", HashSet::from(["start"])),
-        ("p", HashSet::from(["data-align"])),
-        ("h1", HashSet::from(["data-align"])),
-        ("h2", HashSet::from(["data-align"])),
-        ("h3", HashSet::from(["data-align"])),
+        ("p", HashSet::from(["data-align", "data-indent"])),
+        ("h1", HashSet::from(["data-align", "data-indent"])),
+        ("h2", HashSet::from(["data-align", "data-indent"])),
+        ("h3", HashSet::from(["data-align", "data-indent"])),
         (
             "span",
             HashSet::from([
@@ -758,6 +768,9 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
                 .ok()
                 .map(|n| Cow::Owned(n.to_string())),
             ("p" | "h1" | "h2" | "h3", "data-align") => alignment(value).map(Cow::Borrowed),
+            ("p" | "h1" | "h2" | "h3", "data-indent") => {
+                block_indent(value).map(|_| Cow::Borrowed(value))
+            }
             ("span", "data-color") if palette_color(TEXT_COLORS, value).is_some() => {
                 Some(Cow::Borrowed(value))
             }
@@ -1180,9 +1193,17 @@ fn serialize_nodes(
                 canonical_tag(original)
             };
             // Quoted mail keeps its heading structure, but never imports the
-            // sender's alignment, colors, highlights, or palette attributes.
+            // sender's alignment, indentation, colors, highlights, or palette attributes.
             let align = (!quoting && matches!(tag, "p" | "h1" | "h2" | "h3"))
                 .then(|| element.value().attr("data-align").and_then(alignment))
+                .flatten();
+            let inside_li = matches!(tag, "p" | "h1" | "h2" | "h3")
+                && element
+                    .ancestors()
+                    .filter_map(ElementRef::wrap)
+                    .any(|ancestor| ancestor.value().name() == "li");
+            let indent = (!quoting && matches!(tag, "p" | "h1" | "h2" | "h3") && !inside_li)
+                .then(|| element.value().attr("data-indent").and_then(block_indent))
                 .flatten();
             let color = (!quoting && tag == "span")
                 .then(|| element.value().attr("data-color"))
@@ -1364,8 +1385,10 @@ fn serialize_nodes(
                     }
                 }
                 if mode == Mode::Draft {
+                    let indent_str = indent.map(|level| level.to_string());
                     for (attribute, value) in [
                         ("data-align", align),
+                        ("data-indent", indent_str.as_deref()),
                         ("data-color", color),
                         ("data-font", font),
                         ("data-size", size),
@@ -1382,26 +1405,49 @@ fn serialize_nodes(
                             .ancestors()
                             .filter_map(ElementRef::wrap)
                             .any(|ancestor| ancestor.value().name() == "pre");
-                    let mut style = match tag {
-                        "p" => "margin:0",
-                        "hr" => "border:none;border-top:1px solid #d1d5db;margin:12px 0",
-                        "h1" => "margin:0;font-size:20px;font-weight:bold",
-                        "h2" => "margin:0;font-size:18px;font-weight:bold",
-                        "h3" => "margin:0;font-size:16px;font-weight:bold",
-                        "code" if !inside_pre => {
+                    let mut style = match (tag, indent) {
+                        ("p", None) => "margin:0".to_owned(),
+                        ("p", Some(level)) => format!("margin:0 0 0 {}em", u16::from(level) * 2),
+                        ("hr", _) => {
+                            "border:none;border-top:1px solid #d1d5db;margin:12px 0".to_owned()
+                        }
+                        ("h1", None) => "margin:0;font-size:20px;font-weight:bold".to_owned(),
+                        ("h1", Some(level)) => {
+                            format!(
+                                "margin:0 0 0 {}em;font-size:20px;font-weight:bold",
+                                u16::from(level) * 2
+                            )
+                        }
+                        ("h2", None) => "margin:0;font-size:18px;font-weight:bold".to_owned(),
+                        ("h2", Some(level)) => {
+                            format!(
+                                "margin:0 0 0 {}em;font-size:18px;font-weight:bold",
+                                u16::from(level) * 2
+                            )
+                        }
+                        ("h3", None) => "margin:0;font-size:16px;font-weight:bold".to_owned(),
+                        ("h3", Some(level)) => {
+                            format!(
+                                "margin:0 0 0 {}em;font-size:16px;font-weight:bold",
+                                u16::from(level) * 2
+                            )
+                        }
+                        ("code", _) if !inside_pre => {
                             "font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:0.9em;background-color:#f3f4f6;padding:1px 4px;border-radius:3px"
+                                .to_owned()
                         }
-                        "pre" => {
+                        ("pre", _) => {
                             "margin:6px 0;padding:10px 12px;background-color:#f3f4f6;border-radius:6px;font-family:'SF Mono',Menlo,Consolas,'Courier New',monospace;font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre-wrap"
+                                .to_owned()
                         }
-                        "blockquote" => {
+                        ("blockquote", _) => {
                             "margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex"
+                                .to_owned()
                         }
-                        "ul" | "ol" => "margin-top:0;margin-bottom:0",
-                        "img" => "max-width: 100%; height: auto",
-                        _ => "",
-                    }
-                    .to_owned();
+                        ("ul" | "ol", _) => "margin-top:0;margin-bottom:0".to_owned(),
+                        ("img", _) => "max-width: 100%; height: auto".to_owned(),
+                        _ => String::new(),
+                    };
                     if let Some(align) = align {
                         push_style(&mut style, &format!("text-align:{align}"));
                     }
@@ -3013,5 +3059,77 @@ mod tests {
             signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source),
             ""
         );
+    }
+
+    #[test]
+    fn block_indent_whitelist_email_styles_and_quote_stripping() {
+        let input = concat!(
+            "<p data-indent=\"1\">One</p>",
+            "<h1 data-align=\"center\" data-indent=\"2\">Title</h1>",
+            "<h2 data-indent=\"3\">Sub</h2>",
+            "<h3 data-indent=\"6\">Deep</h3>",
+            "<blockquote><p data-indent=\"2\">Quoted</p></blockquote>",
+            "<p data-indent=\"0\">Zero</p>",
+            "<p data-indent=\"7\">TooDeep</p>",
+            "<p data-indent=\"-1\">Neg</p>",
+            "<p data-indent=\"2em\">Unit</p>",
+            "<p data-indent=\" 1\">Space</p>",
+            "<ul><li><p data-indent=\"2\">Item</p></li></ul>",
+        );
+        let body = normalize(input).unwrap();
+        assert_eq!(
+            body.html,
+            concat!(
+                "<p data-indent=\"1\">One</p>",
+                "<h1 data-align=\"center\" data-indent=\"2\">Title</h1>",
+                "<h2 data-indent=\"3\">Sub</h2>",
+                "<h3 data-indent=\"6\">Deep</h3>",
+                "<blockquote><p data-indent=\"2\">Quoted</p></blockquote>",
+                "<p>Zero</p>",
+                "<p>TooDeep</p>",
+                "<p>Neg</p>",
+                "<p>Unit</p>",
+                "<p>Space</p>",
+                "<ul><li><p>Item</p></li></ul>",
+            )
+        );
+        assert_eq!(
+            body.text,
+            "One\nTitle\nSub\nDeep\n> Quoted\nZero\nTooDeep\nNeg\nUnit\nSpace\n- Item"
+        );
+
+        let email = email_document(&body.html);
+        assert!(
+            email.contains("<p style=\"margin:0 0 0 2em\">One</p>"),
+            "{email}"
+        );
+        assert!(
+            email.contains(
+                "<h1 style=\"margin:0 0 0 4em;font-size:20px;font-weight:bold;text-align:center\">Title</h1>"
+            ),
+            "{email}"
+        );
+        assert!(
+            email.contains(
+                "<h2 style=\"margin:0 0 0 6em;font-size:18px;font-weight:bold\">Sub</h2>"
+            ),
+            "{email}"
+        );
+        assert!(
+            email.contains(
+                "<h3 style=\"margin:0 0 0 12em;font-size:16px;font-weight:bold\">Deep</h3>"
+            ),
+            "{email}"
+        );
+        assert!(email.contains("<p style=\"margin:0\">Zero</p>"), "{email}");
+        assert!(
+            email.contains(
+                "<ul style=\"margin-top:0;margin-bottom:0\"><li><p style=\"margin:0\">Item</p></li></ul>"
+            ),
+            "{email}"
+        );
+
+        let quoted = quote_source(Some("<p data-indent=\"2\">Original</p>"), "");
+        assert_eq!(quoted, "<p>Original</p>");
     }
 }

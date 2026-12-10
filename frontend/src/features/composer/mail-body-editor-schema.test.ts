@@ -200,6 +200,16 @@ describe('heading, alignment and palette mail schema', () => {
     expect(selectionMarkState(editor, 'mailFont', 'font')).toEqual({ value: 'mono', mixed: false })
     expect(selectionMarkState(editor, 'mailSize', 'size')).toEqual({ value: '20', mixed: false })
   })
+
+  it('preserves valid data-indent on paragraphs and headings while rejecting out-of-range or list-nested indent', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      '<h2 data-indent="6">Six</h2><p data-indent="1" style="margin-left:40px">One</p><p data-indent="0">Zero</p><p data-indent="7">Seven</p><p data-indent="2em">Unit</p><ul><li><p data-indent="2">InList</p></li></ul>',
+      new Event('paste') as ClipboardEvent,
+    )
+    expect(editor.getHTML()).toBe('<h2 data-indent="6">Six</h2><p data-indent="1">One</p><p>Zero</p><p>Seven</p><p>Unit</p><ul><li><p>InList</p></li></ul>')
+    expect(editor.getHTML()).not.toContain('style=')
+  })
 })
 
 describe('signature block authoring mode', () => {
