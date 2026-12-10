@@ -307,11 +307,10 @@ export type SnoozePopoverProps = {
   trigger?: ReactElement
   buttonSize?: 'icon' | 'icon-sm' | 'icon-xs'
   buttonClassName?: string
-  dataRowAction?: boolean
 }
 
 /**
- * Toolbar / row hover snooze button with one-click preset popover and inline
+ * Toolbar snooze button with one-click preset popover and inline
  * custom date-time calendar.
  */
 export function SnoozePopover({
@@ -328,7 +327,6 @@ export function SnoozePopover({
   trigger,
   buttonSize = 'icon',
   buttonClassName,
-  dataRowAction = false,
 }: SnoozePopoverProps) {
   useTranslation()
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
@@ -355,7 +353,6 @@ export function SnoozePopover({
                 variant="ghost"
                 size={buttonSize}
                 disabled
-                data-row-action={dataRowAction ? '' : undefined}
                 aria-label={accessibleLabel}
                 className={cn(currentUntil && 'text-primary hover:text-primary', buttonClassName)}
                 onClick={(event) => event.stopPropagation()}
@@ -372,7 +369,6 @@ export function SnoozePopover({
                       type="button"
                       variant="ghost"
                       size={buttonSize}
-                      data-row-action={dataRowAction ? '' : undefined}
                       aria-label={accessibleLabel}
                       className={cn(currentUntil && 'text-primary hover:text-primary', buttonClassName)}
                       onClick={(event) => event.stopPropagation()}

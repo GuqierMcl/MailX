@@ -1156,7 +1156,6 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                   sentView={sentView}
                   snoozedView={snoozedView}
-                  weekStartsOn={weekStartsOn}
                   account={accounts?.find((account) => account.id === email.accountId) ?? null}
                   selected={!email.senderGroup && !email.categoryGroup && email.id === selectedId}
                   listDensity={listDensity}
@@ -1165,9 +1164,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   showOfflineMarker={showOfflineMarker}
                   onFlag={onFlag}
                   onArchive={onArchive}
-                  onSnooze={onSnooze}
                   onUnsnooze={onUnsnooze}
-                  canSnooze={canSnooze}
                   onDelete={onDelete}
                   onRemoveLocal={onRemoveLocal}
                   canArchive={canArchive}
