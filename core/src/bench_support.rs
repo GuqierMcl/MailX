@@ -1086,7 +1086,7 @@ fn seed_50k_wal_fts(
                 "INSERT INTO message_bodies (
                     message_id, raw_sha256, raw_size, plain_text, sanitized_html,
                     sanitizer_version, links, remote_images_blocked, truncated, fetched_at
-                ) VALUES (?1, ?2, 1024, ?3, '<p>cached</p>', 7, '[]', 0, 0, ?4)",
+                ) VALUES (?1, ?2, 1024, ?3, '<p>cached</p>', ?4, '[]', 0, 0, ?5)",
             )
             .unwrap();
         let dummy_hash = "0".repeat(64);
@@ -1145,7 +1145,13 @@ fn seed_50k_wal_fts(
 
             if is_ready_history {
                 ins_body
-                    .execute(params![id, dummy_hash, fts_body, ts])
+                    .execute(params![
+                        id,
+                        dummy_hash,
+                        fts_body,
+                        crate::mail::render::SANITIZER_VERSION,
+                        ts
+                    ])
                     .unwrap();
             }
             if is_top50 {

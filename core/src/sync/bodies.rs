@@ -1049,12 +1049,16 @@ async fn run(
                 metrics.connect = connect_started.elapsed();
                 match connected {
                     Ok(mut session) => {
-                        let transfer_started = Instant::now();
+                        let mut phase_started = Instant::now();
+                        let mut in_transfer = false;
                         let result = tokio::time::timeout(PREFETCH_FETCH_TIMEOUT, async {
                             let mailbox = session.examine(&token.identity.remote_name).await?;
+                            metrics.connect += phase_started.elapsed();
                             if mailbox.uid_validity != token.identity.uid_validity {
                                 return Ok(None);
                             }
+                            phase_started = Instant::now();
+                            in_transfer = true;
                             session
                                 .fetch_message_limited(
                                     token.identity.uid,
@@ -1065,7 +1069,11 @@ async fn run(
                         })
                         .await
                         .unwrap_or(Err(ImapError::Timeout));
-                        metrics.transfer = transfer_started.elapsed();
+                        if in_transfer {
+                            metrics.transfer += phase_started.elapsed();
+                        } else if !matches!(result, Ok(None)) {
+                            metrics.connect += phase_started.elapsed();
+                        }
                         result
                     }
                     Err(error) => Err(error),
