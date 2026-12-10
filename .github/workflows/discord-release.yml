@@ -1,0 +1,185 @@
+# Sends a formatted release-notes embed to a Discord channel via Webhook when
+# a GitHub Release is published (draft releases are never posted).
+#
+# Required repository secret:
+#   DISCORD_WEBHOOK_URL  Discord channel webhook URL (with or without `/github`)
+name: Discord Release Notification
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional release tag to preview (e.g. v0.8.0); leave empty to send a test card
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Notify Discord
+    if: github.repository == 'GuqierMcl/MailX'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Send Release Notes to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO_NAME: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import urllib.error
+          import urllib.request
+
+          webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+          if not webhook_url:
+              print("::notice::DISCORD_WEBHOOK_URL is not set; skipping Discord notification.")
+              sys.exit(0)
+
+          if webhook_url.endswith("/github"):
+              webhook_url = webhook_url[:-7]
+
+          event = os.environ["EVENT_NAME"]
+          repo = os.environ.get("REPO_NAME", "GuqierMcl/MailX")
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+
+          def load_release_from_gh(tag: str) -> dict:
+              out = subprocess.check_output(
+                  [
+                      "gh",
+                      "release",
+                      "view",
+                      tag,
+                      "--repo",
+                      repo,
+                      "--json",
+                      "tagName,name,body,url,isPrerelease",
+                  ],
+                  text=True,
+              )
+              return json.loads(out)
+
+          def compact_bilingual_notes(text: str) -> str:
+              """For MailX's `- English / 中文 ([PR](url))` lines, keep Chinese + trailing PR links."""
+              pattern = re.compile(
+                  r"^(\s*-\s+).+?\s+/\s+(.+?)(\s*\(\[[^\]]+\]\([^)]+\)(?:,\s*\[[^\]]+\]\([^)]+\))*\))?\s*$"
+              )
+              lines = []
+              for line in text.splitlines():
+                  m = pattern.match(line)
+                  if m:
+                      prefix, zh, refs = m.group(1), m.group(2).strip(), m.group(3) or ""
+                      lines.append(f"{prefix}{zh}{refs}")
+                  else:
+                      lines.append(line)
+              return "\n".join(lines)
+
+          def truncate_by_lines(text: str, limit: int, url: str) -> str:
+              if len(text) <= limit:
+                  return text
+              suffix = f"\n\n... [查看完整更新日志 / Full release notes]({url})"
+              budget = limit - len(suffix)
+              kept = []
+              total = 0
+              for line in text.splitlines():
+                  cost = len(line) + (1 if kept else 0)
+                  if total + cost > budget:
+                      break
+                  kept.append(line)
+                  total += cost
+              if not kept:
+                  return text[:budget].rstrip() + suffix
+              return "\n".join(kept).rstrip() + suffix
+
+          def build_release_embed(tag: str, name: str, body: str, url: str, prerelease: bool) -> dict:
+              clean_body = (body or "暂无更新说明 / No release notes.").strip()
+              if len(clean_body) > 3600:
+                  clean_body = compact_bilingual_notes(clean_body)
+              clean_body = truncate_by_lines(clean_body, 3800, url)
+
+              if prerelease:
+                  title = f"🧪 {repo} 预发布测试：{name} ({tag})"
+                  color = 15105570  # orange
+              else:
+                  title = f"🚀 {repo} 新版本发布：{name} ({tag})"
+                  color = 5793266  # blurple
+
+              return {
+                  "title": title,
+                  "url": url,
+                  "description": clean_body,
+                  "color": color,
+                  "fields": [
+                      {
+                          "name": "下载与链接 / Downloads",
+                          "value": (
+                              f"[GitHub Release]({url}) · "
+                              "[CNB 国内镜像](https://cnb.cool/NIEEX/MailX/-/releases)"
+                          ),
+                          "inline": False,
+                      }
+                  ],
+                  "footer": {"text": "MailX Release Bot"},
+              }
+
+          if event == "release":
+              embed = build_release_embed(
+                  tag=os.environ.get("RELEASE_TAG", ""),
+                  name=os.environ.get("RELEASE_NAME") or os.environ.get("RELEASE_TAG", ""),
+                  body=os.environ.get("RELEASE_BODY", ""),
+                  url=os.environ["RELEASE_URL"],
+                  prerelease=os.environ.get("RELEASE_PRERELEASE", "false").lower() == "true",
+              )
+          elif input_tag:
+              info = load_release_from_gh(input_tag)
+              embed = build_release_embed(
+                  tag=info["tagName"],
+                  name=info.get("name") or info["tagName"],
+                  body=info.get("body") or "",
+                  url=info["url"],
+                  prerelease=bool(info.get("isPrerelease")),
+              )
+          else:
+              repo_url = f"https://github.com/{repo}"
+              embed = {
+                  "title": f"✅ {repo} Discord 发版通知测试成功",
+                  "url": repo_url,
+                  "description": "以后每次正式发布新 Release，这里都会自动推送完整的版本更新日志！",
+                  "color": 5763719,
+                  "footer": {"text": "MailX Release Bot"},
+              }
+
+          payload = {"embeds": [embed]}
+          req = urllib.request.Request(
+              webhook_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "MailX-Release-Bot",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print(f"Discord webhook responded with status {resp.status}")
+          except urllib.error.HTTPError as err:
+              detail = err.read().decode("utf-8", errors="replace")
+              print(f"::error::Discord webhook failed ({err.code}): {detail}")
+              sys.exit(1)
+          PY
